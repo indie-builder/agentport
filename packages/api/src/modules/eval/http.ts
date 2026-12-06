@@ -8,7 +8,7 @@ import type { Hono } from 'hono';
 import { authorizeObject } from '../../http/access.js';
 import { attachmentResponse } from '../../http/attachment.js';
 import { type HttpEnv, requestContext } from '../../http/context.js';
-import { EVAL_RUN_MISSING_MESSAGE, INVALID_REQUEST_FALLBACK_MESSAGE } from '../../http/errors.js';
+import { EVAL_RUN_MISSING_MESSAGE, INVALID_REQUEST_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
 import { isoDates } from '../../lib/iso.js';
 
@@ -27,7 +27,7 @@ export function registerEvalHttp(app: Hono<HttpEnv>): void {
     const ctx = requestContext(c);
     const qs = Object.fromEntries(new URL(ctx.request.url).searchParams);
     const p = evalCaseExportQuerySchema.safeParse(qs);
-    if (!p.success) fail('INVALID_INPUT', p.error.issues[0]?.message ?? INVALID_REQUEST_FALLBACK_MESSAGE);
+    if (!p.success) fail('INVALID_INPUT', p.error.issues[0]?.message ?? INVALID_REQUEST_MESSAGE);
     const { agentId } = p.data;
     await authorizeObject(ctx, 'eval.read', { agentId }, AGENT_SELECTION_MISSING_MESSAGE);
     const { name, prompt, expectation, judgeMode, expectedTools, forbiddenTools } = ec;

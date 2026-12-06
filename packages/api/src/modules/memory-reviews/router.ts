@@ -37,21 +37,34 @@ async function msgsIn(db: Db, src: Src) {
   if (win.from > win.through) bad('审核起止消息顺序颠倒');
   return win.messages;
 }
-async function toReview(db: Db, d: repo.memory.MemoryReviewDetail): Promise<S.MemoryReview> {
-  const onE = (e: unknown) => (C.isAppError(e) ? 0 : Promise.reject(e));
-  const sources = await Promise.all(
-    d.sources.map(async (s) => {
-      const conv = await chat.getConversation(db, s.conversationId);
-      const messageCount = await msgsIn(db, s).then((m) => m.length, onE);
-      return { conversationId: s.conversationId, title: conv?.title ?? '', messageCount };
-    }),
-  );
-  const [proposal, appliedChangeId] = [d.proposal ?? null, d.appliedChangeId ?? null];
-  const [costUsd, error] = [d.costUsd ?? null, d.error ?? null];
-  return isoDates(d, { sources, proposal, appliedChangeId, costUsd, error });
+async function toReviews(db: Db, rows: repo.memory.MemoryReviewDetail[]): Promise<S.MemoryReview[]> {
+  if (rows.length === 0) return [];
+  const allSources = rows.flatMap((d) => d.sources);
+  const [titles, counts] = await Promise.all([
+    chat.getConversationTitles(
+      db,
+      allSources.map((s) => s.conversationId),
+    ),
+    chat.countReviewWindowMessages(db, allSources),
+  ]);
+  let offset = 0;
+  return rows.map((d) => {
+    const sources = d.sources.map((s) => ({
+      conversationId: s.conversationId,
+      title: titles.get(s.conversationId) ?? '',
+      messageCount: counts[offset++] ?? 0,
+    }));
+    const [proposal, appliedChangeId] = [d.proposal ?? null, d.appliedChangeId ?? null];
+    const [costUsd, error] = [d.costUsd ?? null, d.error ?? null];
+    return isoDates(d, { sources, proposal, appliedChangeId, costUsd, error });
+  });
 }
-const readRev = async (db: Db, u: string, id: string) =>
-  toReview(db, (await mem.findReviewForUser(db, u, id)) ?? nf(S.MEMORY_REVIEW_NOT_FOUND_MESSAGE));
+const readRev = async (db: Db, u: string, id: string) => {
+  const detail = (await mem.findReviewForUser(db, u, id)) ?? nf(S.MEMORY_REVIEW_NOT_FOUND_MESSAGE);
+  const [review] = await toReviews(db, [detail]);
+  if (!review) nf(S.MEMORY_REVIEW_NOT_FOUND_MESSAGE);
+  return review;
+};
 async function ownRev(db: Db, u: string, runId: string) {
   const r = await mem.findReview(db, runId);
   if (!r || r.businessId !== u) nf(S.MEMORY_REVIEW_NOT_FOUND_MESSAGE);
@@ -133,6 +146,7 @@ const auditNew = (c: Ctx, target: string, b: Req) => {
 type RevRow = repo.memory.MemoryReviewRow;
 async function replayRev(c: Ctx, rev: RevRow, hash: string, b: Req, scope?: 'own') {
   if (rev.requestHash !== hash) cfl('幂等键已用于不同的审核请求');
+  c.responseHeaders.set('idempotency-replayed', 'true');
   await auditNew(c, rev.runId, b);
   if (rev.decision !== 'pending') return { runId: rev.runId };
   const run = (await chat.getRun(c.db, rev.runId)) ?? fail('SERVICE_UNAVAILABLE', ENQ_FAIL);
@@ -208,7 +222,7 @@ export const memoryReviewsRouter = os.router({
       return replayRev(c, raced, hash, b, q.scope);
     }
     const first = sources[0];
-    if (!first) throw new Error('memory review needs at least one source');
+    if (!first) fail('INTERNAL_ERROR', 'memory review needs at least one source');
     await enqRev(c, { id: rev.runId, agentId: maid, conversationId: first.conversationId });
     await auditNew(c, rev.runId, b);
     return { runId: rev.runId };
@@ -217,7 +231,7 @@ export const memoryReviewsRouter = os.router({
     const f1 = q.conversationId !== undefined ? { conversationId: q.conversationId } : {};
     const f2 = q.agentId !== undefined ? { agentId: q.agentId } : {};
     const page = requireCursorPage(await mem.listReviewsForUser(c.db, uid(c), { ...pg(q), ...f1, ...f2 }));
-    const items = await Promise.all(page.items.map((d) => toReview(c.db, d)));
+    const items = await toReviews(c.db, page.items);
     return { items, nextCursor: page.nextCursor };
   }),
   detail: os.detail.handler(({ input: i, context: c }) => readRev(c.db, uid(c), i.params.runId)),
@@ -257,7 +271,7 @@ export const memoryReviewsRouter = os.router({
       const w1 = { workspacesDir: root, businessId: rev.businessId, target: t };
       const w2 = { ...w1, before: before.data, after, sourceReviewRunId: rev.runId, logger: c.log };
       const ch = await MC.writeMemoryTargetLocked(c.db, w2);
-      if (!ch) throw new Error('memory apply produced no change');
+      if (!ch) fail('INTERNAL_ERROR', 'memory apply produced no change');
       return mem.toMemoryChange(ch);
     });
   }),

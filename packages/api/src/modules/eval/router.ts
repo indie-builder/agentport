@@ -8,6 +8,7 @@ import { accessFilter, authorizeObject, requireUser } from '../../http/access.js
 import { domainAudit, writeCrossUserAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import { EVAL_RUN_MISSING_MESSAGE } from '../../http/errors.js';
+import { withIdempotency } from '../../http/idempotency.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, isoPage, mapPage } from '../../http/pagination.js';
 import { isoDates, omitIso } from '../../lib/iso.js';
@@ -129,24 +130,26 @@ export const evalRouter = os.router({
       const uid = requireUser(c).businessId;
       const { agentId, target = 'published' } = b;
       await authzAg(c, agentId, 'eval.read', 'eval.execute', 'agents.use');
-      await requireRunQueueCapacity(undefined, [getQueue(), getEvalQueue()]);
-      const run =
-        (await ev.startRun(c.db, agentId, uid, target)) ?? fail('EVAL_RUN_IN_PROGRESS', '该智能体已有正在运行的评估');
-      try {
-        const opts = { jobId: run.id, ...DEFAULT_JOB_RETENTION };
-        await getEvalQueue().add('eval-run', { evalRunId: run.id }, opts);
-      } catch {
+      return withIdempotency(c, { scope: 'eval.runs.create', actor: uid, payload: { agentId, target } }, async () => {
+        await requireRunQueueCapacity(undefined, [getQueue(), getEvalQueue()]);
+        const run =
+          (await ev.startRun(c.db, agentId, uid, target)) ?? fail('EVAL_RUN_IN_PROGRESS', '该智能体已有正在运行的评估');
         try {
-          if (await ev.failUnclaimedEvalRun(c.db, run.id, ENQ_FAIL))
-            await getEvalQueue()
-              .getJob(run.id)
-              .then((j) => j?.remove())
-              .catch(() => undefined);
-        } catch {}
-        fail('SERVICE_UNAVAILABLE', ENQ_FAIL);
-      }
-      await audit(c, 'run.requested', run.id, { agentId, target: b.target });
-      return { evalRunId: run.id };
+          const opts = { jobId: run.id, ...DEFAULT_JOB_RETENTION };
+          await getEvalQueue().add('eval-run', { evalRunId: run.id }, opts);
+        } catch {
+          try {
+            if (await ev.failUnclaimedEvalRun(c.db, run.id, ENQ_FAIL))
+              await getEvalQueue()
+                .getJob(run.id)
+                .then((j) => j?.remove())
+                .catch(() => undefined);
+          } catch {}
+          fail('SERVICE_UNAVAILABLE', ENQ_FAIL);
+        }
+        await audit(c, 'run.requested', run.id, { agentId, target: b.target });
+        return { evalRunId: run.id };
+      });
     }),
     cancel: os.runs.cancel.handler(async ({ input: i, context: c }) => {
       const er = schema.evalRuns;

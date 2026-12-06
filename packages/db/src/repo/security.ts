@@ -12,6 +12,8 @@ import {
   type ToolApprovalPolicyUpdate,
   type ViolationCaseStatus,
   type ViolationCaseUpdate,
+  type WebhookDeliveryStatus,
+  type WebhookEndpointUpdateInput,
   type WebhookEventType,
 } from '@agentport/shared';
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
@@ -379,6 +381,22 @@ const weCols = {
   ...C.pickCols(we, 'id', 'name', 'direction', 'agentId', 'url', 'events', 'enabled', 'createdAt', 'updatedAt'),
   agentName: ag.name,
 };
+const wdCols = C.pickCols(
+  wd,
+  'id',
+  'endpointId',
+  'eventType',
+  'sourceId',
+  'status',
+  'attempts',
+  'nextAttemptAt',
+  'lastError',
+  'createdAt',
+  'updatedAt',
+  'deliveredAt',
+);
+const selectWebhookEndpoint = async (db: DbHandle, id: string) =>
+  C.first(await db.select(weCols).from(we).leftJoin(ag, eq(ag.id, we.agentId)).where(eq(we.id, id)).limit(1));
 
 export const listApiTokens = (db: DbHandle, i: { businessId: string; cursor?: string; limit: number }) =>
   keysetPage(db, {
@@ -482,8 +500,79 @@ export const createWebhookEndpoint = (
         })
         .returning({ id: we.id }),
     );
+    return C.mustFirst(await selectWebhookEndpoint(tx, ins.id).then((r) => (r ? [r] : [])));
+  });
+
+export const getWebhookEndpoint = async (db: DbHandle, ownerBusinessId: string, id: string) =>
+  C.first(
+    await db
+      .select(weCols)
+      .from(we)
+      .leftJoin(ag, eq(ag.id, we.agentId))
+      .where(and(eq(we.id, id), eq(we.ownerBusinessId, ownerBusinessId)))
+      .limit(1),
+  );
+
+export const updateWebhookEndpoint = (
+  db: Database,
+  ownerBusinessId: string,
+  id: string,
+  patch: WebhookEndpointUpdateInput,
+) =>
+  db.transaction(async (tx) => {
+    const cur = await C.forUpd(tx, we, eq(we.id, id), eq(we.ownerBusinessId, ownerBusinessId));
+    if (!cur) return null;
+    if (cur.direction === 'inbound') {
+      if (patch.url !== undefined) fail('INVALID_INPUT', '入站端点不能配置 URL', { path: '/body/url' });
+      if (patch.events !== undefined) fail('INVALID_INPUT', '入站端点不订阅事件', { path: '/body/events' });
+    } else {
+      if (patch.url !== undefined && !patch.url) fail('INVALID_INPUT', '出站端点必须配置 URL', { path: '/body/url' });
+      if (patch.events !== undefined && patch.events.length === 0)
+        fail('INVALID_INPUT', '至少订阅一个事件', { path: '/body/events' });
+    }
+    await C.updateById(
+      tx,
+      we,
+      id,
+      C.patchFields(patch, { updatedAt: new Date() }),
+      eq(we.ownerBusinessId, ownerBusinessId),
+    );
+    return selectWebhookEndpoint(tx, id);
+  });
+
+export const listWebhookDeliveries = (
+  db: DbHandle,
+  endpointId: string,
+  i: { cursor?: string; limit: number; status?: WebhookDeliveryStatus },
+) =>
+  keysetPage(db, {
+    table: wd,
+    cursor: i.cursor,
+    limit: i.limit,
+    where: [eq(wd.endpointId, endpointId), C.optEq(wd.status, i.status)],
+    load: ({ where, limit }) =>
+      db.select(wdCols).from(wd).where(where).orderBy(desc(wd.createdAt), desc(wd.id)).limit(limit),
+  });
+
+export const redeliverWebhookDelivery = (db: Database, endpointId: string, deliveryId: string) =>
+  db.transaction(async (tx) => {
+    const cur = await C.forUpd(tx, wd, eq(wd.id, deliveryId), eq(wd.endpointId, endpointId));
+    if (!cur) return null;
+    if (cur.status === 'delivering') fail('CONFLICT', '投递正在进行中，请稍后再试');
+    const now = new Date();
     return C.mustFirst(
-      await tx.select(weCols).from(we).leftJoin(ag, eq(ag.id, we.agentId)).where(eq(we.id, ins.id)).limit(1),
+      await tx
+        .update(wd)
+        .set({
+          status: 'pending',
+          attempts: 0,
+          nextAttemptAt: now,
+          lastError: null,
+          deliveredAt: null,
+          updatedAt: now,
+        })
+        .where(and(eq(wd.id, deliveryId), eq(wd.endpointId, endpointId)))
+        .returning(wdCols),
     );
   });
 

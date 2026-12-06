@@ -122,6 +122,7 @@ export async function markConversationDataDomainRestricted(db: DbHandle, id: str
 export const isConversationDataDomainRestricted = async (db: DbHandle, id: string) =>
   (await C.val(db, cv, cv.dataDomainRestricted, eq(cv.id, id))) ?? false;
 export const getConversation = (db: DbHandle, id: string) => C.getOne(db, cv, eq(cv.id, id), isNull(cv.channelId));
+export { countReviewWindowMessages, getConversationTitles, type ReviewWindowSpec } from './chat-review.js';
 
 async function readDeletionSnapshot(
   tx: Transaction,
@@ -1090,26 +1091,6 @@ export const listActiveOutputSharesOwnedBy = (
         .orderBy(desc(os.createdAt), desc(os.id))
         .limit(limit),
   });
-
-export const findOwnedOutputShareById = async (db: Database, businessId: string, id: string) =>
-  C.first(
-    await db
-      .select(C.pickCols(os, 'id', 'conversationId', 'runId', 'path', 'revokedAt'))
-      .from(os)
-      .innerJoin(cv, eq(cv.id, os.conversationId))
-      .where(and(eq(os.id, id), eq(cv.createdBy, businessId)))
-      .limit(1),
-  );
-
-export const revokeOwnedOutputShare = (db: Database, businessId: string, id: string) =>
-  C.updateById(
-    db,
-    os,
-    id,
-    { revokedAt: new Date() },
-    activeShare,
-    sql`exists (select 1 from ${cv} where ${cv.id} = ${os.conversationId} and ${cv.createdBy} = ${businessId})`,
-  );
 
 // ── OpenUI ──
 

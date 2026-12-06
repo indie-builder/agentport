@@ -162,7 +162,7 @@ export const api = {
   agent: (id: string, signal?: AbortSignal) => rpc.agents.get({ params: { id } }, clientOptions(signal)),
   subAgentFileUrl: (a: string, c: string) => `/api/agents/${a}/subagents/${c}/file`,
   exportAgent: (id: string, signal?: AbortSignal, onWarnings?: (w: string[]) => void) =>
-    nativeRequest<Blob>(`/export/agents/${id}`, {
+    nativeRequest<Blob>(`/agents/${id}/export`, {
       signal,
       responseType: 'blob',
       onResponse: (r) => {
@@ -177,7 +177,7 @@ export const api = {
       },
     }),
   importAgent: (file: Blob, signal?: AbortSignal, envId?: string) =>
-    nativeRequest<AgentImportResult>(`/import/agents${envId ? `?runtimeEnvironmentId=${enc(envId)}` : ''}`, {
+    nativeRequest<AgentImportResult>(`/agents/import${envId ? `?runtimeEnvironmentId=${enc(envId)}` : ''}`, {
       method: 'POST',
       body: file,
       signal,

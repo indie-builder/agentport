@@ -1,3 +1,4 @@
+import { typeIdParam } from '@agentport/contract';
 import { fail, NOT_FOUND_MESSAGES, notFound } from '@agentport/core';
 import { repo, schema } from '@agentport/db';
 import {
@@ -59,7 +60,7 @@ const authPkgResource = (context: RequestContext, resource: PackageResourceAutho
 
 export function registerAgentsHttp(app: Hono<HttpEnv>): void {
   app.post(
-    '/api/import/agents',
+    '/api/agents/import',
     access({ kind: 'permission', permissionId: 'agents.import' }),
     requestBodyLimit(AGENT_PACKAGE_MAX_BYTES),
     async (c) => {
@@ -117,9 +118,10 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
     },
   );
 
-  app.get('/api/export/agents/:id', access({ kind: 'permission', permissionId: 'agents.export' }), async (c) => {
+  app.get('/api/agents/:id/export', access({ kind: 'permission', permissionId: 'agents.export' }), async (c) => {
     const context = requestContext(c);
-    const row = await repo.agents.getAgent(context.db, idParams.parse(c.req.param()).id);
+    const { id } = typeIdParam('agent').parse(c.req.param());
+    const row = await repo.agents.getAgent(context.db, id);
     if (!row) notFound('agent');
     const perms =
       row.hooksEnabled || (await repo.agents.listHookFiles(context.db, row.id)).length > 0

@@ -10,6 +10,23 @@ import { getTrustedOrigins, isTrustedOrigin, resolveRuntimeFlags } from '../conf
 import type { AppContext, HttpContext, HttpEnv } from './context.js';
 import { SERVICE_UNAVAILABLE_MESSAGE } from './errors.js';
 
+const RATE_LIMIT_HEADERS = [
+  'Retry-After',
+  'RateLimit-Policy',
+  'RateLimit-Limit',
+  'RateLimit-Remaining',
+  'RateLimit-Reset',
+] as const;
+
+function rateLimitKey(c: HttpContext): string {
+  const req = c.get('context');
+  if (req.apiTokenId !== undefined) return `token:${req.apiTokenId}`;
+  if (req.principal !== null) {
+    return req.principal.kind === 'user' ? `user:${req.principal.businessId}` : `service:${req.principal.serviceId}`;
+  }
+  return `ip:${req.remoteAddress}`;
+}
+
 export function createSecurity(context: AppContext) {
   const disabled = resolveRuntimeFlags(context.config).rateLimitDisabled;
   const redis = disabled
@@ -32,7 +49,7 @@ export function createSecurity(context: AppContext) {
       limiter = rateLimiter<HttpEnv>({
         windowMs: 60_000,
         limit: max,
-        keyGenerator: (ctx) => ctx.get('context').remoteAddress,
+        keyGenerator: rateLimitKey,
         store: new RedisStore({
           prefix: `http:rl:${key}:`,
           client: {
@@ -59,6 +76,15 @@ export function createSecurity(context: AppContext) {
         cause: error,
         retryable: true,
       });
+    } finally {
+      // OpenAPIHandler returns a raw Response that bypasses Hono's #preparedHeaders when c.#res is unset,
+      // so sync rate-limit headers into responseHeaders (applied in app.ts) before returning or throwing.
+      const headers = c.res.headers;
+      const target = c.get('context').responseHeaders;
+      for (const name of RATE_LIMIT_HEADERS) {
+        const value = headers.get(name);
+        if (value !== null) target.set(name, value);
+      }
     }
   }
 

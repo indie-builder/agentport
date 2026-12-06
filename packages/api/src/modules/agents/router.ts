@@ -14,6 +14,7 @@ import { and, eq } from 'drizzle-orm';
 import { accessFilter, agentAccess, authorize, authorizeObject, requireUser } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { OBJECT_MISSING_MESSAGE, rethrowConflict } from '../../http/errors.js';
+import { withIdempotency } from '../../http/idempotency.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
 import { invalidCursor, requireCursorPage } from '../../http/pagination.js';
 import { isoDates, pickIso } from '../../lib/iso.js';
@@ -381,9 +382,16 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   }),
   trial: os.trial.handler(async ({ context: ctx, input }) => {
     const cur = await authorizedAgent(ctx, input.params.id, ['agents.config.update', 'agents.read', 'agents.use']);
-    const def = requireFound(await repo.loadLiveDefinition(ctx.db, cur.id), 'agent');
-    await validateDef(ctx, cur, def);
-    return startAgentTrial(ctx, cur, def, input.body.prompt);
+    const actor = requireUser(ctx).businessId;
+    return withIdempotency(
+      ctx,
+      { scope: 'agents.trial', actor, payload: { agentId: cur.id, prompt: input.body.prompt } },
+      async () => {
+        const def = requireFound(await repo.loadLiveDefinition(ctx.db, cur.id), 'agent');
+        await validateDef(ctx, cur, def);
+        return startAgentTrial(ctx, cur, def, input.body.prompt);
+      },
+    );
   }),
   delete: os.delete.handler(async ({ context: ctx, input }) => {
     const cur = await authorizedAgent(ctx, input.params.id, 'agents.delete');
@@ -489,7 +497,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
         logger: ctx.log,
       });
       const written = await readMemoryFile(ctx.config.WORKSPACES_DIR, row.slug, input.params.name);
-      if (!written) throw new Error('memory file disappeared after write');
+      if (!written) fail('INTERNAL_ERROR', 'memory file disappeared after write');
       return written;
     });
     await auditAgent(ctx, 'memory.write', row.id, { name: input.params.name });
@@ -535,7 +543,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
         .from(schema.agentRules)
         .where(and(eq(schema.agentRules.agentId, agent.id), eq(schema.agentRules.slug, input.params.slug)))
         .limit(1);
-      if (!rule) throw new Error('rule disappeared after write');
+      if (!rule) fail('INTERNAL_ERROR', 'rule disappeared after write');
       return rule;
     });
     await auditAgent(ctx, 'rule.written', agent.id, { slug: row.slug });

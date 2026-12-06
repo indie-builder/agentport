@@ -378,7 +378,7 @@ export const usePersonalOutputShares = (cursor: string | null, enabled = true) =
     enabled,
     staleTime: 0,
   });
-export const useRevokePersonalOutputShare = F.idM(p.revokeOutputShare, [PK.sharesAll]);
+export const useRevokePersonalOutputShare = F.idM(rpc.outputShares.revoke, [PK.sharesAll]);
 export const usePersonalUsage = (days: number, enabled = true) =>
   F.useQ(PK.usage(days), ({ signal }) => p.usage({ query: { days } }, F.sig(signal)), {
     enabled,

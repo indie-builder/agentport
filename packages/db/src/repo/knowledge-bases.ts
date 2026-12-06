@@ -353,6 +353,8 @@ export const listFolders = (db: Database, baseId: string, o: PageOptions = {}) =
     cursor: o.cursor,
     limit: pageLimit(o),
   });
+export const listAllFolders = (db: Database, baseId: string) =>
+  C.listRows(db, kf, { where: [eq(kf.baseId, baseId)], orderBy: [asc(kf.id)] });
 export const getFolder = (db: DbHandle, id: string) => C.getById(db, kf, id);
 export const deleteFolder = (db: Database, id: string) => C.deleteById(db, kf, id);
 

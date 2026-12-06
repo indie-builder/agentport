@@ -7,12 +7,13 @@ import { authorizeObject, requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
-import { cursorOption, isoPage } from '../../http/pagination.js';
+import { cursorOption, isoPage, requireCursorPage } from '../../http/pagination.js';
 import { isoDates } from '../../lib/iso.js';
 
 const os = routerFor(integrationsContract);
 const sec = repo.security;
 const audit = domainAudit('integration');
+const WEBHOOK_MISSING_MESSAGE = 'Webhook 端点不存在';
 const randSec = (pfx: string) =>
   `${pfx}_${crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true })}`;
 const pg = (c: Ctx, q: { limit: number; cursor?: string | undefined }) => ({
@@ -65,6 +66,50 @@ export const integrationsRouter = os.router({
       const { name: rn, direction: rd, agentId: ra, events: re } = r;
       await audit(c, 'webhook.created', r.id, { name: rn, direction: rd, agentId: ra, events: re });
       return isoDates(r, { secret });
+    }),
+    update: os.webhooks.update.handler(async ({ input: { params, body }, context: c }) => {
+      const { businessId } = requireUser(c);
+      const existing = await sec.getWebhookEndpoint(c.db, businessId, params.id);
+      if (!existing) fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
+      if (existing.direction === 'outbound' && body.url !== undefined) {
+        const { NODE_ENV: nodeEnv, WEBHOOK_PRIVATE_HOST_ALLOWLIST: allowlist } = c.config;
+        await assertServerEndpoint(body.url, { nodeEnv, allowlist, allowDevLocal: false });
+      }
+      const updated = await sec.updateWebhookEndpoint(c.db, businessId, params.id, body);
+      if (!updated) fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
+      await audit(c, 'webhook.updated', updated.id, {
+        name: updated.name,
+        enabled: updated.enabled,
+        url: updated.url,
+        events: updated.events,
+      });
+      return isoDates(updated);
+    }),
+    deliveries: os.webhooks.deliveries.handler(async ({ input: { params, query }, context: c }) => {
+      const existing = await sec.getWebhookEndpoint(c.db, requireUser(c).businessId, params.id);
+      if (!existing) fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
+      const page = requireCursorPage(
+        await sec.listWebhookDeliveries(c.db, existing.id, {
+          limit: query.limit,
+          ...cursorOption(query.cursor),
+          ...(query.status !== undefined && { status: query.status }),
+        }),
+      );
+      return isoPage(page);
+    }),
+    redeliver: os.webhooks.redeliver.handler(async ({ input: { params }, context: c }) => {
+      const existing = await sec.getWebhookEndpoint(c.db, requireUser(c).businessId, params.id);
+      if (!existing) fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
+      if (existing.direction !== 'outbound') fail('CONFLICT', '仅出站端点支持重放投递');
+      if (!existing.enabled) fail('CONFLICT', 'Webhook 端点已停用，请先启用后再重放');
+      const row = await sec.redeliverWebhookDelivery(c.db, existing.id, params.deliveryId);
+      if (!row) fail('NOT_FOUND', '投递记录不存在');
+      await audit(c, 'webhook.redelivered', row.id, {
+        endpointId: existing.id,
+        eventType: row.eventType,
+        sourceId: row.sourceId,
+      });
+      return isoDates(row);
     }),
     remove: os.webhooks.remove.handler(async ({ input: i, context: c }) => {
       if (await sec.deleteWebhookEndpoint(c.db, requireUser(c).businessId, i.params.id))

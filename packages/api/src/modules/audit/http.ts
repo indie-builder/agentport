@@ -5,7 +5,7 @@ import type { Hono } from 'hono';
 
 import { attachmentResponse } from '../../http/attachment.js';
 import { type HttpEnv, requestContext } from '../../http/context.js';
-import { INVALID_REQUEST_FALLBACK_MESSAGE } from '../../http/errors.js';
+import { INVALID_REQUEST_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
 import { auditExportQuerySchema } from '../../http/native-schemas.js';
 import { invalidCursor, requireCursorPage } from '../../http/pagination.js';
@@ -41,7 +41,7 @@ export function registerAuditHttp(app: Hono<HttpEnv>): void {
   app.get('/api/audit/export', access({ kind: 'permission', permissionId: 'audit.read' }), async (c) => {
     const ctx = requestContext(c);
     const parsed = auditExportQuerySchema.safeParse(Object.fromEntries(new URL(ctx.request.url).searchParams));
-    if (!parsed.success) fail('INVALID_INPUT', parsed.error.issues[0]?.message ?? INVALID_REQUEST_FALLBACK_MESSAGE);
+    if (!parsed.success) fail('INVALID_INPUT', parsed.error.issues[0]?.message ?? INVALID_REQUEST_MESSAGE);
     const q = parsed.data;
 
     if (q.format === 'ndjson') {

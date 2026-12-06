@@ -106,6 +106,7 @@ export function omit<T extends z.ZodRawShape, const K extends string>(
 }
 
 export const idParam = <const K extends string>(k: K) => obj({ [k]: ne } as Record<K, typeof ne>);
+export const typeIdParam = (entity: S.EntityIdKind) => obj({ id: S.typeIdSchema(entity) });
 export const idPair = <const K extends string>(k: K) =>
   obj({ id: ne, [k]: ne } as { id: typeof ne } & Record<K, typeof ne>);
 export const itemsOf = <T extends z.ZodType>(s: T) => obj({ items: arr(s) });

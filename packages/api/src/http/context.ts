@@ -20,6 +20,7 @@ export type NativeHttpDependencies = { timeout: (request: Request, seconds: numb
 
 export type RequestContext = AppContext & {
   principal: Principal | null;
+  apiTokenId?: string;
   requestId: string;
   request: Request;
   responseHeaders: Headers;

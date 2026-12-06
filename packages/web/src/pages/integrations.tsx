@@ -251,7 +251,7 @@ export function IntegrationsPage() {
               ['X-Agentport-Timestamp', '请求时间戳（秒或毫秒），超出 5 分钟时间窗口将被拒绝。'],
               ['X-Agentport-Signature', 'sha256=<hex>，签名为 HMAC-SHA256(secret, timestamp.rawBody)。', true],
               ['eventId', '请求体内的必填幂等键，重复事件不会重复触发运行。'],
-              ['X-Idempotency-Key', '可选请求头；若携带，必须与请求体中的 eventId 相同。'],
+              ['Idempotency-Key', '可选请求头；若携带，必须与请求体中的 eventId 相同。'],
             ]),
           },
           {
@@ -987,7 +987,7 @@ function WebhooksTab(p: {
                 mono: true,
               },
               ...(e.direction === 'inbound'
-                ? [{ label: 'X-Idempotency-Key', value: '可选，如提供须与 body.eventId 一致' }]
+                ? [{ label: 'Idempotency-Key', value: '可选，如提供须与 body.eventId 一致' }]
                 : []),
             ],
           },

@@ -7,6 +7,7 @@ export * from './agent.js';
 export * from './base.js';
 export * from './channels.js';
 export * from './chat.js';
+export * from './id.js';
 export * from './knowledge.js';
 export * from './memory.js';
 export * from './openui/index.js';

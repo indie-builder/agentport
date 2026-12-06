@@ -68,13 +68,14 @@ async function cachedFetch<K extends string>(
     });
     if (!res.ok) {
       await res.body?.cancel();
-      throw new Error(`skills.sh responded ${res.status}`);
+      fail('UPSTREAM_FAILED', failed, { retryable: true });
     }
     const data = await parse(await readText(res, exceeded));
     cache.set(key, data);
     return data;
   } catch (err) {
     if (hit) return hit;
+    if (isAppError(err)) throw err;
     fail('UPSTREAM_FAILED', failed, { cause: err, retryable: true });
   }
 }
@@ -147,7 +148,7 @@ export const searchMarket = (q: string) =>
     '暂时无法搜索技能市场，请稍后重试',
     (text) => {
       const body = JSON.parse(text) as { skills?: unknown };
-      if (!Array.isArray(body.skills)) throw new Error('unexpected search response');
+      if (!Array.isArray(body.skills)) fail('UPSTREAM_FAILED', '暂时无法搜索技能市场，请稍后重试', { retryable: true });
       return body.skills.flatMap((row): MarketSkill[] => {
         const v = row as Record<string, unknown>;
         const n = Number(v.installs);

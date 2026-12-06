@@ -6,6 +6,7 @@ import * as S from '@agentport/shared';
 import { and, eq } from 'drizzle-orm';
 
 import { isPgCode } from '../../http/errors.js';
+import { withIdempotency } from '../../http/idempotency.js';
 import { invalidCursor, pageOptions, requireCursorPage } from '../../http/pagination.js';
 import { hasControlChar } from '../../lib/package-zip.js';
 import * as M from './common.js';
@@ -291,65 +292,84 @@ export const baseDocHandlers = {
       bad('dataBase64 不是合法的 base64');
     if (data.length > S.KNOWLEDGE_DOCUMENT_MAX_BYTES) C.fail('PAYLOAD_TOO_LARGE', '文件解码后超过 32MiB 上限');
 
-    const audio = await C.inspectKnowledgeAudio({
-      data,
-      filename: b.filename,
-      mimeType: b.mimeType,
-    });
-    if (audio) {
-      if (base.status !== 'active') conf('知识库未启用，不能上传音频');
-      if (!base.asrProfileId) conf('知识库未绑定音频转录模型，不能上传音频');
-      const asr = await K.getModelProfileWithSecret(d.db, base.asrProfileId);
-      if (asr?.kind !== 'asr' || !asr.enabled) conf('知识库绑定的音频转录模型不存在或已禁用');
-    }
-    if (b.folderId) await M.assertFolderInBase(d, base.id, b.folderId);
-    let folderId = b.folderId;
-    let title = b.title ?? M.fileTitle(b.filename);
-    if (b.relativePath !== undefined) {
-      const raw = b.relativePath;
-      const parts = raw.split('/');
-      if (
-        raw.includes('\\') ||
-        raw.startsWith('/') ||
-        /^[A-Za-z]:/.test(raw) ||
-        hasControlChar(raw) ||
-        parts.some((p) => !p || p === '.' || p === '..')
-      )
-        bad('relativePath 必须是安全的相对路径（不能是绝对路径、.. 或空段）');
-      folderId = parts.length > 1 ? await folderForPath(d.db, base.id, b.folderId, parts.slice(0, -1)) : b.folderId;
-      const fn = parts.at(-1);
-      if (fn === undefined) bad('relativePath 缺少文件名');
-      title = b.title ?? M.fileTitle(fn);
-    }
-    await repo.governance.assertKnowledgeDocumentQuota(d.db, base.id);
-    const sha = await M.storeBlob(d.config.KNOWLEDGE_DIR, data);
-    const doc = await K.createDocument(d.db, {
-      baseId: base.id,
-      folderId,
-      title,
-      sourceType: 'upload',
-      sourceId: null,
-      sourceUrl: null,
-      sourcePath: null,
-      mimeType: audio?.mimeType ?? b.mimeType,
-      sizeBytes: data.length,
-      metadata: {
-        originalFilename: b.filename,
-        ...(b.relativePath !== undefined && { relativePath: b.relativePath }),
+    const contentHash = C.sha256Hex(data);
+    return withIdempotency(
+      context,
+      {
+        scope: 'knowledge.upload',
+        actor: d.actor,
+        payload: {
+          baseId: base.id,
+          filename: b.filename,
+          mimeType: b.mimeType,
+          folderId: b.folderId,
+          title: b.title ?? null,
+          relativePath: b.relativePath ?? null,
+          contentHash,
+        },
       },
-    });
-    await K.updateDocument(d.db, doc.id, { contentHash: sha });
-    const job = await M.enqueue(
-      d,
-      { type: 'ingest', documentId: doc.id, publish: 'automatic' },
-      { baseId: base.id, documentId: doc.id },
+      async () => {
+        const audio = await C.inspectKnowledgeAudio({
+          data,
+          filename: b.filename,
+          mimeType: b.mimeType,
+        });
+        if (audio) {
+          if (base.status !== 'active') conf('知识库未启用，不能上传音频');
+          if (!base.asrProfileId) conf('知识库未绑定音频转录模型，不能上传音频');
+          const asr = await K.getModelProfileWithSecret(d.db, base.asrProfileId);
+          if (asr?.kind !== 'asr' || !asr.enabled) conf('知识库绑定的音频转录模型不存在或已禁用');
+        }
+        if (b.folderId) await M.assertFolderInBase(d, base.id, b.folderId);
+        let folderId = b.folderId;
+        let title = b.title ?? M.fileTitle(b.filename);
+        if (b.relativePath !== undefined) {
+          const raw = b.relativePath;
+          const parts = raw.split('/');
+          if (
+            raw.includes('\\') ||
+            raw.startsWith('/') ||
+            /^[A-Za-z]:/.test(raw) ||
+            hasControlChar(raw) ||
+            parts.some((p) => !p || p === '.' || p === '..')
+          )
+            bad('relativePath 必须是安全的相对路径（不能是绝对路径、.. 或空段）');
+          folderId = parts.length > 1 ? await folderForPath(d.db, base.id, b.folderId, parts.slice(0, -1)) : b.folderId;
+          const fn = parts.at(-1);
+          if (fn === undefined) bad('relativePath 缺少文件名');
+          title = b.title ?? M.fileTitle(fn);
+        }
+        await repo.governance.assertKnowledgeDocumentQuota(d.db, base.id);
+        const sha = await M.storeBlob(d.config.KNOWLEDGE_DIR, data);
+        const doc = await K.createDocument(d.db, {
+          baseId: base.id,
+          folderId,
+          title,
+          sourceType: 'upload',
+          sourceId: null,
+          sourceUrl: null,
+          sourcePath: null,
+          mimeType: audio?.mimeType ?? b.mimeType,
+          sizeBytes: data.length,
+          metadata: {
+            originalFilename: b.filename,
+            ...(b.relativePath !== undefined && { relativePath: b.relativePath }),
+          },
+        });
+        await K.updateDocument(d.db, doc.id, { contentHash: sha });
+        const job = await M.enqueue(
+          d,
+          { type: 'ingest', documentId: doc.id, publish: 'automatic' },
+          { baseId: base.id, documentId: doc.id },
+        );
+        await repo.governance.notifyKnowledgeDocumentQuota(d.db, base.id);
+        await M.auditKnowledge(d, 'knowledge.document.uploaded', doc.id, {
+          filename: b.filename,
+          sizeBytes: data.length,
+        });
+        return { documentId: doc.id, jobId: job.id };
+      },
     );
-    await repo.governance.notifyKnowledgeDocumentQuota(d.db, base.id);
-    await M.auditKnowledge(d, 'knowledge.document.uploaded', doc.id, {
-      filename: b.filename,
-      sizeBytes: data.length,
-    });
-    return { documentId: doc.id, jobId: job.id };
   }),
 };
 

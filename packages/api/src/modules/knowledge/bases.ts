@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm';
 
 import { requirePermission, resourceAccessFilter } from '../../http/access.js';
 import { isPgCode } from '../../http/errors.js';
-import { collectPages, pageOptions } from '../../http/pagination.js';
+import { pageOptions } from '../../http/pagination.js';
 import { publishKnowledgeCancel } from '../../queue/producer.js';
 import * as M from './common.js';
 
@@ -295,7 +295,7 @@ export const baseHandlers = {
   }),
   folders: M.os.bases.folders.handler(async ({ input, context }) => {
     const base = await M.authBase(context, input.params.id);
-    return (await collectPages((o) => K.listFolders(context.db, base.id, o))).map(M.withCreated);
+    return (await K.listAllFolders(context.db, base.id)).map(M.withCreated);
   }),
   createFolder: M.os.bases.createFolder.handler(async ({ input, context }) => {
     const base = await M.authBase(context, input.params.id, 'knowledge.content.manage');

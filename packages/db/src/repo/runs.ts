@@ -14,6 +14,7 @@ import {
   questionResponseSchema,
   type ResolvedRuntimeEnvironment,
   type RunErrorKind,
+  type RunPendingAction,
   type RunQuestion,
   type RunStatus,
   type RunStep,
@@ -660,15 +661,8 @@ export const decideToolApproval = (
     const res = await applyApprovalDecision(
       tx,
       {
-        approvalId: i.approvalId,
-        runId: i.runId,
-        serverId: approval.serverId,
-        toolName: approval.toolName,
-        decisionHash: approval.decisionHash,
-        supersededAt: approval.supersededAt,
-        approvedAt: approval.approvedAt,
-        decision: i.decision,
-        businessId: i.businessId,
+        ...C.pickCols(approval, 'serverId', 'toolName', 'decisionHash', 'supersededAt', 'approvedAt'),
+        ...C.pickCols(i, 'approvalId', 'runId', 'decision', 'businessId'),
         scopeWhere: eq(apr.runId, i.runId),
       },
       recheck,
@@ -680,12 +674,24 @@ export const decideToolApproval = (
         waiting: approval.expiresAt !== null && approval.expiresAt.getTime() > Date.now(),
       };
     if (res.kind !== 'ok') return { kind: 'conflict' as const };
-    return {
-      kind: 'ok' as const,
-      approval: res.approval,
-      waiting: res.approval.expiresAt !== null,
-    };
+    return { kind: 'ok' as const, approval: res.approval, waiting: res.approval.expiresAt !== null };
   });
+
+export async function getRunPendingAction(db: DbHandle, runId: string): Promise<RunPendingAction | null> {
+  const now = new Date();
+  const [a, q] = await Promise.all([
+    C.countWhere(
+      db,
+      apr,
+      eq(apr.runId, runId),
+      isNotNull(apr.decisionHash),
+      and(isNull(apr.supersededAt), isNull(apr.approvedAt), isNull(apr.deniedAt), isNull(apr.expiredAt)),
+      or(isNull(apr.expiresAt), gt(apr.expiresAt, now)),
+    ),
+    C.countWhere(db, rq, eq(rq.runId, runId), eq(rq.status, 'pending'), gt(rq.expiresAt, now)),
+  ]);
+  return a > 0 ? { type: 'tool_approval', count: a } : q > 0 ? { type: 'question', count: q } : null;
+}
 
 export async function getRunDetail(db: Database, runId: string): Promise<RunDetail | null> {
   const [row] = await db
@@ -839,72 +845,62 @@ export async function requeueUndeliveredInstructionWakes(db: DbHandle, i: { runI
   );
 }
 
-export const resetInstructionDeliveryForRun = async (db: DbHandle, runId: string) => {
-  await db.update(ri).set({ deliveredAt: null }).where(eq(ri.runId, runId));
-};
+export const resetInstructionDeliveryForRun = (db: DbHandle, runId: string) =>
+  db
+    .update(ri)
+    .set({ deliveredAt: null })
+    .where(eq(ri.runId, runId))
+    .then(() => undefined);
 
-export const listPendingRunInstructions = (db: Database, runId: string) =>
+export const listPendingRunInstructions = (db: DbHandle, runId: string) =>
   db
     .select({ id: ri.id, body: ri.body })
     .from(ri)
     .where(and(eq(ri.runId, runId), isNull(ri.deliveredAt)))
     .orderBy(asc(ri.createdAt), asc(ri.id));
 
-export const markRunInstructionDelivered = async (db: Database, id: string) => {
-  await db
+export const markRunInstructionDelivered = (db: DbHandle, id: string) =>
+  db
     .update(ri)
     .set({ deliveredAt: new Date() })
-    .where(and(eq(ri.id, id), isNull(ri.deliveredAt)));
-};
+    .where(and(eq(ri.id, id), isNull(ri.deliveredAt)))
+    .then(() => undefined);
 
 // ── Run questions ─────────────────────────────────────────────────────────────
 
+const expiredQuestion = (now: Date) => ({ status: 'expired' as const, closeReason: '超时未回答', resolvedAt: now });
 const toRunQuestion = (r: typeof rq.$inferSelect): RunQuestion => ({
-  requestId: r.requestId,
-  runId: r.runId,
-  toolUseId: r.toolUseId,
-  questions: r.questions,
-  status: r.status,
-  answers: r.answers,
+  ...C.pickCols(r, 'requestId', 'runId', 'toolUseId', 'questions', 'status', 'answers', 'closeReason'),
   createdAt: r.createdAt.toISOString(),
   resolvedAt: r.resolvedAt?.toISOString() ?? null,
   expiresAt: r.expiresAt.toISOString(),
-  closeReason: r.closeReason,
 });
 
-export async function createQuestion(
+export const createQuestion = async (
   db: Database,
-  i: {
-    runId: string;
-    requestId: string;
-    toolUseId: string;
-    questions: NativeQuestions;
-    expiresAt: Date;
-  },
-) {
+  i: { runId: string; requestId: string; toolUseId: string; questions: NativeQuestions; expiresAt: Date },
+) => {
   const row =
     (await C.insertIgnore(db, rq, { id: newId('question'), ...i })) ??
     (await C.getOne(db, rq, eq(rq.runId, i.runId), eq(rq.requestId, i.requestId)));
   if (!row) fail('INTERNAL_ERROR', '提问记录写入失败');
   return toRunQuestion(row);
-}
+};
 
 export const listQuestions = async (db: Database, runId: string) =>
-  (
-    await C.listRows(db, rq, {
-      where: [eq(rq.runId, runId)],
-      orderBy: [asc(rq.createdAt), asc(rq.id)],
-    })
-  ).map(toRunQuestion);
+  (await C.listRows(db, rq, { where: [eq(rq.runId, runId)], orderBy: [asc(rq.createdAt), asc(rq.id)] })).map(
+    toRunQuestion,
+  );
 
 export async function expireStaleQuestions(db: Database, i: { runId: string; now?: Date }) {
   const now = i.now ?? new Date();
-  const rows = await db
-    .update(rq)
-    .set({ status: 'expired', closeReason: '超时未回答', resolvedAt: now })
-    .where(and(eq(rq.runId, i.runId), eq(rq.status, 'pending'), lte(rq.expiresAt, now)))
-    .returning();
-  return rows.map(toRunQuestion);
+  return (
+    await db
+      .update(rq)
+      .set(expiredQuestion(now))
+      .where(and(eq(rq.runId, i.runId), eq(rq.status, 'pending'), lte(rq.expiresAt, now)))
+      .returning()
+  ).map(toRunQuestion);
 }
 
 export function buildQuestionAnswers(
@@ -975,7 +971,7 @@ export async function respondToQuestion(
     if (questionPhase(row) !== 'pending') {
       await tx
         .update(rq)
-        .set({ status: 'expired', closeReason: '超时未回答', resolvedAt: new Date() })
+        .set(expiredQuestion(new Date()))
         .where(and(eq(rq.id, row.id), eq(rq.status, 'pending')));
       return { expired: true as const };
     }
@@ -999,7 +995,7 @@ export function closeQuestions(db: Database, runId: string, reason: string, requ
   return db.transaction(async (tx) => {
     const expired = await tx
       .update(rq)
-      .set({ status: 'expired', closeReason: '超时未回答', resolvedAt: now })
+      .set(expiredQuestion(now))
       .where(and(matching, lte(rq.expiresAt, now)))
       .returning();
     const closed = await tx

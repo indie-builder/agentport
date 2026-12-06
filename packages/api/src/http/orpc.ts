@@ -37,8 +37,13 @@ export function createOpenAPIHandler(router: AnyRouter) {
         if (access === undefined) throw new Error('contract procedure is missing access metadata');
         context.route = procedure['~orpc'].route.path ?? 'orpc';
         try {
-          if (metadata.rateLimit !== undefined) await context.limit(metadata.rateLimit, context.route ?? 'orpc');
-          await enforceAccess(context, access);
+          if (access.kind === 'public') {
+            if (metadata.rateLimit !== undefined) await context.limit(metadata.rateLimit, context.route ?? 'orpc');
+            await enforceAccess(context, access);
+          } else {
+            await enforceAccess(context, access);
+            if (metadata.rateLimit !== undefined) await context.limit(metadata.rateLimit, context.route ?? 'orpc');
+          }
           return await next();
         } catch (error) {
           if (error instanceof ORPCError) throw error;

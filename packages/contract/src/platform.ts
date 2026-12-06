@@ -250,6 +250,20 @@ export const integrationsContract = {
   webhooks: {
     list: intR('GET /webhooks', pageOf(S.webhookEndpointSchema), { q: pq }),
     create: intM('POST:201 /webhooks', whOut, { b: S.webhookEndpointCreateInputSchema }),
+    update: intM('PATCH /webhooks/{id}', S.webhookEndpointSchema, {
+      p: id,
+      b: S.webhookEndpointUpdateInputSchema,
+      e: ['INVALID_URL', 'CONFLICT'],
+    }),
+    deliveries: intR('GET /webhooks/{id}/deliveries', pageOf(S.webhookDeliverySchema), {
+      p: id,
+      q: S.webhookDeliveryListQuerySchema,
+    }),
+    redeliver: intM('POST /webhooks/{id}/deliveries/{deliveryId}/redeliver', S.webhookDeliverySchema, {
+      p: obj({ id: ne, deliveryId: ne }),
+      empty: true,
+      e: C,
+    }),
     remove: intM('DELETE /webhooks/{id}', voidOut, { p: id }),
   },
 };
@@ -294,7 +308,6 @@ const pOutQ = S.personalOutputListQuerySchema;
 const meConvQ = pq.extend({ agentId: B.oId });
 export const personalContract = {
   outputShares: me('GET /output-shares', CS_P, S.personalOutputShareListSchema, { q: pShareQ }),
-  revokeOutputShare: me('DELETE /output-shares/{id}', CS_P, voidOut, { p: shortIdP }),
   usage: me('GET /usage', 'overview.read', S.personalUsageSummarySchema, { q: pUseQ }),
   runs: me('GET /runs', 'runs.read', S.personalRunListSchema, { q: S.personalRunListQuerySchema }),
   exportRuns: me('GET /runs/export', 'runs.read', S.personalRunExportSchema, { q: pRunExpQ }),

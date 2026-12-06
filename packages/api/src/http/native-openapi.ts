@@ -57,8 +57,12 @@ const resp = (
   content: Record<string, OpenAPI.MediaTypeObject>,
   headers?: Record<string, OpenAPI.HeaderObject>,
 ): OpenAPI.ResponseObject => ({ description, ...(headers ? { headers } : {}), content });
-const jResp = (n: string, s: z.ZodType, att = true) =>
-  resp('JSON', { 'application/json': { schema: ref(n, s) } }, att ? attach : undefined);
+const jResp = (n: string, s: z.ZodType, att = true, example?: unknown) =>
+  resp(
+    'JSON',
+    { 'application/json': { schema: ref(n, s), ...(example === undefined ? {} : { example }) } },
+    att ? attach : undefined,
+  );
 const jRaw = (schema: OpenAPI.SchemaObject) => resp('JSON', { 'application/json': { schema } });
 const sse = (k: string) =>
   resp(
@@ -74,11 +78,12 @@ const qOf = (shape: Record<string, z.ZodType>) => {
   if (!isObjectSchema(s)) throw new Error('OpenAPI query schema must be an object');
   return toOpenAPIParameters(s, 'query');
 };
-const hp = (name: string, required = false): OpenAPI.ParameterObject => ({
+const hp = (name: string, required = false, example?: string): OpenAPI.ParameterObject => ({
   name,
   in: 'header',
   required,
   schema: strS,
+  ...(example === undefined ? {} : { example }),
 });
 const qp = (name: string, def: string, example: string): OpenAPI.ParameterObject => ({
   name,
@@ -89,9 +94,9 @@ const zipReq: OpenAPI.RequestBodyObject = {
   required: true,
   content: { 'application/zip': { schema: bin } },
 };
-const jReq = (n: string, s: z.ZodType): OpenAPI.RequestBodyObject => ({
+const jReq = (n: string, s: z.ZodType, example?: unknown): OpenAPI.RequestBodyObject => ({
   required: true,
-  content: { 'application/json': { schema: ref(n, s) } },
+  content: { 'application/json': { schema: ref(n, s), ...(example === undefined ? {} : { example }) } },
 });
 
 const auditItem = auditItemSchema.extend({ detail: z.unknown().nullable() });
@@ -102,7 +107,39 @@ const cnt = int.nonnegative();
 const num = z.number();
 const s = z.string();
 const sigHdr = ['X-Agentport', 'Signature'].join('-');
-const accRun = jResp('ExternalRunAccepted', externalRunAcceptedSchema, false);
+const extRunInputEx = {
+  agentId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
+  message: '请汇总今日工单系统中的高优先级告警并给出处理建议',
+};
+const accNewEx = {
+  runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
+  conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
+  status: 'queued',
+};
+const accReplayEx = { ...accNewEx, replayed: true };
+const extRunStatusEx = {
+  id: 'run_01h2xcejqtf2nbrexx3vqjhp41',
+  agentId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
+  conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
+  status: 'succeeded',
+  trigger: 'event',
+  createdAt: '2026-06-01T08:00:00.000Z',
+  startedAt: '2026-06-01T08:00:01.000Z',
+  endedAt: '2026-06-01T08:00:08.000Z',
+  error: null,
+  errorKind: null,
+  pendingAction: null,
+  costUsd: 0.0142,
+  turns: 3,
+  inputTokens: 1280,
+  outputTokens: 420,
+};
+const inboundWebhookEx = {
+  eventId: 'evt_20260601_0001',
+  message: '订单 ORD-20260601-8842 支付回调超时，请核查对账状态',
+};
+const accRun = jResp('ExternalRunAccepted', externalRunAcceptedSchema, false, accNewEx);
+const accRunReplay = jResp('ExternalRunAccepted', externalRunAcceptedSchema, false, accReplayEx);
 const qCounts = z
   .object({
     waiting: int,
@@ -230,7 +267,7 @@ const RES: Record<string, OpenAPI.ResponseObject> = {
     false,
   ),
   agentExp: { ...archive, headers: { ...attach, 'X-Package-Warnings': hdr() } },
-  extRun: jResp('ExternalRunStatus', externalRunStatusSchema, false),
+  extRun: jResp('ExternalRunStatus', externalRunStatusSchema, false, extRunStatusEx),
 };
 
 const QUERIES: Record<string, Record<string, z.ZodType>> = {
@@ -261,6 +298,13 @@ const EXTRA: Record<string, Extra> = {
   healthMetrics: { root: true, ec: [] },
   exportAudit: c409,
   exportKnowledgePackage: c409,
+  downloadKnowledgeDocuments: {
+    body: jReq(
+      'KnowledgeDocumentsDownloadInput',
+      z.object({ documentIds: z.array(z.string().min(1).max(128)).min(1).max(200) }),
+    ),
+    ex: errs([413]),
+  },
   importKnowledgePackage: zipEx,
   exportKnowledgeFaqs: {
     params: [qp('format', 'json', 'csv'), qp('version', 'published', 'draft')],
@@ -277,19 +321,23 @@ const EXTRA: Record<string, Extra> = {
   downloadAgentMemory: c409,
   submitExternalRun: {
     sec: [{ apiToken: [] }],
-    params: [hp('Idempotency-Key')],
-    body: jReq('ExternalRunInput', externalRunInputSchema),
+    params: [hp('Idempotency-Key', false, 'req_20260601_0001')],
+    body: jReq('ExternalRunInput', externalRunInputSchema, extRunInputEx),
     code: 202,
-    ex: { 200: accRun },
+    ex: { 200: accRunReplay },
     ec: [400, 401, 403, 409, 413, 503],
   },
   getExternalRun: { sec: [{ apiToken: [] }], ec: [400, 401, 403, 404, 429, 500] },
   receiveInboundWebhook: {
     sec: [],
-    params: [hp('X-Agentport-Timestamp', true), hp(sigHdr, true), hp('X-Idempotency-Key')],
-    body: jReq('InboundWebhookPayload', inboundWebhookPayloadSchema),
+    params: [
+      hp('X-Agentport-Timestamp', true, '1780300800'),
+      hp(sigHdr, true, 'sha256=3b8f9c2a1d4e5f6a7b8c9d0e1f2a3b4c'),
+      hp('Idempotency-Key', false, 'evt_20260601_0001'),
+    ],
+    body: jReq('InboundWebhookPayload', inboundWebhookPayloadSchema, inboundWebhookEx),
     code: 202,
-    ex: { 200: accRun },
+    ex: { 200: accRunReplay },
     ec: [400, 401, 404, 409, 413, 500],
   },
 };
@@ -304,6 +352,7 @@ const SPECS = [
   'get|/knowledge/versions/{versionId}/content|knowledgeVersionOriginal|dl||knowledge.read',
   'get|/knowledge/versions/{versionId}/markdown|knowledgeVersionMarkdown|kbMd||knowledge.read',
   'get|/knowledge/bases/{id}/export|exportKnowledgePackage|zip||knowledge.export',
+  'post|/knowledge/bases/{id}/documents/download|downloadKnowledgeDocuments|zip||knowledge.read',
   'post|/knowledge/bases/import|importKnowledgePackage|kbImp||knowledge.import',
   'get|/knowledge/bases/{id}/faqs/export|exportKnowledgeFaqs|faq||knowledge.export',
   'get|/conversations/{id}/outputs/{runId}/content|conversationOutputContent|out|out|conversations.read',
@@ -316,14 +365,15 @@ const SPECS = [
   'get|/channels/{id}/events|channelEvents|sseChan|chan|',
   'get|/channels/{id}/runs/{runId}/events|channelRunEvents|sseChat||',
   'get|/channels/{id}/runs/{runId}/outputs/download|downloadChannelRunOutput|dl|out|',
+  'get|/channels/{id}/messages/{messageId}/attachments/{attachmentId}/download|downloadChannelAttachment|dl||',
   'get|/me/memory/download|downloadPersonalMemory|md||personal_memory.read',
   'get|/runs/export|exportRuns|runs|runs|runs.export',
   'get|/runs/{id}/export|exportRunTrajectory|traj||runs.export',
   'get|/skills/{id}/file|downloadSkillFile|md||skills.read',
   `post|/plugins/import|importPluginZip|plugImp|plug|plugins.import (${PLUGIN_ZIP_MAX_BYTES / 1048576} MiB)`,
   'get|/plugins/{id}/export|exportPluginZip|zip||plugins.export',
-  `post|/import/agents|importAgentZip|agentImp|agent|agents.import (${AGENT_PACKAGE_MAX_BYTES / 1048576} MiB)`,
-  'get|/export/agents/{id}|exportAgentZip|agentExp||agents.export',
+  `post|/agents/import|importAgentZip|agentImp|agent|agents.import (${AGENT_PACKAGE_MAX_BYTES / 1048576} MiB)`,
+  'get|/agents/{id}/export|exportAgentZip|agentExp||agents.export',
   'get|/agents/{id}/subagents/{childId}/file|downloadSubagentFile|md||agents.files.read',
   'get|/agents/{id}/memory/download|downloadAgentMemory|zip||agents.memory.read',
   'post|/v1/runs|submitExternalRun|acc||apiToken runs.create',

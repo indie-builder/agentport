@@ -7,6 +7,9 @@
 - **oRPC 过程**：在 `packages/contract/src/<domain>.ts` 声明 `detailed` 输入（`params`/`query`/`body`）、`output` 与 `.meta({ access, rateLimit? })`；handler 直接消费推导类型，响应不符 `output` 返回 500 `RESPONSE_INVALID`。
 - **原生 HTTP 边界**（`http.ts` / `modules/auth/routes.ts`）：better-auth 登录/账户、`/mcp` 与 `/mcp/:serverId`（Bearer/run token 校验 + MCP JSON-RPC）、SSE 参数、文件/ZIP 上传与下载（`bodyLimit`、`Content-Type`、路径与清单校验），均在副作用前完成边界校验。
 - **共享中文文案**：`packages/shared/src/index.ts` 统一 `z.config(z.locales.zhCN())`；通配路径（如 `PUT /api/skills/:id/files/*`）用 `{+path}` 在契约层拒绝 `..`、绝对路径与非法字符。
+- **TypeID 前缀单一真源**：66 类实体前缀统一定义于 `packages/shared/src/id.ts`（`ID_PREFIXES`，`@agentport/db` 复用之）；对外提供 `isTypeId(entity, value)` / `typeIdSchema(entity)` 与 `packages/contract/src/base.ts` 的 `typeIdParam(entity)`，在入口边界校验格式与前缀，传错前缀直接返回 400 `INVALID_INPUT`。
+- **幂等键统一规范**：外部集成与幂等写接口统一使用标准请求头 `Idempotency-Key`（如 `POST /api/v1/runs`、`POST /api/webhooks/inbound/:id`），不使用 `X-Idempotency-Key`；入站 Webhook 携带该请求头时须与请求体 `eventId` 一致。
+- **OpenAPI 契约分级**：完整契约 `/api/openapi.json`（及 `/api/docs`）仅登录态可访问；外部集成子文档 `/api/v1/openapi.json` 为公开只读契约（无需 Cookie 登录），仅暴露 `/v1/runs`、`/v1/runs/{id}`、`/webhooks/inbound/{id}`、请求/响应 `example`、`Problem`、`ErrorCodeCatalog` 与 `apiToken` 鉴权方案，不泄露任何内部管理接口。
 - **开放 JSON 唯一例外**：仅类型层无法声明的开放 JSON（如 `packages/api/src/modules/agents/package.ts` 的 `toServerInput()`、`packages/api/src/modules/knowledge/package.ts` 的 `manifest.json`、知识 MCP 工具参数）允许在边界内 `safeParse` 收窄，失败统一抛 `fail('INVALID_INPUT', ...)`。
 - **标准岗位**：`packages/shared/src/agent.ts` 的 `AGENT_ROLES` 为唯一目录；空值创建默认「通用助手」，PATCH 未传保持原值，扩展需同步头像映射。
 - **知识库上传边界**：PDF/Office/OCR 必须配置 `DOCLING_URL`（缺失即明确失败，**不静默降级**）；图片多模态向量仅支持 Cohere v2 `embed-v4.0`（1024 维）；`documents/url` 经 `assertSafeUrl` 且拒绝重定向；具体字节/字符上限与 ZIP 校验见 `packages/api/src/modules/knowledge/`。
@@ -22,8 +25,8 @@
 | 进程 | `uncaughtException` / `unhandledRejection` | 记录后 100ms 退出，交编排器重启 |
 | 前端 | `ApiError`（保留全部 Problem 字段） | `errorMessage()` / `describeError()` 按 `code` 分支，不解析文案；表单用 `applyProblemToForm` 剥离 `/body`/`/query`/`/params` 包装段 |
 
-- **wire 形状与错误目录**：`problemSchema`（`packages/shared/src/base.ts`）与 `ERROR_META`（`packages/shared/src/z.ts`）为唯一定义（含 HTTP 状态、默认 `retryable` 与排查 `hint`），完整目录见 `/api/openapi.json` 的 `ErrorCodeCatalog`。
-- **粒度与双友好**：不按实体拆 `*_NOT_FOUND`，统一 `NOT_FOUND` + `resource` + `resourceId`。`message` 面向用户（5xx 固定 `Internal server error`，不泄堆栈/SQL）；智能体按 `code → resource/resourceId → retryable → requestId → hint` 消费。不新增平行错误信封（第三方 Bull Board `/api/ops/queues` 与 MCP JSON-RPC 为明确例外）。
+- **wire 形状与错误目录**：`problemSchema`（`packages/shared/src/base.ts`）与 `ERROR_META`（`packages/shared/src/z.ts`）为唯一定义（含 HTTP 状态、默认 `retryable` 与排查 `hint`），完整目录见 `/api/openapi.json`（及公开外部契约 `/api/v1/openapi.json`）的 `ErrorCodeCatalog`。
+- **粒度与双友好**：不按实体拆 `*_NOT_FOUND`（已移除 `DOCUMENT_NOT_FOUND` / `WIKI_NOT_FOUND` 等实体化错误码），统一 `NOT_FOUND` + `resource` + `resourceId`。`message` 面向用户（5xx 固定 `Internal server error`，不泄堆栈/SQL）；智能体按 `code → resource/resourceId → retryable → requestId → hint` 消费。不新增平行错误信封（第三方 Bull Board `/api/ops/queues` 与 MCP JSON-RPC 为明确例外）。
 
 ## 3. 分页契约
 

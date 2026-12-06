@@ -8,6 +8,7 @@ import { authorizeObject, requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
 import * as E from '../../http/errors.js';
+import { withIdempotency } from '../../http/idempotency.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, mapPage } from '../../http/pagination.js';
 import { isoDates, omitIso, toIso } from '../../lib/iso.js';
@@ -151,9 +152,31 @@ async function postChMsg(
 
 export const channelsRouter = os.router({
   list: os.list.handler(async ({ input: { query: q }, context: c }) => {
-    const raw = await ch.listChannels(c.db, sub(c), { ...cursorOption(q.cursor), limit: q.limit });
+    const user = requireUser(c);
+    const raw = await ch.listChannels(
+      c.db,
+      { businessId: user.businessId },
+      { ...cursorOption(q.cursor), limit: q.limit },
+    );
     const page = mapPage(raw, (r) => isoDates(r, { lastMessage: r.lastMessage && isoDates(r.lastMessage) }));
-    await Promise.all(page.items.map((x) => auditChRead(c, x)));
+    if (user.grants.some((g) => g.permissionId === 'conversations.read' && g.scope === 'platform')) {
+      const foreign = page.items.filter((x) => x.createdBy !== user.businessId);
+      if (foreign.length > 0) {
+        const channelIds = foreign.map((x) => x.id);
+        const owners = [...new Set(foreign.map((x) => x.createdBy))];
+        await auditFull(c, 'access.cross_user.conversations.read', {
+          actorKind: 'user',
+          ...(owners.length === 1 ? { subjectBusinessId: owners[0] } : {}),
+          target: 'channels:list',
+          input: { count: foreign.length, channelIds },
+          detail: {
+            count: String(foreign.length),
+            channelIds: channelIds.join(','),
+            subjectBusinessIds: owners.join(','),
+          },
+        });
+      }
+    }
     return page;
   }),
   create: os.create.handler(async ({ input: { body: b }, context: c }) => {
@@ -178,7 +201,7 @@ export const channelsRouter = os.router({
   }),
   addMember: os.addMember.handler(async ({ input: i, context: c }) => {
     const raw = await ch.addMember(c.db, sub(c), i.params.id, i.body);
-    if (raw.kind === 'forbidden' && raw.reason === 'account_disabled') fail('CONFLICT', '账户已停用');
+    if (raw.kind === 'forbidden' && raw.reason === 'account_disabled') fail('CONFLICT', E.ACCOUNT_DISABLED_MESSAGE);
     const nf = { account: C.ACCOUNT_NOT_FOUND_MESSAGE };
     const { member: m } = okOrFail(raw, own('授予'), nf, '该账户已是频道成员');
     await auditMem(c, 'added', i.params.id, m.businessId, { role: i.body.role });
@@ -344,81 +367,86 @@ export const channelsRouter = os.router({
     const role = 'kind' in detail ? undefined : detail.members.find((m) => m.businessId === userId)?.role;
     if ('kind' in detail || !role) fail('NOT_FOUND', E.CHANNEL_NOT_FOUND_MESSAGE);
     if (role === 'viewer') fail('FORBIDDEN', VIEWER_HO);
-    if (detail.channel.archivedAt !== null) fail('CONFLICT', '频道已关闭，不能发起交接');
-    if (detail.agentBindings.find((x) => x.agentId === b.targetAgentId)?.status !== 'active')
-      fail('NOT_FOUND', '目标智能体不在频道内或已断开');
-    const target = await repo.agents.getAgent(c.db, b.targetAgentId);
-    if (!target?.enabled) fail('NOT_FOUND', '目标智能体不存在或已停用');
-    if (await ch.findActiveChannelRunForAgent(c.db, { channelId, agentId: target.id }))
-      fail('CONFLICT', '目标智能体正在运行，请等本轮结束后再交接');
-    const src = await repo.runs.getRunDetail(c.db, b.sourceRunId);
-    if (!src) fail('NOT_FOUND', SRC_RUN_MISS);
-    const sRun = src.run;
-    if (sRun.channelId !== null) {
-      if (!(await ch.getChannelRunForMember(c.db, userId, sRun.channelId, sRun.id))) fail('NOT_FOUND', SRC_RUN_MISS);
-    } else await loadReadableConversation(c, sRun.conversationId);
-    if (S.isActiveRunStatus(sRun.status)) fail('CONFLICT', '运行结束后才能交接');
-    if (sRun.agentId === target.id) fail('INVALID_INPUT', '不能交接给来源智能体自身');
-    const srcAg = await repo.agents.getAgent(c.db, sRun.agentId);
-    if (!srcAg) fail('NOT_FOUND', '来源智能体不存在，可能已被删除');
-    const trigMsg =
-      sRun.channelId && sRun.channelTriggerMessageId
-        ? await ch.getMessageForMember(c.db, userId, sRun.channelId, sRun.channelTriggerMessageId)
-        : null;
-    const firstUser = trigMsg?.body || src.steps.find((s) => s.kind === 'user')?.text || '';
-    const outBase = { slug: srcAg.slug, conversationId: sRun.conversationId, runId: sRun.id };
-    const outputs = await O.listWorkspaceOutputs(c, { ...outBase, limit: 20 });
-    let [bytes, count] = [0, 0];
-    const picked = outputs.items.filter((f) => {
-      const lim = S.ATTACHMENT_LIMITS;
-      const mime = f.size && count < lim.count ? S.attachmentMimeForFilename(f.path) : null;
-      if (!mime || f.size > S.attachmentByteLimit(mime) || bytes + f.size > lim.totalBytes) return false;
-      bytes += f.size;
-      count += 1;
-      return true;
-    });
-    const [messageId, root] = [newId('channelMessage'), c.config.WORKSPACES_DIR];
-    const discard = () => discardAtts(c, channelId, messageId, 'channel handoff attachment cleanup failed');
-    const written: S.MessageAttachment[] = [];
-    try {
-      for (const f of picked) {
-        let stage: 'read' | 'write' = 'read';
-        try {
-          const { data } = await O.readWorkspaceOutput(c, { ...outBase, path: f.path });
-          stage = 'write';
-          const filename = f.path.split('/').at(-1) ?? f.path;
-          const inputs = [{ filename, dataBase64: data.toString('base64') }];
-          const [att] = await C.writeChannelAttachments({ root, channelId, messageId, inputs });
-          if (att) written.push(att);
-        } catch (err) {
-          const ok =
-            E.isAppError(err) && (err.code === 'INVALID_INPUT' || (stage === 'read' && err.code === 'NOT_FOUND'));
-          if (!ok) throw err;
-          const why = stage === 'read' ? 'handoff output skipped' : 'handoff output attachment skipped';
-          c.log.warn({ err, path: f.path }, why);
+    const payload = { channelId, targetAgentId: b.targetAgentId, sourceRunId: b.sourceRunId, note: b.note ?? null };
+    return withIdempotency(c, { scope: 'channels.handoff', actor: userId, payload }, async () => {
+      if (detail.channel.archivedAt !== null) fail('CONFLICT', '频道已关闭，不能发起交接');
+      if (detail.agentBindings.find((x) => x.agentId === b.targetAgentId)?.status !== 'active')
+        fail('NOT_FOUND', '目标智能体不在频道内或已断开');
+      const target = await repo.agents.getAgent(c.db, b.targetAgentId);
+      if (!target?.enabled) fail('NOT_FOUND', '目标智能体不存在或已停用');
+      if (await ch.findActiveChannelRunForAgent(c.db, { channelId, agentId: target.id }))
+        fail('CONFLICT', '目标智能体正在运行，请等本轮结束后再交接');
+      const src = await repo.runs.getRunDetail(c.db, b.sourceRunId);
+      if (!src) fail('NOT_FOUND', SRC_RUN_MISS);
+      const sRun = src.run;
+      if (sRun.channelId !== null) {
+        if (!(await ch.getChannelRunForMember(c.db, userId, sRun.channelId, sRun.id))) fail('NOT_FOUND', SRC_RUN_MISS);
+      } else await loadReadableConversation(c, sRun.conversationId);
+      if (S.isActiveRunStatus(sRun.status)) fail('CONFLICT', '运行结束后才能交接');
+      if (sRun.agentId === target.id) fail('INVALID_INPUT', '不能交接给来源智能体自身');
+      const srcAg = await repo.agents.getAgent(c.db, sRun.agentId);
+      if (!srcAg) fail('NOT_FOUND', '来源智能体不存在，可能已被删除');
+      const trigMsg =
+        sRun.channelId && sRun.channelTriggerMessageId
+          ? await ch.getMessageForMember(c.db, userId, sRun.channelId, sRun.channelTriggerMessageId)
+          : null;
+      const firstUser = trigMsg?.body || src.steps.find((s) => s.kind === 'user')?.text || '';
+      const outBase = { slug: srcAg.slug, conversationId: sRun.conversationId, runId: sRun.id };
+      const outputs = await O.listWorkspaceOutputs(c, { ...outBase, limit: 20 });
+      let [bytes, count] = [0, 0];
+      const picked = outputs.items.filter((f) => {
+        const lim = S.ATTACHMENT_LIMITS;
+        const mime = f.size && count < lim.count ? S.attachmentMimeForFilename(f.path) : null;
+        if (!mime || f.size > S.attachmentByteLimit(mime) || bytes + f.size > lim.totalBytes) return false;
+        bytes += f.size;
+        count += 1;
+        return true;
+      });
+      const [messageId, root] = [newId('channelMessage'), c.config.WORKSPACES_DIR];
+      const discard = () => discardAtts(c, channelId, messageId, 'channel handoff attachment cleanup failed');
+      const written: S.MessageAttachment[] = [];
+      try {
+        for (const f of picked) {
+          let stage: 'read' | 'write' = 'read';
+          try {
+            const { data } = await O.readWorkspaceOutput(c, { ...outBase, path: f.path });
+            stage = 'write';
+            const filename = f.path.split('/').at(-1) ?? f.path;
+            const inputs = [{ filename, dataBase64: data.toString('base64') }];
+            const [att] = await C.writeChannelAttachments({ root, channelId, messageId, inputs });
+            if (att) written.push(att);
+          } catch (err) {
+            const ok =
+              E.isAppError(err) && (err.code === 'INVALID_INPUT' || (stage === 'read' && err.code === 'NOT_FOUND'));
+            if (!ok) throw err;
+            const why = stage === 'read' ? 'handoff output skipped' : 'handoff output attachment skipped';
+            c.log.warn({ err, path: f.path }, why);
+          }
         }
+      } catch (err) {
+        await discard();
+        throw err;
       }
-    } catch (err) {
-      await discard();
-      throw err;
-    }
-    const lastAsst = [...src.steps].reverse().find((s) => s.kind === 'assistant')?.text;
-    const refs = outputs.items.length ? outputs.items.map((f) => `- ${f.path}`).join('\n') : '（本次运行没有成果文件）';
-    const note = b.note ? `\n\n备注：\n${b.note}` : '';
-    const body = clip(
-      `【运行交接】来自智能体「${srcAg.name}」的运行 ${sRun.id}。\n\n原任务：\n${clip(firstUser, 500) || '（无记录）'}\n\n最近回复：\n${clip(lastAsst ?? '', 2000) || '（无记录）'}\n\n成果引用：\n${refs}${note}\n\n请「${target.name}」基于以上上下文继续推进。`,
-      32_000,
-    );
-    const attOpt = written.length ? { attachments: written } : {};
-    const payload = { id: messageId, body, mentions: [target.id], ...attOpt };
-    const m2 = '目标智能体不在频道内或状态异常';
-    const msgs: [string, string, string] = [VIEWER_HO, m2, '一次最多唤醒一个目标智能体'];
-    const { message, duplicate } = await postChMsg(c, channelId, payload, discard, msgs);
-    if (duplicate) fail('CONFLICT', '交接消息重复，请刷新后重试');
-    await pubChMsg(c.log, channelId, message, { seq: message.seq });
-    await dispatchMessageWakes(c, message.id);
-    const info = { channelId, sourceRunId: sRun.id, targetAgentId: target.id };
-    await audit(c, 'handoff.created', message.id, { ...info, attachmentCount: written.length });
-    return message;
+      const lastAsst = [...src.steps].reverse().find((s) => s.kind === 'assistant')?.text;
+      const refs = outputs.items.length
+        ? outputs.items.map((f) => `- ${f.path}`).join('\n')
+        : '（本次运行没有成果文件）';
+      const note = b.note ? `\n\n备注：\n${b.note}` : '';
+      const body = clip(
+        `【运行交接】来自智能体「${srcAg.name}」的运行 ${sRun.id}。\n\n原任务：\n${clip(firstUser, 500) || '（无记录）'}\n\n最近回复：\n${clip(lastAsst ?? '', 2000) || '（无记录）'}\n\n成果引用：\n${refs}${note}\n\n请「${target.name}」基于以上上下文继续推进。`,
+        32_000,
+      );
+      const attOpt = written.length ? { attachments: written } : {};
+      const msgPayload = { id: messageId, body, mentions: [target.id], ...attOpt };
+      const m2 = '目标智能体不在频道内或状态异常';
+      const msgs: [string, string, string] = [VIEWER_HO, m2, '一次最多唤醒一个目标智能体'];
+      const { message, duplicate } = await postChMsg(c, channelId, msgPayload, discard, msgs);
+      if (duplicate) fail('CONFLICT', '交接消息重复，请刷新后重试');
+      await pubChMsg(c.log, channelId, message, { seq: message.seq });
+      await dispatchMessageWakes(c, message.id);
+      const info = { channelId, sourceRunId: sRun.id, targetAgentId: target.id };
+      await audit(c, 'handoff.created', message.id, { ...info, attachmentCount: written.length });
+      return message;
+    });
   }),
 });

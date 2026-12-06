@@ -5,7 +5,7 @@ import type { Hono } from 'hono';
 
 import { requestBodyLimit } from '../../http/body-limit.js';
 import type { HttpEnv, RequestContext as Ctx } from '../../http/context.js';
-import { ACCOUNT_DISABLED_MESSAGE } from '../../http/errors.js';
+import { ACCOUNT_DISABLED_MESSAGE, SERVICE_UNAVAILABLE_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
 import { requireTrustedOrigin } from '../../http/origin.js';
 import { forwardSetCookie, normalizeSession } from './session.js';
@@ -68,10 +68,10 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
     if (!res.ok) {
       ctx.log.warn(h, 'login failed');
       await audAuth(ctx, 'auth.login.failed', denied);
-      if (res.status >= 400 && res.status < 500) fail('UNAUTHORIZED', 'invalid credentials');
-      throw new Error(`better-auth sign-in failed with status ${res.status}`);
+      if (res.status >= 400 && res.status < 500) fail('UNAUTHORIZED', '用户名或密码错误');
+      fail('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { retryable: true });
     }
-    if (!sess) throw new Error('better-auth sign-in did not persist a session');
+    if (!sess) fail('INTERNAL_ERROR', 'better-auth sign-in did not persist a session');
     if (sess.user.disabled) {
       await repo.access.revokeAuthUserSessions(ctx.db, sess.user.id);
       await audAuth(ctx, 'auth.login.failed', denied);
@@ -88,8 +88,8 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
     const { headers } = ctx.request;
     const sess = normalizeSession(await ctx.auth.api.getSession({ headers }));
     const res = await ctx.auth.api.signOut({ headers, asResponse: true });
-    if (!res.ok) throw new Error(`better-auth sign-out failed with status ${res.status}`);
-    if (await ctx.auth.api.getSession({ headers })) throw new Error('better-auth session revocation failed');
+    if (!res.ok) fail('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { retryable: true });
+    if (await ctx.auth.api.getSession({ headers })) fail('INTERNAL_ERROR', 'better-auth session revocation failed');
     forwardSetCookie(res.headers, ctx);
     const actor = sess?.user.businessId ?? 'anonymous';
     const actorKind = sess ? 'user' : 'anonymous';

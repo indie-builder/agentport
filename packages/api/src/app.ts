@@ -9,6 +9,7 @@ import { type Config, resolveRuntimeFlags } from './config.js';
 import type { AppContext, HttpEnv, RequestContext } from './http/context.js';
 import { AppError, errorProblem } from './http/errors.js';
 import { closeHealth, registerHealthHttp } from './http/health.js';
+import { closeIdempotency } from './http/idempotency.js';
 import { createSecurity } from './http/security.js';
 import { createAuth } from './modules/auth/better-auth.js';
 import { ensureBootstrap, ensureDefaultAssistant } from './modules/auth/bootstrap.js';
@@ -56,6 +57,7 @@ export async function buildApp(
     close: () => {
       closing ??= (async () => {
         closeHealth();
+        closeIdempotency();
         await Promise.allSettled([security.close(), closeScheduleQueue()]);
         await client.close();
       })();

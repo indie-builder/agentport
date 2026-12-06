@@ -30,6 +30,7 @@ class McpErr extends Error {
   constructor(
     readonly code: string,
     message: string,
+    readonly resource?: string,
   ) {
     super(message);
   }
@@ -42,8 +43,9 @@ const jsonRes = (v: unknown): CallToolResult => ({
 function curVer(t: S.KnowledgeTarget, cur: string | null) {
   if (cur === null)
     throw new McpErr(
-      t.kind === 'wiki' ? 'WIKI_NOT_FOUND' : 'DOCUMENT_NOT_FOUND',
+      'NOT_FOUND',
       t.kind === 'wiki' ? 'Wiki 页面没有可读的线上版本' : '文档不存在或尚未就绪',
+      t.kind === 'wiki' ? 'wiki_page' : 'document',
     );
   return cur;
 }
@@ -102,9 +104,9 @@ async function readTarget(
 ): Promise<S.KnowledgeReadResult> {
   if (target.kind === 'wiki') {
     const r = await K.getReadableWikiPage(input.db, input.baseId, target.id);
-    if (!r) throw new McpErr('WIKI_NOT_FOUND', 'Wiki 页面不存在或不可读');
+    if (!r) throw new McpErr('NOT_FOUND', 'Wiki 页面不存在或不可读', 'wiki_page');
     const cur = curVer(target, r.page.currentVersionId);
-    if (r.version.id !== cur) throw new McpErr('WIKI_NOT_FOUND', 'Wiki 线上正文不存在');
+    if (r.version.id !== cur) throw new McpErr('NOT_FOUND', 'Wiki 线上正文不存在', 'wiki_page');
     if (versionId !== undefined && versionId !== cur) throw new McpErr('VERSION_NOT_CURRENT', '只能读取当前有效版本');
     const meta = { target, versionId: cur, title: r.page.title, sourceUrl: null };
     return {
@@ -115,14 +117,14 @@ async function readTarget(
   }
   const doc = await K.getReadableDocument(input.db, input.baseId, target.id);
   if (!doc || doc.contentKind !== (target.kind === 'faq' ? 'faq' : 'document'))
-    throw new McpErr('DOCUMENT_NOT_FOUND', '文档不存在或不可读');
+    throw new McpErr('NOT_FOUND', '文档不存在或不可读', 'document');
   const cur = curVer(target, doc.currentVersionId);
   if (versionId !== undefined && versionId !== cur) throw new McpErr('VERSION_NOT_CURRENT', '只能读取当前有效版本');
   const meta = { target, versionId: cur, title: doc.title, sourceUrl: doc.sourceUrl };
 
   if (target.kind === 'faq') {
     const faq = (await K.getVersion(input.db, cur))?.faq ?? null;
-    if (!faq) throw new McpErr('DOCUMENT_NOT_FOUND', 'FAQ 发布版正文不存在');
+    if (!faq) throw new McpErr('NOT_FOUND', 'FAQ 发布版正文不存在', 'document');
     const md = `${faq.question}\n\n${faq.answers.join('\n\n')}`;
     return {
       ...meta,
@@ -312,7 +314,10 @@ export function buildKnowledgeServer(input: ServerInput): McpHttpHandler {
       try {
         return await fn();
       } catch (err) {
-        if (err instanceof McpErr) return toolError(err.code, err.message);
+        if (err instanceof McpErr) {
+          const res = toolError(err.code, err.message);
+          return err.resource === undefined ? res : { ...res, structuredContent: { resource: err.resource } };
+        }
         throw err;
       }
     };

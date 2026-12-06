@@ -8,6 +8,7 @@ import { newId, repo } from '@agentport/db';
 import { accessFilter, authorize, authorizeObject, requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
+import { withIdempotency } from '../../http/idempotency.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
 import { cursorOption, invalidCursor, mapPage, requireCursorPage } from '../../http/pagination.js';
 import { isoDates, omitIso, pickIso, toIso } from '../../lib/iso.js';
@@ -81,11 +82,28 @@ async function copyBranchFiles(
 
 const chatMainRouter = {
   startRun: os.startRun.handler(async ({ input: { body }, context: c }) => {
-    const res = await U.startRun(requireUser(c), body, runDeps(c));
+    const user = requireUser(c);
+    const payload = body.attachments
+      ? {
+          ...body,
+          attachments: body.attachments.map((a) => ({
+            filename: a.filename,
+            sha256: C.sha256Hex(a.dataBase64),
+          })),
+        }
+      : body;
+    const res = await withIdempotency(c, { scope: 'chat.start', actor: user.businessId, payload }, () =>
+      U.startRun(user, body, runDeps(c)),
+    );
     return res === null ? { status: 204 as const, body: undefined } : { status: 202 as const, body: res };
   }),
   regenerate: os.regenerate.handler(async ({ input: i, context: c }) => {
-    const body = await U.regenerateLastRun(requireUser(c), i.params.conversationId, runDeps(c));
+    const user = requireUser(c);
+    const body = await withIdempotency(
+      c,
+      { scope: 'chat.regenerate', actor: user.businessId, payload: { conversationId: i.params.conversationId } },
+      () => U.regenerateLastRun(user, i.params.conversationId, runDeps(c)),
+    );
     return { status: 202 as const, body };
   }),
   searchConversations: os.searchConversations.handler(async ({ input: i, context: c }) => {

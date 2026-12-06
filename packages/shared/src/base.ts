@@ -34,6 +34,20 @@ export const hasErrorCode = (error: unknown, code: string): boolean =>
   error instanceof Error && 'code' in error && error.code === code;
 export const HTTP_URL_ONLY_MESSAGE = '仅支持 http/https 地址';
 export const URL_CREDENTIALS_MESSAGE = 'URL不能包含账号密码，请通过加密headers配置凭证';
+export const IDEMPOTENCY_KEY_MAX_LENGTH = 200;
+export const IDEMPOTENCY_KEY_INVALID_MESSAGE = 'Idempotency-Key 长度须在 1 到 200 个字符之间且不能包含控制字符';
+export function isValidIdempotencyKey(value: string): boolean {
+  if (value.length < 1 || value.length > IDEMPOTENCY_KEY_MAX_LENGTH) return false;
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+export const idempotencyKeySchema = s
+  .min(1, IDEMPOTENCY_KEY_INVALID_MESSAGE)
+  .max(IDEMPOTENCY_KEY_MAX_LENGTH, IDEMPOTENCY_KEY_INVALID_MESSAGE)
+  .refine(isValidIdempotencyKey, IDEMPOTENCY_KEY_INVALID_MESSAGE);
 
 export const problemSchema = T('message,requestId,status:i,retryable:b,path:so,resource:so,resourceId:so,hint:so', {
   code: Z.errorCodeSchema,

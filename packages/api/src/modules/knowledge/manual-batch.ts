@@ -7,6 +7,7 @@ import { newId, repo, schema } from '@agentport/db';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import { requirePermission } from '../../http/access.js';
+import { withIdempotency } from '../../http/idempotency.js';
 import { requireCursorPage } from '../../http/pagination.js';
 import * as M from './common.js';
 import { deleteDocument, reprocessDocument, updateDocument } from './documents.js';
@@ -157,89 +158,115 @@ async function copyDocument(d: M.KnowledgeDeps, doc: M.DocumentRow): Promise<str
 export const baseManualBatchHandlers = {
   createManual: M.os.bases.createManual.handler(async ({ input, context }) => {
     const base = await M.authBase(context, input.params.id, 'knowledge.content.manage');
-    if (base.status !== 'active') C.fail('CONFLICT', '知识库已禁用，启用后再导入');
     const d = M.depsOf(context);
     const b = input.body;
-    await M.assertFolderInBase(d, base.id, b.folderId);
     M.assertBodyBytes(b.content, MANUAL_BODY_LIMIT);
-    return importDoc(d, {
-      baseId: base.id,
-      folderId: b.folderId,
-      title: b.title,
-      sourceType: 'manual',
-      sourceUrl: null,
-      mimeType: 'text/markdown',
-      originalFilename: `${b.title.replace(/[/\\]/g, '-')}.md`,
-      data: Buffer.from(b.content, 'utf8'),
-      tags: b.tags,
-      publish: 'draft',
-    });
+    return withIdempotency(
+      context,
+      {
+        scope: 'knowledge.manual',
+        actor: d.actor,
+        payload: {
+          baseId: base.id,
+          title: b.title,
+          folderId: b.folderId,
+          tags: b.tags,
+          contentHash: C.sha256Hex(b.content),
+        },
+      },
+      async () => {
+        if (base.status !== 'active') C.fail('CONFLICT', '知识库已禁用，启用后再导入');
+        await M.assertFolderInBase(d, base.id, b.folderId);
+        return importDoc(d, {
+          baseId: base.id,
+          folderId: b.folderId,
+          title: b.title,
+          sourceType: 'manual',
+          sourceUrl: null,
+          mimeType: 'text/markdown',
+          originalFilename: `${b.title.replace(/[/\\]/g, '-')}.md`,
+          data: Buffer.from(b.content, 'utf8'),
+          tags: b.tags,
+          publish: 'draft',
+        });
+      },
+    );
   }),
   createUrl: M.os.bases.createUrl.handler(async ({ input, context }) => {
     const base = await M.authBase(context, input.params.id, 'knowledge.content.manage');
-    if (base.status !== 'active') C.fail('CONFLICT', '知识库已禁用，启用后再导入');
     const d = M.depsOf(context);
     const b = input.body;
-    await M.assertFolderInBase(d, base.id, b.folderId);
-    const sourceUrl = new URL(b.url).href;
-    await assertSafeUrl(sourceUrl, d.config.NODE_ENV);
-    let res: Response;
-    try {
-      res = await fetch(sourceUrl, {
-        redirect: 'manual',
-        signal: AbortSignal.timeout(20_000),
-        headers: {
-          'user-agent': 'agentport-knowledge-url/1.0',
-          accept: 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.5',
-        },
-      });
-    } catch (err) {
-      return C.fail('UPSTREAM_FAILED', '抓取目标地址失败，请确认地址可访问后重试', {
-        cause: err,
-        retryable: true,
-      });
-    }
-    if (res.status >= 300 && res.status < 400) {
-      await res.body?.cancel();
-      C.fail('INVALID_URL', '目标地址返回重定向；请直接填写最终地址');
-    }
-    if (!res.ok) {
-      await res.body?.cancel();
-      C.fail('UPSTREAM_FAILED', `目标地址返回 HTTP ${res.status}`, {
-        retryable: res.status >= 500,
-      });
-    }
-    const mimeType = (res.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-    const ext = ACCEPTED_TYPES[mimeType];
-    if (ext === undefined) {
-      await res.body?.cancel();
-      C.fail('UNSUPPORTED_MEDIA_TYPE', `不支持的类型 ${mimeType || '(未声明)'}；仅支持网页、PDF 与纯文本类文件`);
-    }
-    const data = await C.readCappedBytes(res, 32 * 1024 * 1024, '目标文件', {
-      onExceeded: () => C.fail('PAYLOAD_TOO_LARGE', '目标文件超过 32MiB 上限'),
-    });
-    if (!data.length) C.fail('UPSTREAM_FAILED', '目标地址返回空内容');
-    const rawName = basename(new URL(sourceUrl).pathname);
-    let name = 'index';
-    if (rawName && rawName !== '/') {
-      try {
-        name = decodeURIComponent(rawName);
-      } catch {
-        name = rawName;
-      }
-    }
-    const filename = extname(name) ? name : `${name}.${ext}`;
-    return importDoc(d, {
-      baseId: base.id,
-      folderId: b.folderId,
-      title: b.title ?? M.fileTitle(filename),
-      sourceType: 'url',
-      sourceUrl,
-      mimeType,
-      originalFilename: filename,
-      data,
-      tags: [],
-    });
+    return withIdempotency(
+      context,
+      {
+        scope: 'knowledge.url',
+        actor: d.actor,
+        payload: { baseId: base.id, url: b.url, title: b.title ?? null, folderId: b.folderId },
+      },
+      async () => {
+        if (base.status !== 'active') C.fail('CONFLICT', '知识库已禁用，启用后再导入');
+        await M.assertFolderInBase(d, base.id, b.folderId);
+        const sourceUrl = new URL(b.url).href;
+        await assertSafeUrl(sourceUrl, d.config.NODE_ENV);
+        let res: Response;
+        try {
+          res = await fetch(sourceUrl, {
+            redirect: 'manual',
+            signal: AbortSignal.timeout(20_000),
+            headers: {
+              'user-agent': 'agentport-knowledge-url/1.0',
+              accept: 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.5',
+            },
+          });
+        } catch (err) {
+          return C.fail('UPSTREAM_FAILED', '抓取目标地址失败，请确认地址可访问后重试', {
+            cause: err,
+            retryable: true,
+          });
+        }
+        if (res.status >= 300 && res.status < 400) {
+          await res.body?.cancel();
+          C.fail('INVALID_URL', '目标地址返回重定向；请直接填写最终地址');
+        }
+        if (!res.ok) {
+          await res.body?.cancel();
+          C.fail('UPSTREAM_FAILED', `目标地址返回 HTTP ${res.status}`, {
+            retryable: res.status >= 500,
+          });
+        }
+        const mimeType = (res.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+        const ext = ACCEPTED_TYPES[mimeType];
+        if (ext === undefined) {
+          await res.body?.cancel();
+          C.fail('UNSUPPORTED_MEDIA_TYPE', `不支持的类型 ${mimeType || '(未声明)'}；仅支持网页、PDF 与纯文本类文件`);
+        }
+        const data = await C.readCappedBytes(res, 32 * 1024 * 1024, '目标文件', {
+          onExceeded: () => C.fail('PAYLOAD_TOO_LARGE', '目标文件超过 32MiB 上限'),
+        });
+        if (!data.length) C.fail('UPSTREAM_FAILED', '目标地址返回空内容');
+        const rawName = basename(new URL(sourceUrl).pathname);
+        let name = 'index';
+        if (rawName && rawName !== '/') {
+          try {
+            name = decodeURIComponent(rawName);
+          } catch {
+            name = rawName;
+          }
+        }
+        const filename = extname(name) ? name : `${name}.${ext}`;
+        return importDoc(d, {
+          baseId: base.id,
+          folderId: b.folderId,
+          title: b.title ?? M.fileTitle(filename),
+          sourceType: 'url',
+          sourceUrl,
+          mimeType,
+          originalFilename: filename,
+          data,
+          tags: [],
+        });
+      },
+    );
   }),
   search: M.os.bases.search.handler(async ({ input, context }) => {
     await M.authBase(context, input.params.id, 'knowledge.execute');

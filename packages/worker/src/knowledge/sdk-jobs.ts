@@ -465,12 +465,12 @@ export async function runWikiGenerate(job: JobRow, deps: SdkJobDeps): Promise<vo
       if (allowedIds.length > 0 && !allowedIds.includes(documentId))
         return errTool('DOCUMENT_NOT_IN_SCOPE: 该文档不在本次生成范围内');
       const doc = await kr.getReadableDocument(db, p.baseId, documentId);
-      if (!doc?.currentVersionId) return errTool('DOCUMENT_NOT_FOUND: 文档不存在或尚未就绪');
+      if (!doc?.currentVersionId) return errTool('NOT_FOUND: 文档不存在或尚未就绪');
       const mdPath = core.knowledgeVersionMarkdownPath(deps.config.KNOWLEDGE_DIR, doc.id, doc.currentVersionId);
       const md = await Bun.file(mdPath)
         .text()
         .catch(() => null);
-      if (md === null) return errTool('DOCUMENT_NOT_FOUND: 文档不存在或尚未就绪');
+      if (md === null) return errTool('NOT_FOUND: 文档不存在或尚未就绪');
       const truncated = md.length > 20_000;
       return okTool({
         documentId: doc.id,

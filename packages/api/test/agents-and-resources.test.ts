@@ -67,12 +67,12 @@ describe.skipIf(!ready)('agents and resources', () => {
     await s.put(`skills/${sk.id}/files/references/guide.md`, { content: resTxt });
     const prompt = '你是资深专家。\n包含 "引号"、\\反斜杠 与 🚀\n完整保留换行';
     const orig = await s.agent({ name: '导出测试专家', systemPrompt: prompt, skillIds: [sk.id] });
-    const exp = await s.raw('GET', `export/agents/${orig.id}`, undefined, 200);
+    const exp = await s.raw('GET', `agents/${orig.id}/export`, undefined, 200);
     const entries = unzipSync(exp.rawPayload);
     const dec = new TextDecoder('utf-8', { fatal: true });
     expect(dec.decode(entries['CLAUDE.md'])).toContain(prompt);
     expect(dec.decode(entries[`.claude/skills/${skSlug}/references/guide.md`])).toBe(resTxt);
-    const imp = await s.raw('POST', `import/agents?slug=${T.enc(reSlug)}`, exp.rawPayload, 201);
+    const imp = await s.raw('POST', `agents/import?slug=${T.enc(reSlug)}`, exp.rawPayload, 201);
     const impAgent = imp.json<AgWrap>().agent;
     expect(impAgent).toMatchObject({ slug: reSlug, systemPrompt: prompt });
     expect(impAgent.skillIds).toHaveLength(1);

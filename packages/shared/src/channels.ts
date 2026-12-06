@@ -1,7 +1,13 @@
 import { z } from 'zod';
 
 import { businessIdSchema } from './access.js';
-import { runStatusSchema, runTriggerSchema, type TerminalRunStatus } from './base.js';
+import {
+  pageQuerySchema,
+  runErrorKindSchema,
+  runStatusSchema,
+  runTriggerSchema,
+  type TerminalRunStatus,
+} from './base.js';
 import { messageAttachmentSchema } from './chat.js';
 import * as Z from './z.js';
 
@@ -130,10 +136,17 @@ export const webhookEndpointSchema = T(
   'id,createdAt,updatedAt,name,agentId:sn,agentName:sn,url:sn,enabled:b,direction:e:inbound|outbound,events:ea:run.completed|run.failed|approval.requested|budget.alert',
 );
 export type WebhookEndpoint = Inf<typeof webhookEndpointSchema>;
+const webhookUrlSchema = tr.overwrite((v) => v.replace(/[\t\n\r]/g, ''));
+const validateWebhookUrl = (url: string, addIssue: (path: string, message: string) => void) => {
+  const p = Z.parseUrl(url);
+  if (!p || !/^https?:\/\//.test(url) || p.hostname === '')
+    addIssue('url', p && !/^https?:$/.test(p.protocol) ? 'URL 必须使用 http 或 https' : '请输入合法的 URL');
+  else if (Z.hasEmbeddedCredentials(p)) addIssue('url', 'Webhook URL 不能包含账号密码，请移除 URL 中的用户名或密码');
+};
 export const webhookEndpointCreateInputSchema = TS(
   'name:tne:100,direction:e:inbound|outbound,agentId:neo,events:eao:run.completed|run.failed|approval.requested|budget.alert',
   {
-    url: tr.overwrite((v) => v.replace(/[\t\n\r]/g, '')).optional(),
+    url: webhookUrlSchema.optional(),
   },
 ).superRefine((input, ctx) => {
   const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
@@ -144,31 +157,61 @@ export const webhookEndpointCreateInputSchema = TS(
     return;
   }
   if (!input.url) issue('url', '出站端点必须配置 URL');
-  else {
-    const p = Z.parseUrl(input.url);
-    if (!p || !/^https?:\/\//.test(input.url) || p.hostname === '')
-      issue('url', p && !/^https?:$/.test(p.protocol) ? 'URL 必须使用 http 或 https' : '请输入合法的 URL');
-    else if (Z.hasEmbeddedCredentials(p)) issue('url', 'Webhook URL 不能包含账号密码，请移除 URL 中的用户名或密码');
-  }
+  else validateWebhookUrl(input.url, issue);
   if (!input.events?.length) issue('events', '至少订阅一个事件');
   if (input.agentId !== undefined) issue('agentId', '出站端点不能绑定专家');
 });
 export type WebhookEndpointCreateInput = Inf<typeof webhookEndpointCreateInputSchema>;
+export const webhookEndpointUpdateInputSchema = TS('name:tneo:100,enabled:bo', {
+  url: webhookUrlSchema.optional(),
+  events: arr(webhookEventTypeSchema).min(1, '至少订阅一个事件').optional(),
+}).superRefine((input, ctx) => {
+  if (
+    input.name === undefined &&
+    input.enabled === undefined &&
+    input.url === undefined &&
+    input.events === undefined
+  ) {
+    ctx.addIssue({ code: 'custom', message: '至少提供一项修改' });
+    return;
+  }
+  if (input.url !== undefined)
+    validateWebhookUrl(input.url, (path, message) => ctx.addIssue({ code: 'custom', path: [path], message }));
+});
+export type WebhookEndpointUpdateInput = Inf<typeof webhookEndpointUpdateInputSchema>;
 export const webhookEndpointCreateResultSchema = webhookEndpointSchema.extend({ secret: s });
 export type WebhookEndpointCreateResult = Inf<typeof webhookEndpointCreateResultSchema>;
+export const webhookDeliveryStatusSchema = E('pending,delivering,succeeded,failed');
+export type WebhookDeliveryStatus = Inf<typeof webhookDeliveryStatusSchema>;
+export const webhookDeliverySchema = T(
+  'id,endpointId,sourceId,attempts:ni,nextAttemptAt,lastError:sn,createdAt,updatedAt,deliveredAt:sn',
+  {
+    eventType: webhookEventTypeSchema,
+    status: webhookDeliveryStatusSchema,
+  },
+);
+export type WebhookDelivery = Inf<typeof webhookDeliverySchema>;
+export const webhookDeliveryListQuerySchema = pageQuerySchema.extend({
+  status: webhookDeliveryStatusSchema.optional(),
+});
 export const externalRunInputSchema = TS('agentId:ne,conversationId:neo', {
   message: extMsgSchema,
 });
 export const externalRunAcceptedSchema = T('runId,conversationId,replayed:bo', {
   status: runStatusSchema,
 });
+export const runPendingActionSchema = T('type:e:tool_approval|question,count:pi');
+export type RunPendingAction = Inf<typeof runPendingActionSchema>;
 export const externalRunStatusSchema = T(
   'id,agentId,conversationId,createdAt,startedAt:sn,endedAt:sn,error:sn,costUsd:nn,turns:nn,inputTokens:nn,outputTokens:nn',
   {
     status: runStatusSchema,
     trigger: runTriggerSchema,
+    errorKind: runErrorKindSchema.nullable(),
+    pendingAction: runPendingActionSchema.nullable(),
   },
 );
+export type ExternalRunStatus = Inf<typeof externalRunStatusSchema>;
 export const inboundWebhookPayloadSchema = TS('eventId:ne:200,conversationId:neo', {
   message: extMsgSchema,
 });

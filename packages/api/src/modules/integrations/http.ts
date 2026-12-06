@@ -11,6 +11,7 @@ import { bearerToken } from '../../http/bearer.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
 import { type HttpEnv, type RequestContext as Ctx, requestContext } from '../../http/context.js';
 import { INVALID_JSON_BODY_MESSAGE } from '../../http/errors.js';
+import { readIdempotencyKey } from '../../http/idempotency.js';
 import { access } from '../../http/middleware.js';
 import { isoDates } from '../../lib/iso.js';
 import { principalOf } from '../auth/session.js';
@@ -19,18 +20,14 @@ import { authorizeRun } from '../runs/access.js';
 
 const bodyLimit = requestBodyLimit(1_048_576);
 const svc = (boundary: 'api-token' | 'webhook', reason: string) => access({ kind: 'service', boundary, reason });
-type SafeRes<T> = { success: true; data: T } | { success: false; error: { issues: { message: string }[] } };
-
-function parseJsonBody<T>(raw: string, schema: { safeParse(v: unknown): SafeRes<T> }): T {
+function parseJsonBody<T>(raw: string, schema: { parse(v: unknown): T }): T {
   let val: unknown;
   try {
     val = JSON.parse(raw);
   } catch {
     fail('INVALID_INPUT', INVALID_JSON_BODY_MESSAGE);
   }
-  const r = schema.safeParse(val);
-  if (!r.success) fail('INVALID_INPUT', r.error.issues[0]?.message ?? '请求体格式不正确');
-  return r.data;
+  return schema.parse(val);
 }
 function verifySig(secret: string, ts: string | undefined, sig: string | undefined, raw: string) {
   if (!ts || !sig || !/^\d{10}$|^\d{13}$/.test(ts)) return false;
@@ -55,6 +52,8 @@ async function authApiToken(ctx: Ctx, scope: S.IntegrationScope) {
     fail('UNAUTHORIZED', 'API token 无效、已撤销或已过期');
   await loadPrincipal(ctx, r.ownerBusinessId, 'API token 所属账户不可用');
   if (!r.scopes.includes(scope)) fail('FORBIDDEN', `API token 缺少 ${scope} 权限`);
+  ctx.apiTokenId = r.id;
+  await ctx.limit(scope === 'runs.create' ? 60 : 120, `v1.${scope}`);
   const onE = (err: unknown) => ctx.log.warn({ err, tokenId: r.id }, 'api token last used update failed');
   void repo.security.touchApiToken(ctx.db, r.id).catch(onE);
   return r;
@@ -100,9 +99,7 @@ export function registerIntegrationsHttp(app: Hono<HttpEnv>): void {
   app.post('/api/v1/runs', bodyLimit, apiSub, async (c) => {
     const ctx = requestContext(c);
     const tok = await authApiToken(ctx, 'runs.create');
-    const key = c.req.header('idempotency-key');
-    if (key !== undefined && (key.length < 1 || key.length > 200))
-      fail('INVALID_INPUT', 'Idempotency-Key 长度必须在 1 到 200 之间');
+    const key = readIdempotencyKey(ctx);
     const raw = await c.req.text().catch(() => fail('INVALID_INPUT', INVALID_JSON_BODY_MESSAGE));
     const run = parseJsonBody(raw, S.externalRunInputSchema);
     const aud = { agentId: run.agentId, tokenId: tok.id, idempotent: key !== undefined };
@@ -114,7 +111,11 @@ export function registerIntegrationsHttp(app: Hono<HttpEnv>): void {
     const tok = await authApiToken(ctx, 'runs.read');
     const run = await authorizeRun(ctx, c.req.param('id'), 'runs.read');
     if (run.initiatedBy !== tok.ownerBusinessId) notFound('run');
-    const out = isoDates(run, { costUsd: run.costUsd === null ? null : Number(run.costUsd) });
+    const pendingAction = S.isActiveRunStatus(run.status) ? await repo.runs.getRunPendingAction(ctx.db, run.id) : null;
+    const out = isoDates(run, {
+      costUsd: run.costUsd === null ? null : Number(run.costUsd),
+      pendingAction,
+    });
     return c.json(S.externalRunStatusSchema.parse(out));
   });
   app.post('/api/webhooks/inbound/:id', bodyLimit, whSvc, async (c) => {
@@ -126,8 +127,8 @@ export function registerIntegrationsHttp(app: Hono<HttpEnv>): void {
     const [ts, sig] = [c.req.header('x-agentport-timestamp'), c.req.header('x-agentport-signature')];
     if (!verifySig(secret, ts, sig, raw)) fail('UNAUTHORIZED', 'Webhook 签名校验失败');
     const data = parseJsonBody(raw, S.inboundWebhookPayloadSchema);
-    const hk = c.req.header('x-idempotency-key');
-    if (hk !== undefined && hk !== data.eventId) fail('INVALID_INPUT', 'X-Idempotency-Key 必须与 eventId 一致');
+    const hk = c.req.header('idempotency-key');
+    if (hk !== undefined && hk !== data.eventId) fail('INVALID_INPUT', 'Idempotency-Key 必须与 eventId 一致');
     const p = await loadPrincipal(ctx, ep.ownerBusinessId, 'Webhook 端点所属账户不可用');
     const run = { agentId: ep.agentId, message: data.message, conversationId: data.conversationId };
     const [src, act] = [['webhook', ep.id, data.eventId] as const, 'integration.webhook.triggered'];

@@ -1,5 +1,4 @@
 import { personalContract } from '@agentport/contract/personal';
-import { fail } from '@agentport/core';
 import { repo } from '@agentport/db';
 import { utcWindowStart } from '@agentport/shared';
 
@@ -8,8 +7,7 @@ import type { RequestContext } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, isoPage, mapPage, requireCursorPage } from '../../http/pagination.js';
 import { isoDates } from '../../lib/iso.js';
-import { SHARE_MISSING_MESSAGE } from '../../lib/outputs.js';
-import { auditShareRevoked, toOutputShare } from '../output-shares/shared.js';
+import { toOutputShare } from '../output-shares/shared.js';
 import { collectPersonalOutputs } from '../search/outputs.js';
 
 const os = routerFor(personalContract);
@@ -59,16 +57,6 @@ export const personalRouter = os.router({
       ),
       nextCursor: page.nextCursor,
     });
-  }),
-  revokeOutputShare: os.revokeOutputShare.handler(async ({ input: { params }, context: c }) => {
-    const biz = requireUser(c).businessId;
-    const owned = await repo.chat.findOwnedOutputShareById(c.db, biz, params.id);
-    if (!owned) fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
-    if (owned.revokedAt === null) {
-      const row = await repo.chat.revokeOwnedOutputShare(c.db, biz, params.id);
-      if (row) await auditShareRevoked(c, row);
-    }
-    return undefined;
   }),
   usage: os.usage.handler(
     async ({
