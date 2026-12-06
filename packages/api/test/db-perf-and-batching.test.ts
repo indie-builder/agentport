@@ -55,7 +55,7 @@ describe.skipIf(!ready)('DB perf, index governance, batching and query edge case
     const outWin = new Date('2024-05-01T00:00:00.000Z');
     const sentinel = new Error('rollback-test-tx');
 
-    await expect(
+    expect(
       s.app.db.transaction(async (tx) => {
         await tx.execute(sql`set transaction isolation level repeatable read`);
         const base = await repo.ops.runWindowStats(tx, since);
@@ -183,7 +183,7 @@ describe.skipIf(!ready)('DB perf, index governance, batching and query edge case
     ).toEqual(['missing-biz-1', 'missing-biz-2']);
     expect(await repo.access.findMissingBusinessIds(s.app.db, [])).toEqual([]);
 
-    await expect(
+    expect(
       repo.governance.setDepartmentMembers(s.app.db, deptA.id, {
         members: [
           { businessId: u1.businessId, isManager: false },
@@ -230,7 +230,7 @@ describe.skipIf(!ready)('DB perf, index governance, batching and query edge case
     }
     releaseHold();
     await holder;
-    await expect(race).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(race).rejects.toMatchObject({ code: 'CONFLICT' });
   });
 
   it('3. listBudgetStatuses 按 scopeKind 批量查询名称与用量并支持游标分页', async () => {

@@ -253,7 +253,7 @@ describe.skipIf(!ready)(
           expectedCurrentVersionId: d3.verId,
         }),
       ]);
-      reserved.release();
+      await reserved.release();
       expect(settled[0].status).toBe('fulfilled');
       // setCurrentVersion waited for updateBase commit and observed status = 'disabled' (returns null on guard conflict)
       expect(settled[1].status).toBe('fulfilled');
@@ -659,7 +659,7 @@ describe.skipIf(!ready)(
           restore: false,
         }),
       ]);
-      const codesCreate = [r1.statusCode, r2.statusCode].sort();
+      const codesCreate = [r1.statusCode, r2.statusCode].sort((a, b) => a - b);
       expect(codesCreate).toEqual([201, 409]);
 
       // 6b. Concurrent createAccount directly on repo with same businessId
@@ -692,7 +692,7 @@ describe.skipIf(!ready)(
         s.raw('PATCH', `accounts/${T.enc(accA.businessId)}`, { username: targetName }),
         s.raw('PATCH', `accounts/${T.enc(accB.businessId)}`, { username: targetName }),
       ]);
-      expect([u1.statusCode, u2.statusCode].sort()).toEqual([200, 409]);
+      expect([u1.statusCode, u2.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
 
       // 6d. Concurrent repo.access.updateAccount directly -> AppError('CONFLICT')
       const [accC, accD] = await Promise.all([s.account('user'), s.account('user')]);

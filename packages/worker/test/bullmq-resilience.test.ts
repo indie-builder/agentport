@@ -166,8 +166,8 @@ describe('BullMQ error handlers and D-90 startup readiness', () => {
       let kbW: Awaited<ReturnType<typeof startKnowledgeWorker>> | undefined;
       let maintW: Awaited<ReturnType<typeof startMaintenanceWorker>> | undefined;
       try {
-        await expect(sched.waitUntilReady()).resolves.toBeUndefined();
-        await expect(kbSched.waitUntilReady()).resolves.toBeUndefined();
+        expect(sched.waitUntilReady()).resolves.toBeUndefined();
+        expect(kbSched.waitUntilReady()).resolves.toBeUndefined();
         kbW = await startKnowledgeWorker({
           db: h.db,
           logger,

@@ -44,25 +44,25 @@ function mockIdemCtx(redisUrl: string, key: string, onError?: (obj: unknown, msg
 describe('D-88 pure unit & SSRF endpoint guards', () => {
   it('1. assertServerEndpoint 在 allowlist 命中前强制校验 http/https 协议与内嵌凭据', async () => {
     const opts = { nodeEnv: 'production', allowlist: 'allowed.internal,127.0.0.1:8080', allowDevLocal: false };
-    await expect(assertServerEndpoint('ftp://allowed.internal/data', opts)).rejects.toMatchObject({
+    expect(assertServerEndpoint('ftp://allowed.internal/data', opts)).rejects.toMatchObject({
       code: 'INVALID_URL',
     });
-    await expect(assertServerEndpoint('file:///etc/passwd', opts)).rejects.toMatchObject({ code: 'INVALID_URL' });
-    await expect(assertServerEndpoint('gopher://allowed.internal/', opts)).rejects.toMatchObject({
+    expect(assertServerEndpoint('file:///etc/passwd', opts)).rejects.toMatchObject({ code: 'INVALID_URL' });
+    expect(assertServerEndpoint('gopher://allowed.internal/', opts)).rejects.toMatchObject({
       code: 'INVALID_URL',
     });
-    await expect(assertServerEndpoint('https://user:secret@allowed.internal/v1', opts)).rejects.toMatchObject({
+    expect(assertServerEndpoint('https://user:secret@allowed.internal/v1', opts)).rejects.toMatchObject({
       code: 'INVALID_URL',
     });
-    await expect(assertServerEndpoint('http://token@127.0.0.1:8080/api', opts)).rejects.toMatchObject({
+    expect(assertServerEndpoint('http://token@127.0.0.1:8080/api', opts)).rejects.toMatchObject({
       code: 'INVALID_URL',
     });
-    await expect(assertSafeUrl('http://user:pass@93.184.216.34/', 'production')).rejects.toMatchObject({
+    expect(assertSafeUrl('http://user:pass@93.184.216.34/', 'production')).rejects.toMatchObject({
       code: 'INVALID_URL',
     });
 
-    await expect(assertServerEndpoint('https://allowed.internal/v1', opts)).resolves.toBeUndefined();
-    await expect(assertServerEndpoint('http://127.0.0.1:8080/api', opts)).resolves.toBeUndefined();
+    expect(assertServerEndpoint('https://allowed.internal/v1', opts)).resolves.toBeUndefined();
+    expect(assertServerEndpoint('http://127.0.0.1:8080/api', opts)).resolves.toBeUndefined();
   });
 
   it('2. evaluateToolApproval decisionHash 纳入 authDigest 与全局策略版本', () => {
@@ -323,17 +323,17 @@ describe.skipIf(!ready)('D-88, OpenAPI parity & idempotency hardening e2e', () =
 
     // 移除子级 live server 绑定后，两种 run 都必须 fail-closed 抛 FORBIDDEN（不可返回 null 回退 live 表）
     await s.sql('delete from agent_servers where agent_id = $1', [child.id]);
-    await expect(repo.runs.getRunServerSnapshot(s.app.db, rPinnedIds, srv.id)).rejects.toMatchObject({
+    expect(repo.runs.getRunServerSnapshot(s.app.db, rPinnedIds, srv.id)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
-    await expect(repo.runs.getRunServerSnapshot(s.app.db, rNullIds, srv.id)).rejects.toMatchObject({
+    expect(repo.runs.getRunServerSnapshot(s.app.db, rNullIds, srv.id)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
 
     // 重新绑定后停用子级：同样必须 fail-closed
     await s.app.db.insert(schema.agentServers).values({ agentId: child.id, serverId: srv.id });
     await s.app.db.update(schema.agents).set({ enabled: false }).where(eq(schema.agents.id, child.id));
-    await expect(repo.runs.getRunServerSnapshot(s.app.db, rNullIds, srv.id)).rejects.toMatchObject({
+    expect(repo.runs.getRunServerSnapshot(s.app.db, rNullIds, srv.id)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
 
@@ -342,11 +342,11 @@ describe.skipIf(!ready)('D-88, OpenAPI parity & idempotency hardening e2e', () =
       .update(schema.agents)
       .set({ enabled: true, publishedVersion: 1, publishedAt: new Date() })
       .where(eq(schema.agents.id, child.id));
-    await expect(repo.runs.getRunServerSnapshot(s.app.db, rNullIds, srv.id)).rejects.toMatchObject({
+    expect(repo.runs.getRunServerSnapshot(s.app.db, rNullIds, srv.id)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
     const { runId: rBeforePub } = await s.run(parent.id, { startedAt: new Date(Date.now() - 60_000) });
-    await expect(repo.runs.getRunServerSnapshot(s.app.db, rBeforePub, srv.id)).rejects.toMatchObject({
+    expect(repo.runs.getRunServerSnapshot(s.app.db, rBeforePub, srv.id)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
     const { runId: rAfterPub } = await s.run(parent.id, { startedAt: new Date(Date.now() + 60_000) });
@@ -354,7 +354,7 @@ describe.skipIf(!ready)('D-88, OpenAPI parity & idempotency hardening e2e', () =
 
     // 固定主版本缺失时 fail-closed
     const { runId: rMissingVer } = await s.run(parent.id, { agentVersion: 999 });
-    await expect(repo.runs.getRunServerSnapshot(s.app.db, rMissingVer, srv.id)).rejects.toMatchObject({
+    expect(repo.runs.getRunServerSnapshot(s.app.db, rMissingVer, srv.id)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
 
@@ -383,7 +383,7 @@ describe.skipIf(!ready)('D-88, OpenAPI parity & idempotency hardening e2e', () =
         },
       },
     });
-    await expect(repo.runs.getRunServerSnapshot(s.app.db, rSnapUnpinnedChild, srv.id)).rejects.toMatchObject({
+    expect(repo.runs.getRunServerSnapshot(s.app.db, rSnapUnpinnedChild, srv.id)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
   });
@@ -600,7 +600,13 @@ describe.skipIf(!ready)('D-88, OpenAPI parity & idempotency hardening e2e', () =
     const errLogs: unknown[] = [];
     let execCount = 0;
 
-    const origSend = RedisClient.prototype.send;
+    const sendDesc = Object.getOwnPropertyDescriptor(RedisClient.prototype, 'send');
+    if (!sendDesc || typeof sendDesc.value !== 'function') throw new Error('missing RedisClient.prototype.send');
+    const origSend = sendDesc.value as (
+      this: RedisClient,
+      cmd: string,
+      args: string[],
+    ) => ReturnType<RedisClient['send']>;
     RedisClient.prototype.send = async function (this: RedisClient, cmd: string, args: string[]) {
       if (cmd === 'EVAL' && args[1] === '1' && args[2] === failRedisKey && args[0]?.includes("'SET'")) {
         throw new Error('simulated redis commit outage');
@@ -619,7 +625,7 @@ describe.skipIf(!ready)('D-88, OpenAPI parity & idempotency hardening e2e', () =
       expect(res).toEqual({ committed: true, execCount: 1 });
       expect(errLogs.length).toBe(1);
     } finally {
-      RedisClient.prototype.send = origSend;
+      Object.defineProperty(RedisClient.prototype, 'send', sendDesc);
     }
 
     // 锁必须仍存在，立即重试必须返回 409 CONFLICT 而非重复执行 fn

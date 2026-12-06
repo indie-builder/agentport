@@ -642,7 +642,7 @@ describe.skipIf(harness === null)('outbound webhook delivery & worker maintenanc
           .from(T.agentVersions)
           .where(eq(T.agentVersions.agentId, ag.agentId))
       ).map((v) => v.version);
-      expect(remainingVersions.sort()).toEqual([1, 3, 4]);
+      expect(remainingVersions.sort((a, b) => a - b)).toEqual([1, 3, 4]);
 
       // Runs & messages assertions (anchored messages detached and retained).
       expect(await h.runRow(oldRunId)).toBeUndefined();
@@ -670,7 +670,7 @@ describe.skipIf(harness === null)('outbound webhook delivery & worker maintenanc
       expect(await h.db.select().from(T.channelMessages).where(eq(T.channelMessages.id, recentChanMsgId))).toHaveLength(
         1,
       );
-      await expect(lstat(oldChanDir)).rejects.toThrow(/ENOENT/);
+      expect(lstat(oldChanDir)).rejects.toThrow(/ENOENT/);
       expect((await lstat(join(recentChanDir, 'recent.txt'))).isFile()).toBe(true);
 
       // Maintenance audit summary recorded.

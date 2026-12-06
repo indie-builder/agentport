@@ -339,14 +339,14 @@ describe('worker sandbox runtime optimizations', () => {
       name: 'w-retry',
       signal: sig,
     });
-    sbx.child.stdin.write('{"seq":1}\n');
+    await sbx.child.stdin.write('{"seq":1}\n');
     await pullStarted.promise;
-    sbx.child.stdin.write('{"seq":2}\n');
+    await sbx.child.stdin.write('{"seq":2}\n');
     pullRelease.resolve();
     const out = await new Response(sbx.child.stdout).text();
     expect(await sbx.child.exited).toBe(0);
     expect(out).toContain('{"type":"ready"}');
-    sbx.child.stdin.write('{"seq":3}\n');
+    await sbx.child.stdin.write('{"seq":3}\n');
     expect(respawnedWrites).toEqual(['{"seq":1}\n', '{"seq":2}\n', '{"seq":3}\n']);
 
     // destroyAll() 必须等待正在进行的 cache retry pull 完结并中止，而不是提前返回。

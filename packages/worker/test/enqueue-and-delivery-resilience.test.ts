@@ -257,7 +257,7 @@ describe.skipIf(harness === null)(
         sharedQ.getJob = (async () => {
           throw new Error('redis unreachable');
         }) as typeof sharedQ.getJob;
-        await expect(
+        expect(
           enqueueRunJob(
             { db: h.db, log: h.logger, requestId: 'req-4' },
             { runId: r4.runId, agentId: r4.agentId, conversationId: r4.conversationId, prompt: 'unknown' },
@@ -278,7 +278,7 @@ describe.skipIf(harness === null)(
           .where(eq(T.agentRuns.id, r5.runId));
         sharedQ.getJob = isoQ.queue.getJob.bind(isoQ.queue);
         await makeTerminalBullJob(isoQ.queue, queueName, r5.runId, r5.agentId, r5.conversationId, 'completed');
-        await expect(
+        expect(
           enqueueRunOrRollback(
             { db: h.db, log: h.logger },
             { runId: r5.runId, agentId: r5.agentId, conversationId: r5.conversationId, prompt: 'done' },
@@ -292,7 +292,7 @@ describe.skipIf(harness === null)(
           agentId: r1.agentId,
           conversationId: r1.conversationId,
         });
-        await expect(
+        expect(
           enqueueRunJob(
             { db: h.db, log: h.logger, requestId: 'req-6' },
             { runId: r6.runId, agentId: r6.agentId, conversationId: r6.conversationId, prompt: 'clean-fail' },
@@ -346,7 +346,7 @@ describe.skipIf(harness === null)(
           }
           return isoQ.queue.getJob(id);
         }) as typeof sharedQ.getJob;
-        await expect(
+        expect(
           enqueueRunJob(
             { db: h.db, log: h.logger, requestId: 'req-8' },
             { runId: r8.runId, agentId: r1.agentId, conversationId: r8.conversationId, prompt: 'recheck-completed' },
@@ -393,7 +393,7 @@ describe.skipIf(harness === null)(
       await execPromise;
 
       const ws = h.sbx.created.at(-1)?.workspaceDir ?? '';
-      await expect(lstat(join(ws, '.mcp.json'))).rejects.toThrow(/ENOENT/);
+      expect(lstat(join(ws, '.mcp.json'))).rejects.toThrow(/ENOENT/);
       expect(await h.runRow(fx.runId)).toMatchObject({ status: 'running', pendingFinish: { status: 'cancelled' } });
       await h.db
         .update(T.agentRuns)

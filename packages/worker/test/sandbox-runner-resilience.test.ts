@@ -26,12 +26,12 @@ const io = {
     | undefined,
 };
 
-mock.module('../../sandbox/src/ndjson.js', () => ({
+await mock.module('../../sandbox/src/ndjson.js', () => ({
   ...realNdjson,
   openStdinLines: () => ({ next: async () => (io.nextLine ? io.nextLine() : null), close() {} }),
 }));
 
-mock.module('@anthropic-ai/claude-agent-sdk', () => ({
+await mock.module('@anthropic-ai/claude-agent-sdk', () => ({
   forkSession: async () => (io.forkImpl ? io.forkImpl() : { sessionId: 'forked-session' }),
   query: (p: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => {
     if (!io.queryImpl) throw new Error('missing queryImpl');

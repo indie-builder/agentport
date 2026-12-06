@@ -170,10 +170,10 @@ export async function withIdempotency<T, R = never>(
 
   let savedRecovery: R | undefined = recovery;
   let stopped = false;
-  let inflightRenew: Promise<void> | null = null;
+  const renewState: { inflight: Promise<void> | null } = { inflight: null };
   const renewTimer = setInterval(() => {
-    if (stopped || inflightRenew !== null) return;
-    inflightRenew = evalRedis(ctx.config.REDIS_URL, RENEW_LOCK_LUA, redisKey, inProgress, String(lockTtl))
+    if (stopped || renewState.inflight !== null) return;
+    renewState.inflight = evalRedis(ctx.config.REDIS_URL, RENEW_LOCK_LUA, redisKey, inProgress, String(lockTtl))
       .then((renewed) => {
         if (Number(renewed) !== 1) {
           stopped = true;
@@ -182,10 +182,15 @@ export async function withIdempotency<T, R = never>(
       })
       .catch(() => undefined)
       .finally(() => {
-        inflightRenew = null;
+        renewState.inflight = null;
       });
   }, renewMs);
   renewTimer.unref?.();
+  const stopRenew = async () => {
+    stopped = true;
+    clearInterval(renewTimer);
+    if (renewState.inflight) await renewState.inflight;
+  };
 
   let result: T;
   try {
@@ -196,9 +201,7 @@ export async function withIdempotency<T, R = never>(
       },
     });
   } catch (err) {
-    stopped = true;
-    clearInterval(renewTimer);
-    await inflightRenew;
+    await stopRenew();
     if (savedRecovery !== undefined) {
       const retryPayload = JSON.stringify({
         state: 'retry',
@@ -219,9 +222,7 @@ export async function withIdempotency<T, R = never>(
     throw err;
   }
 
-  stopped = true;
-  clearInterval(renewTimer);
-  await inflightRenew;
+  await stopRenew();
   const donePayload = JSON.stringify({
     state: 'done',
     requestHash,
