@@ -70,6 +70,9 @@ const LANG_ALIASES: Record<string, SupportedLang> = {
 const SUPPORTED_LANGUAGES = [...Object.keys(LANG_LOADERS), ...Object.keys(LANG_ALIASES)];
 const MAX_CACHE_ENTRIES = 500;
 const MAX_CACHE_COST = 150_000;
+const FRAME_BUDGET_MS = 6;
+const MAX_JOBS_PER_FRAME = 1;
+const SYNC_HIGHLIGHT_CHAR_LIMIT = 600;
 
 let highlighterPromise: Promise<HighlighterCore> | undefined;
 let highlighterReady: HighlighterCore | undefined;
@@ -78,6 +81,54 @@ const langPromises = new Map<SupportedLang, Promise<void>>();
 const loadedThemeNames = new Set<string>();
 const resultCache = new Map<string, { cost: number; result: HighlightResult }>();
 let totalCacheCost = 0;
+
+const highlightQueue: Array<() => void> = [];
+let frameTickScheduled = false;
+let frameSyncUsed = false;
+const pendingCallbacks = new Map<string, Set<(result: HighlightResult) => void>>();
+
+function flushHighlightQueue(): void {
+  frameTickScheduled = false;
+  frameSyncUsed = false;
+
+  if (highlightQueue.length === 0) return;
+
+  const start = typeof performance !== 'undefined' ? performance.now() : 0;
+  let processed = 0;
+
+  while (highlightQueue.length > 0 && processed < MAX_JOBS_PER_FRAME) {
+    const job = highlightQueue.shift();
+    if (!job) break;
+    job();
+    processed += 1;
+    if (typeof performance !== 'undefined' && performance.now() - start >= FRAME_BUDGET_MS) {
+      break;
+    }
+  }
+
+  if (processed > 0) markFrameSyncUsed();
+  if (highlightQueue.length > 0) scheduleFrameTick();
+}
+
+function scheduleFrameTick(): void {
+  if (frameTickScheduled || typeof requestAnimationFrame !== 'function') return;
+  frameTickScheduled = true;
+  requestAnimationFrame(flushHighlightQueue);
+}
+
+function markFrameSyncUsed(): void {
+  frameSyncUsed = true;
+  scheduleFrameTick();
+}
+
+function enqueueHighlightJob(job: () => void): void {
+  if (typeof requestAnimationFrame !== 'function') {
+    job();
+    return;
+  }
+  highlightQueue.push(job);
+  scheduleFrameTick();
+}
 
 function resolveLanguage(language: string): SupportedLang | undefined {
   const norm = language.trim().toLowerCase();
@@ -233,24 +284,54 @@ export function createCodeHighlighter(options: {
       const cached = getCached(cacheKey);
       if (cached) return cached;
 
+      const existingCallbacks = pendingCallbacks.get(cacheKey);
+      if (existingCallbacks && (callback || !highlighterReady || !loadedLangs.has(lang))) {
+        if (callback) existingCallbacks.add(callback);
+        return plainTokens(code);
+      }
+
+      const hasRaf = typeof requestAnimationFrame === 'function';
       if (highlighterReady && loadedLangs.has(lang)) {
-        const result = runHighlight(highlighterReady, code, lang, themes, defaultThemes);
-        setCached(cacheKey, code, result);
-        return result;
+        const canRunSync = !callback || !hasRaf || (!frameSyncUsed && code.length <= SYNC_HIGHLIGHT_CHAR_LIMIT);
+        if (canRunSync) {
+          if (hasRaf && callback) markFrameSyncUsed();
+          const result = runHighlight(highlighterReady, code, lang, themes, defaultThemes);
+          setCached(cacheKey, code, result);
+          return result;
+        }
+      }
+
+      const callbacks = existingCallbacks ?? new Set<(result: HighlightResult) => void>();
+      if (callback) callbacks.add(callback);
+      if (!existingCallbacks) pendingCallbacks.set(cacheKey, callbacks);
+
+      const commit = (hl: HighlighterCore) => {
+        const cbs = pendingCallbacks.get(cacheKey);
+        pendingCallbacks.delete(cacheKey);
+        try {
+          const hit = getCached(cacheKey);
+          const result = hit ?? runHighlight(hl, code, lang, themes, defaultThemes);
+          if (!hit) setCached(cacheKey, code, result);
+          if (cbs) {
+            for (const cb of cbs) cb(result);
+          }
+        } catch (err) {
+          console.error('[CodeHighlighter] Failed to highlight code:', err);
+        }
+      };
+
+      if (highlighterReady && loadedLangs.has(lang)) {
+        const hl = highlighterReady;
+        enqueueHighlightJob(() => commit(hl));
+        return plainTokens(code);
       }
 
       void ensureLanguage(lang, defaultThemes)
         .then((hl) => {
-          const hit = getCached(cacheKey);
-          if (hit) {
-            callback?.(hit);
-            return;
-          }
-          const result = runHighlight(hl, code, lang, themes, defaultThemes);
-          setCached(cacheKey, code, result);
-          callback?.(result);
+          enqueueHighlightJob(() => commit(hl));
         })
         .catch((err) => {
+          pendingCallbacks.delete(cacheKey);
           console.error('[CodeHighlighter] Failed to highlight code:', err);
         });
 
