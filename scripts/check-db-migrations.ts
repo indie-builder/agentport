@@ -1,6 +1,8 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
+import { findStaleDistPackages } from './check-dist-fresh.js';
+
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const listSql = (dir: string) =>
   existsSync(dir)
@@ -86,14 +88,25 @@ const drizzleBin = (root: string) => {
   return existsSync(local) ? local : join(root, 'node_modules', '.bin', 'drizzle-kit');
 };
 
+const drizzleEntry = (root: string) => {
+  for (const rel of [
+    join('packages', 'db', 'node_modules', 'drizzle-kit', 'bin.cjs'),
+    join('node_modules', 'drizzle-kit', 'bin.cjs'),
+  ]) {
+    const p = join(root, rel);
+    if (existsSync(p)) return p;
+  }
+  return null;
+};
+
 async function runDrizzleChecks(root: string, migrationsDir: string, count: number, tmpDir: string) {
-  const bin = drizzleBin(root);
+  const entry = drizzleEntry(root);
+  const bin = entry ?? drizzleBin(root);
   if (!existsSync(bin)) return `[db-migrations] 找不到 drizzle-kit 可执行文件: ${bin}`;
-  if (
-    !existsSync(join(root, 'packages/shared/dist/index.js')) ||
-    !existsSync(join(root, 'packages/core/dist/index.js'))
-  ) {
-    return '[db-migrations] 缺少 workspace dist 产物，请先运行 bun run typecheck:backend 后再执行 bun run lint:db';
+  const drizzleCmd = entry ? [process.execPath, entry] : [bin];
+  const stale = findStaleDistPackages(root, ['shared', 'core']);
+  if (stale.length) {
+    return `[db-migrations] workspace dist 产物缺失或过期 (${stale.map((i) => `${i.pkg}: ${i.reason} ${i.detail}`).join(', ')})，请先运行 bun run emit:dist（或 bun run typecheck:backend）后再执行 bun run lint:db`;
   }
   const dbDir = join(root, 'packages', 'db');
   mkdirSync(tmpDir, { recursive: true });
@@ -103,10 +116,10 @@ async function runDrizzleChecks(root: string, migrationsDir: string, count: numb
     cpSync(migrationsDir, tmpMig, { recursive: true });
     const outRel = relative(dbDir, tmpMig).replaceAll('\\', '/');
     const [chk, gen] = await Promise.all([
-      runCmd([bin, 'check'], dbDir),
+      runCmd([...drizzleCmd, 'check'], dbDir),
       runCmd(
         [
-          bin,
+          ...drizzleCmd,
           'generate',
           '--dialect',
           'postgresql',

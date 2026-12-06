@@ -112,7 +112,7 @@
 ## Redis：共享实例切库清库、主动 `close` 与写入窗口丢流头
 
 - **现象 / 原因**：在共享 Redis 切库号执行 `FLUSHDB` 仍可能误伤共享数据；主动 `close()` 同样触发 `onclose` 易与排空重入；worker 事件写入量大于 Redis Stream MAXLEN/TTL 会令重连丢流头。
-- **规避**：测试/验收一律起独享临时 Redis 容器（禁对共享实例 `FLUSHDB`）；排空与连接释放分离；流长度与客户端重连按 `shared/run-stream.ts` 单一契约对齐。
+- **规避**：禁对共享开发/生产 Redis 实例切库 `FLUSHDB`（测试专用持久化容器 `agentport_backend_test_redis` 经 DB 1..15 原子租约隔离，超额或验收起独享临时 Redis 容器）；排空与连接释放分离；流长度与客户端重连按 `shared/run-stream.ts` 单一契约对齐。
 
 ## 并发：入队 503 迟到投递、幂等重放 `jobId` 与行锁竞争
 

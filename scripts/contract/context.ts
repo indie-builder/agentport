@@ -2,7 +2,14 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative } from 'node:path';
 
 import { parse, type ParseResult } from '@babel/parser';
-import traverse, { type Binding, type NodePath } from '@babel/traverse';
+import traverse, { type Binding, type NodePath, type TraverseOptions, type Visitor } from '@babel/traverse';
+import {
+  type Comment,
+  type Node as OxcNode,
+  type ParseResult as OxcParseResult,
+  parseSync,
+  Visitor as OxcVisitor,
+} from 'oxc-parser';
 
 import {
   type AstNode,
@@ -18,13 +25,106 @@ import {
 } from './ast-utils.js';
 import { findCycles } from './cycles.js';
 
-export type ModuleImport = {
-  specifier: string;
-  line: number;
-  isTypeOnly: boolean;
-  isDynamic: boolean;
-};
+export type ModuleImport = { specifier: string; line: number; isTypeOnly: boolean; isDynamic: boolean };
 export type RuleModule = { rules: readonly string[]; run: (ctx: ContractContext) => void };
+
+type SplitKey<S extends string> = S extends `${infer L}|${infer R}` ? L | SplitKey<R> : S;
+type VisitNode<N extends AstNode> =
+  ((path: NodePath<N>) => void) | { enter?: (path: NodePath<N>) => void; exit?: (path: NodePath<N>) => void };
+type AstVisitorOpt<K extends string> = K extends keyof TraverseOptions
+  ? TraverseOptions[K]
+  : K extends `${string}|${string}`
+    ? VisitNode<Extract<AstNode, { type: SplitKey<K> }>>
+    : K extends keyof Visitor
+      ? Visitor[K]
+      : never;
+
+const OXC_WRAPPERS = new Set([
+  'TSAsExpression',
+  'TSSatisfiesExpression',
+  'TSNonNullExpression',
+  'ParenthesizedExpression',
+  'ChainExpression',
+]);
+
+function unwrapOxc(node: OxcNode | null | undefined): OxcNode | null | undefined {
+  let cur = node;
+  while (cur && OXC_WRAPPERS.has(cur.type) && 'expression' in cur) cur = cur.expression as OxcNode;
+  return cur;
+}
+
+function oxcStringLiteral(node: OxcNode | null | undefined): string | undefined {
+  const u = unwrapOxc(node);
+  if (u?.type === 'Literal' && typeof u.value === 'string') return u.value;
+  if (u?.type === 'TemplateLiteral' && u.expressions.length === 0) return u.quasis[0]?.value.cooked ?? undefined;
+  return undefined;
+}
+
+function isOxcRequireCallee(node: OxcNode): boolean {
+  const u = unwrapOxc(node);
+  if (!u) return false;
+  if (u.type === 'Identifier') return u.name === 'require';
+  if (u.type !== 'MemberExpression') return false;
+  const prop = !u.computed
+    ? u.property.type === 'Identifier'
+      ? u.property.name
+      : undefined
+    : oxcStringLiteral(u.property);
+  if (prop !== 'require') return false;
+  const obj = unwrapOxc(u.object);
+  return obj?.type === 'Identifier' && obj.name === 'globalThis';
+}
+
+function buildLineStarts(src: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < src.length; i += 1) {
+    const c = src.charCodeAt(i);
+    if (c === 13) {
+      if (src.charCodeAt(i + 1) === 10) i += 1;
+      starts.push(i + 1);
+    } else if (c === 10 || c === 0x2028 || c === 0x2029) {
+      starts.push(i + 1);
+    }
+  }
+  return starts;
+}
+
+function lineAtOffset(starts: readonly number[], offset: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if ((starts[mid] ?? 0) <= offset) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return hi + 1;
+}
+
+function stripCommentsFromOxc(src: string, comments: readonly Comment[]): string {
+  if (!comments.length) return src;
+  let out = '';
+  let copyStart = 0;
+  for (const c of comments) {
+    if (c.start > copyStart) out += src.slice(copyStart, c.start);
+    const span = c.end - c.start;
+    if (c.type === 'Block') {
+      const slice = src.slice(c.start, c.end);
+      out += slice.includes('\n') ? slice.replace(/[^\n]/g, ' ') : ' '.repeat(span);
+    } else {
+      out += ' '.repeat(span);
+    }
+    copyStart = c.end;
+  }
+  return copyStart < src.length ? out + src.slice(copyStart) : out;
+}
+
+const isTypeOnlyImportExport = (
+  kind: string | null | undefined,
+  specs: readonly { type: string; importKind?: string | null; exportKind?: string | null }[],
+  specType: string,
+) =>
+  kind === 'type' ||
+  (specs.length > 0 && specs.every((s) => s.type === specType && (s.importKind ?? s.exportKind) === 'type'));
 
 export const matchesPackage = (spec: string, pkg: string): boolean => spec === pkg || spec.startsWith(`${pkg}/`);
 const lineAt = (src: string, index: number): number => src.slice(0, index).split('\n').length;
@@ -97,6 +197,7 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
   const problems: string[] = [];
   const sources = new Map<string, string>();
   const strippedSources = new Map<string, string>();
+  const oxcResults = new Map<string, OxcParseResult>();
   const asts = new Map<string, ParseResult>();
   const modules = new Map<string, ParsedModule>();
   const fileImports = new Map<string, ModuleImport[]>();
@@ -107,56 +208,33 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
     if (!activeRules || activeRules.has(rule)) problems.push(`[${rule}] ${message}`);
   };
   const rel = (file: string): string => relative(root, file);
-
-  const read = (file: string): string => {
-    let text = sources.get(file);
-    if (text === undefined) {
-      text = readFileSync(file, 'utf8');
-      sources.set(file, text);
-    }
-    return text;
+  const cached = <V>(map: Map<string, V>, key: string, compute: () => V): V => {
+    const hit = map.get(key);
+    if (hit !== undefined) return hit;
+    const val = compute();
+    map.set(key, val);
+    return val;
   };
-
-  const parseFile = (file: string): ParseResult => {
-    let ast = asts.get(file);
-    if (!ast) {
-      ast = parse(read(file), {
+  const read = (file: string): string => cached(sources, file, () => readFileSync(file, 'utf8'));
+  const parseOxc = (file: string): OxcParseResult =>
+    cached(oxcResults, file, () =>
+      parseSync(file, read(file), { sourceType: 'module', lang: file.endsWith('.tsx') ? 'tsx' : 'ts' }),
+    );
+  const parseFile = (file: string): ParseResult =>
+    cached(asts, file, () =>
+      parse(read(file), {
         sourceFilename: file,
         sourceType: 'module',
         plugins: file.endsWith('.tsx') ? ['typescript', 'jsx'] : ['typescript'],
-      });
-      asts.set(file, ast);
-    }
-    return ast;
-  };
-
-  const readStripped = (file: string): string => {
-    let stripped = strippedSources.get(file);
-    if (stripped !== undefined) return stripped;
-    const src = read(file);
-    if (!src.includes('//') && !src.includes('/*')) {
-      strippedSources.set(file, src);
-      return src;
-    }
-    const comments = parseFile(file).comments ?? [];
-    if (comments.length === 0) {
-      strippedSources.set(file, src);
-      return src;
-    }
-    let out = '';
-    let pos = 0;
-    for (const c of comments) {
-      const start = c.start ?? pos;
-      const end = c.end ?? start;
-      if (start > pos) out += src.slice(pos, start);
-      out += src.slice(start, end).replace(/[^\n]/g, ' ');
-      pos = Math.max(pos, end);
-    }
-    stripped = out + src.slice(pos);
-    strippedSources.set(file, stripped);
-    return stripped;
-  };
-
+      }),
+    );
+  const traverseAst = <T extends object>(file: string, visitor: { [K in keyof T]: AstVisitorOpt<K & string> }): void =>
+    traverse(parseFile(file), { noScope: true, ...(visitor as TraverseOptions & Visitor) });
+  const readStripped = (file: string): string =>
+    cached(strippedSources, file, () => {
+      const src = read(file);
+      return src.includes('//') || src.includes('/*') ? stripCommentsFromOxc(src, parseOxc(file).comments) : src;
+    });
   const readModule = (file: string): ParsedModule => {
     const cached = modules.get(file);
     if (cached) return cached;
@@ -172,71 +250,128 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
     if (!parsed) throw new Error(`Failed to traverse program: ${file}`);
     return parsed;
   };
-
-  const getModuleImports = (file: string): ModuleImport[] => {
-    const cached = fileImports.get(file);
-    if (cached) return cached;
+  const extractImportsOxc = (file: string, stripped: string): ModuleImport[] | null => {
+    if (!stripped.includes('import') && !stripped.includes('export') && !stripped.includes('require')) return [];
+    const oxc = parseOxc(file);
+    if (oxc.errors.length) return null;
+    const src = read(file);
+    let starts: number[] | undefined;
+    const lineOf = (offset: number) => lineAtOffset((starts ??= buildLineStarts(src)), offset);
     const imports: ModuleImport[] = [];
-    const push = (
-      specifier: string | undefined,
-      loc: { start: { line: number } } | null | undefined,
-      isTypeOnly: boolean,
-      isDynamic = false,
-    ) => {
-      if (specifier !== undefined) imports.push({ specifier, line: loc?.start.line ?? 0, isTypeOnly, isDynamic });
+    const push = (spec: string | undefined, offset: number, isTypeOnly: boolean, isDynamic = false) => {
+      if (spec !== undefined) imports.push({ specifier: spec, line: lineOf(offset), isTypeOnly, isDynamic });
     };
-    const needRequireScope = /\brequire\b/.test(readStripped(file));
+    const needAst =
+      /\bimport\s*\(/.test(stripped) ||
+      /\brequire\b/.test(stripped) ||
+      /\{\s*\}\s*from\b/.test(stripped) ||
+      /\b(?:module|namespace)\b/.test(stripped);
+    if (!needAst) {
+      const sis = oxc.module.staticImports;
+      const ses = oxc.module.staticExports.filter(
+        (se) => se.entries[0]?.moduleRequest != null && src.startsWith('export', se.start),
+      );
+      let i = 0;
+      let j = 0;
+      while (i < sis.length || j < ses.length) {
+        const si = sis[i];
+        const se = ses[j];
+        if (si && (!se || si.start <= se.start)) {
+          i += 1;
+          const isTypeOnly = si.entries.length
+            ? si.entries.every((e) => e.isType)
+            : /^import\s+type\b/.test(stripped.slice(si.start, si.moduleRequest.start));
+          push(si.moduleRequest.value, si.start, isTypeOnly);
+        } else if (se) {
+          j += 1;
+          const req = se.entries[0]?.moduleRequest;
+          if (req)
+            push(
+              req.value,
+              se.start,
+              se.entries.every((e) => e.isType),
+            );
+        }
+      }
+      return imports;
+    }
+    const hasRequireKw = /\brequire\b/.test(stripped);
+    let hasRequireCall = false;
+    new OxcVisitor({
+      ImportDeclaration(n) {
+        push(n.source.value, n.start, isTypeOnlyImportExport(n.importKind, n.specifiers, 'ImportSpecifier'));
+      },
+      ExportNamedDeclaration(n) {
+        if (n.source)
+          push(n.source.value, n.start, isTypeOnlyImportExport(n.exportKind, n.specifiers, 'ExportSpecifier'));
+      },
+      ExportAllDeclaration(n) {
+        push(n.source.value, n.start, n.exportKind === 'type');
+      },
+      TSImportEqualsDeclaration(n) {
+        if (n.moduleReference.type === 'TSExternalModuleReference')
+          push(n.moduleReference.expression.value, n.start, n.importKind === 'type');
+      },
+      ImportExpression(n) {
+        push(oxcStringLiteral(n.source), n.start, false, true);
+      },
+      TSImportType(n) {
+        push(oxcStringLiteral(n.source), n.start, true);
+      },
+      ...(hasRequireKw
+        ? {
+            CallExpression(n) {
+              if (isOxcRequireCallee(n.callee)) hasRequireCall = true;
+            },
+          }
+        : {}),
+    }).visit(oxc.program);
+    return hasRequireCall ? null : imports;
+  };
+  const extractImportsBabel = (file: string, stripped: string): ModuleImport[] => {
+    const imports: ModuleImport[] = [];
+    type Loc = { start: { line: number } } | null | undefined;
+    const push = (spec: string | undefined, loc: Loc, isTypeOnly: boolean, isDynamic = false) => {
+      if (spec !== undefined) imports.push({ specifier: spec, line: loc?.start.line ?? 0, isTypeOnly, isDynamic });
+    };
+    const needRequireScope = /\brequire\b/.test(stripped);
     const ast = needRequireScope ? readModule(file).ast : parseFile(file);
-    const hasType = (
-      kind: string | null | undefined,
-      specs: { type: string; importKind?: string | null; exportKind?: string | null }[],
-      t: string,
-    ) =>
-      kind === 'type' ||
-      (specs.length > 0 && specs.every((s) => s.type === t && (s.importKind ?? s.exportKind) === 'type'));
     traverse(ast, {
       noScope: !needRequireScope,
-      ImportDeclaration({ node: { importKind, specifiers, source, loc } }) {
-        push(source.value, loc, hasType(importKind, specifiers, 'ImportSpecifier'));
-      },
+      ImportDeclaration: ({ node: n }) =>
+        push(n.source.value, n.loc, isTypeOnlyImportExport(n.importKind, n.specifiers, 'ImportSpecifier')),
       ExportNamedDeclaration({ node: { exportKind, specifiers, source, loc } }) {
-        if (source) push(source.value, loc, hasType(exportKind, specifiers, 'ExportSpecifier'));
+        if (source) push(source.value, loc, isTypeOnlyImportExport(exportKind, specifiers, 'ExportSpecifier'));
       },
-      ExportAllDeclaration({ node: { exportKind, source, loc } }) {
-        push(source.value, loc, exportKind === 'type');
-      },
+      ExportAllDeclaration: ({ node: n }) => push(n.source.value, n.loc, n.exportKind === 'type'),
       TSImportEqualsDeclaration({ node: { importKind, moduleReference, loc } }) {
         if (moduleReference.type === 'TSExternalModuleReference')
           push(moduleReference.expression.value, loc, importKind === 'type');
       },
-      ImportExpression({ node: { source, loc } }) {
-        push(stringLiteral(source), loc, false, true);
-      },
-      TSImportType({ node: { source, loc } }) {
-        push(stringLiteral(source), loc, true);
-      },
+      ImportExpression: ({ node: n }) => push(stringLiteral(n.source), n.loc, false, true),
+      TSImportType: ({ node: n }) => push(stringLiteral(n.source), n.loc, true),
       'CallExpression|OptionalCallExpression'(path) {
         if (needRequireScope && isUnboundGlobalOrMember(path.get('callee'), 'require')) {
           push(stringLiteral(path.node.arguments[0]), path.node.loc, false, true);
         }
       },
     });
-    fileImports.set(file, imports);
     return imports;
   };
-
+  const getModuleImports = (file: string): ModuleImport[] =>
+    cached(fileImports, file, () => {
+      const stripped = readStripped(file);
+      return extractImportsOxc(file, stripped) ?? extractImportsBabel(file, stripped);
+    });
   const checkForbiddenImports = (
     files: readonly string[],
     forbidden: readonly string[],
     onViolation: (file: string, imp: ModuleImport) => void,
   ): void => {
-    for (const file of files) {
-      for (const imp of getModuleImports(file)) {
+    for (const file of files)
+      for (const imp of getModuleImports(file))
         if (forbidden.some((pkg) => matchesPackage(imp.specifier, pkg))) onViolation(file, imp);
-      }
-    }
   };
-
   const checkEnvAccess = (
     files: readonly string[],
     excludeRelPath: string | null,
@@ -291,15 +426,13 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
           const src = source && exportKind !== 'type' ? envSourceOfModule(source.value) : null;
           if (!src) return;
           for (const s of specifiers) {
-            if (s.type === 'ExportSpecifier' && s.exportKind !== 'type' && nameOf(s.local) === 'env') {
+            if (s.type === 'ExportSpecifier' && s.exportKind !== 'type' && nameOf(s.local) === 'env')
               onViolation(displayPath, s.loc?.start.line ?? 0, src);
-            }
           }
         },
       });
     }
   };
-
   const resolveSourceTarget = (base: string): string | undefined => {
     const ext = extname(base);
     const cands =
@@ -312,7 +445,6 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
             : [`${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), join(base, 'index.tsx')];
     return cands.find((c) => existsSync(c) && statSync(c).isFile());
   };
-
   const resolveModule = (file: string, spec: string): string | undefined => {
     const ws = /^@agentport\/([^/]+)(?:\/(.+))?$/.exec(spec);
     if (ws?.[1]) return resolveSourceTarget(join(root, 'packages', ws[1], 'src', ws[2] ?? 'index'));
@@ -341,6 +473,7 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
     read,
     readStripped,
     readModule,
+    traverseAst,
     getModuleImports,
     lineAt,
     stripCssComments,

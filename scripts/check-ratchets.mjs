@@ -1,8 +1,6 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import { parse } from '@babel/parser';
-
 const EXCLUDED_DIRS = ['packages/db/migrations/', 'packages/core/src/generated/', 'scripts/baselines/'];
 const EXCLUDED_FILES = [
   'packages/web/src/routeTree.gen.ts',
@@ -12,6 +10,12 @@ const EXCLUDED_FILES = [
 const EXTS = ['.ts', '.tsx', '.js', '.mjs'];
 const WALK_IGNORE = new Set(['node_modules', '.git', 'dist', '.claude', '.agents']);
 const PROD_SRC_RE = /^packages\/[^/]+\/src\//;
+const SUPPRESSION_RE = /@ts-(?:ignore|nocheck|expect-error)\b|\b(?:eslint-disable|biome-ignore|oxlint-disable)\b/;
+const DOUBLE_CAST_RE =
+  /\bas(?:\s|\(|\/\*[\s\S]*?\*\/|\/\/[^\r\n\u2028\u2029]*(?:\r\n?|\n|\u2028|\u2029))+unknown(?:\s|\)|\/\*[\s\S]*?\*\/|\/\/[^\r\n\u2028\u2029]*(?:\r\n?|\n|\u2028|\u2029))+as\b/;
+
+let babelParsePromise;
+const getBabelParse = () => (babelParsePromise ??= import('@babel/parser').then((m) => m.parse));
 
 function parseArgs(argv) {
   let root = process.cwd();
@@ -91,10 +95,11 @@ function collectDoubleCasts(node, out) {
   }
 }
 
-function inspectFile(file, src, checkDoubleCast) {
+async function inspectFile(file, src, checkDoubleCast) {
   const plugins = file.endsWith('.tsx')
     ? ['typescript', 'jsx', 'decorators-legacy']
     : ['typescript', 'decorators-legacy'];
+  const parse = await getBabelParse();
   const ast = parse(src, { sourceType: 'unambiguous', errorRecovery: true, plugins });
   const problems = [];
   const suppressionLines = [];
@@ -156,12 +161,19 @@ const problems = [];
 const supByFile = new Map();
 const castByFile = new Map();
 
-for (const file of files) {
-  const {
-    problems: fp,
-    suppressionLines,
-    castLines,
-  } = inspectFile(file, await Bun.file(join(root, file)).text(), PROD_SRC_RE.test(file));
+const results = await Promise.all(
+  files.map(async (file) => {
+    const src = await Bun.file(join(root, file)).text();
+    const needSup = SUPPRESSION_RE.test(src);
+    const needCast = PROD_SRC_RE.test(file) && DOUBLE_CAST_RE.test(src);
+    if (!needSup && !needCast) {
+      return { problems: [], suppressionLines: [], castLines: [] };
+    }
+    return inspectFile(file, src, needCast);
+  }),
+);
+for (const [i, file] of files.entries()) {
+  const { problems: fp, suppressionLines, castLines } = results[i];
   problems.push(...fp);
   if (suppressionLines.length) supByFile.set(file, suppressionLines);
   if (castLines.length) castByFile.set(file, castLines);

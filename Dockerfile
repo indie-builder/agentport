@@ -19,6 +19,7 @@ RUN bun install --frozen-lockfile
 
 FROM deps AS source
 COPY tsconfig.base.json tsconfig.json ./
+COPY scripts/emit-backend-dist.ts scripts/check-dist-fresh.ts ./scripts/
 COPY packages ./packages
 
 FROM source AS build

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+
+import { findStaleDistPackages } from './check-dist-fresh.js';
 
 const root = resolve(dirname(Bun.fileURLToPath(import.meta.url)), '..');
 const skipTests = process.argv.includes('--no-tests');
@@ -44,24 +44,12 @@ async function runCmd(cmd) {
 }
 
 if (process.env.AGENTPORT_DIST_FRESH_CHECKED === '1') {
-  check('shared/core 构建产物是当前源码', '已由本轮 typecheck:backend 校验', true);
+  check('shared/core 构建产物是当前源码', '已由本轮 emit:dist 校验', true);
 } else {
-  const tscRun = await runCmd([
-    'node',
-    resolve(root, 'node_modules/typescript/bin/tsc'),
-    '-b',
-    'packages/shared',
-    'packages/core',
-    '--dry',
-  ]);
-  if (!tscRun.ok || tscRun.stdout.includes('would build')) {
+  const stale = findStaleDistPackages(root, ['shared', 'core']);
+  if (stale.length) {
     console.error(
-      `FAIL  shared/core 构建产物过期或检查失败：${
-        [tscRun.stdout, tscRun.stderr]
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .join('\n') || tscRun.status
-      }`,
+      `FAIL  shared/core 构建产物过期或检查失败：${stale.map((i) => `${i.pkg} (${i.reason}: ${i.detail})`).join(', ')}`,
     );
     console.error('先运行 bun run build，再重跑 bun run openui:check。');
     process.exit(1);
@@ -70,29 +58,24 @@ if (process.env.AGENTPORT_DIST_FRESH_CHECKED === '1') {
 }
 
 const committed = await readJson(resolve(root, 'packages/core/src/generated/openui.spec.json'));
-const scratch = mkdtempSync(join(tmpdir(), 'openui-check-'));
 const generateSpec = async () => {
   try {
-    const out = join(scratch, 'spec.json');
-    const r = await runCmd([
-      process.execPath,
-      resolve(root, 'node_modules/@openuidev/cli/dist/index.js'),
-      'generate',
-      resolve(root, 'packages/web/src/openui/library.tsx'),
-      '--spec',
-      '--out',
-      out,
-      '--no-telemetry',
-    ]);
-    return r.ok
-      ? { ok: true, detail: '', data: await readJson(out) }
-      : {
-          ok: false,
-          detail: `官方 CLI 生成失败：${r.stderr.trim() || r.stdout.trim() || r.status}`,
-          data: null,
-        };
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    const mod = await import(Bun.pathToFileURL(resolve(root, 'packages/web/src/openui/library.tsx')).href);
+    return {
+      ok: true,
+      detail: '',
+      data: {
+        ...mod.library.toSpec(),
+        schema: mod.library.toJSONSchema(),
+        ...(mod.promptOptions ? { promptOptions: mod.promptOptions } : {}),
+      },
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      detail: `现场加载 library.tsx 生成 spec 失败：${e instanceof Error ? e.message : String(e)}`,
+      data: null,
+    };
   }
 };
 const runTests = async () => {

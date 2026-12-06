@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { newId, repo } from '@agentport/db';
 import { ACCESS_SCOPES, type AccessScope, type PermissionId, PERMISSIONS, type Role } from '@agentport/shared';
 
+import { loadConfig } from '../src/config.js';
+import { createPasswordCrypto } from '../src/modules/auth/password.js';
 import { AUTH_COOKIE } from '../src/modules/auth/types.js';
 import { type IdObj, type Items, startSuite, T, type TestSuite } from './helpers.js';
 
@@ -175,5 +177,48 @@ describe.skipIf(!ready)('auth, rbac, accounts, personal scope and audit', () => 
     expect(body.items).toHaveLength(1);
     expect(Number.isNaN(Date.parse(body.exportedAt))).toBe(false);
     expect(exp.body).not.toContain('hashed-only');
+  });
+});
+
+describe('password crypto and production fast-hash guard', () => {
+  it('enforces scrypt in production and strictly validates fast$ hashes in test mode', async () => {
+    const prodCfg = loadConfig({ ...process.env, NODE_ENV: 'production', AGENTPORT_BACKEND_TEST: '1' });
+    expect(prodCfg.FAST_TEST_PASSWORD_HASH).toBe(false);
+
+    const std = createPasswordCrypto(false);
+    const fast = createPasswordCrypto(true);
+    expect(createPasswordCrypto(false)).toBe(std);
+    expect(createPasswordCrypto(true)).toBe(fast);
+    expect(Object.isFrozen(std)).toBe(true);
+    expect(Object.isFrozen(fast)).toBe(true);
+
+    const pw = 'correct-horse-battery-staple';
+    const stdHash = await std.hash(pw);
+    expect(stdHash.startsWith('fast$')).toBe(false);
+    expect(await std.verify({ hash: stdHash, password: pw })).toBe(true);
+    expect(await std.verify({ hash: stdHash, password: 'wrong-password' })).toBe(false);
+
+    const fastHash = await fast.hash(pw);
+    expect(fastHash).toMatch(/^fast\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
+    expect(await fast.verify({ hash: fastHash, password: pw })).toBe(true);
+    expect(await fast.verify({ hash: fastHash, password: 'wrong-password' })).toBe(false);
+    expect(await std.verify({ hash: fastHash, password: pw }).catch(() => false)).toBe(false);
+
+    const validSalt = 'a'.repeat(32);
+    const validDigest = 'b'.repeat(64);
+    const malformed = [
+      'fast$',
+      `fast$${validSalt}`,
+      `fast$${validSalt}$${validDigest}$extra`,
+      `fast$${'g'.repeat(32)}$${validDigest}`,
+      `fast$${'A'.repeat(32)}$${validDigest}`,
+      `fast$${'a'.repeat(31)}$${validDigest}`,
+      `fast$${validSalt}$${'z'.repeat(64)}`,
+      `fast$${validSalt}$${'B'.repeat(64)}`,
+      `fast$${validSalt}$${'b'.repeat(63)}`,
+    ];
+    for (const bad of malformed) {
+      expect(await fast.verify({ hash: bad, password: pw })).toBe(false);
+    }
   });
 });

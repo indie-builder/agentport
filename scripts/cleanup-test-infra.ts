@@ -4,7 +4,7 @@ import { loadTestEnv } from './test-env.js';
 
 const DEFAULT_MAX_AGE = 120;
 const REDIS_NAME_RE = /^(?:backend_test|pace_visual)_redis_[0-9a-f]{16}$/;
-const EPHEMERAL_LABEL = 'agentport.test.ephemeral=1';
+const TEST_LABELS = new Set(['agentport.test.ephemeral=1', 'agentport.test.reusable=1']);
 const TEST_DB_RE = /^(?:backend_test|e2e_channel|visual|pace_visual)_[a-z0-9_]+$/;
 const TEMPLATE_DB_RE = /^backend_test_tpl_[0-9a-f]+$/;
 const USAGE = `用法: bun scripts/cleanup-test-infra.ts [--dry-run] [--all] [--max-age-minutes <n>] [-h|--help]`;
@@ -71,7 +71,7 @@ function cleanupDocker(opts: Opts, nowMs: number): Stats {
     .filter((l) => l.trim())
     .flatMap((l) => {
       const [name = '', , labels = ''] = l.split('\t');
-      return name && (REDIS_NAME_RE.test(name) || labels.split(',').some((x) => x.trim() === EPHEMERAL_LABEL))
+      return name && (REDIS_NAME_RE.test(name) || labels.split(',').some((x) => TEST_LABELS.has(x.trim())))
         ? [name]
         : [];
     });

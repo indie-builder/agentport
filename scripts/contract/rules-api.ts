@@ -262,7 +262,7 @@ function checkContractApiPrefix(ctx: ContractContext): void {
     const dp = ctx.rel(file);
     const stripped = ctx.readStripped(file);
     if (!stripped.includes('/api')) continue;
-    ctx.readModule(file).program.traverse({
+    ctx.traverseAst(file, {
       'CallExpression|OptionalCallExpression'(path) {
         const line = path.node.loc?.start.line ?? 0;
         const calleePath = ctx.unwrapNodePath(path.get('callee'));
@@ -368,12 +368,25 @@ function checkDuplicateErrorMessages(ctx: ContractContext): void {
     return res;
   };
 
+  const declCache = new Map<string, boolean>();
   const matchesDecl = (target: string | undefined, name: string, expectFile: string, isClass: boolean) => {
-    const entry = resolveExports(ctx.readModule, ctx.resolveModule, target, name)[0];
-    if (!entry || entry.file !== expectFile) return false;
-    return isClass
-      ? entry.path.isClassDeclaration() && entry.path.node.id?.name === name
-      : entry.path.isFunctionDeclaration() && entry.path.node.id?.name === name;
+    if (!target) return false;
+    const key = `${target}\0${name}\0${expectFile}\0${isClass ? 1 : 0}`;
+    const cached = declCache.get(key);
+    if (cached !== undefined) return cached;
+    let ok = false;
+    if (ctx.readStripped(expectFile).includes(name)) {
+      const entry = resolveExports(ctx.readModule, ctx.resolveModule, target, name)[0];
+      ok = Boolean(
+        entry &&
+        entry.file === expectFile &&
+        (isClass
+          ? entry.path.isClassDeclaration() && entry.path.node.id?.name === name
+          : entry.path.isFunctionDeclaration() && entry.path.node.id?.name === name),
+      );
+    }
+    declCache.set(key, ok);
+    return ok;
   };
 
   let hasRenamedAppError = false;

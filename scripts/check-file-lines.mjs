@@ -90,8 +90,9 @@ const checked = new Set(files);
 const problems = [];
 const improved = [];
 
-for (const file of files) {
-  const text = await Bun.file(join(root, file)).text();
+const texts = await Promise.all(files.map((file) => Bun.file(join(root, file)).text()));
+for (const [i, file] of files.entries()) {
+  const text = texts[i];
   const lines = text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
   if (lines > HARD_LIMIT) {
     problems.push(`[file-lines] ${file}: ${lines} 行，超过 ${HARD_LIMIT} 行硬上限，请按领域/业务边界重构`);

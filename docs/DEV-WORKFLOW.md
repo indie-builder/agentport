@@ -48,10 +48,14 @@
 
 - **不加阻塞钩子**；无 GitHub CI（仅保留 `release.yml`），提交与合并不等远端 CI。
 - **三档 AX 验证契约**（`scripts/ci.ts`）：
-  - **Tier 0 · 防腐底线 `bun run ci:fast`**（暖 ~0.06s / 冷 ~1.9s）：全量静态/架构/类型/死代码/棘轮/设计令牌/DB 漂移/文档护栏（跳过 `build:web`、`openui:check`、`formal`、`test`、`e2e`）。**每次代码交付必跑**。
+  - **Tier 0 · 防腐底线 `bun run ci:fast`**（暖 ~0.03s / 冷 ~1.9s，5 轮交替 A/B 中位数）：全量静态/架构/类型/死代码/棘轮/设计令牌/DB 漂移/文档护栏（跳过 `build:web`、`openui:check`、`formal`、`test`、`e2e`）。**每次代码交付必跑**。
   - **Tier 1 · 日常默认验收 `bun run ci:changed`**（~0.1–4s）：Tier 0 + 按 git diff 与依赖图裁剪受影响阶段及后端测试分片。**日常功能与修复默认以此交付**。
-  - **Tier 2 · 全量兜底 `bun run ci`**（暖 ~3.3s / 冷 ~11s，支持 `--no-cache` / `CI_NO_CACHE=1`，另提供 `ci:e2e`、`ci:security`、`--json`、`--verbose`）：全仓护栏 + 全量后端测试。用于公共底座改动、依赖升级、发版与巡检。
-- **编排细节**：DAG 并行直连二进制（sidecar 并发默认 `clamp(floor(cores/2), 4, 6)`，`CI_SIDECAR_CONCURRENCY` 可覆写）；内容寻址缓存 `.cache/ci/v1/` 覆盖 18 个确定性阶段（`test`/`e2e`/`audit:high` 始终活跑）；`scripts/ci-planner.ts` + `scripts/test-backend-sharded.ts` 将纯单测零容器直跑、集成测试共享 1 个临时 Redis 容器并经 `scripts/check-dist-fresh.ts` 预检 dist；`scripts/verify-formal.ts` 跑 TLA+ 状态机检验。收紧基线用 `bun run ratchet:tighten`。
+  - **Tier 2 · 全量兜底 `bun run ci`**（暖 ~0.04s / 冷（`--no-cache`）~6.5s，原冷构建 ~18.0s / 暖 tsbuildinfo ~11.2s / 暖缓存 ~2.43s；支持 `--no-cache` / `CI_NO_CACHE=1` 绕过缓存强制全量活跑，另提供 `ci:e2e`、`ci:security`、`--json`、`--verbose`）：全仓护栏 + 全量后端测试。用于公共底座改动、依赖升级、发版与巡检。
+- **编排细节**：
+  - DAG 并行直连二进制（sidecar 并发默认 `clamp(floor(cores/2), 4, 6)`，`CI_SIDECAR_CONCURRENCY` 可覆写）；`emit:dist`（`scripts/emit-backend-dist.ts` 经 `Bun.Transpiler` 1:1 发射后端 JS）与 `bun check -b tsconfig.json` 解耦，5 路 `typecheck:*` 无上游阻塞并行（各子包 `exports.types` 直指 `./src/*.ts`）。
+  - 内容寻址缓存 `.cache/ci/v2/` 覆盖 20 个阶段（含 `emit:dist` 与 `test`，`e2e`/`audit:high` 始终活跑；`--no-cache` / `CI_NO_CACHE=1` 绕过缓存读）。
+  - `scripts/ci-planner.ts` 将纯单测零容器直跑，集成测试经 `scripts/check-dist-fresh.ts` 预检 dist；`scripts/test-backend-sharded.ts` 与 `packages/worker/test/global-setup.ts` 复用持久化测试 Redis 容器（`agentport_backend_test_redis`，DB 1..15 原子槽位租约，超额回落临时容器；`bun run test:clean` 清理）并单连接批量建/并行删隔离 PG 库。
+  - `scripts/verify-formal.ts` 配合 `formal/agent-run-lifecycle/AgentRunLifecycle.tla` 的等价 `VIEW`（`MainView` / `FindingView`）跑 TLA+ 状态机检验并复用主仓 JAR。收紧基线用 `bun run ratchet:tighten`。
 
 ## 6. 依赖升级
 
