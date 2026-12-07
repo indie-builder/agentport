@@ -29,7 +29,7 @@
     "csv-parse": "catalog:",
     "drizzle-orm": "catalog:",
     "effect": "catalog:",
-    "fflate": "0.8.3",
+    "fflate": "0.8.4",
     "hono": "4.13.23",
     "hono-rate-limiter": "0.5.4",
     "lru-cache": "catalog:",
