@@ -1,6 +1,6 @@
 import { type ContentPolicyDecision, evaluateContentPolicy } from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
-import type { Logger } from 'pino';
 
 async function recordPolicyHit(
   db: Database,

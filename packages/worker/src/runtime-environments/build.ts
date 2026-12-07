@@ -2,9 +2,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { BUILD_ABORTED_MESSAGE, BUILD_LOG_WRITE_FAILED_MESSAGE, BUILD_TIMEOUT_MESSAGE } from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
-import type { Logger } from 'pino';
 
 import { startRedisWorker } from '../queue-worker.js';
 import { dockerHardeningArgs, runDockerProcess, spawnDocker, type SpawnFn } from '../sandbox/docker.js';

@@ -2,7 +2,6 @@ import type { AgentSummary, OpenUiAction, OutputRef } from '@agentport/shared';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import * as RS from '@ui-sdk/react/resizable';
 import { Bot } from 'lucide-react';
-import { motion, useReducedMotion } from 'motion/react';
 import { type ComponentProps, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -19,6 +18,7 @@ import { Sheet, SheetContent, SheetTitle } from '../../components/ui/sheet.js';
 import { api, type ApprovalRequest } from '../../lib/api.js';
 import { mergeOlderHistory, titleFromDetail } from '../../lib/chat-state.js';
 import { isActivePhase, useChatStore } from '../../lib/chat-store.js';
+import { cn } from '../../lib/cn.js';
 import { useFormBlocker } from '../../lib/form.js';
 import * as Q from '../../lib/queries.js';
 import { readStorage, writeStorage } from '../../lib/storage.js';
@@ -41,10 +41,6 @@ import { WelcomeState, welcomeSuggestionsFor } from './welcome-state.js';
 const EMPTY_AGENTS: AgentSummary[] = [];
 const GENERAL_AGENT = '__general__';
 const HISTORY_WIDTH_KEY = 'agentport:chat-history-width';
-const WORKSPACE_TRANSITION = {
-  duration: 0.16,
-  ease: [0.22, 1, 0.36, 1] as [number, number, number, number],
-};
 
 const ChatThread = memo(function ChatThread(p: Omit<ComponentProps<typeof MessagePane>, 'items'>) {
   const items = useChatStore((s) => s.items);
@@ -177,7 +173,6 @@ function ChatWorkspace(p: {
   const [searchState, setSearchState] = useState<{ trigger: HTMLElement; inSheet: boolean } | null>(null);
   const desktop = useMediaQuery(MEDIA_LG);
   const wide = useMediaQuery(MEDIA_XL);
-  const reduce = useReducedMotion();
 
   const conversations = Q.useConversations(historyAgentId);
   const outputs = Q.useConversationOutputs(conversationId);
@@ -755,13 +750,13 @@ function ChatWorkspace(p: {
               <div className="flex h-full min-h-0">
                 <div className="relative min-w-0 flex-1">{column}</div>
                 {wide && (
-                  <motion.div
-                    initial={false}
-                    animate={{ width: workspaceOpen ? 400 : 0 }}
-                    transition={reduce ? { duration: 0 } : WORKSPACE_TRANSITION}
+                  <div
                     inert={!workspaceOpen}
                     aria-hidden={!workspaceOpen}
-                    className="h-full shrink-0 overflow-hidden"
+                    className={cn(
+                      'h-full shrink-0 overflow-hidden transition-[width] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+                      workspaceOpen ? 'w-[400px]' : 'w-0',
+                    )}
                   >
                     <ConversationOutputs
                       inline
@@ -770,7 +765,7 @@ function ChatWorkspace(p: {
                       onSelect={onSelectOutput}
                       onFeedback={attachOutputRef}
                     />
-                  </motion.div>
+                  </div>
                 )}
               </div>
             </RS.ResizablePanel>

@@ -2,12 +2,11 @@ import { chmod, cp, lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 import * as core from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { toWorkspaceInput } from '@agentport/core/workspace-input';
 import { type Database, idPrefixes, plugins as pluginsTable, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { inArray } from 'drizzle-orm';
-import pLimit from 'p-limit';
-import type { Logger } from 'pino';
 
 export const runWorkspaceDir = (root: string, slug: string, runId: string) => join(root, slug, runId);
 export const toHostWorkspacePath = (i: { workspacesDir: string; hostWorkspacesDir: string }, dir: string) =>
@@ -107,7 +106,7 @@ async function isWarmCacheValid(
   if (!wsInfo || wsInfo.isSymbolicLink() || !wsInfo.isDirectory()) return false;
   if (memInfo && (memInfo.isSymbolicLink() || !memInfo.isDirectory())) return false;
 
-  const limit = pLimit(WORKSPACE_IO_CONCURRENCY);
+  const limit = core.createConcurrencyLimit(WORKSPACE_IO_CONCURRENCY);
   const [dirsOk, filesOk] = await Promise.all([
     Promise.all(
       [...desiredDirs].map((rel) =>
@@ -168,7 +167,7 @@ export async function syncWorkspaceToSession(stableWs: string, f: core.Workspace
       throw new Error(`Session memory mount must be a real directory: ${memDir}`);
     }
 
-    const limit = pLimit(WORKSPACE_IO_CONCURRENCY);
+    const limit = core.createConcurrencyLimit(WORKSPACE_IO_CONCURRENCY);
     const existingFiles = new Set<string>();
     const existingDirs = new Set<string>();
     const stalePaths = new Set<string>();
@@ -326,7 +325,7 @@ export async function ensureSessionWorkspace(
 }
 
 export async function refreshSessionDirectory(source: string, target: string, preserveMemoryMount = false) {
-  const limit = pLimit(WORKSPACE_IO_CONCURRENCY);
+  const limit = core.createConcurrencyLimit(WORKSPACE_IO_CONCURRENCY);
   const check = async (p: string): Promise<void> => {
     const info = await lstat(p);
     if (info.isSymbolicLink() || (!info.isDirectory() && (!info.isFile() || info.nlink !== 1))) {

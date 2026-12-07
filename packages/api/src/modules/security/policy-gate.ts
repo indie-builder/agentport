@@ -1,7 +1,7 @@
 import * as C from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { type Database, type DbHandle, repo, type Transaction } from '@agentport/db';
 import type { PolicySourceKind } from '@agentport/shared';
-import type { Logger } from 'pino';
 
 const sec = repo.security;
 const TTL_MS = 15 * 60 * 1000;

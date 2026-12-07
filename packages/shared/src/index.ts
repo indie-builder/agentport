@@ -10,6 +10,6 @@ export * from './chat.js';
 export * from './id.js';
 export * from './knowledge.js';
 export * from './memory.js';
-export * from './openui/index.js';
+export * from './openui/segment.js';
 export * from './platform.js';
 export * from './run-stream.js';

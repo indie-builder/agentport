@@ -10,7 +10,7 @@
 - 仅「停稳已确认 + 基础设施瞬时故障」允许重试（先改回 `queued` 再抛错）；终态用 CAS 只写一次，停稳、消息已存且不重试才发布产出，停止未确认交接 `pendingFinish` 等 reconcile 确认容器销毁。
 - 每轮重渲染工作区并清掉解绑旧文件：`/workspace` 只读、`/mnt/outputs` rw、`/mnt/inputs` 与个人记忆只读；专家与子智能体记忆仅 `writeMode=native_auto` 时 rw（`proposal_only` 与频道 run 强制只读，`enabled=false` 时专家记忆不挂）。会话容器复用统一归 `SessionSandboxes`。
 
-## 凭证、清理与 Effect 边界
+## 凭证、清理与异步并发边界
 
 - 模型代理常开，按 run 签发短期 token，结束即从内存撤销并尝试清 DB token hash；停稳后删 `.mcp.json`（删除失败禁止复用并销毁容器）。run 临时目录结束即删，持久目录（`outputs`/`sdk-sessions`/`agent-memory`）保留；关停先 abort 新容器、有界排空、关沙盒与队列、最后关 Redis 与 DB。
-- `runner-client.ts`、`scheduling/reconcile.ts` 用 Effect 管任务内取消/超时/作用域/有界并发与类型化错误（共用 core `RunFailure`/`isRetryableFailure`），不接管 BullMQ/`SessionSandboxes`/SDK，Effect 类型不进队列 payload。
+- `runner-client.ts`、`scheduling/reconcile.ts` 使用原生 `async/await`（`Promise.withResolvers`、`try/finally`、`AbortController`）与 core `createConcurrencyLimit` / `RunFailure` / `isRetryableFailure` / `DbError` 管任务内取消/超时/资源释放与有界并发，不接管 BullMQ/`SessionSandboxes`/SDK。

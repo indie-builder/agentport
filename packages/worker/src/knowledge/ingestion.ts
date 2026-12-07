@@ -1,11 +1,10 @@
 import { mkdir } from 'node:fs/promises';
 
 import * as core from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { type Database, repo, schema } from '@agentport/db';
 import * as shared from '@agentport/shared';
 import { and, eq, isNull, ne } from 'drizzle-orm';
-import pLimit from 'p-limit';
-import type { Logger } from 'pino';
 
 import type { Config } from '../config.js';
 import { KnowledgeCancelled, type KnowledgeConnector, sleepAborted } from './connector-kit.js';
@@ -142,7 +141,7 @@ export async function runBounded<T, R>(
   concurrency = 2,
 ): Promise<R[]> {
   if (!items.length) return [];
-  const limit = pLimit(concurrency);
+  const limit = core.createConcurrencyLimit(concurrency);
   const ac = new AbortController();
   const ts = AbortSignal.any([signal, ac.signal]);
   let firstErr: unknown;

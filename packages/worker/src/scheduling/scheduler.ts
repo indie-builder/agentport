@@ -1,9 +1,8 @@
-import { logEvent } from '@agentport/core/logger';
+import { logEvent, type Logger } from '@agentport/core/logger';
 import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { getNextMillis, Queue, Worker } from 'bullmq';
 import { and, eq } from 'drizzle-orm';
-import type { Logger } from 'pino';
 
 import { checkRunPromptPolicy } from '../content-policy.js';
 import { startIntervalTicker } from '../interval-ticker.js';

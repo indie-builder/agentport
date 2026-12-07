@@ -1,12 +1,11 @@
 import { rm } from 'node:fs/promises';
 
 import * as core from '@agentport/core';
-import { logEvent } from '@agentport/core/logger';
+import { logEvent, type Logger } from '@agentport/core/logger';
 import { type Database, idSuffix, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { Job } from 'bullmq';
 import { asc, eq } from 'drizzle-orm';
-import type { Logger } from 'pino';
 
 import { type Config, toDockerHostUrl } from './config.js';
 import type { ModelProxy } from './model-proxy.js';

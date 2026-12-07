@@ -1,6 +1,6 @@
+import type { Logger } from '@agentport/core/logger';
 import * as S from '@agentport/shared';
 import { RedisClient } from 'bun';
-import type { Logger } from 'pino';
 
 import { waitClose } from '../queue-worker.js';
 import type { SessionSandboxes } from './sessions.js';

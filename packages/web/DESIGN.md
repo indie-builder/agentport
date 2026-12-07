@@ -116,7 +116,7 @@ components:
 
 - **Page Shell：** 非 chat 内容区 `px-6 pb-6`（24px 内容轴），`Page` 纵向 flex（gap 16）含常驻 `PageTopbar`（gap 12、`PageHeader` 最小高 48px、单 `h1`、`PageToolbar` gap 8）+ 滚动 `PageBody`（区块间距 24、卡片网格只留 `pt-2` 不加横向 `px-*`）。每屏一主任务，页头至多一主操作 + 一高频次操作，其余进「更多」；窄桌面表格只在自身容器横滚。
 - **Gridlines：** 展开侧栏盒 8 / 标题 16 / 图标中心 24 / 标签 42（`CommandPalette` 同轴）；Line 页签首字 0、`gap-4`；`DialogShell` 左右轴 20；`Card`/`PageSection`/`PageHeader`/`HistoryHeader` 末尾透明 `ghost`/`link` 按尺寸容器层回拉（`icon -mr-2`、`icon-sm/xs -mr-1.5`、`default/sm -mr-2.5`）。
-- **Workspaces：** 对话阅读轴 832px（外容器 880px），三栏从顶部并排（56px 头、成果栏 400px、历史 200–360px 记忆宽度），唯一 `AgentPicker` 随历史开合位于 `HistoryHeader` 或 `ChatTopBar`；资源中心两行工具区、默认 `cards` 视图（`ViewToggle` `cards|table` 进 URL）；运维/平台速览与次级配置统一入右侧 `InspectorSheet`（`sm 480`/`md 560`/`lg 640`）；角色权限矩阵保持双轴固定 + RHF/TanStack Table（受保护）；找专家页扇形「新建专家」与「创建数字分身」入口卡受保护（筛选空态时隐藏）。
+- **Workspaces：** 对话阅读轴 832px（外容器 880px），三栏从顶部并排（56px 头、成果栏 400px、历史 200–360px 记忆宽度），唯一 `AgentPicker` 随历史开合位于 `HistoryHeader` 或 `ChatTopBar`；资源中心两行工具区、默认 `cards` 视图（`ViewToggle` `cards|table` 进 URL）；运维/平台速览与次级配置统一入右侧 `InspectorSheet`（`sm 480`/`md 560`/`lg 640`）；角色权限矩阵保持双轴固定 + RHF/原生表格（受保护）；找专家页扇形「新建专家」与「创建数字分身」入口卡受保护（筛选空态时隐藏）。
 
 ## Elevation & Depth
 

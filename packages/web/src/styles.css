@@ -3,7 +3,6 @@
 @layer ui-sdk;
 @import "tailwindcss";
 @source "../node_modules/streamdown/dist/*.js";
-@source "../node_modules/@streamdown/code/dist/*.js";
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
@@ -167,6 +166,8 @@
     -webkit-mask-image: linear-gradient(to bottom, transparent, #0000000d calc(var(--fade-top) * .15), #00000026 calc(var(--fade-top) * .3), #0000004d calc(var(--fade-top) * .45), #00000080 calc(var(--fade-top) * .6), #000000b3 calc(var(--fade-top) * .75), #000000d9 calc(var(--fade-top) * .87), #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), #000000d9 calc(100% - var(--fade-bottom) * .87), #000000b3 calc(100% - var(--fade-bottom) * .75), #00000080 calc(100% - var(--fade-bottom) * .6), #0000004d calc(100% - var(--fade-bottom) * .45), #00000026 calc(100% - var(--fade-bottom) * .3), #0000000d calc(100% - var(--fade-bottom) * .15), transparent);
     mask-image: linear-gradient(to bottom, transparent, #0000000d calc(var(--fade-top) * .15), #00000026 calc(var(--fade-top) * .3), #0000004d calc(var(--fade-top) * .45), #00000080 calc(var(--fade-top) * .6), #000000b3 calc(var(--fade-top) * .75), #000000d9 calc(var(--fade-top) * .87), #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), #000000d9 calc(100% - var(--fade-bottom) * .87), #000000b3 calc(100% - var(--fade-bottom) * .75), #00000080 calc(100% - var(--fade-bottom) * .6), #0000004d calc(100% - var(--fade-bottom) * .45), #00000026 calc(100% - var(--fade-bottom) * .3), #0000000d calc(100% - var(--fade-bottom) * .15), transparent);
   }
+  @keyframes fade-in { 0% { opacity: 0; } 100% { opacity: 1; } }
+  .fade-in { animation: fade-in 150ms ease-out both; }
   @keyframes message-fade-up { 0% { opacity: 0; transform: translateY(12px); } 100% { opacity: 1; transform: translateY(0); } }
   .message-fade-up { animation: message-fade-up .4s var(--ease-overshoot) both; }
 }

@@ -1,10 +1,9 @@
 import { outputMessageAnchors, removeChannelInputs } from '@agentport/core';
-import { logEvent } from '@agentport/core/logger';
+import { logEvent, type Logger } from '@agentport/core/logger';
 import { createDb, type Database, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { Queue } from 'bullmq';
 import { eq } from 'drizzle-orm';
-import type { Logger } from 'pino';
 
 import { createWorkerLogger, loadConfig } from './config.js';
 import { createBullConnection, startRedisWorker, withQueue } from './queue-worker.js';

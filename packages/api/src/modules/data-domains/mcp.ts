@@ -1,9 +1,8 @@
 import { decryptSecrets, isAppError } from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import type { CallToolResult, McpHttpHandler, StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
-import { Effect } from 'effect';
-import type { Logger } from 'pino';
 import { z } from 'zod';
 
 import { toolError } from '../../lib/mcp.js';
@@ -39,15 +38,36 @@ export function buildDataDomainServer(inp: DataDomainServerInput): McpHttpHandle
   const warn = (msg: string) => ({
     warn: () => log.warn({ dataDomainId: domId, serverId, runId }, msg),
   });
-  const runTimed = (
+  const runTimed = async (
     reqSig: AbortSignal,
     errCode: string,
     errMsg: string,
     fn: (sig: AbortSignal) => Promise<CallToolResult>,
-  ) =>
-    Effect.runPromiseExit(Effect.tryPromise({ try: fn, catch: () => errCode }).pipe(Effect.timeout(30_000)), {
-      signal: inp.signal ? AbortSignal.any([inp.signal, reqSig]) : reqSig,
-    }).then((exit) => (exit._tag === 'Success' ? exit.value : toolError(errCode, errMsg)));
+  ): Promise<CallToolResult> => {
+    const ac = new AbortController();
+    const sig = inp.signal ? AbortSignal.any([inp.signal, reqSig, ac.signal]) : AbortSignal.any([reqSig, ac.signal]);
+    if (sig.aborted) return toolError(errCode, errMsg);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      return await new Promise<CallToolResult>((resolve, reject) => {
+        onAbort = () => reject(new Error('aborted'));
+        sig.addEventListener('abort', onAbort, { once: true });
+        timer = setTimeout(() => {
+          ac.abort();
+          reject(new Error('timeout'));
+        }, 30_000);
+        Promise.resolve()
+          .then(() => fn(sig))
+          .then(resolve, reject);
+      });
+    } catch {
+      return toolError(errCode, errMsg);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) sig.removeEventListener('abort', onAbort);
+    }
+  };
 
   const loadOnline = async (sig: AbortSignal) => {
     sig.throwIfAborted();

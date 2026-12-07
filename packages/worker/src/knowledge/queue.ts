@@ -1,4 +1,4 @@
-import { logEvent } from '@agentport/core/logger';
+import { logEvent, type Logger } from '@agentport/core/logger';
 import { repo } from '@agentport/db';
 import {
   KNOWLEDGE_JOB_TIMEOUT_MS,
@@ -9,7 +9,6 @@ import {
 } from '@agentport/shared';
 import { DelayedError, type Job, Queue, Worker } from 'bullmq';
 import { RedisClient } from 'bun';
-import type { Logger } from 'pino';
 
 import type { Config } from '../config.js';
 import { createBullConnection } from '../queue-worker.js';

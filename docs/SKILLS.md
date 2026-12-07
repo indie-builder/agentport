@@ -29,8 +29,8 @@
 - **`better-auth-best-practices` / `drizzle-orm-patterns`**：认证以 `packages/api/src/modules/auth` 为准；主键用应用层 `newId(entity)` TypeID（例外见 [PROJECT-BRIEF §16.2](PROJECT-BRIEF.md#162-id-约定)），迁移只走 `bun run db:generate` + `db:migrate`。
 - **`react-hook-form` / `router-core` / `react-router` / `router-query` / `tanstack-query-best-practices`**：对准 React 19 + Vite SPA（`useZodForm`、`packages/web/src/router.tsx`、`lib/queries.ts`），不引入 TanStack Start/SSR 或 Radix。
 - **`zustand-5`**：移除上游 frontmatter `allowed-tools` 预授权行；仅用于跨组件非服务端交互状态（复用 `packages/web/src/lib/chat-store.ts`），原子 selector + `useShallow`。
-- **`effect-ts`**：跳过安装步骤，写前读 `packages/core/node_modules/effect/AGENTS.md`；Effect 只负责任务内取消/超时/资源释放/并发，共用契约在 `packages/core/src/runtime.ts`。
-- **`getting-started`（TanStack Table v9）**：收窄 `description`；`intent load` 改为直读 `packages/web/node_modules/@tanstack/react-table/skills/` 与同层 `../table-core`，复用 `data-table.tsx`。
+- **`effect-ts`**：已从运行依赖移除，不再使用；后端异步与并发改用原生 `async/await` 及 `packages/core/src/runtime.ts`。
+- **`getting-started`（TanStack Table v9）**：已从运行依赖移除，不再使用；表格统一复用 `packages/web/src/components/data-table.tsx`。
 - **`docker-*` / `mcp-builder` / `vercel-composition-patterns` / `unslop` / `emilkowalski` 桌面技能 / `be-delusional`**：仅桌面 Web 浅色、沿用 Bun + Hono `/mcp/:serverId` + `packages/web/DESIGN.md` + `docs/DESIGN-SYSTEM.md` 既有边界与视觉令牌，不换栈、不建 `plans/`。
 - **`test-audit`**：前后端单测及后端集成测试已移除，项目仅保留 E2E 测试（`bun run e2e:suite` / `test:e2e`）；不审计 E2E，不加阻塞钩子。
 - **`ui-sdk`**：原样保留；用原生 `@ui-sdk/react/<component>` 直连，API 查阅 `packages/web/node_modules/@ui-sdk/*/docs/`。升级只改根 `package.json` `catalog` 精确 pin（`@ui-sdk/core` 与 `@ui-sdk/react` 同版本），升级前备份随包 `docs/` 对照 diff，升级后跑 `typecheck`、`build`、`ci:changed` 与 `visual:shots`（重点复测 experimental `agent`/折叠/表单隐藏字段）。

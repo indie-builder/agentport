@@ -1,4 +1,4 @@
-import { logEvent } from '@agentport/core/logger';
+import { logEvent, type Logger } from '@agentport/core/logger';
 import { type createDb, repo, schema } from '@agentport/db';
 import {
   DEFAULT_JOB_RETENTION,
@@ -9,7 +9,6 @@ import {
   type KnowledgeSyncTriggerPayload,
 } from '@agentport/shared';
 import { Queue, Worker } from 'bullmq';
-import type { Logger } from 'pino';
 
 import { startIntervalTicker } from '../interval-ticker.js';
 import { createBullConnection } from '../queue-worker.js';

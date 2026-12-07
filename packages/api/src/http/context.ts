@@ -1,7 +1,7 @@
+import type { Logger } from '@agentport/core/logger';
 import type { createDb, Database } from '@agentport/db';
 import type { Principal } from '@agentport/shared';
 import type { Context } from 'hono';
-import type { Logger } from 'pino';
 import type { z } from 'zod';
 
 import type { Config } from '../config.js';

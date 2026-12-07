@@ -2,13 +2,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { hashMcpToken, reviewAnchorMissingMessage, selectReviewWindow } from '@agentport/core';
-import { logEvent } from '@agentport/core/logger';
+import { logEvent, type Logger } from '@agentport/core/logger';
 import { type Database, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { type Options, query, type SDKMessage, type SDKResultSuccess } from '@anthropic-ai/claude-agent-sdk';
 import { RedisClient } from 'bun';
 import { eq } from 'drizzle-orm';
-import type { Logger } from 'pino';
 import { z } from 'zod';
 
 import { type Config, createWorkerLogger, loadConfig, modelProxyUpstream, sdkEnv } from '../config.js';

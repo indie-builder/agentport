@@ -7,6 +7,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./openui": {
+      "types": "./src/openui/index.ts",
+      "default": "./dist/openui/index.js"
     }
   },
   "files": [

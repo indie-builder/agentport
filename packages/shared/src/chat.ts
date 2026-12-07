@@ -14,7 +14,7 @@ import {
   type WireFailureKind,
 } from './base.js';
 import { DEFAULT_MEMORY_POLICY, memoryPolicySchema } from './memory.js';
-import { isSafeOpenUrl } from './openui/index.js';
+import { isSafeOpenUrl } from './openui/segment.js';
 import { DEFAULT_JOB_RETENTION } from './run-stream.js';
 import * as Z from './z.js';
 

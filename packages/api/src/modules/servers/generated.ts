@@ -1,13 +1,12 @@
-import { AppError, readCappedText } from '@agentport/core';
+import { AppError, createConcurrencyLimit, readCappedText } from '@agentport/core';
 import { assertServerEndpoint } from '@agentport/core/net-guard';
 import type { ApiTool } from '@agentport/shared';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
-import pLimit from 'p-limit';
 
 import type { createApprovalEvaluator } from '../runs/approval-policy.js';
 
-const execution = pLimit(4);
+const execution = createConcurrencyLimit(4);
 const MAX_PENDING_EXECUTIONS = 8;
 const runMcpExecution = <T>(task: () => Promise<T>): Promise<T> =>
   execution.pendingCount >= MAX_PENDING_EXECUTIONS

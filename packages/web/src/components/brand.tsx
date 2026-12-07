@@ -1,4 +1,3 @@
-import { animate } from 'motion/mini';
 import type { MouseEvent } from 'react';
 
 import { cn } from '../lib/cn.js';
@@ -54,11 +53,27 @@ export async function animateBrand(event: MouseEvent<HTMLElement>) {
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       inc.setAttribute('src', nextSrc);
       const d = (img.clientWidth / 96) * 8;
-      const tx = { duration: 0.3, ease: [0.22, 1, 0.36, 1] as const };
-      const a1 = animate(img, { transform: ['translateX(0px)', `translateX(${-d}px)`], opacity: [1, 0] }, tx);
-      const a2 = animate(inc, { transform: [`translateX(${d}px)`, 'translateX(0px)'], opacity: [0, 1] }, tx);
+      const opts: KeyframeAnimationOptions = {
+        duration: 300,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        fill: 'forwards',
+      };
+      const a1 = img.animate(
+        [
+          { transform: 'translateX(0px)', opacity: 1 },
+          { transform: `translateX(${-d}px)`, opacity: 0 },
+        ],
+        opts,
+      );
+      const a2 = inc.animate(
+        [
+          { transform: `translateX(${d}px)`, opacity: 0 },
+          { transform: 'translateX(0px)', opacity: 1 },
+        ],
+        opts,
+      );
       try {
-        await Promise.all([a1, a2]);
+        await Promise.all([a1.finished, a2.finished]);
       } finally {
         a1.cancel();
         a2.cancel();

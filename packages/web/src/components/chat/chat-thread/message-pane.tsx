@@ -1,6 +1,5 @@
 import { type OpenUiAction, type OutputFile, type PublicRunQuestion } from '@agentport/shared';
 import { ArrowDown, GitBranch, LoaderCircle, RotateCcw } from 'lucide-react';
-import { useReducedMotion } from 'motion/react';
 import { memo, type ReactNode, useEffect, useMemo, useRef } from 'react';
 
 import type { ApprovalRequest } from '../../../lib/api.js';
@@ -8,6 +7,7 @@ import { cachedSegmentOpenUi, type ChatItem, latestTopLevelTodos } from '../../.
 import type { RunMetrics } from '../../../lib/chat-store.js';
 import { cn } from '../../../lib/cn.js';
 import { formatDateTime } from '../../../lib/format.js';
+import { useReducedMotion } from '../../../lib/use-reduced-motion.js';
 import { CopyButton } from '../../copy-button.js';
 import { RunOutputs } from '../../run/run-outputs.js';
 import { ErrorState, LoadingState } from '../../states.js';

@@ -18,4 +18,3 @@
 - `requireUser` 校验 better-auth 会话并拒绝停用账户与 service principal；`requirePermission` 后必须调用 `authorize`/`authorizeObject` 校验对象范围（列表传 `accessFilter`），范围不符返回 404 不泄露存在性；管理员跨用户读取须留审计；`/mcp`、run token、share token 保持各自边界；非 `/api` 原生路由用 `access()` 显式挂载。
 - API 只做路由、入队、SSE 订阅与评估入队，不启容器、不跑 SDK、不消费队列；取消 queued run 用 CAS 写终态，取消 running run 只发信号；预览复用 core `renderWorkspace`。
 - DB 访问全部收口于 `@agentport/db` repo；日志走 `@agentport/core/logger`（`createServiceLogger` / `requestScopedLogger`）。
-- **Effect 边界**：仅在请求内确有类型化错误/超时/成对资源（如 `modules/servers/test-connection.ts`）时使用，经 `Effect.runPromiseExit` 退出，Effect 类型不进契约或路由签名。

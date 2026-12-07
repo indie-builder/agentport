@@ -2,7 +2,6 @@ import { ERROR_META, problemSchema } from '@agentport/shared';
 import type { AnyContractRouter, OpenAPI } from '@orpc/contract';
 import { OpenAPIGenerator, type OpenAPIGeneratorGenerateOptions, toOpenAPISchema } from '@orpc/openapi';
 import { ZodToJsonSchemaConverter } from '@orpc/zod/zod4';
-import { Scalar } from '@scalar/hono-api-reference';
 import type { Hono } from 'hono';
 import { z } from 'zod';
 
@@ -14,6 +13,18 @@ import { nativeOpenAPISchemas } from './native-openapi.js';
 const { version }: { version: string } = await Bun.file(new URL('../../../../package.json', import.meta.url)).json();
 const DOCS_CSP =
   "default-src 'self'; base-uri 'self'; font-src 'self' https: data:; form-action 'self'; frame-ancestors 'self'; img-src 'self' data:; object-src 'none'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net";
+const DOCS_HTML = `<!doctype html>
+<html>
+  <head>
+    <title>Agentport API Reference</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+  </head>
+  <body>
+    <script id="api-reference" data-url="/api/openapi.json"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+  </body>
+</html>`;
 const BODYLESS = new Set(['204', '205', '304']);
 const EXTERNAL_INTEGRATION_PATHS = ['/v1/runs', '/v1/runs/{id}', '/webhooks/inbound/{id}'] as const;
 const API_TOKEN_SECURITY_SCHEME: OpenAPI.SecuritySchemeObject = {
@@ -164,14 +175,8 @@ export function registerOpenApi(
       });
     return c.json(await document);
   });
-  app.on(
-    'GET',
-    ['/api/docs', '/api/docs/'],
-    access({ kind: 'authenticated' }),
-    async (c, next) => {
-      requestContext(c).responseHeaders.set('content-security-policy', DOCS_CSP);
-      await next();
-    },
-    Scalar({ url: '/api/openapi.json' }),
-  );
+  app.on('GET', ['/api/docs', '/api/docs/'], access({ kind: 'authenticated' }), (c) => {
+    requestContext(c).responseHeaders.set('content-security-policy', DOCS_CSP);
+    return c.html(DOCS_HTML);
+  });
 }

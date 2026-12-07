@@ -1,5 +1,5 @@
 import { appendStreamEvent } from '@agentport/core';
-import { logEvent } from '@agentport/core/logger';
+import { logEvent, type Logger } from '@agentport/core/logger';
 import type {
   AgentRunJob,
   ChannelEvent,
@@ -36,7 +36,6 @@ import {
 } from '@agentport/shared';
 import { createBunRedisClient, Queue } from 'bullmq';
 import { RedisClient } from 'bun';
-import type { Logger } from 'pino';
 
 type QueueEntry = { queue: Queue; conn: ReturnType<typeof createBunRedisClient> };
 let redisUrl: string | undefined;

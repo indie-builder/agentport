@@ -18,7 +18,6 @@ import {
 } from '@agentport/shared';
 
 import { fail } from './errors.js';
-import { openuiSystemPrompt } from './openui.js';
 
 export type { WorkspaceFiles };
 
@@ -97,6 +96,7 @@ export interface WorkspaceInput<
   toolsAllow?: string[];
   toolsDeny?: string[];
   openuiTools?: OpenUiToolDescriptor[];
+  openuiPrompt?: string | undefined;
   memoryPolicy?: MemoryPolicy;
 }
 
@@ -242,7 +242,7 @@ function renderClaudeMd<TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArti
           `## 可用子智能体\n\n用 \`Agent\` 工具把任务委派给以下子智能体。它们不能再向下委派。\n\n| slug | 适用场景 | 最大轮次 |\n|---|---|---|\n${subAgents.map((s) => `| \`${s.slug}\` | ${inlineText(s.description || s.name)} | ${s.maxTurns} |`).join('\n')}\n\n委派前先读上面的「等待规则」。`,
         ]
       : []),
-    ...(agent.uiFormat === 'openui' ? [`## 生成式 UI\n\n${openuiSystemPrompt(input.openuiTools)}`] : []),
+    ...(agent.uiFormat === 'openui' && input.openuiPrompt ? [`## 生成式 UI\n\n${input.openuiPrompt}`] : []),
   ];
 
   const generatedBody = `${sections.join('\n\n')}\n`;

@@ -1,8 +1,8 @@
 import { fail } from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import { isActiveJobState, runEnqueueOptions } from '@agentport/shared';
 import type { Job } from 'bullmq';
-import type { Logger } from 'pino';
 
 import { getQueue } from '../../queue/producer.js';
 

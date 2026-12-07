@@ -1,6 +1,6 @@
 import { RunFailure } from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import * as S from '@agentport/shared';
-import type { Logger } from 'pino';
 
 import { readChunks, type Sandbox, SandboxCleanupError, type SandboxProvider } from './docker.js';
 

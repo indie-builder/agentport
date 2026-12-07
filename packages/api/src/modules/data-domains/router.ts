@@ -16,7 +16,6 @@ import {
   dataDomainEnrichmentEnqueueOptions,
   type PermissionId,
 } from '@agentport/shared';
-import { Effect } from 'effect';
 import { z } from 'zod';
 
 import { authorize, requireResource, resourceAccessFilter } from '../../http/access.js';
@@ -54,28 +53,24 @@ async function callWren<S extends z.ZodType>(
 ): Promise<{ ok: true; data: z.infer<S> } | { ok: false; error: string }> {
   if (!baseUrl) fail('SERVICE_UNAVAILABLE', `${label}服务未配置（WREN_RUNTIME_URL）`);
   const url = `${baseUrl.replace(/\/+$/, '')}${path}`;
-  const exit = await Effect.runPromiseExit(
-    Effect.gen(function* () {
-      const ac = yield* Effect.acquireRelease(
-        Effect.sync(() => new AbortController()),
-        (a) => Effect.sync(() => a.abort()),
-      );
-      return yield* Effect.tryPromise({
-        try: async () =>
-          (await (
-            await fetch(url, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(body),
-              signal: ac.signal,
-            })
-          ).json()) as unknown,
-        catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-      }).pipe(Effect.timeout(timeoutMs));
-    }).pipe(Effect.scoped),
-  );
-  if (exit._tag !== 'Success') return { ok: false, error: `${label}服务不可用，请稍后重试` };
-  const p = schema.safeParse(exit.value);
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  let raw: unknown;
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ac.signal,
+    });
+    raw = await res.json();
+  } catch {
+    return { ok: false, error: `${label}服务不可用，请稍后重试` };
+  } finally {
+    clearTimeout(timer);
+    ac.abort();
+  }
+  const p = schema.safeParse(raw);
   return p.success ? { ok: true, data: p.data } : { ok: false, error: `${label}服务响应异常` };
 }
 

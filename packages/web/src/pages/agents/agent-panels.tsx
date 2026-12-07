@@ -8,7 +8,6 @@ import {
 } from '@agentport/shared';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { ChevronRight, FileCode, FileText } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { type ComponentType, Fragment, type ReactNode, useState } from 'react';
 import { type Control, useWatch } from 'react-hook-form';
 
@@ -337,7 +336,6 @@ export function DraftPreview(p: {
   subAgents: PreviewSubAgent[];
 }) {
   const [open, setOpen] = useState(false);
-  const reduce = useReducedMotion();
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="rounded-item border">
       <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-1.5 rounded-item px-3 py-2.5 text-sm text-muted-foreground transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -350,23 +348,10 @@ export function DraftPreview(p: {
         />
         {p.title}
       </CollapsibleTrigger>
-      <CollapsibleContent keepMounted>
-        <AnimatePresence initial={false}>
-          {open && (
-            <motion.div
-              key="body"
-              initial={{ height: 0 }}
-              animate={{ height: 'auto' }}
-              exit={{ height: 0 }}
-              transition={reduce ? { duration: 0 } : { duration: 0.15, ease: 'easeOut' }}
-              className="overflow-hidden"
-            >
-              <div className="border-t p-2">
-                <DraftPreviewBody {...p} />
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+      <CollapsibleContent animated>
+        <div className="border-t p-2">
+          <DraftPreviewBody {...p} />
+        </div>
       </CollapsibleContent>
     </Collapsible>
   );

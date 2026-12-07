@@ -1,6 +1,6 @@
+import type { Logger } from '@agentport/core/logger';
 import { type ChatEvent, SSE_HEARTBEAT_MS, STREAM_INTERRUPTED_MESSAGE } from '@agentport/shared';
 import type { SSEStreamingApi } from 'hono/streaming';
-import type { Logger } from 'pino';
 
 import { type RunSubscription, subscribeRun } from '../../queue/producer.js';
 import { terminalRunEvent, writeChatEvent } from './events.js';

@@ -1,7 +1,7 @@
 import { decryptSecrets, isAppError } from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { assertServerEndpoint } from '@agentport/core/net-guard';
 import { type Database, repo } from '@agentport/db';
-import type { Logger } from 'pino';
 
 import { startIntervalTicker } from '../interval-ticker.js';
 

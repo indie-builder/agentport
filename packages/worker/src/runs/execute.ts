@@ -2,13 +2,12 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import * as core from '@agentport/core';
-import { runScopedLogger } from '@agentport/core/logger';
+import { type Logger, runScopedLogger } from '@agentport/core/logger';
 import { resolveWorkspaceMemoryPolicy } from '@agentport/core/workspace-input';
 import { type createDb, idSuffix, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { Job } from 'bullmq';
 import { and, eq, or } from 'drizzle-orm';
-import type { Logger } from 'pino';
 
 import type { Config } from '../config.js';
 import * as H from '../handlers.js';

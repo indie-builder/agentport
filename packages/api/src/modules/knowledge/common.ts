@@ -3,6 +3,7 @@ import { basename, join } from 'node:path';
 
 import { knowledgeContract } from '@agentport/contract/knowledge';
 import * as C from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { type CursorPage, type Database, repo, type schema } from '@agentport/db';
 import {
   knowledgeEnqueueOptions,
@@ -11,7 +12,6 @@ import {
   type ResourceAccessLevel,
 } from '@agentport/shared';
 import { implement } from '@orpc/server';
-import type { Logger } from 'pino';
 
 import type { Config } from '../../config.js';
 import { authorizeResourceAccess, requireUser } from '../../http/access.js';

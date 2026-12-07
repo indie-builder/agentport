@@ -1,4 +1,5 @@
-import { errorText, openUiPromptOptions, type OpenUiToolDescriptor, segmentOpenUi } from '@agentport/shared';
+import { errorText, type OpenUiToolDescriptor, segmentOpenUi } from '@agentport/shared';
+import { openUiPromptOptions } from '@agentport/shared/openui';
 import {
   createParser,
   evaluate,

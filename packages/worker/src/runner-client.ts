@@ -1,9 +1,15 @@
 import { appendStreamEvent, isRetryableFailure, RunFailure } from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import * as S from '@agentport/shared';
 import { RedisClient } from 'bun';
-import { Deferred, Effect, Exit } from 'effect';
-import type { Logger } from 'pino';
 
+import {
+  createInstructionRuntime,
+  createQuestionRuntime,
+  createStreamBlockIds,
+  type InstructionCallbacks,
+  type QuestionCallbacks,
+} from './runner-runtimes.js';
 import { SandboxCleanupError } from './sandbox/docker.js';
 import type {
   SandboxExecution,
@@ -21,19 +27,8 @@ interface SandboxRunInput {
   signal?: AbortSignal;
   cancel?: RunCancelHandle;
   logger: Logger;
-  questions?: {
-    request(
-      e: { requestId: string; toolUseId: string; questions: S.NativeQuestion[] },
-      expiresAt: Date,
-    ): Promise<S.RunQuestion>;
-    list(): Promise<S.RunQuestion[]>;
-    close(reason: string, requestId?: string): Promise<S.RunQuestion[]>;
-    expireStale?(): Promise<void>;
-  };
-  instructions?: {
-    list(): Promise<Array<{ id: string; body: string }>>;
-    markDelivered(id: string): Promise<void>;
-  };
+  questions?: QuestionCallbacks;
+  instructions?: InstructionCallbacks;
 }
 
 export interface SandboxRunOutcome {
@@ -57,210 +52,9 @@ export const isRetryable = (o: SandboxRunOutcome) =>
 
 const OVERFLOW_MSG = '完整输出超过保存上限，已保存部分结果';
 const STDERR_KEEP = 16 * 1024;
-const POLL_MS = 500;
 const ACQUIRE_MS = 30_000;
 const PERSISTABLE = new Set(['assistant_text', 'tool_start', 'tool_input', 'tool_result', 'session_forked']);
 const infraErr = (e: unknown) => new RunFailure('infra', S.errorText(e));
-
-function createStreamBlockIds(): (e: S.ChatEvent) => S.ChatEvent {
-  const [open, last] = [new Map<string, string>(), new Map<string, string>()];
-  let n = 0;
-  const next = () => `b${n++}`;
-  return (e) => {
-    const p = 'parentToolUseId' in e && typeof e.parentToolUseId === 'string' ? e.parentToolUseId : '';
-    if (e.type === 'assistant_block_start') {
-      const id = next();
-      open.set(`${p}:${e.blockIndex}`, id);
-      last.set(`${p}:${e.blockIndex}`, id);
-      return { ...e, streamBlockId: id };
-    }
-    if (e.type === 'assistant_block_stop') {
-      const id = open.get(`${p}:${e.blockIndex}`);
-      open.delete(`${p}:${e.blockIndex}`);
-      return id ? { ...e, streamBlockId: id } : e;
-    }
-    if (e.type !== 'text_delta' && e.type !== 'assistant_text') return e;
-    const k = e.blockIndex === undefined ? `legacy:${p}` : `${p}:${e.blockIndex}`;
-    const map = e.blockIndex === undefined ? open : last;
-    const id = open.get(k) ?? last.get(k) ?? next();
-    if (e.type === 'assistant_text') map.delete(k);
-    else map.set(k, id);
-    return { ...e, streamBlockId: id };
-  };
-}
-
-function createQuestionRuntime(
-  runId: string,
-  cb: SandboxRunInput['questions'],
-  logger: Logger,
-  record: (e: S.ChatEvent) => void,
-  abort: (msg: string) => void,
-) {
-  const [pending, sent] = [new Map<string, S.RunQuestion>(), new Set<string>()];
-  let [chain, polling] = [Promise.resolve(), undefined as Promise<void> | undefined];
-  let [stopped, saw] = [false, false];
-  let failure: string | undefined;
-  let write: ((cmd: S.SandboxInputCommand) => void) | undefined;
-  let expiresAt: Date | undefined;
-
-  const emit = (q: S.RunQuestion) => record({ type: 'question_updated', question: S.publicRunQuestion(q) });
-  const fail = (err: unknown, msg: string) => {
-    const d = S.errorText(err);
-    failure ??= d;
-    logger.error({ err, runId }, msg);
-    return d;
-  };
-  const reply = (requestId: string, answers?: Record<string, string>) =>
-    write?.({
-      type: 'question_response',
-      requestId,
-      response: answers ? { answers } : { decline: true },
-    });
-  const enqueue = (op: () => Promise<void>) => {
-    chain = chain.then(op).catch((err) => void fail(err, 'question operation failed'));
-  };
-  const poll = () => {
-    if (polling || stopped) return;
-    polling = (async () => {
-      try {
-        while (!stopped && pending.size > 0) {
-          await Bun.sleep(POLL_MS);
-          if (stopped || !pending.size || !cb) break;
-          await cb.expireStale?.().catch((err) => logger.warn({ err }, 'question expire sweep failed'));
-          let items: S.RunQuestion[];
-          try {
-            items = await cb.list();
-          } catch (err) {
-            stopped = true;
-            for (const id of pending.keys()) {
-              if (!sent.has(id)) {
-                sent.add(id);
-                reply(id);
-              }
-            }
-            pending.clear();
-            abort(fail(err, 'failed to poll questions'));
-            break;
-          }
-          for (const q of items) {
-            if (!pending.has(q.requestId) || q.status === 'pending' || sent.has(q.requestId)) continue;
-            sent.add(q.requestId);
-            pending.delete(q.requestId);
-            reply(q.requestId, q.status === 'answered' && q.answers !== null ? q.answers : undefined);
-          }
-        }
-      } finally {
-        polling = undefined;
-      }
-    })();
-  };
-
-  return {
-    handle(e: S.ChatEvent) {
-      if (e.type === 'question_requested') {
-        if (stopped) return true;
-        saw = true;
-        enqueue(async () => {
-          if (!cb || !expiresAt) {
-            fail(
-              new Error(cb ? 'question runtime is not attached' : 'question store is not configured'),
-              'question store unavailable',
-            );
-            return reply(e.requestId);
-          }
-          try {
-            const q = await cb.request(e, expiresAt);
-            pending.set(q.requestId, q);
-            emit(q);
-            poll();
-          } catch (err) {
-            fail(err, 'failed to persist a question');
-            reply(e.requestId);
-          }
-        });
-        return true;
-      }
-      if (e.type !== 'question_closed') return false;
-      enqueue(async () => {
-        if (!cb) return;
-        try {
-          for (const q of await cb.close('closed', e.requestId)) emit(q);
-          pending.delete(e.requestId);
-        } catch (err) {
-          fail(err, 'failed to close a question');
-        }
-      });
-      return true;
-    },
-    attach(w: (cmd: S.SandboxInputCommand) => void, deadline: Date) {
-      [write, expiresAt] = [w, deadline];
-    },
-    async settle(reason: string) {
-      if (!saw) return;
-      stopped = true;
-      await chain;
-      if (polling) await polling;
-      if (!cb) return;
-      try {
-        for (const q of await cb.close(reason)) emit(q);
-        for (const q of await cb.list()) emit(q);
-      } catch (err) {
-        fail(err, 'failed to settle pending questions');
-      }
-    },
-    error: () => failure,
-  };
-}
-
-function createInstructionRuntime(runId: string, cb: SandboxRunInput['instructions'], logger: Logger) {
-  const sent = new Set<string>();
-  let stopped = false;
-  let timer: NodeJS.Timeout | undefined;
-  let write: ((cmd: S.SandboxInputCommand) => boolean) | undefined;
-
-  const schedule = () => {
-    if (stopped || timer || !cb) return;
-    timer = setTimeout(async () => {
-      timer = undefined;
-      if (stopped) return;
-      const items = await cb.list().catch((err) => {
-        logger.warn({ err, runId }, 'instruction poll failed');
-        return null;
-      });
-      for (const item of items ?? []) {
-        if (stopped || sent.has(item.id)) continue;
-        let ok = false;
-        try {
-          ok = write?.({ type: 'user_message', text: item.body, uuid: crypto.randomUUID() }) ?? false;
-        } catch (err) {
-          logger.warn({ err, runId, instructionId: item.id }, 'instruction send failed');
-          continue;
-        }
-        if (!ok) {
-          logger.warn({ runId, instructionId: item.id }, 'instruction not delivered: session is not accepting input');
-          continue;
-        }
-        sent.add(item.id);
-        await cb
-          .markDelivered(item.id)
-          .catch((err) => logger.warn({ err, runId, instructionId: item.id }, 'instruction delivery mark failed'));
-      }
-      schedule();
-    }, POLL_MS);
-    timer.unref();
-  };
-  return {
-    attach(w: (cmd: S.SandboxInputCommand) => boolean) {
-      write = w;
-      schedule();
-    },
-    stop() {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-      timer = undefined;
-    },
-  };
-}
 
 let redisUrl = 'redis://localhost:6379';
 let serviceLogger: Logger | undefined;
@@ -432,33 +226,67 @@ export function openRunCancel(runId: string, logger: Logger, signal?: AbortSigna
   };
 }
 
+function createLatch<T = void>() {
+  const { promise, resolve } = Promise.withResolvers<T>();
+  let isDone = false;
+  return {
+    promise,
+    get isDone() {
+      return isDone;
+    },
+    resolve(value: T) {
+      if (isDone) return;
+      isDone = true;
+      resolve(value);
+    },
+  };
+}
+
+async function raceWithTimeout<T>(branches: readonly Promise<T>[], ms: number, onTimeout: () => T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      ...branches,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(onTimeout()), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function watchRunCancel(
   runId: string,
   logger: Logger,
-  onCancel: () => void,
   signal?: AbortSignal,
   external?: RunCancelHandle,
+  onTrigger?: () => void,
 ) {
-  return Effect.acquireRelease(
-    Effect.sync(() => {
-      const handle = external ?? openRunCancel(runId, logger, signal);
-      const unsub = handle.onCancel(onCancel);
-      if (external && signal) {
-        signal.addEventListener('abort', onCancel, { once: true });
-        if (signal.aborted) onCancel();
-      }
-      return { handle, unsub };
-    }),
-    ({ handle, unsub }) =>
-      Effect.sync(() => {
-        unsub();
-        if (external && signal) signal.removeEventListener('abort', onCancel);
-        if (!external) handle.close();
-      }),
-  ).pipe(Effect.map(({ handle }) => handle));
+  const cancelled = createLatch();
+  const trigger = () => {
+    cancelled.resolve();
+    onTrigger?.();
+  };
+  const handle = external ?? openRunCancel(runId, logger, signal);
+  const unsub = handle.onCancel(trigger);
+  if (external && signal) {
+    signal.addEventListener('abort', trigger, { once: true });
+    if (signal.aborted) trigger();
+  }
+  return {
+    handle,
+    cancelled: cancelled.promise,
+    isCancelled: () => cancelled.isDone || Boolean(signal?.aborted) || handle.isCancelled,
+    close: () => {
+      unsub();
+      if (external && signal) signal.removeEventListener('abort', trigger);
+      if (!external) handle.close();
+    },
+  };
 }
 
-export function acquireSessionSandbox(
+export async function acquireSessionSandbox(
   runId: string,
   manager: Pick<SessionSandboxes, 'acquire'>,
   spec: SessionSandboxSpec,
@@ -468,120 +296,106 @@ export function acquireSessionSandbox(
 ): Promise<SessionSandboxLease> {
   const msgOf = (t: boolean) =>
     t ? `sandbox acquire timed out after ${ACQUIRE_MS}ms` : 'cancelled during sandbox acquire';
-  return Effect.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const cancelled = yield* Deferred.make<void>();
-        const aborter = new AbortController();
-        const onCancel = () => {
-          Deferred.doneUnsafe(cancelled, Exit.succeed(undefined));
-          aborter.abort();
-        };
-        const handle = yield* watchRunCancel(runId, logger, onCancel, signal, externalCancel);
-        const isC = () => Deferred.isDoneUnsafe(cancelled) || signal.aborted || handle.isCancelled;
-        const deadline = Date.now() + ACQUIRE_MS;
-        const prep = yield* Effect.result(
-          Effect.raceAllFirst([
-            Effect.gen(function* () {
-              yield* Effect.tryPromise({ try: () => handle.ready, catch: infraErr });
-              return isC() ? 'cancelled' : 'prepared';
-            }),
-            Deferred.await(cancelled).pipe(Effect.map(() => 'cancelled' as const)),
-            Effect.sleep(ACQUIRE_MS).pipe(Effect.map(() => 'timeout' as const)),
-          ]),
-        );
-        if (prep._tag === 'Failure') return yield* Effect.fail(prep.failure);
-        if (prep.success !== 'prepared') {
-          const isT = prep.success === 'timeout';
-          return yield* Effect.fail(new RunFailure(isT ? 'infra' : 'cancelled', msgOf(isT)));
-        }
-        return yield* Effect.tryPromise({
-          try: async () => {
-            let timedOut = false;
-            const timer = setTimeout(
-              () => {
-                timedOut = true;
-                aborter.abort();
-              },
-              Math.max(0, deadline - Date.now()),
-            );
-            try {
-              let lease: SessionSandboxLease;
-              try {
-                lease = await manager.acquire(spec, aborter.signal, runId);
-              } catch (err) {
-                const c = isC();
-                if (err instanceof RunFailure && !timedOut && !c) throw err;
-                throw new RunFailure(
-                  !timedOut && c ? 'cancelled' : 'infra',
-                  timedOut || c ? msgOf(timedOut) : S.errorText(err),
-                  err,
-                );
-              }
-              if (!timedOut && !isC()) return lease;
-              const [reason, m] = [timedOut ? ('infra' as const) : ('cancelled' as const), msgOf(timedOut)];
-              await lease.release({ reuse: false }).catch((ce) => {
-                const cause = ce instanceof SandboxCleanupError ? ce : new SandboxCleanupError(lease.sandboxId, m, ce);
-                throw new RunFailure(reason, m, cause);
-              });
-              throw new RunFailure(reason, m);
-            } finally {
-              clearTimeout(timer);
-            }
+  const aborter = new AbortController();
+  const watch = watchRunCancel(runId, logger, signal, externalCancel, () => aborter.abort());
+  try {
+    const deadline = Date.now() + ACQUIRE_MS;
+    if (watch.isCancelled()) throw new RunFailure('cancelled', msgOf(false));
+    const prep = await raceWithTimeout(
+      [
+        watch.handle.ready.then(
+          () => (watch.isCancelled() ? ('cancelled' as const) : ('prepared' as const)),
+          (e) => {
+            throw infraErr(e);
           },
-          catch: (e) => (e instanceof RunFailure ? e : new RunFailure('infra', S.errorText(e), e)),
-        });
-      }),
-    ),
-  );
+        ),
+        watch.cancelled.then(() => 'cancelled' as const),
+      ],
+      ACQUIRE_MS,
+      () => 'timeout' as const,
+    );
+    if (prep !== 'prepared') {
+      const isT = prep === 'timeout';
+      throw new RunFailure(isT ? 'infra' : 'cancelled', msgOf(isT));
+    }
+    let timedOut = false;
+    const timer = setTimeout(
+      () => {
+        timedOut = true;
+        aborter.abort();
+      },
+      Math.max(0, deadline - Date.now()),
+    );
+    try {
+      let lease: SessionSandboxLease;
+      try {
+        lease = await manager.acquire(spec, aborter.signal, runId);
+      } catch (err) {
+        const c = watch.isCancelled();
+        if (err instanceof RunFailure && !timedOut && !c) throw err;
+        throw new RunFailure(
+          !timedOut && c ? 'cancelled' : 'infra',
+          timedOut || c ? msgOf(timedOut) : S.errorText(err),
+          err,
+        );
+      }
+      if (!timedOut && !watch.isCancelled()) return lease;
+      const [reason, m] = [timedOut ? ('infra' as const) : ('cancelled' as const), msgOf(timedOut)];
+      await lease.release({ reuse: false }).catch((ce) => {
+        const cause = ce instanceof SandboxCleanupError ? ce : new SandboxCleanupError(lease.sandboxId, m, ce);
+        throw new RunFailure(reason, m, cause);
+      });
+      throw new RunFailure(reason, m);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (e) {
+    throw e instanceof RunFailure ? e : new RunFailure('infra', S.errorText(e), e);
+  } finally {
+    watch.close();
+  }
 }
 
-function makeSandboxEffect(
+async function runSandboxBody(
   input: SandboxRunInput,
-  st: {
-    events: S.ChatEvent[];
-    qRt?: ReturnType<typeof createQuestionRuntime>;
-    pOver: boolean;
-  },
-) {
-  return Effect.gen(function* () {
-    const { logger, runId, lease } = input;
-    let reported: Partial<Extract<S.ChatEvent, { type: 'run_finished' }>> = {};
-    const stderr = { text: '', dropped: 0 };
-    const b = { tEvents: 0, tBytes: 0, tOver: false, pBytes: 0 };
-    const assignId = createStreamBlockIds();
+  st: { events: S.ChatEvent[]; qRt?: ReturnType<typeof createQuestionRuntime>; pOver: boolean },
+): Promise<SandboxRunOutcome> {
+  const { logger, runId, lease } = input;
+  let reported: Partial<Extract<S.ChatEvent, { type: 'run_finished' }>> = {};
+  const stderr = { text: '', dropped: 0 };
+  const b = { tEvents: 0, tBytes: 0, tOver: false, pBytes: 0 };
+  const assignId = createStreamBlockIds();
 
-    const publish = (e: S.ChatEvent) =>
-      void publishRun(runId, e, logger).catch((err) => logger.warn({ err, runId }, 'publish failed'));
-    const excerpt = (max: number) => {
-      const body = S.redactSecrets(stderr.text.slice(-max).trim());
-      return !body ? '' : stderr.dropped > 0 || stderr.text.length > max ? `[…stderr truncated]\n${body}` : body;
-    };
-    const acceptPersisted = (e: S.ChatEvent) => {
-      if (st.pOver) return;
-      const bytes = Buffer.byteLength(JSON.stringify(e));
-      if (st.events.length >= S.RUN_PERSISTED_MAX_EVENTS || b.pBytes + bytes > S.RUN_PERSISTED_MAX_BYTES) {
-        st.pOver = true;
-        logger.warn(
-          { runId, events: st.events.length, persistedBytes: b.pBytes },
-          'sandbox persisted event stream overflowed',
-        );
-        st.events.push({ type: 'error', message: OVERFLOW_MSG });
-        return publish({ type: 'replay_truncated', reason: 'budget' });
-      }
-      b.pBytes += bytes;
-      st.events.push(e);
-      publish(e);
-    };
+  const publish = (e: S.ChatEvent) =>
+    void publishRun(runId, e, logger).catch((err) => logger.warn({ err, runId }, 'publish failed'));
+  const excerpt = (max: number) => {
+    const body = S.redactSecrets(stderr.text.slice(-max).trim());
+    return !body ? '' : stderr.dropped > 0 || stderr.text.length > max ? `[…stderr truncated]\n${body}` : body;
+  };
+  const acceptPersisted = (e: S.ChatEvent) => {
+    if (st.pOver) return;
+    const bytes = Buffer.byteLength(JSON.stringify(e));
+    if (st.events.length >= S.RUN_PERSISTED_MAX_EVENTS || b.pBytes + bytes > S.RUN_PERSISTED_MAX_BYTES) {
+      st.pOver = true;
+      logger.warn(
+        { runId, events: st.events.length, persistedBytes: b.pBytes },
+        'sandbox persisted event stream overflowed',
+      );
+      st.events.push({ type: 'error', message: OVERFLOW_MSG });
+      return publish({ type: 'replay_truncated', reason: 'budget' });
+    }
+    b.pBytes += bytes;
+    st.events.push(e);
+    publish(e);
+  };
 
-    const qFailed = yield* Deferred.make<string>();
-    const qRt = createQuestionRuntime(runId, input.questions, logger, acceptPersisted, (m) =>
-      Deferred.doneUnsafe(qFailed, Exit.succeed(m)),
-    );
-    st.qRt = qRt;
-    const iRt = createInstructionRuntime(runId, input.instructions, logger);
-    yield* Effect.addFinalizer(() => Effect.sync(() => iRt.stop()));
+  const qFailed = createLatch<string>();
+  const qRt = createQuestionRuntime(runId, input.questions, logger, acceptPersisted, (m) => qFailed.resolve(m));
+  st.qRt = qRt;
+  const iRt = createInstructionRuntime(runId, input.instructions, logger);
+  let watch: ReturnType<typeof watchRunCancel> | undefined;
 
+  try {
     const onEvent = (parsed: S.ChatEvent) => {
       if (Buffer.byteLength(JSON.stringify(parsed)) > S.SUPERVISOR_INPUT_MAX_BYTES) {
         return logger.warn({ runId }, 'sandbox event line exceeded the 8MiB cap, dropped');
@@ -623,9 +437,8 @@ function makeSandboxEffect(
       ...(reported.outputTokens === undefined ? {} : { outputTokens: reported.outputTokens }),
     });
 
-    const cancelled = yield* Deferred.make<void>();
-    const onCancelled = () => Deferred.doneUnsafe(cancelled, Exit.succeed(undefined));
-    const handle = yield* watchRunCancel(runId, logger, onCancelled, input.signal, input.cancel);
+    watch = watchRunCancel(runId, logger, input.signal, input.cancel);
+    const { handle } = watch;
     let execution: SandboxExecution | undefined;
     let startRequested = false;
     qRt.attach((cmd) => execution?.send(cmd), new Date(Date.now() + input.timeoutMs));
@@ -634,41 +447,49 @@ function makeSandboxEffect(
       startRequested = true;
       return lease.start({ runId, task: input.task, env: input.env, onEvent, onStderr });
     };
-    const starting = yield* Effect.result(
-      Effect.raceAllFirst([
-        Effect.gen(function* () {
-          yield* Effect.tryPromise({ try: () => handle.ready, catch: infraErr });
-          if (Deferred.isDoneUnsafe(cancelled) || input.signal?.aborted || handle.isCancelled) {
-            return { kind: 'cancelled' as const };
-          }
-          const exec = yield* Effect.tryPromise({ try: startLease, catch: infraErr });
-          return { kind: 'started' as const, execution: exec };
-        }),
-        Deferred.await(cancelled).pipe(Effect.map(() => ({ kind: 'cancelled' as const }))),
-        Effect.sleep(ACQUIRE_MS).pipe(Effect.map(() => ({ kind: 'startup_timeout' as const }))),
-      ]),
-    );
-    if (starting._tag === 'Failure') {
-      const msg = starting.failure.message;
-      return {
-        ...budget(),
-        status: 'failed' as const,
-        sandboxId: lease.sandboxId,
-        settlement: { state: 'unconfirmed' as const, error: msg },
-        error: msg,
-        failure: starting.failure,
-        events: st.events,
-      };
+    let starting:
+      { kind: 'started'; execution: SandboxExecution } | { kind: 'cancelled' } | { kind: 'startup_timeout' };
+    if (watch.isCancelled()) {
+      starting = { kind: 'cancelled' };
+    } else {
+      let startSettled = false;
+      try {
+        starting = await raceWithTimeout(
+          [
+            (async () => {
+              await handle.ready;
+              if (startSettled || watch.isCancelled()) return { kind: 'cancelled' as const };
+              return { kind: 'started' as const, execution: await startLease() };
+            })(),
+            watch.cancelled.then(() => ({ kind: 'cancelled' as const })),
+          ],
+          ACQUIRE_MS,
+          () => ({ kind: 'startup_timeout' as const }),
+        );
+      } catch (err) {
+        const failure = infraErr(err);
+        return {
+          ...budget(),
+          status: 'failed',
+          sandboxId: lease.sandboxId,
+          settlement: { state: 'unconfirmed', error: failure.message },
+          error: failure.message,
+          failure,
+          events: st.events,
+        };
+      } finally {
+        startSettled = true;
+      }
     }
-    if (starting.success.kind !== 'started') {
-      const isC = starting.success.kind === 'cancelled';
+    if (starting.kind !== 'started') {
+      const isC = starting.kind === 'cancelled';
       const error = isC ? 'cancelled before runner start ACK' : 'runner start ACK timed out';
       const settlement: S.ExecutionSettlement = startRequested
         ? { state: 'unconfirmed', error }
         : { state: 'stopped', code: 0, signal: null };
       return {
         ...budget(),
-        status: isC ? ('cancelled' as const) : ('failed' as const),
+        status: isC ? 'cancelled' : 'failed',
         sandboxId: lease.sandboxId,
         settlement,
         events: st.events,
@@ -677,19 +498,27 @@ function makeSandboxEffect(
       };
     }
 
-    const active = starting.success.execution;
+    const active = starting.execution;
     execution = active;
     qRt.attach((cmd) => execution?.send(cmd), new Date(Date.now() + input.timeoutMs));
     iRt.attach((cmd) => execution?.send(cmd) ?? false);
 
     const waitDone = () =>
       active.done.catch((e): S.ExecutionSettlement => ({ state: 'unconfirmed', error: S.errorText(e) }));
-    const res = yield* Effect.raceAll([
-      Effect.promise(waitDone).pipe(Effect.map((settlement) => ({ kind: 'done' as const, settlement }))),
-      Deferred.await(cancelled).pipe(Effect.map(() => ({ kind: 'cancelled' as const }))),
-      Effect.sleep(input.timeoutMs).pipe(Effect.map(() => ({ kind: 'timeout' as const }))),
-      Deferred.await(qFailed).pipe(Effect.map((message) => ({ kind: 'question_failed' as const, message }))),
-    ]);
+    const res = await raceWithTimeout<
+      | { kind: 'done'; settlement: S.ExecutionSettlement }
+      | { kind: 'cancelled' }
+      | { kind: 'timeout' }
+      | { kind: 'question_failed'; message: string }
+    >(
+      [
+        waitDone().then((settlement) => ({ kind: 'done', settlement })),
+        watch.cancelled.then(() => ({ kind: 'cancelled' })),
+        qFailed.promise.then((message) => ({ kind: 'question_failed', message })),
+      ],
+      input.timeoutMs,
+      () => ({ kind: 'timeout' }),
+    );
     const cancelRun = async (): Promise<S.ExecutionSettlement> => {
       try {
         const c = await active.cancel();
@@ -698,7 +527,7 @@ function makeSandboxEffect(
         return { state: 'unconfirmed', error: S.errorText(e) };
       }
     };
-    const settlement = res.kind === 'done' ? res.settlement : yield* Effect.promise(cancelRun);
+    const settlement = res.kind === 'done' ? res.settlement : await cancelRun();
     const base = { sandboxId: lease.sandboxId, settlement, events: st.events, ...budget() };
     const failWith = (
       status: S.TerminalRunStatus,
@@ -747,7 +576,10 @@ function makeSandboxEffect(
       ...(error === undefined ? {} : { error }),
       ...(failure === undefined ? {} : { failure }),
     };
-  });
+  } finally {
+    watch?.close();
+    iRt.stop();
+  }
 }
 
 export async function runInSandbox(input: SandboxRunInput): Promise<SandboxRunOutcome> {
@@ -755,7 +587,7 @@ export async function runInSandbox(input: SandboxRunInput): Promise<SandboxRunOu
     events: [],
     pOver: false,
   };
-  let out: SandboxRunOutcome = await Effect.runPromise(Effect.scoped(makeSandboxEffect(input, st)));
+  let out = await runSandboxBody(input, st);
   if (st.qRt) {
     await st.qRt.settle(out.status === 'succeeded' ? 'finished' : out.status);
     if (out.status === 'succeeded' && st.pOver) {

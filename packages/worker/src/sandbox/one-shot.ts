@@ -2,9 +2,9 @@ import { chmod, lstat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { decryptSecrets, NOT_FOUND_MESSAGES, WORKSPACE_DIR_MODE } from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
-import type { Logger } from 'pino';
 
 import { startRedisWorker } from '../queue-worker.js';
 import { readChunks, type Sandbox, type SandboxCreateOptions, type SandboxProvider } from './docker.js';

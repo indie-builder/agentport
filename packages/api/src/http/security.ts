@@ -1,22 +1,44 @@
 import { AppError } from '@agentport/core';
 import { RedisClient } from 'bun';
-import type { MiddlewareHandler } from 'hono';
-import { rateLimiter, RedisStore } from 'hono-rate-limiter';
 import { compress } from 'hono/compress';
 import { cors } from 'hono/cors';
 import { secureHeaders } from 'hono/secure-headers';
 
 import { getTrustedOrigins, isTrustedOrigin, resolveRuntimeFlags } from '../config.js';
-import type { AppContext, HttpContext, HttpEnv } from './context.js';
+import type { AppContext, HttpContext } from './context.js';
 import { SERVICE_UNAVAILABLE_MESSAGE } from './errors.js';
 
-const RATE_LIMIT_HEADERS = [
-  'Retry-After',
-  'RateLimit-Policy',
-  'RateLimit-Limit',
-  'RateLimit-Remaining',
-  'RateLimit-Reset',
-] as const;
+const WINDOW_MS = 60_000;
+const RATE_LIMIT_LUA = `
+local count = redis.call("INCR", KEYS[1])
+if count == 1 then
+  redis.call("PEXPIRE", KEYS[1], tonumber(ARGV[1]))
+  return { count, tonumber(ARGV[1]) }
+end
+local pttl = redis.call("PTTL", KEYS[1])
+if pttl <= 0 then
+  redis.call("PEXPIRE", KEYS[1], tonumber(ARGV[1]))
+  pttl = tonumber(ARGV[1])
+end
+return { count, pttl }
+`.trim();
+const RATE_LIMIT_SHA = new Bun.CryptoHasher('sha1').update(RATE_LIMIT_LUA).digest('hex');
+
+async function evalRateLimit(client: RedisClient, key: string): Promise<[number, number]> {
+  const args = ['1', key, String(WINDOW_MS)];
+  let raw: unknown;
+  try {
+    raw = await client.send('EVALSHA', [RATE_LIMIT_SHA, ...args]);
+  } catch (err) {
+    if (!(err instanceof Error) || !err.message.includes('NOSCRIPT')) throw err;
+    raw = await client.send('EVAL', [RATE_LIMIT_LUA, ...args]);
+  }
+  if (!Array.isArray(raw) || raw.length < 2) throw new Error('unexpected redis rate-limit reply');
+  const count = Number(raw[0]);
+  const pttl = Number(raw[1]);
+  if (!Number.isFinite(count) || !Number.isFinite(pttl)) throw new Error('invalid redis rate-limit reply');
+  return [count, pttl];
+}
 
 function rateLimitKey(c: HttpContext): string {
   const req = c.get('context');
@@ -31,7 +53,6 @@ export function createSecurity(context: AppContext) {
   const disabled = resolveRuntimeFlags(context.config).rateLimitDisabled;
   let redis: RedisClient | undefined;
   let connecting: Promise<RedisClient> | undefined;
-  const limiters = new Map<string, MiddlewareHandler<HttpEnv>>();
   const trustedOrigins = getTrustedOrigins(context.config);
   let closed = false;
 
@@ -70,47 +91,27 @@ export function createSecurity(context: AppContext) {
 
   async function limit(c: HttpContext, max: number, bucket: string): Promise<void> {
     if (disabled) return;
-    const key = `${bucket}:${max}`;
-    let limiter = limiters.get(key);
-    if (!limiter) {
-      limiter = rateLimiter<HttpEnv>({
-        windowMs: 60_000,
-        limit: max,
-        keyGenerator: rateLimitKey,
-        store: new RedisStore({
-          prefix: `http:rl:${key}:`,
-          client: {
-            scriptLoad: async (script) => (await ensureRedis()).send('SCRIPT', ['LOAD', script]),
-            evalsha: async (sha, keys, args) =>
-              (await ensureRedis()).send('EVALSHA', [sha, String(keys.length), ...keys, ...args.map(String)]),
-            decr: async (k) => (await ensureRedis()).decr(k),
-            del: async (k) => (await ensureRedis()).del(k),
-          },
-        }),
-        handler: () => {
-          throw new AppError('RATE_LIMITED', '请求过于频繁，请稍后再试', { retryable: true });
-        },
-      });
-      limiters.set(key, limiter);
-    }
+    const redisKey = `http:rl:${bucket}:${max}:${rateLimitKey(c)}`;
+    let count: number;
+    let pttl: number;
     try {
-      await ensureRedis();
-      await limiter(c, async () => undefined);
+      const client = await ensureRedis();
+      [count, pttl] = await evalRateLimit(client, redisKey);
     } catch (error) {
-      if (error instanceof AppError) throw error;
       throw new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, {
         cause: error,
         retryable: true,
       });
-    } finally {
-      // OpenAPIHandler returns a raw Response that bypasses Hono's #preparedHeaders when c.#res is unset,
-      // so sync rate-limit headers into responseHeaders (applied in app.ts) before returning or throwing.
-      const headers = c.res.headers;
-      const target = c.get('context').responseHeaders;
-      for (const name of RATE_LIMIT_HEADERS) {
-        const value = headers.get(name);
-        if (value !== null) target.set(name, value);
-      }
+    }
+    const resetSeconds = Math.max(1, Math.ceil(pttl / 1000));
+    const headers = c.get('context').responseHeaders;
+    headers.set('RateLimit-Policy', `${max};w=60`);
+    headers.set('RateLimit-Limit', String(max));
+    headers.set('RateLimit-Remaining', String(Math.max(0, max - count)));
+    headers.set('RateLimit-Reset', String(resetSeconds));
+    if (count > max) {
+      headers.set('Retry-After', String(resetSeconds));
+      throw new AppError('RATE_LIMITED', '请求过于频繁，请稍后再试', { retryable: true });
     }
   }
 

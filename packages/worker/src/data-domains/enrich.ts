@@ -2,10 +2,10 @@ import { mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { validateWrenProjectFiles } from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { type Options, query, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { Logger } from 'pino';
 import { z } from 'zod';
 
 import { startIntervalTicker } from '../interval-ticker.js';

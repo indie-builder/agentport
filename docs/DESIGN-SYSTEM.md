@@ -65,15 +65,15 @@
 ## 11. 动效
 
 - `@theme` 曲线与时值：主交互 150–200ms（`--ease-out-soft`）、浮层 `.cds-overlay-enter` 200ms（`--ease-out`）、消息入场 `.message-fade-up` 0.4s（`--ease-overshoot`）、按钮按压 `.cds-btn-squish` 15 阶弹簧（`--btn-spring`）；只过渡实际变化属性。
-- 侧栏宽度 160ms、Logo 切图 300ms、卡片 `lift` 200ms（仅 `hover:hover` 且 `pointer:fine`）；JS Motion 读 `useReducedMotion`。
+- 侧栏宽度 160ms、Logo 切图 300ms、卡片 `lift` 200ms（仅 `hover:hover` 且 `pointer:fine`）；JS 动效读 `useReducedMotion`（`packages/web/src/lib/use-reduced-motion.ts`）。
 
 ## 12. 实现技术栈（硬性）
 
 | 需求 | 唯一实现 | 约束 |
 |---|---|---|
 | 控件、表单、浮层、分栏、Toast、排序、提及、工具栏 | shadcn/ui（`ui-sdk-nova`）+ `@ui-sdk/react/*` / `@ui-sdk/core` | 直连原生 API；`packages/web/src/components/ui/` 为原语层，改源码保留 `aria-*` 与键盘行为 |
-| 图标 / 类名 / 动效 | `lucide-react` / `packages/web/src/lib/cn.ts` / `motion/react` + CSS transition | 不引入第二套类名合并 |
-| 状态与路由 | TanStack Query / TanStack Router / TanStack Table / Zustand / RHF | 各守单一职责（见 [ARCHITECTURE §1.2](ARCHITECTURE.md#12-状态与副作用库的职责边界)） |
+| 图标 / 类名 / 动效 | `lucide-react` / `packages/web/src/lib/cn.ts` / Web Animations API + CSS transition | 不引入第二套类名合并 |
+| 状态与路由 | TanStack Query / TanStack Router / Zustand / RHF | 各守单一职责（见 [ARCHITECTURE §1.2](ARCHITECTURE.md#12-状态与副作用库的职责边界)） |
 | 生成式 UI | `@openuidev/react-lang` `<Renderer>` | 组件映射到 shadcn/ui-sdk |
 
 ## 13. 禁止

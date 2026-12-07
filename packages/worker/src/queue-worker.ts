@@ -1,8 +1,7 @@
-import { logEvent } from '@agentport/core/logger';
+import { logEvent, type Logger } from '@agentport/core/logger';
 import { SUPERVISOR_CANCEL_GRACE_MS } from '@agentport/shared';
 import { createBunRedisClient, type Job, type Processor, Queue, Worker } from 'bullmq';
 import { RedisClient } from 'bun';
-import type { Logger } from 'pino';
 
 export function createBullConnection(redisUrl: string) {
   const tracked = new Set<RedisClient>();

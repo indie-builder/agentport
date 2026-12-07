@@ -1,14 +1,13 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { logEvent } from '@agentport/core/logger';
+import { logEvent, type Logger } from '@agentport/core/logger';
 import { isRecord } from '@agentport/core/record';
 import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { type Options, query, type SDKMessage, type SDKResultSuccess } from '@anthropic-ai/claude-agent-sdk';
 import { Queue, QueueEvents, UnrecoverableError } from 'bullmq';
 import { eq } from 'drizzle-orm';
-import type { Logger } from 'pino';
 import { z } from 'zod';
 
 import { checkRunPromptPolicy } from './content-policy.js';
