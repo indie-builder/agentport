@@ -19,7 +19,7 @@ const USAGE = `用法: bun scripts/visual-shots.mjs --route <path> [options]
 可选:
   --viewports <WxH,...>   视口列表，默认 1440x900,1200x900
   --out <dir>             输出目录，默认 .visual/<yyyymmdd-hhmmss>
-  --seed <mode>           none | minimal | dev-data，默认 minimal
+  --seed <mode>           none | minimal，默认 minimal
   --base-url <url>        复用已有栈，不创建或销毁 PG/Redis/应用服务
   VISUAL_API_PORT/VISUAL_WEB_PORT  隔离模式端口覆盖（默认 3000/5173）
   --wait-ms <n>           每页稳定等待毫秒，默认 1200
@@ -81,7 +81,7 @@ function parseArgs(argv) {
   if (o.help) return o;
   if (!o.routes.length) fail('至少需要一个 --route <path>');
   for (const r of o.routes) if (!r.startsWith('/')) fail(`--route 必须以 / 开头：${r}`);
-  if (!['none', 'minimal', 'dev-data'].includes(o.seed)) fail(`--seed 只支持 none | minimal | dev-data：${o.seed}`);
+  if (!['none', 'minimal'].includes(o.seed)) fail(`--seed 只支持 none | minimal：${o.seed}`);
   if (!Number.isFinite(o.waitMs) || o.waitMs < 0) fail('--wait-ms 需要非负数字');
   o.parsedViewports = o.viewports.map((item) => {
     const m = /^(\d+)x(\d+)$/.exec(item);
@@ -534,27 +534,6 @@ async function main() {
       await waitForHealthy(state.services);
     }
     const baseUrl = opts.baseUrl ?? `http://localhost:${WEB_PORT}`;
-    if (opts.seed === 'dev-data') {
-      const ddEnv = {
-        ...process.env,
-        E2E_APP_URL: baseUrl,
-        E2E_ADMIN_USER: env.ADMIN_USER,
-        E2E_ADMIN_PASSWORD: env.ADMIN_PASSWORD,
-        ...(state.redisUrl ? { REDIS_URL: state.redisUrl } : {}),
-      };
-      if (state.dbName) {
-        const u = new URL(env.DATABASE_URL);
-        u.pathname = `/${state.dbName}`;
-        ddEnv.DATABASE_URL = u.toString();
-      }
-      const dd = await runForeground('bun', ['run', 'dev:data'], {
-        cwd: ROOT,
-        env: ddEnv,
-        timeoutMs: 600_000,
-      }).catch((e) => ({ status: -1, stdout: '', stderr: e.message }));
-      if (dd.status !== 0)
-        console.error(`[visual-shots] dev:data 失败，继续截图：\n${(dd.stderr || dd.stdout || '').slice(-1500)}`);
-    }
     mkdirSync(opts.outDir, { recursive: true });
     const program = buildBrowserProgram({
       baseUrl,

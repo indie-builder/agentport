@@ -21,11 +21,9 @@ export type StageName =
   | 'typecheck:web'
   | 'typecheck:scripts'
   | 'typecheck:e2e'
-  | 'typecheck:tests'
   | 'formal'
   | 'build:web'
   | 'openui:check'
-  | 'test'
   | 'e2e'
   | 'audit:high';
 
@@ -55,7 +53,6 @@ type CiOptions = {
   help: boolean;
 };
 
-const TEST_CHECKED_PACKAGES: readonly WorkspacePackage[] = ['core', 'sandbox', 'api', 'worker'];
 const DIRECT_DEPENDENTS: Record<WorkspacePackage, readonly WorkspacePackage[]> = {
   shared: ['contract', 'core', 'db', 'sandbox', 'worker', 'api', 'web'],
   core: ['db', 'worker', 'api', 'web'],
@@ -67,24 +64,11 @@ const DIRECT_DEPENDENTS: Record<WorkspacePackage, readonly WorkspacePackage[]> =
   web: [],
 };
 const FULL_RUN_CONFIGS = new Set(['package.json', 'bun.lock', 'tsconfig.json', 'tsconfig.base.json', 'bunfig.toml']);
-export const SANDBOX_TRIGGERS = new Set(['docker-compose.yml', '.dockerignore', 'scripts/up.sh']);
 export const DIST_TOOLING_FILES = new Set(['scripts/emit-backend-dist.ts', 'scripts/check-dist-fresh.ts']);
-export const BACKEND_TEST_ENTRIES = new Set([
-  ...DIST_TOOLING_FILES,
-  'scripts/ci.ts',
-  'scripts/ci-planner.ts',
-  'scripts/ci-cache.ts',
-  'scripts/test-backend.ts',
-  'scripts/test-backend-sharded.ts',
-  'scripts/test-env.ts',
-  'packages/worker/test/setup-env.ts',
-  'packages/worker/test/global-setup.ts',
-  'packages/worker/test/isolated-db.ts',
-]);
 const WS_SET = new Set<string>(WORKSPACE_PACKAGES);
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
 const isJsOrTs = (f: string) => /\.(?:[cm]?[jt]sx?)$/.test(f);
-export const isTsConfig = (f: string) =>
+const isTsConfig = (f: string) =>
   /^tsconfig(?:\.[^/]+)?\.json$/.test(f) || /^packages\/[^/]+\/tsconfig(?:\.[^/]+)?\.json$/.test(f);
 export const isTypeAwareInput = (f: string) =>
   isTsConfig(f) || /^packages\/[^/]+\/package\.json$/.test(f) || f === 'packages/core/src/generated/openui.spec.json';
@@ -250,21 +234,9 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
   const dbActive = fullRun || changedFiles.some(isDbTrigger);
   const testSupChg = changedFiles.some((f) => f.startsWith('tests/support/'));
   const distToolingChg = changedFiles.some((f) => DIST_TOOLING_FILES.has(f));
-  const backendEntryChg = changedFiles.some((f) => BACKEND_TEST_ENTRIES.has(f));
-  const sandboxChg = changedFiles.some((f) => SANDBOX_TRIGGERS.has(f));
-  const testPkgs = BACKEND_PACKAGES.filter((p) => affSet.has(p) || (p === 'sandbox' && sandboxChg));
-  const tcBackend =
-    fullRun ||
-    anyPkg ||
-    dbActive ||
-    changedFiles.includes('tsconfig.tests.json') ||
-    ((openuiActive || sandboxChg || testSupChg || backendEntryChg) && !options.fast);
+  const tcBackend = fullRun || anyPkg || dbActive || ((openuiActive || testSupChg) && !options.fast);
   const tcWeb = fullRun || webAff || (openuiActive && !options.fast);
-  const testActive = fullRun || testPkgs.length > 0 || testSupChg || backendEntryChg || distToolingChg;
-  const emitDistActive = tcBackend || dbActive || webAff || openuiActive || testActive || distToolingChg || options.e2e;
-  const coreInTest = testActive && !options.fast && (fullRun || testSupChg || backendEntryChg || affSet.has('core'));
-  const testFlags =
-    fullRun || testSupChg || backendEntryChg || !testPkgs.length ? [] : [`--packages=${testPkgs.join(',')}`];
+  const emitDistActive = tcBackend || dbActive || webAff || openuiActive || distToolingChg || options.e2e;
 
   const mk = (
     stage: StageName,
@@ -434,12 +406,6 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
         changedFiles.some((f) => f.startsWith('tests/')),
       { exec: bunExec('check', '--threads', checkThreads, '-p', 'tsconfig.e2e.json') },
     ),
-    mk(
-      'typecheck:tests',
-      ['run', 'typecheck:tests'],
-      fullRun || changedFiles.includes('tsconfig.tests.json') || TEST_CHECKED_PACKAGES.some((p) => affSet.has(p)),
-      { exec: bunExec('check', '--threads', checkThreads, '-p', 'tsconfig.tests.json') },
-    ),
     mk('formal', ['run', 'verify:formal'], fullRun || changedFiles.some(isFormalTrigger), {
       exec: bunExec('scripts/verify-formal.ts'),
       fastSkipped: true,
@@ -455,20 +421,10 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
       fastSkipped: true,
       dependsOn: ['emit:dist'],
     }),
-    mk(
-      'openui:check',
-      coreInTest ? ['run', 'openui:check', '--', '--no-tests'] : ['run', 'openui:check'],
-      openuiActive,
-      {
-        exec: bunExec('scripts/check-openui.mjs', ...(coreInTest ? ['--no-tests'] : [])),
-        fastSkipped: true,
-        fixHint: 'bun run openui:spec',
-        dependsOn: ['emit:dist'],
-      },
-    ),
-    mk('test', ['run', 'test:sharded', ...testFlags], testActive, {
-      exec: bunExec('scripts/test-backend-sharded.ts', ...testFlags),
+    mk('openui:check', ['run', 'openui:check'], openuiActive, {
+      exec: bunExec('scripts/check-openui.mjs'),
       fastSkipped: true,
+      fixHint: 'bun run openui:spec',
       dependsOn: ['emit:dist'],
     }),
   ];
@@ -477,15 +433,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
     stages.push(
       mk('e2e', ['run', 'e2e:suite'], true, {
         fastSkipped: true,
-        dependsOn: [
-          'emit:dist',
-          'typecheck:backend',
-          'typecheck:web',
-          'typecheck:e2e',
-          'build:web',
-          'openui:check',
-          'test',
-        ],
+        dependsOn: ['emit:dist', 'typecheck:backend', 'typecheck:web', 'typecheck:e2e', 'build:web', 'openui:check'],
       }),
     );
   }

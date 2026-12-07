@@ -46,4 +46,4 @@
 - **主会话永远不写代码（硬性）**：源码、测试、配置、脚本、迁移增删改派 Subagent；主会话只读、定契约、派发、审查、合并、验证与提交（仅用户明确要求或已同意的单行配置修正除外）。产出落 worktree，交付后清理并快进 main；通配符加引号。
 - **唯一执行底座**：`@anthropic-ai/claude-agent-sdk`（改前核对文档与 `sdk.d.ts`），不建第二套 Harness。
 - **运行时与规范**：统一 Bun；校验/分页见 [VALIDATION](docs/VALIDATION.md)，ID 见 [PROJECT-BRIEF §16.2](docs/PROJECT-BRIEF.md#162-id-约定)，技能见 [SKILLS](docs/SKILLS.md)。
-- **门禁**：不装阻塞钩子；后端 `bun run test` / `test:sharded`（[OPERATIONS §9.2](docs/OPERATIONS.md#92-后端集成测试与-e2e)），E2E 用 `e2e`。日常 `bun run ci:changed`，交付守 `bun run ci:fast`，底座/升级/发版跑 `bun run ci`；UI 必做 [UI 验收](packages/web/AGENTS.md#ui-验收硬性)；冲突以代码为准并修文档，待决策记 [DECISIONS-PENDING](docs/DECISIONS-PENDING.md)。
+- **门禁**：不装阻塞钩子；测试仅保留 E2E（`bun run e2e:suite` / `bun run test:e2e`，见 [OPERATIONS §6.1](docs/OPERATIONS.md#92-后端集成测试与-e2e)）。日常 `bun run ci:changed`，交付守 `bun run ci:fast`，底座/升级/发版跑 `bun run ci`；UI 必做 [UI 验收](packages/web/AGENTS.md#ui-验收硬性)；冲突以代码为准并修文档，待决策记 [DECISIONS-PENDING](docs/DECISIONS-PENDING.md)。

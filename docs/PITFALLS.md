@@ -102,7 +102,7 @@
 ## 运行：环境变量 `RATE_LIMIT_DISABLED`、本地 CA 与运行环境基座冻结
 
 - **现象 / 原因**：`RATE_LIMIT_DISABLED` 在 `buildApp()` 时读取，后续改 env 无效；Portless 本地 CA 在 Node/fetch 中默认不受信任；API 入队构建时冻结 `SANDBOX_IMAGE`，api 与 worker 须一致；`/health` 只证明连通不证明 schema 匹配。
-- **规避**：测试经 `startApp` 显式传参；API 与 worker 共用同一 `SANDBOX_IMAGE`；部署必须先跑 `migrate`。
+- **规避**：环境变量须在 `buildApp()` 启动前注入；API 与 worker 共用同一 `SANDBOX_IMAGE`；部署必须先跑 `migrate`。
 
 ## 运行：默认助手、渲染回退 live 表与追加指令 `delivered_at`
 
@@ -112,7 +112,7 @@
 ## Redis：共享实例切库清库、主动 `close` 与写入窗口丢流头
 
 - **现象 / 原因**：在共享 Redis 切库号执行 `FLUSHDB` 仍可能误伤共享数据；主动 `close()` 同样触发 `onclose` 易与排空重入；worker 事件写入量大于 Redis Stream MAXLEN/TTL 会令重连丢流头。
-- **规避**：禁对共享开发/生产 Redis 实例切库 `FLUSHDB`（测试专用持久化容器 `agentport_backend_test_redis` 经 DB 1..15 原子租约隔离，超额或验收起独享临时 Redis 容器）；排空与连接释放分离；流长度与客户端重连按 `shared/run-stream.ts` 单一契约对齐。
+- **规避**：禁对共享开发/生产 Redis 实例切库 `FLUSHDB`（E2E 与视觉验收一律起独享临时 Redis 容器）；排空与连接释放分离；流长度与客户端重连按 `shared/run-stream.ts` 单一契约对齐。
 
 ## 并发：入队 503 迟到投递、幂等重放 `jobId` 与行锁竞争
 

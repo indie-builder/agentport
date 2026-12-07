@@ -433,7 +433,7 @@ async function forwardAttempts(
   }
 }
 
-export async function startModelProxy(opts: StartProxyOpts): Promise<ModelProxy | null> {
+async function startModelProxy(opts: StartProxyOpts): Promise<ModelProxy | null> {
   const { logger, upstreamBaseUrl } = opts;
   const cred = opts.apiKey ?? opts.authToken;
   if (!cred && !opts.resolveProviders) return null;

@@ -16,8 +16,8 @@ const GRACE_MS = 5 * 60 * 1000;
 const EVAL_STALE_MS = 60 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 20_000;
 
-export const LOST_RUN_ERROR = 'worker lost track of this run';
-export const EVAL_LOST_ERROR = 'eval run lost';
+const LOST_RUN_ERROR = 'worker lost track of this run';
+const EVAL_LOST_ERROR = 'eval run lost';
 
 const LOST_EVENT: RunFinishedEvent = {
   type: 'run_finished',
@@ -48,11 +48,7 @@ const probeGone = (q: Pick<Queue, 'getJob'>, id: string, onWarn: () => void, ms 
     return p.success === null || GONE.has(p.success);
   });
 
-export async function reconcileOrphanedEvalRuns(
-  db: Database,
-  logger: Logger,
-  queue: Pick<Queue, 'getJob'>,
-): Promise<number> {
+async function reconcileOrphanedEvalRuns(db: Database, logger: Logger, queue: Pick<Queue, 'getJob'>): Promise<number> {
   const cutoff = new Date(Date.now() - EVAL_STALE_MS);
   const candidates = await Effect.runPromise(
     withDb(() =>
@@ -94,7 +90,7 @@ const RUNNING_REF = {
   pendingFinish: AR.pendingFinish,
 };
 
-export async function reconcileOrphanedRuns(
+async function reconcileOrphanedRuns(
   db: Database,
   logger: Logger,
   _agentTimeoutMs: number,

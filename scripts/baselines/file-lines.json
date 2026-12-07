@@ -13,6 +13,5 @@
   "packages/web/src/pages/integrations.tsx": 1354,
   "packages/web/src/pages/roles.tsx": 923,
   "packages/web/src/pages/skills.tsx": 928,
-  "scripts/e2e-channel.ts": 1300,
-  "tests/dev-data/business.e2e.ts": 1825
+  "scripts/e2e-channel.ts": 1299
 }

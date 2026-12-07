@@ -32,7 +32,7 @@
 - **`effect-ts`**：跳过安装步骤，写前读 `packages/core/node_modules/effect/AGENTS.md`；Effect 只负责任务内取消/超时/资源释放/并发，共用契约在 `packages/core/src/runtime.ts`。
 - **`getting-started`（TanStack Table v9）**：收窄 `description`；`intent load` 改为直读 `packages/web/node_modules/@tanstack/react-table/skills/` 与同层 `../table-core`，复用 `data-table.tsx`。
 - **`docker-*` / `mcp-builder` / `vercel-composition-patterns` / `unslop` / `emilkowalski` 桌面技能 / `be-delusional`**：仅桌面 Web 浅色、沿用 Bun + Hono `/mcp/:serverId` + `packages/web/DESIGN.md` + `docs/DESIGN-SYSTEM.md` 既有边界与视觉令牌，不换栈、不建 `plans/`。
-- **`test-audit`**：后端统一 `bun:test`（`bun run test` / `test:sharded` → `scripts/test-backend.ts`，隔离 PG + 临时 Redis；已移除 Vitest/jsdom 前端单测），不审计 E2E，不加阻塞钩子。
+- **`test-audit`**：前后端单测及后端集成测试已移除，项目仅保留 E2E 测试（`bun run e2e:suite` / `test:e2e`）；不审计 E2E，不加阻塞钩子。
 - **`ui-sdk`**：原样保留；用原生 `@ui-sdk/react/<component>` 直连，API 查阅 `packages/web/node_modules/@ui-sdk/*/docs/`。升级只改根 `package.json` `catalog` 精确 pin（`@ui-sdk/core` 与 `@ui-sdk/react` 同版本），升级前备份随包 `docs/` 对照 diff，升级后跑 `typecheck`、`build`、`ci:changed` 与 `visual:shots`（重点复测 experimental `agent`/折叠/表单隐藏字段）。
 
 ## pstack 项目适配

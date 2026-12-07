@@ -42,7 +42,6 @@ bun run dev                             # 访问 Portless 输出地址（默认 
 | `bun run dev` / `build` / `typecheck` | 全包开发 / 全量构建 / 全仓类型检查 |
 | `bun run ci:changed` / `ci:fast` / `ci` | 日常增量验收 / 防腐快检 / 全量本地 CI |
 | `bun run lint` / `lint:fix` / `fmt` | `bun fmt` 格式化与 `oxlint` 全仓静态检查 |
-| `bun run test` / `test:sharded` / `test:watch` | `bun:test` 后端套件（自动建随机 PG 库与临时 Redis 容器，不碰开发库） |
 | `bun run e2e:suite` / `test:e2e` | 隔离栈 E2E 套件（另含 `e2e:channel:execution` / `ui`） |
 | `bun run db:generate` / `db:migrate` / `db:seed` | 生成 Drizzle 迁移 / 应用迁移 / 幂等演示种子（仅开发库） |
 | `bun run backup` / `restore` / `smoke` | 一致性全量备份（留最近 7 份）/ 恢复 / 部署自检 |

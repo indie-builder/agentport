@@ -25,7 +25,7 @@ interface RunsQueueLike {
   add: (name: 'run', data: S.AgentRunJob, opts: { jobId: string }) => Promise<unknown>;
 }
 
-export interface ScheduleTriggerJobLike {
+interface ScheduleTriggerJobLike {
   data: S.ScheduleTriggerJob;
   opts: { prevMillis?: number };
   updateData: (data: S.ScheduleTriggerJob) => Promise<void>;
@@ -124,7 +124,7 @@ async function enqueueRun(
   return false;
 }
 
-export async function processScheduleTrigger(
+async function processScheduleTrigger(
   { db, logger, runsQueue }: { db: Database; logger: Logger; runsQueue: RunsQueueLike },
   job: ScheduleTriggerJobLike,
 ): Promise<'fired' | 'skipped' | 'duplicate' | 'failed'> {

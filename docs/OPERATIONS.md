@@ -73,12 +73,11 @@ bun run dev                                 # 打开 Portless 输出地址（默
 ## 6. 测试运行前提与隔离
 
 <a id="92-后端集成测试与-e2e"></a>
-### 6.1 后端集成测试与 E2E
+### 6.1 E2E 测试与隔离资源
 
 - **前端静态与视觉验收**：`bun run --filter @agentport/web typecheck`、`build`、`lint:focus`、`lint:design`、`bun run visual:shots --full --route <路径>`（无需共享 PG/Redis）。
-- **后端功能测试（`bun run test` / `test:sharded`）**：`scripts/test-backend.ts` / `scripts/test-backend-sharded.ts` 仅借 `.env` 的 `DATABASE_URL` 作为管理连接，纯单测零容器直跑；集成测试由 `packages/worker/test/global-setup.ts` 与 `packages/worker/test/isolated-db.ts` 基于迁移哈希模板库单连接批量建 / 并行删隔离 PG 库，并优先复用持久化测试 Redis 容器 `agentport_backend_test_redis`（DB 1..15 原子槽位租约，退出即清空归还；槽位占满或超额时回落临时容器，可用 `bun run test:clean` 清理），不碰开发库与共享 Redis、无需停 worker。PG/Docker 不可用时对应集成套件将报错提示缺失基础设施；`bun run test:watch` 会话内复用同一隔离资源。
-- **E2E（`bun run test:e2e` / `e2e:suite`）**：默认 `e2e.config.ts` 连 `http://localhost:5173`（不走 Portless，需 API 已在 3000，直写库用例需 `E2E_DATABASE_URL`，凭据用 `E2E_ADMIN_USER`/`E2E_ADMIN_PASSWORD`）。推荐用 `bun run e2e:suite`（全隔离随机 PG + 临时 Redis + 新构建 web）；`e2e:channel:execution` / `e2e:channel:ui` / `e2e:channel` 按通道运行；真实模型对话加 `E2E_FULL=1` 并确保 `SANDBOX_IMAGE` 最新。
-- **演示种子与持久开发集**：`bun run db:seed`（`scripts/seed-demo.ts`）幂等写入开发演示数据（**严禁在生产库跑**）；`bun run dev:data` / `dev:data:verify` 需显式 `E2E_APP_URL` 与管理员凭据，embedding 可配本地 Ollama 或 `bun run fake:embeddings`。
+- **E2E（`bun run test:e2e` / `e2e:suite`）**：默认 `e2e.config.ts` 连 `http://localhost:5173`（不走 Portless，需 API 已在 3000，直写库用例需 `E2E_DATABASE_URL`，凭据用 `E2E_ADMIN_USER`/`E2E_ADMIN_PASSWORD`）。推荐用 `bun run e2e:suite`（由 `scripts/e2e-infra.ts` 基于迁移哈希模板库创建随机隔离 PG 库 + 临时 Redis 容器 + 新构建 web，不碰开发库与共享 Redis，残留资源可用 `bun run test:clean` 清理）；`e2e:channel:execution` / `e2e:channel:ui` / `e2e:channel` 按通道运行；真实模型对话加 `E2E_FULL=1` 并确保 `SANDBOX_IMAGE` 最新。
+- **演示种子**：`bun run db:seed`（`scripts/seed-demo.ts`）幂等写入开发演示数据（**严禁在生产库跑**）；embedding 可配本地 Ollama 或 `bun run fake:embeddings`。
 
 ## 7. Wren 数据域运维
 

@@ -13,7 +13,6 @@ import { type ChunkDraft, KnowledgeParseError, type ParsedDocument, type ParsedI
 import { describeKnowledgeImage, type ImageQueryFn, triggerPostIngestSdkJobs } from './sdk-jobs.js';
 
 export { KnowledgeCancelled } from './connector-kit.js';
-export type { ChunkDraft } from './parsing.js';
 
 const kr = repo.knowledge;
 const { knowledgeDocuments: tDocs, knowledgeJobs: tJobs } = schema;
