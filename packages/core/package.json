@@ -40,7 +40,7 @@
   "dependencies": {
     "@agentport/shared": "workspace:*",
     "@openuidev/lang-core": "1.2.1",
-    "acorn": "8.19.0",
+    "acorn": "8.19.2",
     "file-type": "22.3.0",
     "ipaddr.js": "2.5.0",
     "lru-cache": "catalog:",
