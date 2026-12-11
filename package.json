@@ -9,13 +9,13 @@
       "packages/*"
     ],
     "catalog": {
-      "@anthropic-ai/claude-agent-sdk": "0.3.337",
-      "@modelcontextprotocol/client": "2.4.0",
+      "@anthropic-ai/claude-agent-sdk": "0.3.341",
+      "@modelcontextprotocol/client": "2.5.0",
       "@orpc/contract": "1.17.3",
       "@types/bun": "1.4.5",
       "@types/node": "24.19.4",
-      "@ui-sdk/core": "0.1.0-beta.24",
-      "@ui-sdk/react": "0.1.0-beta.24",
+      "@ui-sdk/core": "0.1.0-beta.25",
+      "@ui-sdk/react": "0.1.0-beta.25",
       "better-auth": "1.7.30",
       "bullmq": "6.7.13",
       "csv-parse": "7.0.3",
@@ -37,7 +37,6 @@
     "@openuidev/react-headless>@ag-ui/core": "1.0.5",
     "body-parser": "2.4.0",
     "cross-spawn": "7.1.2",
-    "fast-uri": "3.1.9",
     "hono": "4.13.23",
     "katex": "0.18.2",
     "uuid": "11.1.1"
