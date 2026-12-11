@@ -1,236 +1,135 @@
-import {
-  AGENT_SELECTION_MISSING_MESSAGE,
-  compareResults,
-  type EvalComparisonRow,
-  type EvalComparisonStatus,
-  type EvalResultRow,
-  fail,
-  messageText,
-  type StoredEvalResult,
-  toPublicResult,
-} from '@agentport/core';
-import type {
-  AccessFilter,
-  AgentDefinition,
-  AgentResourceVersions,
-  EvalDataset,
-  EvalDatasetImportResult,
-} from '@agentport/shared';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, type SQL, sql } from 'drizzle-orm';
+import * as core from '@agentport/core';
+import type * as SH from '@agentport/shared';
+import * as D from 'drizzle-orm';
 
 import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
-import {
-  agentRuns,
-  agents,
-  conversations,
-  evalCases,
-  type EvalCaseSnapshot,
-  evalResults,
-  evalRuns,
-  messages,
-  runFeedback,
-} from '../schema.js';
+import * as S from '../schema.js';
 import { maintainedAgentScopeWhere, ownerScopeWhere } from './access.js';
 import { assertDefinitionResources, getAgentVersion, latestAgentVersion, loadLiveDefinition } from './agents.js';
-import {
-  deleteById,
-  getById,
-  insertOne,
-  isPgCode,
-  keysetPage,
-  listKeyset,
-  listRows,
-  patchFields,
-  type PatchOf,
-  updateById,
-  updateExists,
-} from './crud.js';
+import * as C from './crud.js';
 
-export type EvalCase = typeof evalCases.$inferSelect;
-export type EvalRunSummary = Pick<
-  typeof evalRuns.$inferSelect,
-  | 'id'
-  | 'agentId'
-  | 'agentVersion'
-  | 'resourceVersions'
-  | 'status'
-  | 'total'
-  | 'passed'
-  | 'error'
-  | 'createdAt'
-  | 'finishedAt'
->;
-export type { EvalComparisonRow, EvalComparisonStatus, EvalResultRow };
+const { and, asc, desc, eq, inArray, isNotNull, isNull, sql } = D;
+const { agentRuns: ar, agents: ag, conversations: cv, messages: msg, runFeedback: rf } = S;
+const { evalCases: ec, evalResults: er, evalRuns: erun } = S;
+const [ecCrud, erunCrud] = [C.entityCrud(ec), C.entityCrud(erun)];
 
-const caseFilters = (access: AccessFilter, agentId?: string): (SQL | undefined)[] => [
-  maintainedAgentScopeWhere(access, evalCases.agentId),
-  agentId !== undefined ? eq(evalCases.agentId, agentId) : undefined,
+export type EvalCase = typeof ec.$inferSelect;
+
+const caseFilters = (access: SH.AccessFilter, agentId?: string): (D.SQL | undefined)[] => [
+  maintainedAgentScopeWhere(access, ec.agentId),
+  C.optEq(ec.agentId, agentId),
 ];
 
 export const listCases = (
   db: Database,
-  access: AccessFilter,
+  access: SH.AccessFilter,
   opts: { agentId?: string | undefined; cursor?: string | undefined; limit: number },
-) =>
-  listKeyset(db, evalCases, {
-    cursor: opts.cursor,
-    limit: opts.limit,
-    where: caseFilters(access, opts.agentId),
-  });
+) => ecCrud.page(db, { cursor: opts.cursor, limit: opts.limit, where: caseFilters(access, opts.agentId) });
+export const listAllCases = (db: Database, access: SH.AccessFilter, agentId?: string) =>
+  ecCrud.list(db, { where: caseFilters(access, agentId), orderBy: C.orderPair(ec.createdAt, ec.id) });
+export const getCase = ecCrud.get;
+export const deleteCase = ecCrud.del;
+export const createCase = (db: DbHandle, id: string, input: Omit<typeof ec.$inferInsert, 'id' | 'createdAt'>) =>
+  ecCrud.insert(db, { id, ...input });
 
-export const listAllCases = (db: Database, access: AccessFilter, agentId?: string) =>
-  listRows(db, evalCases, {
-    where: caseFilters(access, agentId),
-    orderBy: [desc(evalCases.createdAt), desc(evalCases.id)],
-  });
+export const updateCase = (
+  db: Database,
+  id: string,
+  patch: C.PatchOf<
+    Pick<typeof ec.$inferInsert, 'name' | 'prompt' | 'expectation' | 'judgeMode' | 'expectedTools' | 'forbiddenTools'>
+  >,
+) => {
+  const set = C.patchFields(patch);
+  return Object.keys(set).length === 0 ? getCase(db, id) : ecCrud.update(db, id, set);
+};
 
-export const getCase = (db: Database, id: string) => getById(db, evalCases, id);
-
-export const createCase = (db: DbHandle, id: string, input: Omit<typeof evalCases.$inferInsert, 'id' | 'createdAt'>) =>
-  insertOne(db, evalCases, { id, ...input });
-
-export function importCases(
+export const importCases = (
   db: Database,
   agentId: string,
-  cases: EvalDataset['cases'],
+  cases: SH.EvalDataset['cases'],
   createdBy: string,
-): Promise<EvalDatasetImportResult> {
-  return db.transaction(async (tx) => {
-    const [agent] = await tx.select({ id: agents.id }).from(agents).where(eq(agents.id, agentId)).for('update');
-    if (!agent) fail('NOT_FOUND', AGENT_SELECTION_MISSING_MESSAGE);
-    const existing = await tx
-      .select({ name: evalCases.name })
-      .from(evalCases)
-      .where(
-        and(
-          eq(evalCases.agentId, agentId),
-          inArray(
-            evalCases.name,
-            cases.map((c) => c.name),
-          ),
-        ),
-      );
-    const taken = new Set(existing.map((r) => r.name));
-    const rows: (typeof evalCases.$inferInsert)[] = [];
+): Promise<SH.EvalDatasetImportResult> =>
+  db.transaction(async (tx) => {
+    if (!(await C.forUpd(tx, ag, eq(ag.id, agentId)))) core.fail('NOT_FOUND', core.AGENT_SELECTION_MISSING_MESSAGE);
+    const names = cases.map((c) => c.name);
+    const taken = new Set(
+      await C.pluck(tx, ec, ec.name, { where: [eq(ec.agentId, agentId), inArray(ec.name, names)] }),
+    );
+    const rows: (typeof ec.$inferInsert)[] = [];
     const warnings: string[] = [];
-    let skipped = 0;
     for (const c of cases) {
-      if (taken.has(c.name)) {
-        skipped += 1;
-        warnings.push(`用例「${c.name}」已存在，已跳过`);
-        continue;
+      if (taken.has(c.name)) warnings.push(`用例「${c.name}」已存在，已跳过`);
+      else {
+        taken.add(c.name);
+        rows.push({ id: newId('evalCase'), agentId, createdBy, ...c });
       }
-      taken.add(c.name);
-      rows.push({ id: newId('evalCase'), agentId, createdBy, ...c });
     }
-    if (rows.length > 0) await tx.insert(evalCases).values(rows);
-    return { imported: rows.length, skipped, warnings };
+    if (rows.length > 0) await tx.insert(ec).values(rows);
+    return { imported: rows.length, skipped: warnings.length, warnings };
   });
-}
 
 export async function sampleProductionRuns(
   db: Database,
-  opts: { agentId: string; limit: number; access: AccessFilter },
+  opts: { agentId: string; limit: number; access: SH.AccessFilter },
 ) {
   const rows = await db
     .select({
-      runId: agentRuns.id,
-      conversationId: agentRuns.conversationId,
-      title: conversations.title,
-      endedAt: agentRuns.endedAt,
-      initiatedBy: agentRuns.initiatedBy,
+      runId: ar.id,
+      conversationId: ar.conversationId,
+      title: cv.title,
+      endedAt: ar.endedAt,
+      initiatedBy: ar.initiatedBy,
     })
-    .from(agentRuns)
-    .innerJoin(conversations, eq(conversations.id, agentRuns.conversationId))
+    .from(ar)
+    .innerJoin(cv, eq(cv.id, ar.conversationId))
     .where(
       and(
-        eq(agentRuns.agentId, opts.agentId),
-        eq(agentRuns.status, 'succeeded'),
-        eq(agentRuns.trigger, 'chat'),
-        isNull(agentRuns.evalRunId),
-        isNull(agentRuns.channelId),
-        isNull(agentRuns.definitionSnapshot),
-        isNotNull(agentRuns.endedAt),
-        sql`${agentRuns.id} not in (select ${evalCases.sourceRunId} from ${evalCases} where ${evalCases.sourceRunId} is not null)`,
-        sql`${agentRuns.id} not in (select ${runFeedback.runId} from ${runFeedback} where ${runFeedback.evalCaseId} is not null)`,
-        ownerScopeWhere(agentRuns.initiatedBy, opts.access),
+        eq(ar.agentId, opts.agentId),
+        eq(ar.status, 'succeeded'),
+        eq(ar.trigger, 'chat'),
+        isNull(ar.evalRunId),
+        isNull(ar.channelId),
+        isNull(ar.definitionSnapshot),
+        isNotNull(ar.endedAt),
+        sql`${ar.id} not in (select ${ec.sourceRunId} from ${ec} where ${ec.sourceRunId} is not null)`,
+        sql`${ar.id} not in (select ${rf.runId} from ${rf} where ${rf.evalCaseId} is not null)`,
+        ownerScopeWhere(ar.initiatedBy, opts.access),
       ),
     )
-    .orderBy(desc(agentRuns.endedAt))
+    .orderBy(desc(ar.endedAt))
     .limit(200);
-  const prompts = new Map<string, string>();
-  if (rows.length > 0) {
-    const msgs = await db
-      .selectDistinctOn([messages.runId], { runId: messages.runId, content: messages.content })
-      .from(messages)
-      .where(
-        and(
-          inArray(
-            messages.runId,
-            rows.map((r) => r.runId),
-          ),
-          eq(messages.role, 'user'),
-        ),
-      )
-      .orderBy(asc(messages.runId), asc(messages.createdAt), asc(messages.id));
-    for (const m of msgs) {
-      if (m.runId === null) continue;
-      const text = messageText(m.content);
-      if (text?.trim()) prompts.set(m.runId, text.slice(0, 20_000));
-    }
-  }
+  if (rows.length === 0) return [];
+  const runIds = rows.map((r) => r.runId);
+  const msgs = await db
+    .selectDistinctOn([msg.runId], { runId: msg.runId, content: msg.content })
+    .from(msg)
+    .where(and(inArray(msg.runId, runIds), eq(msg.role, 'user')))
+    .orderBy(asc(msg.runId), ...C.orderPair(msg.createdAt, msg.id, 'asc'));
+  const prompts = new Map(
+    msgs.flatMap((m) => {
+      const text = m.runId !== null ? core.messageText(m.content) : null;
+      return m.runId !== null && text?.trim() ? [[m.runId, text.slice(0, 20_000)] as const] : [];
+    }),
+  );
   const eligible = rows.filter((r) => prompts.has(r.runId));
   for (let i = eligible.length - 1; i > 0; i -= 1) {
     const j = Math.floor(Math.random() * (i + 1));
-    const a = eligible[i];
-    const b = eligible[j];
+    const [a, b] = [eligible[i], eligible[j]];
     if (a && b) [eligible[i], eligible[j]] = [b, a];
   }
   return eligible.slice(0, opts.limit).flatMap((r) => {
     const prompt = prompts.get(r.runId);
     return prompt === undefined || r.endedAt === null
       ? []
-      : [
-          {
-            ...r,
-            endedAt: r.endedAt,
-            title: r.title.trim() || `运行 ${r.runId.slice(-8)}`,
-            prompt,
-          },
-        ];
+      : [{ ...r, endedAt: r.endedAt, title: r.title.trim() || `运行 ${r.runId.slice(-8)}`, prompt }];
   });
 }
 
-export const updateCase = (
-  db: Database,
-  id: string,
-  patch: PatchOf<
-    Pick<
-      typeof evalCases.$inferInsert,
-      'name' | 'prompt' | 'expectation' | 'judgeMode' | 'expectedTools' | 'forbiddenTools'
-    >
-  >,
-) => {
-  const set = patchFields(patch);
-  return Object.keys(set).length === 0 ? getCase(db, id) : updateById(db, evalCases, id, set);
-};
-
-export const deleteCase = (db: Database, id: string) => deleteById(db, evalCases, id);
-
 export const createEvalRun = (
   db: DbHandle,
-  input: {
-    id: string;
-    agentId: string;
-    total: number;
-    createdBy: string;
-    caseSnapshot?: EvalCaseSnapshot[];
-    agentVersion?: number | null;
-    definitionSnapshot?: AgentDefinition | null;
-    resourceVersions?: AgentResourceVersions | null;
-  },
-) => insertOne(db, evalRuns, input);
+  input: Omit<typeof erun.$inferInsert, 'status' | 'passed' | 'error' | 'claimedAt' | 'createdAt' | 'finishedAt'>,
+) => erunCrud.insert(db, input);
 
 const pickRes = <T extends { id: string; name: string; updatedAt: string }>(xs: T[]) =>
   xs.map(({ id, name, updatedAt }) => ({ id, name, updatedAt }));
@@ -243,23 +142,14 @@ export async function startRun(
 ) {
   try {
     return await db.transaction(async (tx) => {
-      const [agent] = await tx
-        .select({ id: agents.id, publishedVersion: agents.publishedVersion })
-        .from(agents)
-        .where(eq(agents.id, agentId))
-        .for('update');
-      if (!agent) fail('NOT_FOUND', AGENT_SELECTION_MISSING_MESSAGE);
-      const cases = await listRows(tx, evalCases, {
-        where: [eq(evalCases.agentId, agentId)],
-        orderBy: [asc(evalCases.createdAt), asc(evalCases.id)],
+      const agent = await C.forUpd(tx, ag, eq(ag.id, agentId));
+      if (!agent) core.fail('NOT_FOUND', core.AGENT_SELECTION_MISSING_MESSAGE);
+      const cases = await ecCrud.list(tx, {
+        where: [eq(ec.agentId, agentId)],
+        orderBy: C.orderPair(ec.createdAt, ec.id, 'asc'),
       });
-      if (cases.length === 0) fail('INVALID_INPUT', '该智能体还没有用例');
-      const running = await tx
-        .select({ id: evalRuns.id })
-        .from(evalRuns)
-        .where(and(eq(evalRuns.agentId, agentId), eq(evalRuns.status, 'running')))
-        .limit(1);
-      if (running.length > 0) return undefined;
+      if (cases.length === 0) core.fail('INVALID_INPUT', '该智能体还没有用例');
+      if (await C.existsWhere(tx, erun, eq(erun.agentId, agentId), eq(erun.status, 'running'))) return undefined;
       const def =
         target === 'draft'
           ? await loadLiveDefinition(tx, agentId)
@@ -267,201 +157,124 @@ export async function startRun(
             ? null
             : ((await getAgentVersion(tx, agentId, agent.publishedVersion))?.definition ?? null);
       if (target === 'draft' && def) await assertDefinitionResources(tx, def);
-      const agentVersion = target === 'draft' ? await latestAgentVersion(tx, agentId) : agent.publishedVersion;
-      const [created] = await tx
-        .insert(evalRuns)
-        .values({
-          id: newId('evalRun'),
-          agentId,
-          createdBy,
-          total: cases.length,
-          caseSnapshot: cases.map(({ id, name, prompt, expectation, judgeMode, expectedTools, forbiddenTools }) => ({
-            id,
-            name,
-            prompt,
-            expectation,
-            judgeMode,
-            ...(expectedTools === null ? {} : { expectedTools }),
-            ...(forbiddenTools === null ? {} : { forbiddenTools }),
-          })),
-          agentVersion,
-          definitionSnapshot: def,
-          resourceVersions: def && {
-            servers: pickRes(def.resources.servers),
-            skills: pickRes(def.resources.skills),
-            plugins: pickRes(def.resources.plugins),
-            subAgents: pickRes(def.resources.subAgents),
-            runtimeEnvironment: def.resources.runtimeEnvironment,
-          },
-        })
-        .returning();
-      return created;
+      return erunCrud.insert(tx, {
+        id: newId('evalRun'),
+        agentId,
+        createdBy,
+        total: cases.length,
+        caseSnapshot: cases.map((c) => ({
+          ...C.pickCols(c, 'id', 'name', 'prompt', 'expectation', 'judgeMode'),
+          ...(c.expectedTools === null ? {} : { expectedTools: c.expectedTools }),
+          ...(c.forbiddenTools === null ? {} : { forbiddenTools: c.forbiddenTools }),
+        })),
+        agentVersion: target === 'draft' ? await latestAgentVersion(tx, agentId) : agent.publishedVersion,
+        definitionSnapshot: def,
+        resourceVersions: def && {
+          servers: pickRes(def.resources.servers),
+          skills: pickRes(def.resources.skills),
+          plugins: pickRes(def.resources.plugins),
+          subAgents: pickRes(def.resources.subAgents),
+          runtimeEnvironment: def.resources.runtimeEnvironment,
+        },
+      });
     });
   } catch (err) {
-    if (!isPgCode(err, '23505')) throw err;
+    if (!C.isPgCode(err, '23505')) throw err;
     return undefined;
   }
 }
 
+const updateRunning = (
+  db: DbHandle,
+  id: string,
+  set: Partial<typeof erun.$inferInsert>,
+  ...extra: (D.SQL | undefined)[]
+) => C.updateExists(db, erun, set, eq(erun.id, id), eq(erun.status, 'running'), ...extra);
+
 export const failUnclaimedEvalRun = (db: Database, id: string, error: string) =>
-  updateExists(
-    db,
-    evalRuns,
-    { status: 'failed', error, finishedAt: new Date() },
-    eq(evalRuns.id, id),
-    eq(evalRuns.status, 'running'),
-    isNull(evalRuns.claimedAt),
-  );
-
+  updateRunning(db, id, { status: 'failed', error, finishedAt: new Date() }, isNull(erun.claimedAt));
 export const claimEvalRun = (db: Database, id: string) =>
-  updateExists(
-    db,
-    evalRuns,
-    { claimedAt: new Date() },
-    eq(evalRuns.id, id),
-    isNull(evalRuns.claimedAt),
-    eq(evalRuns.status, 'running'),
-  );
-
-export const getEvalRun = (db: Database, id: string) => getById(db, evalRuns, id);
-
-export async function finishEvalRun(
+  updateRunning(db, id, { claimedAt: new Date() }, isNull(erun.claimedAt));
+export const getEvalRun = erunCrud.get;
+export const finishEvalRun = async (
   db: DbHandle,
   id: string,
   result: { status: 'succeeded' | 'failed'; passed: number; error?: string | null },
-): Promise<void> {
-  await db
-    .update(evalRuns)
-    .set({ ...result, finishedAt: new Date() })
-    .where(and(eq(evalRuns.id, id), eq(evalRuns.status, 'running')));
-}
-
+): Promise<void> => {
+  await updateRunning(db, id, { ...result, finishedAt: new Date() });
+};
 export const cancelEvalRun = (db: Database, id: string) =>
-  updateExists(
-    db,
-    evalRuns,
-    { status: 'cancelled', finishedAt: new Date() },
-    eq(evalRuns.id, id),
-    eq(evalRuns.status, 'running'),
-  );
-
+  updateRunning(db, id, { status: 'cancelled', finishedAt: new Date() });
 export const failEvalRun = (db: Database, id: string, error: string) =>
-  updateExists(
-    db,
-    evalRuns,
-    { status: 'failed', error, finishedAt: new Date() },
-    eq(evalRuns.id, id),
-    eq(evalRuns.status, 'running'),
-  );
+  updateRunning(db, id, { status: 'failed', error, finishedAt: new Date() });
+
+const evalRunCols = {
+  ...C.pickCols(erun, 'id', 'agentId', 'agentVersion', 'resourceVersions', 'status'),
+  ...C.pickCols(erun, 'total', 'passed', 'error', 'createdAt', 'finishedAt'),
+};
 
 export const listRuns = (
   db: Database,
-  opts: { agentId?: string; cursor?: string; limit: number; access: AccessFilter },
+  opts: { agentId?: string; cursor?: string; limit: number; access: SH.AccessFilter },
 ) =>
-  keysetPage(db, {
-    table: evalRuns,
+  C.keysetPage(db, {
+    table: erun,
     cursor: opts.cursor,
     limit: opts.limit,
-    where: [
-      maintainedAgentScopeWhere(opts.access, evalRuns.agentId),
-      opts.agentId !== undefined ? eq(evalRuns.agentId, opts.agentId) : undefined,
-    ],
+    where: [maintainedAgentScopeWhere(opts.access, erun.agentId), C.optEq(erun.agentId, opts.agentId)],
     load: ({ where, limit }) =>
       db
-        .select({
-          id: evalRuns.id,
-          agentId: evalRuns.agentId,
-          agentVersion: evalRuns.agentVersion,
-          resourceVersions: evalRuns.resourceVersions,
-          status: evalRuns.status,
-          total: evalRuns.total,
-          passed: evalRuns.passed,
-          error: evalRuns.error,
-          createdAt: evalRuns.createdAt,
-          finishedAt: evalRuns.finishedAt,
-        })
-        .from(evalRuns)
+        .select(evalRunCols)
+        .from(erun)
         .where(where)
-        .orderBy(desc(evalRuns.createdAt), desc(evalRuns.id))
+        .orderBy(...C.orderPair(erun.createdAt, erun.id))
         .limit(limit),
   });
 
-export async function addResult(
+export const addResult = async (
   db: DbHandle,
-  input: {
-    id: string;
-    evalRunId: string;
+  input: Omit<typeof er.$inferInsert, 'createdAt' | 'caseId' | 'caseSnapshot'> & {
     caseId: string;
-    caseSnapshot?: EvalCaseSnapshot;
-    runId: string | null;
-    passed: boolean;
-    output: string;
-    judgeReason?: string | null;
+    caseSnapshot?: S.EvalCaseSnapshot;
   },
   opts: { recordProgress?: boolean } = {},
-): Promise<void> {
+): Promise<void> => {
   await db.transaction(async (tx) => {
-    if (opts.recordProgress) {
-      const [batch] = await tx
-        .select({ status: evalRuns.status })
-        .from(evalRuns)
-        .where(eq(evalRuns.id, input.evalRunId))
-        .for('update');
-      if (batch?.status !== 'running') return;
-    }
-    const [locked] = await tx
-      .select({ id: evalCases.id })
-      .from(evalCases)
-      .where(eq(evalCases.id, input.caseId))
-      .limit(1)
-      .for('key share');
-    const inserted = await tx
-      .insert(evalResults)
-      .values({
-        ...input,
-        caseId: locked ? input.caseId : null,
-        caseSnapshot: input.caseSnapshot ?? null,
-      })
-      .onConflictDoNothing()
-      .returning({ id: evalResults.id });
-    if (opts.recordProgress && inserted.length > 0 && input.passed) {
+    if (opts.recordProgress && (await erunCrud.lock(tx, input.evalRunId))?.status !== 'running') return;
+    const [locked] = await tx.select({ id: ec.id }).from(ec).where(eq(ec.id, input.caseId)).limit(1).for('key share');
+    const row = { ...input, caseId: locked ? input.caseId : null, caseSnapshot: input.caseSnapshot ?? null };
+    const inserted = await C.insertIgnore(tx, er, row);
+    if (opts.recordProgress && inserted && input.passed)
       await tx
-        .update(evalRuns)
-        .set({ passed: sql`${evalRuns.passed} + 1` })
-        .where(eq(evalRuns.id, input.evalRunId));
-    }
+        .update(erun)
+        .set({ passed: sql`${erun.passed} + 1` })
+        .where(eq(erun.id, input.evalRunId));
   });
-}
+};
 
-function selectRunResults(db: Database, runId: string, limit?: number): Promise<StoredEvalResult[]> {
+function selectRunResults(db: Database, runId: string, limit?: number): Promise<core.StoredEvalResult[]> {
   const q = db
     .select({
-      id: evalResults.id,
-      caseId: evalResults.caseId,
-      caseSnapshot: evalResults.caseSnapshot,
-      name: sql<string>`coalesce(${evalResults.caseSnapshot}->>'name', ${evalCases.name}, 'Deleted case')`,
-      prompt: sql<string>`coalesce(${evalResults.caseSnapshot}->>'prompt', ${evalCases.prompt}, '')`,
-      expectation: sql<string>`coalesce(${evalResults.caseSnapshot}->>'expectation', ${evalCases.expectation}, '')`,
-      passed: evalResults.passed,
-      output: evalResults.output,
-      judgeReason: evalResults.judgeReason,
-      runId: evalResults.runId,
+      ...C.pickCols(er, 'id', 'caseId', 'caseSnapshot', 'passed', 'output', 'judgeReason', 'runId'),
+      name: sql<string>`coalesce(${er.caseSnapshot}->>'name', ${ec.name}, 'Deleted case')`,
+      prompt: sql<string>`coalesce(${er.caseSnapshot}->>'prompt', ${ec.prompt}, '')`,
+      expectation: sql<string>`coalesce(${er.caseSnapshot}->>'expectation', ${ec.expectation}, '')`,
     })
-    .from(evalResults)
-    .leftJoin(evalCases, eq(evalCases.id, evalResults.caseId))
-    .where(eq(evalResults.evalRunId, runId))
-    .orderBy(asc(evalResults.createdAt), asc(evalResults.id));
+    .from(er)
+    .leftJoin(ec, eq(ec.id, er.caseId))
+    .where(eq(er.evalRunId, runId))
+    .orderBy(...C.orderPair(er.createdAt, er.id, 'asc'));
   return limit === undefined ? q : q.limit(limit);
 }
 
 export async function getRunDetail(db: Database, id: string, limit?: number) {
   const evalRun = await getEvalRun(db, id);
-  return evalRun && { evalRun, results: (await selectRunResults(db, id, limit)).map(toPublicResult) };
+  return evalRun && { evalRun, results: (await selectRunResults(db, id, limit)).map(core.toPublicResult) };
 }
 
 export async function getComparison(db: Database, baseId: string, headId: string) {
   const [baseRun, headRun] = await Promise.all([getEvalRun(db, baseId), getEvalRun(db, headId)]);
   if (!baseRun || !headRun) return null;
   const [baseResults, headResults] = await Promise.all([selectRunResults(db, baseId), selectRunResults(db, headId)]);
-  return { baseRun, headRun, rows: compareResults(baseResults, headResults) };
+  return { baseRun, headRun, rows: core.compareResults(baseResults, headResults) };
 }

@@ -1,73 +1,34 @@
-import { AppError, CONFIG_STALE_MESSAGE, fail, type SkillProvenance } from '@agentport/core';
-import {
-  type Agent,
-  type ApiToolInput,
-  findSkillResourcePathConflict,
-  type ResolvedRuntimeEnvironment,
-  type ResourceAccessFilter,
-} from '@agentport/shared';
-import {
-  and,
-  asc,
-  count,
-  desc,
-  eq,
-  getTableColumns,
-  inArray,
-  isNull,
-  ne,
-  type SQL,
-  sql,
-  type SQLWrapper,
-} from 'drizzle-orm';
+import { CONFIG_STALE_MESSAGE, fail, type SkillProvenance } from '@agentport/core';
+import * as SH from '@agentport/shared';
+import * as D from 'drizzle-orm';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
 import * as C from './crud.js';
-import { keysetPage, resourceScopeWhere } from './crud.js';
 
-const {
-  agentPlugins: ap,
-  agentSkills: ask,
-  apiTools: at,
-  approvalRequests: apr,
-  knowledgeBases: kb,
-  pluginFiles: pf,
-  plugins: pl,
-  servers: sv,
-  skillFiles: sf,
-  skills: sk,
-  toolApprovalPolicies: tap,
-} = S;
+const { and, asc, count, desc, eq, getTableColumns, inArray, isNull, ne, sql } = D;
+const { agentPlugins: ap, agentSkills: ask, apiTools: at, approvalRequests: apr, knowledgeBases: kb } = S;
+const { pluginFiles: pf, plugins: pl, servers: sv, skillFiles: sf, skills: sk, toolApprovalPolicies: tap } = S;
+
+const [svCrud, skCrud, plCrud] = [C.entityCrud(sv), C.entityCrud(sk), C.entityCrud(pl)];
+const atCrud = C.childCrud(at, at.serverId, C.orderPair(at.createdAt, at.id, 'asc'));
+const sfCrud = C.childCrud(sf, sf.skillId, [asc(sf.path), asc(sf.id)]);
+const pfCrud = C.childCrud(pf, pf.pluginId, [asc(pf.path), asc(pf.id)]);
 
 export type ServerRow = typeof sv.$inferSelect;
 export type ApiToolRow = typeof at.$inferSelect;
 export type SkillRow = typeof sk.$inferSelect;
-export type SkillWithAgentCount = SkillRow & { agentCount: number };
 export type PluginRow = typeof pl.$inferSelect;
-export type PluginWithAgentCount = PluginRow & { agentCount: number };
 
-type ServerWrite = {
-  name: string;
+type PageOpts = { access?: SH.ResourceAccessFilter | undefined; cursor?: string | undefined; limit: number };
+type ServerWrite = Pick<ServerRow, 'name' | 'description' | 'config' | 'secretsEncrypted'> & {
   kind: 'stdio' | 'http' | 'generated';
-  description: string;
-  config: Record<string, unknown>;
-  secretsEncrypted: string | null;
 };
-
-export type ApiToolWrite = {
-  serverId: string;
-  name: string;
-  description: string;
-  method: string;
-  pathTemplate: string;
-  inputSchema: Record<string, unknown>;
-  outputSchema?: Record<string, unknown> | null;
-  paramsIn: 'query' | 'body';
-  approvalMode: 'allow' | 'ask' | 'deny';
-};
-
+type ApiToolWrite = Pick<
+  ApiToolRow,
+  'serverId' | 'name' | 'description' | 'method' | 'pathTemplate' | 'inputSchema' | 'paramsIn' | 'approvalMode'
+> & { outputSchema?: Record<string, unknown> | null };
 export type ApiToolPatch = C.PatchOf<
   Pick<
     ApiToolRow,
@@ -76,92 +37,62 @@ export type ApiToolPatch = C.PatchOf<
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   }
 >;
-
-export type SkillWrite = {
-  slug: string;
-  name: string;
-  description: string;
-  body: string;
-  license?: string | null | undefined;
-  compatibility?: string | null | undefined;
-  metadata?: Record<string, unknown> | undefined;
-  sourceId?: string | null;
-  ownerBusinessId?: string | null;
-  status?: SkillRow['status'];
-};
-
+export type SkillWrite = Pick<SkillRow, 'slug' | 'name' | 'description' | 'body'> &
+  C.PatchOf<Pick<SkillRow, 'license' | 'compatibility' | 'metadata'>> &
+  Partial<Pick<SkillRow, 'sourceId' | 'ownerBusinessId' | 'status'>>;
 type PluginWrite = Pick<PluginRow, 'slug' | 'runtimeName' | 'name'> &
   Partial<Pick<PluginRow, 'description' | 'version' | 'manifest' | 'sourceId' | 'ownerBusinessId'>>;
 type PluginFileWrite = { path: string; content: string; executable?: boolean };
 
+const scope = (a: SH.ResourceAccessFilter | undefined, t: { id: D.SQLWrapper; ownerBusinessId: D.SQLWrapper }) =>
+  a && C.resourceScopeWhere(a, t.id, t.ownerBusinessId);
+
 // ── Servers & API tools ───────────────────────────────────────────────────────
 
-export const listServerPage = (
-  db: Database,
-  o: { access?: ResourceAccessFilter | undefined; cursor?: string | undefined; limit: number },
-) =>
-  C.listKeyset(db, sv, {
+export const listServerPage = (db: Database, o: PageOpts) =>
+  svCrud.page(db, {
     cursor: o.cursor,
     limit: o.limit,
     direction: 'asc',
-    where: [o.access && resourceScopeWhere(o.access, sv.id, sv.ownerBusinessId), ne(sv.kind, 'knowledge')],
+    where: [scope(o.access, sv), ne(sv.kind, 'knowledge')],
   });
 
 export const recordTestResult = async (
   db: Database,
   id: string,
-  ok: boolean,
-  toolCount: number | null,
-  runtimeEnvironment: ResolvedRuntimeEnvironment | null,
+  lastTestOk: boolean,
+  lastToolCount: number | null,
+  lastTestRuntimeEnvironment: SH.ResolvedRuntimeEnvironment | null,
 ) => {
   await db
     .update(sv)
-    .set({
-      lastTestedAt: new Date(),
-      lastTestOk: ok,
-      lastToolCount: toolCount,
-      lastTestRuntimeEnvironment: runtimeEnvironment,
-    })
+    .set({ lastTestedAt: new Date(), lastTestOk, lastToolCount, lastTestRuntimeEnvironment })
     .where(eq(sv.id, id));
 };
 
-export const getServer = (db: DbHandle, id: string) => C.getById(db, sv, id);
-
+export const getServer = svCrud.get;
 export const getServerAccessRow = async (db: DbHandle, id: string) =>
   C.first(await db.select({ id: sv.id, ownerBusinessId: sv.ownerBusinessId }).from(sv).where(eq(sv.id, id)).limit(1));
-
-export const lockServer = (tx: Transaction, id: string) => C.forUpd(tx, sv, eq(sv.id, id));
-
+export const lockServer = svCrud.lock;
 export const createServer = (db: DbHandle, input: ServerWrite, ownerBusinessId: string | null) =>
-  C.insertOne(db, sv, { id: newId('server'), ...input, ownerBusinessId });
-
-export function createServers(db: DbHandle, inputs: ServerWrite[], ownerBusinessId: string | null) {
-  if (inputs.length === 0) return Promise.resolve<ServerRow[]>([]);
-  return db.transaction(async (tx) => {
-    const taken = await tx
-      .select({ name: sv.name })
-      .from(sv)
-      .where(
-        inArray(
-          sv.name,
-          inputs.map((i) => i.name),
-        ),
-      );
-    if (taken.length > 0) fail('CONFLICT', '已有同名连接器，未导入任何配置');
-    return tx
-      .insert(sv)
-      .values(inputs.map((i) => ({ id: newId('server'), ...i, ownerBusinessId })))
-      .returning();
-  });
-}
-
+  svCrud.insert(db, { id: newId('server'), ...input, ownerBusinessId });
 export const updateServer = (db: DbHandle, id: string, patch: Partial<ServerWrite>, expectedUpdatedAt?: Date) =>
   C.updateFresh(db, sv, id, patch, expectedUpdatedAt, CONFIG_STALE_MESSAGE);
+
+export const createServers = (db: DbHandle, inputs: ServerWrite[], ownerBusinessId: string | null) => {
+  if (inputs.length === 0) return Promise.resolve<ServerRow[]>([]);
+  const names = inputs.map((i) => i.name);
+  return db.transaction(async (tx) => {
+    if (await C.existsWhere(tx, sv, inArray(sv.name, names))) fail('CONFLICT', '已有同名连接器，未导入任何配置');
+    const rows = inputs.map((i) => ({ id: newId('server'), ...i, ownerBusinessId }));
+    return tx.insert(sv).values(rows).returning();
+  });
+};
 
 export const deleteServer = (db: Database, id: string) =>
   db.transaction(async (tx) => {
     await tx.delete(apr).where(and(eq(apr.serverId, id), isNull(apr.runId)));
-    return C.deleteById(tx, sv, id);
+    return svCrud.del(tx, id);
   });
 
 const MANAGED_META = {
@@ -169,71 +100,54 @@ const MANAGED_META = {
   data_domain: { prefix: 'dd-', key: 'dataDomainId', label: '数据域标识' },
 } as const;
 type ManagedKind = keyof typeof MANAGED_META;
+type ManagedTarget = { kind: ManagedKind; resourceId: string; serverId?: string | undefined };
 
-const managedWhere = (kind: ManagedKind, resourceId: string, serverId?: string) =>
-  serverId !== undefined
-    ? and(eq(sv.id, serverId), eq(sv.kind, kind))
-    : and(eq(sv.kind, kind), sql`${sv.config}->>${MANAGED_META[kind].key} = ${resourceId}`);
-
-async function assertManagedNameFree(tx: Transaction, name: string, label: string, excludeId?: string) {
-  const [clash] = await tx.select({ id: sv.id }).from(sv).where(eq(sv.name, name)).limit(1);
-  if (clash && clash.id !== excludeId) throw new AppError('CONFLICT', `连接器名称 ${name} 已被占用，请更换${label}`);
-}
+const managedWhere = (t: ManagedTarget) =>
+  t.serverId !== undefined
+    ? and(eq(sv.id, t.serverId), eq(sv.kind, t.kind))
+    : and(eq(sv.kind, t.kind), sql`${sv.config}->>${MANAGED_META[t.kind].key} = ${t.resourceId}`);
 
 export async function upsertManagedServer(
   tx: Transaction,
-  i: {
-    kind: ManagedKind;
-    resourceId: string;
-    slug: string;
-    ownerBusinessId: string | null;
-    serverId?: string | undefined;
-  },
+  i: ManagedTarget & { slug: string; ownerBusinessId: string | null },
 ) {
   const m = MANAGED_META[i.kind];
-  const name = `${m.prefix}${i.slug}`;
-  const config = { [m.key]: i.resourceId };
-  const existing = await C.forUpd(tx, sv, managedWhere(i.kind, i.resourceId, i.serverId));
-  if (existing) {
-    if (existing.name !== name) await assertManagedNameFree(tx, name, m.label, existing.id);
-    if (
-      existing.name === name &&
-      existing.config[m.key] === i.resourceId &&
-      existing.ownerBusinessId === i.ownerBusinessId
-    )
-      return existing;
-    return (
-      (await C.updateById(tx, sv, existing.id, {
-        name,
-        config,
-        ownerBusinessId: i.ownerBusinessId,
-        updatedAt: C.touchUpdatedAt(sv.updatedAt),
-      })) ?? existing
-    );
+  const [name, config] = [`${m.prefix}${i.slug}`, { [m.key]: i.resourceId }];
+  const existing = await C.forUpd(tx, sv, managedWhere(i));
+  if (existing?.name !== name) {
+    const clashId = await C.val(tx, sv, sv.id, eq(sv.name, name));
+    if (clashId !== null && clashId !== existing?.id) fail('CONFLICT', `连接器名称 ${name} 已被占用，请更换${m.label}`);
   }
-  await assertManagedNameFree(tx, name, m.label);
-  return C.insertOne(tx, sv, {
-    id: i.serverId ?? newId('server'),
-    name,
-    kind: i.kind,
-    config,
-    secretsEncrypted: null,
-    ownerBusinessId: i.ownerBusinessId,
-  });
+  if (!existing) {
+    const row = {
+      id: i.serverId ?? newId('server'),
+      name,
+      kind: i.kind,
+      config,
+      secretsEncrypted: null,
+      ownerBusinessId: i.ownerBusinessId,
+    };
+    return svCrud.insert(tx, row);
+  }
+  if (
+    existing.name === name &&
+    existing.config[m.key] === i.resourceId &&
+    existing.ownerBusinessId === i.ownerBusinessId
+  )
+    return existing;
+  const set = { name, config, ownerBusinessId: i.ownerBusinessId, updatedAt: C.touchUpdatedAt(sv.updatedAt) };
+  return (await svCrud.update(tx, existing.id, set)) ?? existing;
 }
 
-export const deleteManagedServer = (
-  tx: Transaction,
-  target: { kind: ManagedKind; resourceId: string; serverId?: string | undefined },
-) => C.deleteWhere(tx, sv, managedWhere(target.kind, target.resourceId, target.serverId));
-
-export const countApiTools = (db: Database, serverId: string) => C.countWhere(db, at, eq(at.serverId, serverId));
-
-export const listApiTools = (db: Database, serverId: string) =>
-  C.listRows(db, at, {
-    where: [eq(at.serverId, serverId)],
-    orderBy: [asc(at.createdAt), asc(at.id)],
-  });
+export const deleteManagedServer = (tx: Transaction, t: ManagedTarget) => C.deleteWhere(tx, sv, managedWhere(t));
+export const countApiTools = atCrud.countByParent;
+export const listApiTools = atCrud.listByParent;
+export const getApiTool = atCrud.get;
+export const getApiToolByName = (db: DbHandle, serverId: string, toolName: string) =>
+  C.getOne(db, at, eq(at.serverId, serverId), eq(at.name, toolName));
+export const createApiTool = (db: DbHandle, input: ApiToolWrite) => atCrud.insert(db, { id: newId('tool'), ...input });
+export const updateApiTool = (db: Database, serverId: string, toolId: string, patch: ApiToolPatch) =>
+  atCrud.update(db, toolId, C.patchFields(patch), eq(at.serverId, serverId));
 
 export const listEnabledGeneratedToolNames = (db: Database, serverIds: string[]) =>
   db
@@ -242,61 +156,59 @@ export const listEnabledGeneratedToolNames = (db: Database, serverIds: string[])
     .innerJoin(sv, eq(sv.id, at.serverId))
     .where(and(inArray(at.serverId, serverIds), eq(sv.kind, 'generated'), eq(at.enabled, true)));
 
-export const getApiToolByName = (db: DbHandle, serverId: string, toolName: string) =>
-  C.getOne(db, at, eq(at.serverId, serverId), eq(at.name, toolName));
+export const createApiTools = (db: Database, serverId: string, inputs: SH.ApiToolInput[]) => {
+  if (inputs.length === 0) return Promise.resolve<ApiToolRow[]>([]);
+  const rows = inputs.map((i) => ({ id: newId('tool'), serverId, ...i }));
+  return db.transaction((tx) => tx.insert(at).values(rows).returning());
+};
 
-export const getApiTool = (db: DbHandle, id: string) => C.getById(db, at, id);
-
-export const createApiTool = (db: DbHandle, input: ApiToolWrite) =>
-  C.insertOne(db, at, { id: newId('tool'), ...input });
-
-export const createApiTools = (db: Database, serverId: string, inputs: ApiToolInput[]) =>
-  inputs.length === 0
-    ? Promise.resolve<ApiToolRow[]>([])
-    : db.transaction((tx) =>
-        tx
-          .insert(at)
-          .values(inputs.map((i) => ({ id: newId('tool'), serverId, ...i })))
-          .returning(),
-      );
-
-export const updateApiTool = (db: Database, serverId: string, toolId: string, patch: ApiToolPatch) =>
-  C.updateById(db, at, toolId, C.patchFields(patch), eq(at.serverId, serverId));
-
-export function deleteApiTool(db: DbHandle, serverId: string, toolId: string) {
-  return db.transaction(async (tx) => {
-    const tool = await C.forUpd(tx, at, eq(at.id, toolId), eq(at.serverId, serverId));
+export const deleteApiTool = (db: DbHandle, serverId: string, toolId: string) =>
+  db.transaction(async (tx) => {
+    const tool = await atCrud.lock(tx, toolId, eq(at.serverId, serverId));
     if (!tool) return null;
-    const policies = await tx.select().from(tap).where(eq(tap.toolId, toolId)).orderBy(asc(tap.id));
-    const removed = await C.deleteById(tx, at, toolId, eq(at.serverId, serverId));
-    return removed ? { tool, policies } : null;
+    const policies = await C.listRows(tx, tap, { where: [eq(tap.toolId, toolId)], orderBy: [asc(tap.id)] });
+    return (await atCrud.delByParent(tx, serverId, toolId)) ? { tool, policies } : null;
   });
-}
 
 // ── Skills & Skill files ──────────────────────────────────────────────────────
+
+const selectWithCount = <T extends C.KeysetTable>(
+  db: Database,
+  table: T,
+  join: D.Table,
+  joinFk: D.AnyColumn,
+  joinAgent: D.AnyColumn,
+  where?: D.SQL,
+) =>
+  db
+    .select({ ...getTableColumns(table), agentCount: count(joinAgent) })
+    .from(table as D.Table)
+    .leftJoin(join, eq(joinFk, table.id))
+    .where(where)
+    .groupBy(table.id);
+
+const withFiles = <R>(
+  db: Database,
+  writeParent: (tx: Transaction) => Promise<R>,
+  writeFiles: (tx: Transaction, row: NonNullable<R>) => Promise<unknown> | void,
+) =>
+  db.transaction(async (tx) => {
+    const row = await writeParent(tx);
+    if (row) await writeFiles(tx, row);
+    return row;
+  });
 
 export const toSkillDefinition = (
   r: Pick<SkillRow, 'slug' | 'name' | 'description' | 'body' | 'license' | 'compatibility' | 'metadata'>,
 ): Pick<SkillRow, 'slug' | 'name' | 'description' | 'body'> & SkillProvenance => ({
-  slug: r.slug,
-  name: r.name,
-  description: r.description,
-  body: r.body,
+  ...C.pickCols(r, 'slug', 'name', 'description', 'body'),
   ...(r.license === null ? {} : { license: r.license }),
   ...(r.compatibility === null ? {} : { compatibility: r.compatibility }),
   ...(Object.keys(r.metadata).length === 0 ? {} : { metadata: r.metadata }),
 });
 
-export function listSkills(
-  db: Database,
-  o: {
-    access?: ResourceAccessFilter | undefined;
-    status?: SkillRow['status'] | undefined;
-    limit: number;
-    cursor?: string | undefined;
-  },
-) {
-  return keysetPage<SkillWithAgentCount>(db, {
+export const listSkills = (db: Database, o: PageOpts & { status?: SkillRow['status'] | undefined }) =>
+  C.keysetPage<SkillRow & { agentCount: number }>(db, {
     table: sk,
     column: sk.name,
     direction: 'asc',
@@ -304,161 +216,100 @@ export function listSkills(
     cursor: o.cursor,
     valueCursor: (r) => r.name,
     cursorKind: 'text',
-    where: [o.access && resourceScopeWhere(o.access, sk.id, sk.ownerBusinessId), C.optEq(sk.status, o.status)],
+    where: [scope(o.access, sk), C.optEq(sk.status, o.status)],
     load: ({ where, limit }) =>
-      db
-        .select({ ...getTableColumns(sk), agentCount: count(ask.agentId) })
-        .from(sk)
-        .leftJoin(ask, eq(ask.skillId, sk.id))
-        .where(where)
-        .groupBy(sk.id)
-        .orderBy(asc(sk.name), asc(sk.id))
+      selectWithCount(db, sk, ask, ask.skillId, ask.agentId, where)
+        .orderBy(...C.orderPair(sk.name, sk.id, 'asc'))
         .limit(limit),
   });
-}
 
-export const getSkill = (db: Database, id: string) => C.getById(db, sk, id);
+export const getSkill = skCrud.get;
 export const getSkillBySourceId = (db: Database, sourceId: string) => C.getOne(db, sk, eq(sk.sourceId, sourceId));
-export const createSkill = (db: Database, input: SkillWrite) =>
-  C.insertOne(db, sk, { id: newId('skill'), ...input, sourceId: input.sourceId ?? null });
+export const createSkill = (db: DbHandle, input: SkillWrite) =>
+  skCrud.insert(db, { id: newId('skill'), ...input, sourceId: input.sourceId ?? null });
+export const updateSkill = (db: Database, id: string, patch: Partial<SkillWrite>, expectedUpdatedAt?: Date) =>
+  C.updateFresh(db, sk, id, patch, expectedUpdatedAt, '技能已被修改，请刷新后重试');
+export const deleteSkill = skCrud.del;
+export const listSkillFiles = sfCrud.listByParent;
+export const getSkillFilesBySkillIds = (db: DbHandle, skillIds: string[]) => sfCrud.group(db, skillIds, 'skillId');
+export const deleteSkillFile = (db: Database, skillId: string, path: string) =>
+  C.deleteWhere(db, sf, eq(sf.skillId, skillId), eq(sf.path, path));
 
 function assertNoSkillPathConflict(paths: string[]) {
-  const c = findSkillResourcePathConflict(paths);
+  const c = SH.findSkillResourcePathConflict(paths);
   if (c) fail('INVALID_INPUT', `资源路径「${c.path}」与「${c.conflictingPath}」冲突`, { path: c.path });
 }
 
 export function createSkillWithFiles(db: Database, input: SkillWrite, files: { path: string; content: string }[]) {
   assertNoSkillPathConflict(files.map((f) => f.path));
-  return db.transaction(async (tx) => {
-    const row = await C.insertOne(tx, sk, {
-      id: newId('skill'),
-      ...input,
-      sourceId: input.sourceId ?? null,
-    });
-    if (files.length > 0)
-      await tx.insert(sf).values(
-        files.map((f) => ({
-          id: newId('skillFile'),
-          skillId: row.id,
-          path: f.path,
-          content: f.content,
-        })),
-      );
-    return row;
-  });
+  return withFiles(
+    db,
+    (tx) => createSkill(tx, input),
+    (tx, r) =>
+      files.length > 0
+        ? tx.insert(sf).values(files.map((f) => ({ id: newId('skillFile'), skillId: r.id, ...f })))
+        : undefined,
+  );
 }
 
-export const updateSkill = (db: Database, id: string, patch: Partial<SkillWrite>, expectedUpdatedAt?: Date) =>
-  C.updateFresh(db, sk, id, patch, expectedUpdatedAt, '技能已被修改，请刷新后重试');
+const transitionSkill = (db: Database, id: string, patch: Partial<typeof sk.$inferInsert>, where: D.SQL) =>
+  skCrud.update(db, id, { ...patch, updatedAt: C.touchUpdatedAt(sk.updatedAt) }, where);
+const reviewSkill = (
+  db: Database,
+  id: string,
+  status: 'published' | 'rejected',
+  reviewedBy: string,
+  reviewNote: string | null,
+) => transitionSkill(db, id, { status, reviewedAt: new Date(), reviewedBy, reviewNote }, eq(sk.status, 'pending'));
 
 export const submitSkillForReview = (db: Database, id: string) =>
-  C.updateById(
+  transitionSkill(
     db,
-    sk,
     id,
-    {
-      status: 'pending',
-      submittedAt: new Date(),
-      reviewedAt: null,
-      reviewedBy: null,
-      reviewNote: null,
-      updatedAt: C.touchUpdatedAt(sk.updatedAt),
-    },
+    { status: 'pending', submittedAt: new Date(), reviewedAt: null, reviewedBy: null, reviewNote: null },
     inArray(sk.status, ['draft', 'rejected']),
   );
-
 export const approveSkill = (db: Database, id: string, reviewer: string) =>
-  C.updateById(
-    db,
-    sk,
-    id,
-    {
-      status: 'published',
-      reviewedAt: new Date(),
-      reviewedBy: reviewer,
-      reviewNote: null,
-      updatedAt: C.touchUpdatedAt(sk.updatedAt),
-    },
-    eq(sk.status, 'pending'),
-  );
-
+  reviewSkill(db, id, 'published', reviewer, null);
 export const rejectSkill = (db: Database, id: string, reviewer: string, note: string) =>
-  C.updateById(
-    db,
-    sk,
-    id,
-    {
-      status: 'rejected',
-      reviewedAt: new Date(),
-      reviewedBy: reviewer,
-      reviewNote: note,
-      updatedAt: C.touchUpdatedAt(sk.updatedAt),
-    },
-    eq(sk.status, 'pending'),
-  );
-
-export const deleteSkill = (db: Database, id: string) => C.deleteById(db, sk, id);
-
-export const listSkillFiles = (db: Database, skillId: string) =>
-  C.listRows(db, sf, { where: [eq(sf.skillId, skillId)], orderBy: [asc(sf.path), asc(sf.id)] });
-
-export const getSkillFilesBySkillIds = (db: DbHandle, skillIds: string[]) =>
-  C.groupByCol(db, sf, sf.skillId, skillIds, 'skillId', [asc(sf.path), asc(sf.id)]);
+  reviewSkill(db, id, 'rejected', reviewer, note);
 
 export async function upsertSkillFile(db: Database, skillId: string, path: string, content: string) {
-  const existing = await db.select({ path: sf.path }).from(sf).where(eq(sf.skillId, skillId));
-  assertNoSkillPathConflict([...existing.filter((f) => f.path !== path).map((f) => f.path), path]);
+  const existing = await C.pluck(db, sf, sf.path, { where: [eq(sf.skillId, skillId)] });
+  assertNoSkillPathConflict([...existing.filter((p) => p !== path), path]);
   return C.upsertOne(db, sf, { id: newId('skillFile'), skillId, path, content }, [sf.skillId, sf.path], { content });
 }
 
-export const deleteSkillFile = (db: Database, skillId: string, path: string) =>
-  C.deleteWhere(db, sf, eq(sf.skillId, skillId), eq(sf.path, path));
-
 // ── Plugins ───────────────────────────────────────────────────────────────────
 
-const pluginCols = getTableColumns(pl);
-
-export const listPlugins = (
-  db: Database,
-  o: { access?: ResourceAccessFilter | undefined; limit: number; cursor?: string | undefined },
-) =>
-  keysetPage(db, {
+export const listPlugins = (db: Database, o: PageOpts) =>
+  C.keysetPage(db, {
     table: pl,
     column: pl.createdAt,
     direction: 'asc',
     limit: o.limit,
     cursor: o.cursor,
-    where: [o.access && resourceScopeWhere(o.access, pl.id, pl.ownerBusinessId)],
+    where: [scope(o.access, pl)],
     load: ({ where, limit }) =>
-      db
-        .select({ ...pluginCols, agentCount: count(ap.agentId) })
-        .from(pl)
-        .leftJoin(ap, eq(ap.pluginId, pl.id))
-        .where(where)
-        .groupBy(pl.id)
-        .orderBy(asc(pl.createdAt), asc(pl.id))
+      selectWithCount(db, pl, ap, ap.pluginId, ap.agentId, where)
+        .orderBy(...C.orderPair(pl.createdAt, pl.id, 'asc'))
         .limit(limit),
   });
 
-export const getPlugin = (db: Database, id: string) => C.getById(db, pl, id);
-
+export const getPlugin = plCrud.get;
 export const getPluginWithAgentCount = async (db: Database, id: string) =>
-  C.first(
-    await db
-      .select({ ...pluginCols, agentCount: count(ap.agentId) })
-      .from(pl)
-      .leftJoin(ap, eq(ap.pluginId, pl.id))
-      .where(eq(pl.id, id))
-      .groupBy(pl.id)
-      .limit(1),
-  );
-
+  C.first(await selectWithCount(db, pl, ap, ap.pluginId, ap.agentId, eq(pl.id, id)).limit(1));
 export const getPluginBySourceId = (db: Database, sourceId: string) => C.getOne(db, pl, eq(pl.sourceId, sourceId));
+export const updatePluginMeta = (db: Database, id: string, patch: Partial<PluginWrite>, expectedUpdatedAt?: Date) =>
+  C.updateFresh(db, pl, id, patch, expectedUpdatedAt, '插件已被修改，请刷新后重试');
+export const deletePlugin = plCrud.del;
+export const listPluginFiles = pfCrud.listByParent;
+export const getPluginFilesByPluginIds = (db: DbHandle, pluginIds: string[]) => pfCrud.group(db, pluginIds, 'pluginId');
 
 export async function getImportedPluginSourceIds(db: Database, sourceIds: string[]) {
   if (sourceIds.length === 0) return new Set<string>();
-  const rows = await db.select({ sourceId: pl.sourceId }).from(pl).where(inArray(pl.sourceId, sourceIds));
-  return new Set(rows.map((r) => r.sourceId).filter((id): id is string => id !== null));
+  const ids = await C.pluck(db, pl, pl.sourceId, { where: [inArray(pl.sourceId, sourceIds)] });
+  return new Set(ids.filter((id): id is string => id !== null));
 }
 
 const mapPluginFiles = (pluginId: string, files: PluginFileWrite[]) =>
@@ -471,11 +322,11 @@ const mapPluginFiles = (pluginId: string, files: PluginFileWrite[]) =>
   }));
 
 export const createPluginWithFiles = (db: Database, input: PluginWrite, files: PluginFileWrite[]) =>
-  db.transaction(async (tx) => {
-    const row = await C.insertOne(tx, pl, { id: newId('plugin'), ...input });
-    if (files.length > 0) await tx.insert(pf).values(mapPluginFiles(row.id, files));
-    return row;
-  });
+  withFiles(
+    db,
+    (tx) => plCrud.insert(tx, { id: newId('plugin'), ...input }),
+    (tx, r) => (files.length > 0 ? tx.insert(pf).values(mapPluginFiles(r.id, files)) : undefined),
+  );
 
 export const replacePluginWithFiles = (
   db: Database,
@@ -483,55 +334,29 @@ export const replacePluginWithFiles = (
   patch: Partial<PluginWrite>,
   files: PluginFileWrite[],
 ) =>
-  db.transaction(async (tx) => {
-    const row = await C.updateById(tx, pl, id, {
-      ...patch,
-      updatedAt: C.touchUpdatedAt(pl.updatedAt),
-    });
-    if (!row) return null;
-    await tx.delete(pf).where(eq(pf.pluginId, id));
-    if (files.length > 0) await tx.insert(pf).values(mapPluginFiles(id, files));
-    return row;
-  });
-
-export const updatePluginMeta = (db: Database, id: string, patch: Partial<PluginWrite>, expectedUpdatedAt?: Date) =>
-  C.updateFresh(db, pl, id, patch, expectedUpdatedAt, '插件已被修改，请刷新后重试');
-
-export const deletePlugin = (db: Database, id: string) => C.deleteById(db, pl, id);
-
-export const listPluginFiles = (db: Database, pluginId: string) =>
-  C.listRows(db, pf, { where: [eq(pf.pluginId, pluginId)], orderBy: [asc(pf.path), asc(pf.id)] });
-
-export const getPluginFilesByPluginIds = (db: DbHandle, pluginIds: string[]) =>
-  C.groupByCol(db, pf, pf.pluginId, pluginIds, 'pluginId', [asc(pf.path), asc(pf.id)]);
+  withFiles(
+    db,
+    (tx) => plCrud.update(tx, id, { ...patch, updatedAt: C.touchUpdatedAt(pl.updatedAt) }),
+    (tx) => pfCrud.replace(tx, id, mapPluginFiles(id, files)),
+  );
 
 export const listAgentPluginBindings = (db: Database, agentId: string) =>
   db
-    .select({ plugin: pluginCols, allowHooks: ap.allowHooks, allowMcp: ap.allowMcp })
+    .select({ plugin: getTableColumns(pl), allowHooks: ap.allowHooks, allowMcp: ap.allowMcp })
     .from(ap)
     .innerJoin(pl, eq(pl.id, ap.pluginId))
     .where(eq(ap.agentId, agentId))
-    .orderBy(asc(pl.createdAt), asc(pl.id));
+    .orderBy(...C.orderPair(pl.createdAt, pl.id, 'asc'));
+
+const toBinding = ({ pluginId, allowHooks, allowMcp }: typeof ap.$inferSelect) => ({ pluginId, allowHooks, allowMcp });
 
 export async function listAgentPluginBindingInputs(db: DbHandle, agentIds: string[]) {
-  const out = new Map<string, Agent['pluginBindings']>();
-  if (agentIds.length === 0) return out;
-  const rows = await db
-    .select({
-      agentId: ap.agentId,
-      pluginId: ap.pluginId,
-      allowHooks: ap.allowHooks,
-      allowMcp: ap.allowMcp,
-    })
-    .from(ap)
-    .where(inArray(ap.agentId, agentIds))
-    .orderBy(asc(ap.agentId), asc(ap.pluginId));
-  for (const r of rows) {
-    const list = out.get(r.agentId) ?? [];
-    list.push({ pluginId: r.pluginId, allowHooks: r.allowHooks, allowMcp: r.allowMcp });
-    out.set(r.agentId, list);
-  }
-  return out;
+  if (agentIds.length === 0) return new Map<string, SH.Agent['pluginBindings']>();
+  const rows = await C.listRows(db, ap, {
+    where: [inArray(ap.agentId, agentIds)],
+    orderBy: [asc(ap.agentId), asc(ap.pluginId)],
+  });
+  return new Map([...Map.groupBy(rows, (r) => r.agentId)].map(([id, list]) => [id, list.map(toBinding)]));
 }
 
 export const plugins = { createPluginWithFiles };
@@ -540,35 +365,30 @@ export const plugins = { createPluginWithFiles };
 
 function searchTable(
   db: Database,
-  access: ResourceAccessFilter,
+  access: SH.ResourceAccessFilter,
   q: string,
   limit: number,
   table: typeof kb | typeof sv | typeof sk | typeof pl,
-  cols: SQLWrapper[],
-  extra?: SQL,
+  cols: D.SQLWrapper[],
+  extra?: D.SQL,
 ) {
-  const cond = sql`(${sql.join(
+  const match = sql.join(
     cols.map((c) => sql`strpos(lower(${c}), lower(${q})) > 0`),
     sql` or `,
-  )})`;
+  );
   return db
-    .select({
-      id: table.id,
-      name: table.name,
-      description: table.description,
-      updatedAt: table.updatedAt,
-    })
+    .select(C.pickCols(table, 'id', 'name', 'description', 'updatedAt'))
     .from(table)
-    .where(and(resourceScopeWhere(access, table.id, table.ownerBusinessId), extra, cond))
+    .where(and(scope(access, table), extra, sql`(${match})`))
     .orderBy(desc(table.updatedAt), asc(table.id))
     .limit(limit);
 }
 
-export const searchKnowledgeBases = (db: Database, a: ResourceAccessFilter, q: string, l: number) =>
+export const searchKnowledgeBases = (db: Database, a: SH.ResourceAccessFilter, q: string, l: number) =>
   searchTable(db, a, q, l, kb, [kb.name, kb.description]);
-export const searchServers = (db: Database, a: ResourceAccessFilter, q: string, l: number) =>
+export const searchServers = (db: Database, a: SH.ResourceAccessFilter, q: string, l: number) =>
   searchTable(db, a, q, l, sv, [sv.name, sv.description]);
-export const searchSkills = (db: Database, a: ResourceAccessFilter, q: string, l: number) =>
+export const searchSkills = (db: Database, a: SH.ResourceAccessFilter, q: string, l: number) =>
   searchTable(db, a, q, l, sk, [sk.name, sk.slug, sk.description], eq(sk.status, 'published'));
-export const searchPlugins = (db: Database, a: ResourceAccessFilter, q: string, l: number) =>
+export const searchPlugins = (db: Database, a: SH.ResourceAccessFilter, q: string, l: number) =>
   searchTable(db, a, q, l, pl, [pl.name, pl.slug, pl.description]);

@@ -36,9 +36,7 @@ const actShape =
   'params:r0,message:ne:65536,context:uo,formState:ro,formName:so:256,messageId:neo,blockKey:neo:256' as const;
 const openUiActionSchema = du('type', [
   T(`type:l:continue_conversation,${actShape}`),
-  T(`type:l:open_url,${actShape}`, {
-    params: obj({ url: s.refine(isSafeOpenUrl, HTTP_URL_ONLY_MESSAGE) }),
-  }),
+  T(`type:l:open_url,${actShape}`, { params: obj({ url: s.refine(isSafeOpenUrl, HTTP_URL_ONLY_MESSAGE) }) }),
 ]);
 export type OpenUiAction = Inf<typeof openUiActionSchema>;
 
@@ -97,13 +95,9 @@ export const outputPathSchema = ne
   );
 export const outputRefSchema = TS('runId:ne', { path: outputPathSchema });
 export type OutputRef = Inf<typeof outputRefSchema>;
-export const outputShareSchema = T('id,runId,sha256:sha,createdAt,revokedAt:sn,urlPath', {
-  path: outputPathSchema,
-});
+export const outputShareSchema = T('id,runId,sha256:sha,createdAt,revokedAt:sn,urlPath', { path: outputPathSchema });
 export type OutputShare = Inf<typeof outputShareSchema>;
-export const publicOutputShareSchema = obj({
-  file: T('name,size:ni,mediaType,sha256:sha,createdAt'),
-});
+export const publicOutputShareSchema = obj({ file: T('name,size:ni,mediaType,sha256:sha,createdAt') });
 export type PublicOutputShare = Inf<typeof publicOutputShareSchema>;
 export const outputFileSchema = T(
   'runId:ne,size:ni,sha256:sha,mediaType:ne,createdAt:ne,userMessageId:ne,afterMessageId:ne',
@@ -139,11 +133,7 @@ const nativeQuestionsSchema = arr(nativeQuestionSchema)
     const seen = new Set<string>();
     for (const [idx, item] of qs.entries()) {
       if (seen.has(item.question))
-        ctx.addIssue({
-          code: 'custom',
-          path: [idx, 'question'],
-          message: '问题文本重复，回答无法按问题区分',
-        });
+        ctx.addIssue({ code: 'custom', path: [idx, 'question'], message: '问题文本重复，回答无法按问题区分' });
       seen.add(item.question);
     }
   });
@@ -154,7 +144,6 @@ const answersSchema = z
   .refine((a) => Object.keys(a).length <= 4, { message: '一次最多回答 4 个问题' })
   .refine((a) => JSON.stringify(a).length <= 8 * 1024, { message: '回答内容超出大小限制' });
 export const questionResponseSchema = z.union([TS('', { answers: answersSchema }), TS('decline:lb:true')]);
-export type QuestionResponse = Inf<typeof questionResponseSchema>;
 const qIdx = s.regex(/^[0-3]$/);
 export const publicQuestionResponseSchema = z.union([
   TS('', {
@@ -173,10 +162,7 @@ export const questionPhase = (
   q.status !== 'pending' ? q.status : q.expiresAt.getTime() <= now.getTime() ? 'expired' : 'pending';
 const runQuestionSchema = T(
   'requestId:ne:256,runId:ne,toolUseId:ne:256,createdAt,resolvedAt:sn,expiresAt,closeReason:sn:1000,status:e:pending|answered|declined|closed|expired',
-  {
-    questions: nativeQuestionsSchema,
-    answers: z.record(nonBlank(2_000), nonBlank(2_000)).nullable(),
-  },
+  { questions: nativeQuestionsSchema, answers: z.record(nonBlank(2_000), nonBlank(2_000)).nullable() },
 );
 export type RunQuestion = Inf<typeof runQuestionSchema>;
 export const publicRunQuestionSchema = runQuestionSchema.extend({
@@ -184,7 +170,7 @@ export const publicRunQuestionSchema = runQuestionSchema.extend({
   answers: z.record(qIdx, s).nullable(),
 });
 export type PublicRunQuestion = Inf<typeof publicRunQuestionSchema>;
-export const sandboxInputCommandSchema = du('type', [
+const sandboxInputCommandSchema = du('type', [
   T('type:l:question_response,requestId:ne:256', { response: questionResponseSchema }),
   T('type:l:user_message,text:ne:32000,uuid:uuid'),
 ]);
@@ -208,10 +194,7 @@ export const publicRunQuestion = (q: RunQuestion): PublicRunQuestion => ({
   closeReason: q.closeReason === null ? null : redactSecrets(q.closeReason),
 });
 
-export const PORTABLE_TODO_ENV = {
-  CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
-  CLAUDE_CODE_ENABLE_TASKS: '0',
-} as const;
+export const PORTABLE_TODO_ENV = { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', CLAUDE_CODE_ENABLE_TASKS: '0' } as const;
 export const SANDBOX_RUNTIME_ENV = {
   CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
@@ -331,11 +314,7 @@ export const conversationSummarySchema = T('id,agentId,agentName,title,createdAt
 });
 export type ConversationSummary = Inf<typeof conversationSummarySchema>;
 export const publicConversationSchema = T('id,agentId,title,createdAt');
-export const conversationBranchSchema = publicConversationSchema.extend({
-  parentId: sn,
-  branchOfMessageId: sn,
-});
-export type ConversationBranch = Inf<typeof conversationBranchSchema>;
+export const conversationBranchSchema = publicConversationSchema.extend({ parentId: sn, branchOfMessageId: sn });
 const convMsgSchema = T(
   'id,conversationId,role,content:u,runId:sn0,createdAt,uiProgram:sn0,uiState:un0,uiFormat:e=markdown:markdown|openui',
 );
@@ -359,7 +338,6 @@ const convSearchItemSchema = T('id,agentId,agentName,title,updatedAt', {
 });
 export type ConversationSearchItem = Inf<typeof convSearchItemSchema>;
 export const conversationSearchResponseSchema = cursorPageSchema(convSearchItemSchema);
-export type ConversationSearchResponse = Inf<typeof conversationSearchResponseSchema>;
 
 const runCoreSchema = T('id,agentId,agentName:sn,startedAt:sn,endedAt:sn,latencyMs:nn,costUsd:sn,turns:nn,error:sn', {
   status: runStatusSchema,
@@ -428,7 +406,6 @@ const evalRunSchema = T(
 );
 export type EvalRun = Inf<typeof evalRunSchema>;
 export const evalRunPageSchema = cursorPageSchema(evalRunSchema);
-export type EvalRunPage = Inf<typeof evalRunPageSchema>;
 export const evalRunListQuerySchema = pageQuerySchema.extend({ agentId: ne.optional() });
 const evalResultSchema = T('caseId:sn,name,prompt,expectation,passed:b,output,judgeReason:sn,runId:sn');
 export const evalRunExportSchema = T('format:l:agentport/eval-run@1,exportedAt:iso,configurationPinned:lb:false', {
@@ -453,13 +430,9 @@ export const runFeedbackDecisionSchema = E('accepted,rejected');
 export type RunFeedbackDecision = Inf<typeof runFeedbackDecisionSchema>;
 export const runFeedbackSchema = T(
   'id,conversationId,runId,messageId:sn,outputSha256:sn,comment,reason,evalCaseId:sn,createdBy,createdAt:iso,decision:e:accepted|rejected,rating:in:1..5',
-  {
-    outputPath: outputPathSchema.nullable(),
-  },
+  { outputPath: outputPathSchema.nullable() },
 );
-export type RunFeedback = Inf<typeof runFeedbackSchema>;
 export const runFeedbackListSchema = obj({ items: arr(runFeedbackSchema) });
-export type RunFeedbackList = Inf<typeof runFeedbackListSchema>;
 const fbText = (label: string) =>
   z
     .string({ error: `${label}必须是文本` })
@@ -493,7 +466,6 @@ export const submitRunFeedbackSchema = TS('decision:e:accepted|rejected', {
     message: '消息锚点与成果路径不能同时指定',
     path: ['outputPath'],
   });
-export type SubmitRunFeedback = Inf<typeof submitRunFeedbackSchema>;
 
 export const SCHEDULE_TRIGGERS_QUEUE = 'schedule-triggers';
 export const scheduleTriggerJobSchema = T('scheduleId:ne,runId:so,conversationId:so,messageId:so,triggerAt:io');
@@ -505,11 +477,7 @@ export const scheduleTriggerArgs = (scheduleId: string, cron: string, timezone: 
     {
       name: 'trigger' as const,
       data: { scheduleId },
-      opts: {
-        attempts: 3,
-        backoff: { type: 'exponential' as const, delay: 5_000 },
-        ...DEFAULT_JOB_RETENTION,
-      },
+      opts: { attempts: 3, backoff: { type: 'exponential' as const, delay: 5_000 }, ...DEFAULT_JOB_RETENTION },
     },
   ] as const;
 export function describeScheduleCron(cron: string): string {
@@ -552,23 +520,18 @@ export const sandboxProbeOutputSchema = serverTestResultSchema.pick({
   tools: true,
   error: true,
 });
-export type SandboxProbeOutput = Inf<typeof sandboxProbeOutputSchema>;
-export function limitToolCatalog(
-  tools: ReadonlyArray<{
-    name: string;
-    title?: string | undefined;
-    description?: string | undefined;
-    inputSchema?: Record<string, unknown> | undefined;
-    outputSchema?: Record<string, unknown> | undefined;
-  }>,
-): Z.McpToolSummary[] {
-  const catalog = tools.map(({ name, title, description, inputSchema, outputSchema }) => ({
-    name,
-    ...(title !== undefined ? { title } : {}),
-    ...(description !== undefined ? { description } : {}),
-    ...(inputSchema !== undefined ? { inputSchema } : {}),
-    ...(outputSchema !== undefined ? { outputSchema } : {}),
-  }));
+export function limitToolCatalog(tools: readonly Z.McpToolSummary[]): Z.McpToolSummary[] {
+  const catalog = tools.map((t) =>
+    Object.fromEntries(
+      Object.entries({
+        name: t.name,
+        title: t.title,
+        description: t.description,
+        inputSchema: t.inputSchema,
+        outputSchema: t.outputSchema,
+      }).filter(([, v]) => v !== undefined),
+    ),
+  ) as Z.McpToolSummary[];
   if (catalog.length > 1000) throw new Error(`工具目录过大（${catalog.length} 个工具，上限 1000），已拒绝返回`);
   if (Z.utf8Bytes(JSON.stringify(catalog)) > 1_048_576) throw new Error('工具目录超过 1048576 字节上限，已拒绝返回');
   return catalog;
@@ -592,9 +555,8 @@ export const supervisorOutputSchema = du('type', [
   T('type:l:rejected,runId,code:e:BUSY|NOT_ACTIVE|INVALID_COMMAND|SPAWN_FAILED,message'),
 ]);
 export type SupervisorOutput = Inf<typeof supervisorOutputSchema>;
-export const runnerTurnIdleSchema = T('type:l:turn_idle,sessionId:so');
-export const runnerOutputSchema = z.union([chatEventSchema, runnerTurnIdleSchema]);
-export const runnerNextTurnSchema = T('type:l:next_turn,runId:ne,prompt:s,userMessageUuid:uuid');
+export const runnerOutputSchema = z.union([chatEventSchema, T('type:l:turn_idle,sessionId:so')]);
+const runnerNextTurnSchema = T('type:l:next_turn,runId:ne,prompt:s,userMessageUuid:uuid');
 export type RunnerNextTurn = Inf<typeof runnerNextTurnSchema>;
 export const runnerCommandSchema = z.union([sandboxInputCommandSchema, runnerNextTurnSchema]);
 export type RunnerCommand = Inf<typeof runnerCommandSchema>;
@@ -615,27 +577,15 @@ export type ExecutionSettlement =
 const personalSessionSchema = T('id,createdAt:iso,updatedAt:iso,expiresAt:iso,ipAddress:sn,userAgent:sn,current:b');
 export type PersonalSession = Inf<typeof personalSessionSchema>;
 export const personalSessionListSchema = obj({ items: arr(personalSessionSchema) });
-export type PersonalSessionList = Inf<typeof personalSessionListSchema>;
-const personalOutputShareSchema = outputShareSchema.extend({
-  conversationId: s,
-  conversationTitle: s,
-  agentId: s,
-});
+const personalOutputShareSchema = outputShareSchema.extend({ conversationId: s, conversationTitle: s, agentId: s });
 export type PersonalOutputShare = Inf<typeof personalOutputShareSchema>;
 export const personalOutputShareListSchema = cursorPageSchema(personalOutputShareSchema);
-export type PersonalOutputShareList = Inf<typeof personalOutputShareListSchema>;
 export const personalUsageSummarySchema = T(
   'days:i:1..90,since:iso,until:iso,runCount:ni,succeeded:ni,failed:ni,cancelled:ni,timeout:ni,queued:ni,running:ni,inputTokens:ni,outputTokens:ni,costUsd:sn,costRecordedRuns:ni,costMissingRuns:ni',
 );
-export type PersonalUsageSummary = Inf<typeof personalUsageSummarySchema>;
-const personalRunSchema = runListItemSchema.extend({
-  trigger: runTriggerSchema,
-  createdAt: iso,
-  conversationId: sn,
-});
+const personalRunSchema = runListItemSchema.extend({ trigger: runTriggerSchema, createdAt: iso, conversationId: sn });
 export type PersonalRun = Inf<typeof personalRunSchema>;
 export const personalRunListSchema = cursorPageSchema(personalRunSchema);
-export type PersonalRunList = Inf<typeof personalRunListSchema>;
 export const personalShareListQuerySchema = pageQuerySchema.strict();
 const personalRunFilter = T('days:ci:1..90=30,agentId:neo', {
   status: runStatusSchema.optional(),
@@ -649,10 +599,7 @@ export type PersonalRunExportQuery = Inf<typeof personalRunExportQuerySchema>;
 export const personalRunExportSchema = T('format:l:agentport/personal-usage@1,exportedAt:iso,truncated:b', {
   items: arr(personalRunSchema),
 });
-export type PersonalRunExport = Inf<typeof personalRunExportSchema>;
-export const personalOutputListQuerySchema = TS('q:tneo:128', {
-  limit: pageQuerySchema.shape.limit,
-});
+export const personalOutputListQuerySchema = TS('q:tneo:128', { limit: pageQuerySchema.shape.limit });
 const personalOutputItemSchema = T(
   'conversationId,conversationTitle,agentId,agentName,runId,path,size:n,mimeType,createdAt',
 );

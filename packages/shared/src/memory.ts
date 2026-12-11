@@ -36,9 +36,7 @@ export const memoryReviewTargetSchema = du('kind', [
   TS('kind:l:agent_rule,agentId:ne', { slug: slugSchema }),
 ]);
 export type MemoryReviewTarget = Inf<typeof memoryReviewTargetSchema>;
-export const memoryContentSnapshotSchema = TS('content:sn,globs:sn', {
-  index: TS('content:sn').nullable(),
-});
+export const memoryContentSnapshotSchema = TS('content:sn,globs:sn', { index: TS('content:sn').nullable() });
 export type MemoryContentSnapshot = Inf<typeof memoryContentSnapshotSchema>;
 const memoryReviewSourceSchema = TS('conversationId:ne,fromMessageId:neo,throughMessageId:neo');
 export type MemoryReviewSource = Inf<typeof memoryReviewSourceSchema>;
@@ -49,10 +47,8 @@ export const createMemoryReviewInputSchema = TS('modelAgentId:ne,instruction:d:4
 export type CreateMemoryReviewInput = Inf<typeof createMemoryReviewInputSchema>;
 const evidenceKindSchema = E('user_fact,confirmed_decision,assistant_suggestion');
 export type MemoryReviewEvidenceKind = Inf<typeof evidenceKindSchema>;
-const evidenceSchema = TS('messageId:ne,quote:ne,kind:e:user_fact|confirmed_decision|assistant_suggestion');
-export type MemoryReviewEvidence = Inf<typeof evidenceSchema>;
 export const memoryReviewProposalSchema = TS('summary:ne,proposedContent:sn', {
-  evidence: arr(evidenceSchema),
+  evidence: arr(TS('messageId:ne,quote:ne,kind:e:user_fact|confirmed_decision|assistant_suggestion')),
 });
 export type MemoryReviewProposal = Inf<typeof memoryReviewProposalSchema>;
 
@@ -82,9 +78,7 @@ export function memoryReviewAfter(
     globs: before.globs,
     index:
       target.kind === 'agent_memory' && target.name !== INDEX_FILE_NAME
-        ? {
-            content: memoryIndexContentAfter(target.name, proposedContent, before.index?.content ?? null),
-          }
+        ? { content: memoryIndexContentAfter(target.name, proposedContent, before.index?.content ?? null) }
         : before.index,
   };
 }
@@ -98,9 +92,8 @@ export function memoryReviewHasChanges(
   return (
     after.content !== before.content ||
     after.globs !== before.globs ||
-    (before.index === null || after.index === null
-      ? before.index !== after.index
-      : before.index.content !== after.index.content)
+    (before.index?.content ?? null) !== (after.index?.content ?? null) ||
+    (before.index === null) !== (after.index === null)
   );
 }
 export const countMemoryLines = (c: string): number =>
@@ -133,7 +126,6 @@ export type MemoryReview = Inf<typeof memoryReviewSchema>;
 export const personalMemorySchema = T('content,revision:ni,updatedAt:sn');
 export type PersonalMemory = Inf<typeof personalMemorySchema>;
 export const writePersonalMemoryInputSchema = TS('content,expectedRevision:ni');
-export type WritePersonalMemoryInput = Inf<typeof writePersonalMemoryInputSchema>;
 export const memoryChangeSchema = T('id,createdAt,sourceReviewRunId:sn,reversesChangeId:sn,state:l:applied', {
   target: memoryReviewTargetSchema,
   before: memoryContentSnapshotSchema,
@@ -171,7 +163,6 @@ export type SearchItem = Inf<typeof searchItemSchema>;
 export const searchQuerySchema = T('q:tne:128,limit:ci:1..20=5');
 export type SearchQuery = Inf<typeof searchQuerySchema>;
 export const searchResponseSchema = obj({ items: arr(searchItemSchema) });
-export type SearchResponse = Inf<typeof searchResponseSchema>;
 
 export const notificationKindSchema = E(
   'approval,question,run_failed,schedule_failed,budget_alert,ops_alert,policy_approval,policy_violation',
@@ -180,15 +171,10 @@ export type NotificationKind = Inf<typeof notificationKindSchema>;
 const notificationSchema = T(
   'id,title,body,link,readAt:ison,createdAt:iso,kind:e:approval|question|run_failed|schedule_failed|budget_alert|ops_alert|policy_approval|policy_violation',
 );
-export type Notification = Inf<typeof notificationSchema>;
 export const notificationListQuerySchema = cursorQuerySchema({ default: 30 }).extend({
   unreadOnly: E('true,false')
     .default('false')
     .transform((v) => v === 'true'),
 });
-export const notificationListSchema = T('nextCursor:sn,unreadCount:ni', {
-  items: arr(notificationSchema),
-});
-export type NotificationList = Inf<typeof notificationListSchema>;
+export const notificationListSchema = T('nextCursor:sn,unreadCount:ni', { items: arr(notificationSchema) });
 export const notificationUnreadCountSchema = T('unreadCount:ni');
-export type NotificationUnreadCount = Inf<typeof notificationUnreadCountSchema>;

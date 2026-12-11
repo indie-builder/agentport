@@ -104,10 +104,6 @@
       "types": "./src/platform.ts",
       "default": "./dist/platform.js"
     },
-    "./integrations": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
     "./model-providers": {
       "types": "./src/platform.ts",
       "default": "./dist/platform.js"
@@ -127,10 +123,6 @@
     "./knowledge": {
       "types": "./src/knowledge.ts",
       "default": "./dist/knowledge.js"
-    },
-    "./external": {
-      "types": "./src/external.ts",
-      "default": "./dist/external.js"
     }
   },
   "files": [

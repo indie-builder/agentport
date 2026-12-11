@@ -6,12 +6,7 @@ import { cn } from '@/lib/cn';
 
 type DataFlag = boolean | string | undefined;
 const flag = (v: DataFlag): true | undefined => (v === true || v === '' || v === 'true' ? true : undefined);
-const TONE = {
-  default: '',
-  danger: 'text-destructive',
-  muted: 'text-muted-foreground',
-  fg: 'text-fg',
-} as const;
+const TONE = { default: '', danger: 'text-destructive', muted: 'text-muted-foreground', fg: 'text-fg' } as const;
 const ORIENT = {
   vertical: 'flex-col *:w-full [&>.sr-only]:w-auto',
   horizontal:

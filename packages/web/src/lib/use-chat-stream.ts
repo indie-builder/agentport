@@ -1,10 +1,8 @@
 import {
   attachmentMimeForFilename,
-  chatEventSchema,
   type ChatRequest,
   type ConversationMessage,
   type ConversationRunMetrics,
-  parseJsonAs,
 } from '@agentport/shared';
 import type { InfiniteData, QueryClient, UseQueryResult } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
@@ -22,13 +20,12 @@ import {
   reconcileFinishedItems,
   replaceLastUserItem,
   snapshotHistory,
-  type TextDeltaEvent,
   trimHistoryPrefix,
   uniqueMessages,
 } from './chat-state.js';
 import { advancePhase, type ChatPhaseEvent, isActivePhase, type RunMetrics, useChatStore } from './chat-store.js';
 import { chatKeys, runQuery, type RunQuestionList, runQuestionsQueryKey, withRunQuestion } from './queries.js';
-import { createFrameBatcher } from './raf-batch.js';
+import { openChatRunStream, type SseHandle } from './sse-stream.js';
 import { toastError } from './toast.js';
 
 type TerminalStatus = RunMetrics['status'];
@@ -73,6 +70,20 @@ const toLastRun = (
   ...(m.costUsd != null ? { costUsd: m.costUsd } : {}),
   ...(m.error != null ? { error: m.error } : {}),
   ...(endedAt ? { endedAt } : {}),
+});
+const detailToMetric = (
+  r: RunDetail['run'],
+  status: TerminalStatus,
+  fallbackDurationMs?: number,
+): ConversationRunMetrics & { status: TerminalStatus } => ({
+  runId: r.id,
+  status,
+  turns: r.turns,
+  durationMs: r.latencyMs ?? fallbackDurationMs ?? null,
+  tokens: tokenSum(r.inputTokens, r.outputTokens),
+  costUsd: r.costUsd == null ? null : Number(r.costUsd),
+  error: r.error,
+  endedAt: r.endedAt,
 });
 
 async function loadRunMessages(cid: string, runId: string) {
@@ -125,7 +136,7 @@ export function useChatStream({
   const conversationId = useChatStore((s) => s.conversationId);
   const histReq = useRef<string | null>(null);
   const baseItems = useRef<ChatItem[]>([]);
-  const srcRef = useRef<EventSource | null>(null);
+  const handleRef = useRef<SseHandle | null>(null);
   const retryRef = useRef<number | null>(null);
   const startedAt = useRef(0);
   const hydratedRef = useRef<string | null>(null);
@@ -137,7 +148,6 @@ export function useChatStream({
   const mounted = useRef(true);
   const reqRef = useRef(0);
   const recovRef = useRef<number | null>(null);
-  const deltaBatcherRef = useRef<ReturnType<typeof createFrameBatcher<TextDeltaEvent>> | null>(null);
   const onAcceptedRef = useRef(onAccepted);
   onAcceptedRef.current = onAccepted;
 
@@ -147,14 +157,12 @@ export function useChatStream({
     return () => mounted.current && genRef.current === g && reqRef.current === r;
   }, []);
   const closeSource = useCallback(() => {
-    deltaBatcherRef.current?.clear();
-    deltaBatcherRef.current = null;
     if (retryRef.current !== null) {
       window.clearTimeout(retryRef.current);
       retryRef.current = null;
     }
-    srcRef.current?.close();
-    srcRef.current = null;
+    handleRef.current?.close();
+    handleRef.current = null;
   }, []);
   const closeStream = useCallback(() => {
     genRef.current += 1;
@@ -242,113 +250,84 @@ export function useChatStream({
       if (!mounted.current || genRef.current !== gen) return;
       const s = gs();
       closeSource();
-      let replayPending = attempt > 0;
-      const src = new EventSource(`/api/chat/${acc.runId}/events`);
-      srcRef.current = src;
-      const owns = () => mounted.current && genRef.current === gen && srcRef.current === src;
-      const batcher = createFrameBatcher<TextDeltaEvent>((batch) => {
-        if (!owns()) return;
-        s.setItems((p) => applyTextDeltas(p, batch));
-      });
-      deltaBatcherRef.current = batcher;
       let finished = false;
       let errored = false;
-
-      src.onopen = () => owns() && dispatchPhase({ type: 'open' });
-      src.onmessage = (msg) => {
-        if (!owns()) return;
-        const ev = parseJsonAs(msg.data, chatEventSchema);
-        if (!ev) return;
-        if (replayPending) {
-          replayPending = false;
-          batcher.clear();
-          s.setItems(baseItems.current);
-        }
-        if (ev.type === 'text_delta') {
-          batcher.enqueue(ev);
-          return;
-        }
-        batcher.flush();
-        if (ev.type === 'replay_truncated') truncRef.current = true;
-        s.setItems((p) => applyEvent(p, ev));
-        if (ev.type === 'question_updated') {
-          client.setQueryData<RunQuestionList>(runQuestionsQueryKey(ev.question.runId), (p) => ({
-            items: withRunQuestion(p?.items, ev.question),
-          }));
-        } else if (ev.type === 'error') {
-          errored = true;
-          dispatchPhase({ type: 'error' });
-        } else if (ev.type === 'run_unavailable') {
-          finished = true;
-          closeStream();
-          dispatchPhase({ type: 'finish' });
-          s.setLastRunId(null);
-          invChat(client, acc.conversationId);
-        } else if (ev.type === 'run_finished') {
-          finished = true;
-          const regen = regenSnap.current;
-          closeStream();
-          if (
-            regen?.generation === gen &&
-            regen.runId === acc.runId &&
-            ev.status !== 'succeeded' &&
-            !(ev.messageIds ?? []).length
-          ) {
-            restoreRegen(regen);
-            void client.invalidateQueries({ queryKey: chatKeys.conversation(acc.conversationId) });
+      const handle = openChatRunStream(`/api/chat/${acc.runId}/events`, {
+        isActive: () => mounted.current && genRef.current === gen && handleRef.current === handle,
+        onOpen: () => dispatchPhase({ type: 'open' }),
+        onFirstEvent: attempt > 0 ? () => s.setItems(baseItems.current) : undefined,
+        onDeltas: (batch) => s.setItems((p) => applyTextDeltas(p, batch)),
+        onEvent: (ev) => {
+          if (ev.type === 'replay_truncated') truncRef.current = true;
+          s.setItems((p) => applyEvent(p, ev));
+          if (ev.type === 'question_updated') {
+            client.setQueryData<RunQuestionList>(runQuestionsQueryKey(ev.question.runId), (p) => ({
+              items: withRunQuestion(p?.items, ev.question),
+            }));
+          } else if (ev.type === 'error') {
+            errored = true;
+            dispatchPhase({ type: 'error' });
+          } else if (ev.type === 'run_unavailable') {
+            finished = true;
+            closeStream();
+            dispatchPhase({ type: 'finish' });
+            s.setLastRunId(null);
+            invChat(client, acc.conversationId);
+          } else if (ev.type === 'run_finished') {
+            finished = true;
+            const regen = regenSnap.current;
+            closeStream();
+            if (
+              regen?.generation === gen &&
+              regen.runId === acc.runId &&
+              ev.status !== 'succeeded' &&
+              !(ev.messageIds ?? []).length
+            ) {
+              restoreRegen(regen);
+              void client.invalidateQueries({ queryKey: chatKeys.conversation(acc.conversationId) });
+              return;
+            }
+            const recovGen = genRef.current;
+            const needsRecov = truncRef.current;
+            if (needsRecov) {
+              recovRef.current = recovGen;
+              dispatchPhase({ type: 'recoveryStart' });
+            } else dispatchPhase({ type: 'finish' });
+            const qs = client.getQueryData<RunQuestionList>(runQuestionsQueryKey(acc.runId))?.items ?? [];
+            s.setItems((p) => reconcileFinishedItems(p, acc.runId, ev.messageIds ?? [], qs));
+            commitMetrics(
+              client,
+              acc.conversationId,
+              {
+                runId: acc.runId,
+                status: ev.status,
+                turns: ev.turns ?? null,
+                durationMs: Date.now() - startedAt.current,
+                tokens: tokenSum(ev.inputTokens, ev.outputTokens),
+                costUsd: ev.costUsd ?? null,
+                error: ev.error ?? null,
+                endedAt: null,
+              },
+              new Date().toISOString(),
+            );
+            if (needsRecov) void recoverPersisted(acc, recovGen);
+          }
+        },
+        onError: () => {
+          if (finished) return;
+          handle.close();
+          handleRef.current = null;
+          if (errored) return dispatchPhase({ type: 'error' });
+          if (attempt < 3) {
+            dispatchPhase({ type: 'retry', runId: acc.runId, attempt: attempt + 1, startedAt: startedAt.current });
+            retryRef.current = window.setTimeout(() => openStream(acc, gen, attempt + 1), 1500);
             return;
           }
-          const recovGen = genRef.current;
-          const needsRecov = truncRef.current;
-          if (needsRecov) {
-            recovRef.current = recovGen;
-            dispatchPhase({ type: 'recoveryStart' });
-          } else dispatchPhase({ type: 'finish' });
-
-          const qs = client.getQueryData<RunQuestionList>(runQuestionsQueryKey(acc.runId))?.items ?? [];
-          s.setItems((p) => reconcileFinishedItems(p, acc.runId, ev.messageIds ?? [], qs));
-          commitMetrics(
-            client,
-            acc.conversationId,
-            {
-              runId: acc.runId,
-              status: ev.status,
-              turns: ev.turns ?? null,
-              durationMs: Date.now() - startedAt.current,
-              tokens: tokenSum(ev.inputTokens, ev.outputTokens),
-              costUsd: ev.costUsd ?? null,
-              error: ev.error ?? null,
-              endedAt: null,
-            },
-            new Date().toISOString(),
-          );
-          if (needsRecov) void recoverPersisted(acc, recovGen);
-        }
-      };
-      src.onerror = () => {
-        if (finished || !owns()) return;
-        batcher.flush();
-        src.close();
-        srcRef.current = null;
-        if (errored) return dispatchPhase({ type: 'error' });
-        if (attempt < 3) {
-          dispatchPhase({
-            type: 'retry',
-            runId: acc.runId,
-            attempt: attempt + 1,
-            startedAt: startedAt.current,
-          });
-          retryRef.current = window.setTimeout(() => openStream(acc, gen, attempt + 1), 1500);
-          return;
-        }
-        dispatchPhase({
-          type: 'detached',
-          runId: acc.runId,
-          reason: 'retries',
-          startedAt: startedAt.current,
-        });
-        pushNotice('error', '事件流多次中断，已停止重连。');
-      };
+          dispatchPhase({ type: 'detached', runId: acc.runId, reason: 'retries', startedAt: startedAt.current });
+          pushNotice('error', '事件流多次中断，已停止重连。');
+        },
+      });
+      handleRef.current = handle;
     },
     [closeSource, closeStream, client, recoverPersisted, restoreRegen],
   );
@@ -386,28 +365,37 @@ export function useChatStream({
         setHistoryPrefix(snapshotHistory({ ...data, messages: snapMsgs }, snapItems));
         s.setItems(viewItems);
       };
-      const mayBeTruncated = runStart === 0 && data.nextCursor !== null && data.messages[0]?.role !== 'user';
-      try {
-        if (!latestRunId) {
-          hydrate(data.messages, loadedItems);
-          return;
+      const loadCanonical = async (slicePrefix: boolean) => {
+        try {
+          const paged = await loadRunMessages(conversationId, latestRunId as string);
+          if (!owns()) return null;
+          const prefix =
+            !slicePrefix || runStart === 0
+              ? paged.prefix
+              : runStart < 0
+                ? data.messages
+                : data.messages.slice(0, runStart);
+          return uniqueMessages([...prefix, ...paged.messages]);
+        } catch (e) {
+          if (!owns()) return null;
+          toastError(e);
+          return data.messages;
         }
-        if (latestMetric && latestMetric.status !== 'queued' && latestMetric.status !== 'running') {
-          const metric = { ...latestMetric, status: latestMetric.status };
-          let canonical = data.messages;
-          if (mayBeTruncated) {
-            if (loadedItems.length > 0) s.setItems(loadedItems);
-            try {
-              const paged = await loadRunMessages(conversationId, latestRunId);
-              if (!owns()) return;
-              canonical = uniqueMessages([...paged.prefix, ...paged.messages]);
-            } catch (e) {
-              if (!owns()) return;
-              toastError(e);
-            }
-          }
+      };
+      try {
+        if (!latestRunId) return hydrate(data.messages, loadedItems);
+        if (latestMetric && !isRunning(latestMetric.status)) {
+          const mayBeTruncated = runStart === 0 && data.nextCursor !== null && data.messages[0]?.role !== 'user';
+          if (mayBeTruncated && loadedItems.length > 0) s.setItems(loadedItems);
+          const canonical = mayBeTruncated ? await loadCanonical(false) : data.messages;
+          if (!canonical) return;
           hydrate(canonical, canonical === data.messages ? loadedItems : historyToItems(canonical));
-          s.setLastRun(toLastRun(metric, metric.endedAt ?? undefined));
+          s.setLastRun(
+            toLastRun(
+              { ...latestMetric, status: latestMetric.status as TerminalStatus },
+              latestMetric.endedAt ?? undefined,
+            ),
+          );
           return;
         }
         if (loadedItems.length > 0) s.setItems(loadedItems);
@@ -417,9 +405,7 @@ export function useChatStream({
           throw new Error('运行记录与会话不匹配，请重新打开会话');
         if (isRunning(detail.run.status)) {
           const userLoaded = runStart >= 0 && data.messages[runStart]?.role === 'user';
-          const paged = userLoaded
-            ? { messages: [] as ConversationMessage[], prefix: [] as ConversationMessage[] }
-            : await loadRunMessages(conversationId, latestRunId);
+          const paged = userLoaded ? { messages: [], prefix: [] } : await loadRunMessages(conversationId, latestRunId);
           if (!owns()) return;
           const prefixMsgs = userLoaded ? data.messages.slice(0, runStart) : paged.prefix;
           const promptMsg = userLoaded ? data.messages[runStart] : paged.messages.find((m) => m.role === 'user');
@@ -434,41 +420,16 @@ export function useChatStream({
             userLoaded ? loadedItems : [...base, ...loadedItems],
           );
           startedAt.current = detail.run.startedAt ? Date.parse(detail.run.startedAt) : Date.now();
-          dispatchPhase({
-            type: 'accept',
-            runId: detail.run.id,
-            startedAt: startedAt.current,
-            attempt: 1,
-          });
+          dispatchPhase({ type: 'accept', runId: detail.run.id, startedAt: startedAt.current, attempt: 1 });
           truncRef.current = false;
           openStream({ runId: detail.run.id, conversationId }, gen, 1);
           return;
         }
-        let canonical = data.messages;
-        try {
-          const paged = await loadRunMessages(conversationId, latestRunId);
-          if (!owns()) return;
-          const prefix =
-            runStart === 0 ? paged.prefix : runStart < 0 ? data.messages : data.messages.slice(0, runStart);
-          canonical = uniqueMessages([...prefix, ...paged.messages]);
-        } catch (e) {
-          if (!owns()) return;
-          toastError(e);
-        }
+        const canonical = await loadCanonical(true);
+        if (!canonical) return;
         hydrate(canonical, canonical === data.messages ? loadedItems : historyToItems(canonical));
-        const r = detail.run;
-        if (r.status !== 'queued' && r.status !== 'running')
-          s.setLastRun(
-            toLastRun({
-              runId: r.id,
-              status: r.status,
-              durationMs: r.latencyMs,
-              turns: r.turns,
-              tokens: tokenSum(r.inputTokens, r.outputTokens),
-              costUsd: r.costUsd != null ? Number(r.costUsd) : null,
-              error: r.error,
-            }),
-          );
+        if (!isRunning(detail.run.status))
+          s.setLastRun(toLastRun(detailToMetric(detail.run, detail.run.status as TerminalStatus)));
       } catch (e) {
         if (!owns()) return;
         hydrate(data.messages, loadedItems, loadedItems, gs().lastRunId);
@@ -476,12 +437,7 @@ export function useChatStream({
           toastError(e);
           startedAt.current = Date.now();
           s.setLastRunId(latestRunId);
-          dispatchPhase({
-            type: 'detached',
-            runId: latestRunId,
-            reason: 'history',
-            startedAt: startedAt.current,
-          });
+          dispatchPhase({ type: 'detached', runId: latestRunId, reason: 'history', startedAt: startedAt.current });
           if (runStart >= 0)
             baseItems.current = historyToItems(
               data.messages.slice(0, runStart + (data.messages[runStart]?.role === 'user' ? 1 : 0)),
@@ -510,10 +466,7 @@ export function useChatStream({
       const bp = baseItems.current.findLast((x) => x.kind === 'user');
       if (bp?.kind === 'user') {
         const atts = withAtts
-          ? acc.attachments?.map((a) => ({
-              ...a,
-              downloadUrl: attachmentDownloadUrl(acc.conversationId, a.id),
-            }))
+          ? acc.attachments?.map((a) => ({ ...a, downloadUrl: attachmentDownloadUrl(acc.conversationId, a.id) }))
           : undefined;
         const prompt: ChatItem = { ...bp, runId: acc.runId, ...(atts ? { attachments: atts } : {}) };
         baseItems.current = replaceLastUserItem(baseItems.current, prompt);
@@ -598,13 +551,7 @@ export function useChatStream({
     const gen = ++genRef.current;
     const owns = () => mounted.current && genRef.current === gen;
     truncRef.current = false;
-    const snap: RegenSnap = {
-      generation: gen,
-      items,
-      lastRun: s.lastRun,
-      lastRunId: s.lastRunId,
-      historyPrefix,
-    };
+    const snap: RegenSnap = { generation: gen, items, lastRun: s.lastRun, lastRunId: s.lastRunId, historyPrefix };
     regenSnap.current = snap;
     setRegenerating(true);
     s.setLastRun(null);
@@ -635,8 +582,7 @@ export function useChatStream({
     async (detail: RunDetail['run']) => {
       const s = gs();
       const cur = s.phase;
-      if (!mounted.current || !isActivePhase(cur) || cur.runId !== detail.id) return;
-      if (detail.status === 'queued' || detail.status === 'running') return;
+      if (!mounted.current || !isActivePhase(cur) || cur.runId !== detail.id || isRunning(detail.status)) return;
       if ((cur.kind === 'streaming' && detail.status !== 'cancelled') || recovRef.current !== null) return;
       const regen = regenSnap.current;
       closeStream();
@@ -684,22 +630,13 @@ export function useChatStream({
       if (!owns()) return;
       recovRef.current = null;
       hydratedRef.current = detail.conversationId;
-      const status = detail.status;
+      const status = detail.status as TerminalStatus;
       s.setItems((it) => applyEvent(it, { type: 'run_finished', status }));
       dispatchPhase({ type: 'finish' });
       commitMetrics(
         client,
         detail.conversationId,
-        {
-          runId: detail.id,
-          status,
-          turns: detail.turns,
-          durationMs: detail.latencyMs ?? Date.now() - cur.startedAt,
-          tokens: tokenSum(detail.inputTokens, detail.outputTokens),
-          costUsd: detail.costUsd === null ? null : Number(detail.costUsd),
-          error: detail.error,
-          endedAt: detail.endedAt,
-        },
+        detailToMetric(detail, status, Date.now() - cur.startedAt),
         undefined,
         false,
       );

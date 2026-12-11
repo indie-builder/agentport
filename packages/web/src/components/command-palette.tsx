@@ -36,6 +36,12 @@ const ITEM_CLS =
 const ICON_CLS = 'flex size-4 shrink-0 items-center justify-center text-muted-foreground';
 const KBD_CLS =
   'inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-tag border border-line bg-sunken px-1.5 font-mono text-2xs leading-none text-fg';
+const GROUP_LABEL_CLS = 'px-2 pb-1 pt-3 text-xs font-medium text-muted-foreground';
+const HINTS = [
+  ['↑↓', '选择'],
+  ['↵', '打开'],
+  ['esc', '关闭'],
+] as const;
 
 export function CommandPalette({
   me,
@@ -50,10 +56,7 @@ export function CommandPalette({
   const [query, setQuery] = useState('');
   const composing = useRef(false);
   const dq = useDebouncedValue(query.trim().slice(0, 128), 200);
-  const search = useQuery({
-    ...searchQuery(dq, 5),
-    enabled: open && me?.authenticated === true && dq.length > 0,
-  });
+  const search = useQuery({ ...searchQuery(dq, 5), enabled: open && me?.authenticated === true && dq.length > 0 });
   const searchGroups = SEARCH_KIND_ORDER.map((kind) => ({
     kind,
     ...SEARCH_KIND_META[kind],
@@ -75,6 +78,7 @@ export function CommandPalette({
     onOpenChange(next);
     if (!next) setQuery('');
   };
+  const trimmed = query.trim();
 
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
@@ -127,25 +131,24 @@ export function CommandPalette({
               <EmptyState
                 variant="filter"
                 scale="inline"
-                title={query.trim() ? `没有匹配「${query.trim()}」的页面或内容` : '没有匹配的结果'}
+                title={trimmed ? `没有匹配「${trimmed}」的页面或内容` : '没有匹配的结果'}
                 description="尝试更简短的关键词，或按 Esc 关闭。"
                 action={
-                  query.trim() ? (
+                  trimmed ? (
                     <Button type="button" variant="outline" size="sm" onClick={() => setQuery('')}>
                       清空输入
                     </Button>
                   ) : undefined
                 }
                 secondaryAction={
-                  query.trim() ? (
+                  trimmed ? (
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       onClick={() => {
-                        const t = `/search?${new URLSearchParams({ q: query.trim() }).toString()}`;
                         changeOpen(false);
-                        void navigate({ href: t });
+                        void navigate({ href: `/search?${new URLSearchParams({ q: trimmed }).toString()}` });
                       }}
                     >
                       在搜索页查看全部
@@ -175,9 +178,7 @@ export function CommandPalette({
             {dq !== '' &&
               searchGroups.map((g) => (
                 <C.CommandGroup key={g.kind}>
-                  <C.CommandGroupLabel className="px-2 pb-1 pt-3 text-xs font-medium text-muted-foreground">
-                    {g.label}
-                  </C.CommandGroupLabel>
+                  <C.CommandGroupLabel className={GROUP_LABEL_CLS}>{g.label}</C.CommandGroupLabel>
                   {g.items.map((item) => (
                     <C.CommandItem
                       key={item.id}
@@ -216,9 +217,7 @@ export function CommandPalette({
             )}
             {groups.map((g) => (
               <C.CommandGroup key={g.label}>
-                <C.CommandGroupLabel className="px-2 pb-1 pt-3 text-xs font-medium text-muted-foreground">
-                  {g.label}
-                </C.CommandGroupLabel>
+                <C.CommandGroupLabel className={GROUP_LABEL_CLS}>{g.label}</C.CommandGroupLabel>
                 {g.items.map((item) => (
                   <C.CommandItem key={item.to} value={item.to} label={item.label} className={ITEM_CLS}>
                     <C.CommandItemIcon className={ICON_CLS}>
@@ -234,11 +233,7 @@ export function CommandPalette({
             aria-hidden="true"
             className="flex shrink-0 items-center gap-3 border-t border-line px-4 py-2 text-xs text-muted-foreground"
           >
-            {[
-              ['↑↓', '选择'],
-              ['↵', '打开'],
-              ['esc', '关闭'],
-            ].map(([k, text]) => (
+            {HINTS.map(([k, text]) => (
               <span key={k} className="flex items-center gap-1.5">
                 <kbd className={KBD_CLS}>{k}</kbd>
                 {text}

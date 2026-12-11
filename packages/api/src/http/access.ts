@@ -23,6 +23,10 @@ import { FORBIDDEN_MESSAGE, NOT_LOGGED_IN_MESSAGE, OBJECT_MISSING_MESSAGE } from
 type UserPrincipal = Extract<Principal, { kind: 'user' }>;
 type AgentRelation = Awaited<ReturnType<typeof repo.access.getAgentRelation>>;
 
+const AGENT_SCOPES = new Set<AccessScope>(['authorized_agents', 'maintained_agents', 'owned_agents']);
+const notFoundErr = (msg: string, resource?: NotFoundResource) =>
+  new AppError('NOT_FOUND', msg, resource === undefined ? {} : { resource });
+
 export async function principalOf(
   ctx: Pick<RequestContext, 'db'>,
   user: { id: string; businessId: string; name: string; username?: string | null | undefined },
@@ -64,6 +68,24 @@ async function relationFor(
   return cached.value;
 }
 
+async function maybeCrossUserAudit(
+  ctx: RequestContext,
+  actor: string,
+  permissionId: PermissionId,
+  owner: string | null,
+  target?: string,
+) {
+  if (owner !== null && owner !== actor) {
+    await writeCrossUserAudit(ctx.db, ctx.log, {
+      actor,
+      permissionId,
+      subjectBusinessId: owner,
+      ...(target === undefined ? {} : { target }),
+      requestId: ctx.requestId,
+    });
+  }
+}
+
 export async function authorize(
   ctx: RequestContext,
   permissionId: PermissionId,
@@ -97,15 +119,7 @@ export async function authorize(
       allowed = grant !== null && (obj.level === 'manage' ? grant.canManage : grant.canUse || grant.canManage);
     }
     if (!allowed) throw new AppError('NOT_FOUND', OBJECT_MISSING_MESSAGE);
-    if (platform && obj.ownerBusinessId !== null && obj.ownerBusinessId !== user.businessId) {
-      await writeCrossUserAudit(ctx.db, ctx.log, {
-        actor: user.businessId,
-        permissionId,
-        subjectBusinessId: obj.ownerBusinessId,
-        ...(resource.objectId === undefined ? {} : { target: resource.objectId }),
-        requestId: ctx.requestId,
-      });
-    }
+    if (platform) await maybeCrossUserAudit(ctx, user.businessId, permissionId, obj.ownerBusinessId, resource.objectId);
     return;
   }
 
@@ -123,57 +137,50 @@ export async function authorize(
       }
       continue;
     }
-    if (resource.agentId === undefined) continue;
-    if (agentScopeAllows(grant.scope, await relationFor(ctx, user, resource.agentId, cached), user.businessId)) {
+    if (
+      resource.agentId !== undefined &&
+      agentScopeAllows(grant.scope, await relationFor(ctx, user, resource.agentId, cached), user.businessId)
+    ) {
       matched = grant;
       break;
     }
   }
   if (!matched) throw new AppError('NOT_FOUND', OBJECT_MISSING_MESSAGE);
   if (matched.scope === 'platform') {
-    let owner = resource.createdBy ?? null;
-    if (resource.privateContent !== true && resource.agentId !== undefined)
-      owner = (await relationFor(ctx, user, resource.agentId, cached)).ownerBusinessId ?? owner;
-    if (owner !== null && owner !== user.businessId) {
-      const target = resource.objectId ?? resource.agentId;
-      await writeCrossUserAudit(ctx.db, ctx.log, {
-        actor: user.businessId,
-        permissionId,
-        subjectBusinessId: owner,
-        ...(target === undefined ? {} : { target }),
-        requestId: ctx.requestId,
-      });
-    }
+    const owner =
+      resource.privateContent !== true && resource.agentId !== undefined
+        ? ((await relationFor(ctx, user, resource.agentId, cached)).ownerBusinessId ?? resource.createdBy ?? null)
+        : (resource.createdBy ?? null);
+    await maybeCrossUserAudit(ctx, user.businessId, permissionId, owner, resource.objectId ?? resource.agentId);
   }
 }
-
-const AGENT_SCOPES = new Set<AccessScope>(['authorized_agents', 'maintained_agents', 'owned_agents']);
 
 export async function agentAccess(ctx: RequestContext, agentId: string): Promise<AgentAccess> {
   const user = requireUser(ctx);
   const rel = await relationFor(ctx, user, agentId, {});
   if (rel.isDefault) return { agentId, permissionIds: ['agents.read', 'agents.use'] };
-  const byPerm = new Map<PermissionId, AccessScope[]>();
-  for (const g of user.grants) {
-    const arr = byPerm.get(g.permissionId) ?? [];
-    arr.push(g.scope);
-    byPerm.set(g.permissionId, arr);
-  }
-  const permissionIds: PermissionId[] = [];
-  for (const def of PERMISSIONS) {
+  const byPerm = Map.groupBy(user.grants, (g) => g.permissionId);
+  const permissionIds = PERMISSIONS.flatMap((def) => {
     const scopes = byPerm.get(def.id);
-    if (!scopes || (rel.inactive && def.id === 'agents.use')) continue;
-    if (def.scopes.some((s) => AGENT_SCOPES.has(s)) && scopes.some((s) => agentScopeAllows(s, rel, user.businessId)))
-      permissionIds.push(def.id);
-  }
+    if (!scopes || (rel.inactive && def.id === 'agents.use')) return [];
+    return def.scopes.some((s) => AGENT_SCOPES.has(s)) &&
+      scopes.some((g) => agentScopeAllows(g.scope, rel, user.businessId))
+      ? [def.id]
+      : [];
+  });
   return { agentId, permissionIds };
 }
 
 function grantedScopes(ctx: RequestContext, permissionId: PermissionId): AccessScope[] {
-  const scopes = new Set<AccessScope>();
-  for (const g of requireUser(ctx).grants) if (g.permissionId === permissionId) scopes.add(g.scope);
-  if (scopes.size === 0) throw new AppError('FORBIDDEN', FORBIDDEN_MESSAGE);
-  return [...scopes];
+  const scopes = [
+    ...new Set(
+      requireUser(ctx)
+        .grants.filter((g) => g.permissionId === permissionId)
+        .map((g) => g.scope),
+    ),
+  ];
+  if (scopes.length === 0) throw new AppError('FORBIDDEN', FORBIDDEN_MESSAGE);
+  return scopes;
 }
 
 export const accessFilter = (ctx: RequestContext, permissionId: PermissionId): AccessFilter => ({
@@ -192,11 +199,7 @@ export async function authorizeObject(
     await authorize(ctx, permissionId, resource);
   } catch (error) {
     if (isAppError(error) && (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND')) {
-      throw new AppError(
-        'NOT_FOUND',
-        notFoundMessage,
-        notFoundResource === undefined ? {} : { resource: notFoundResource },
-      );
+      throw notFoundErr(notFoundMessage, notFoundResource);
     }
     throw error;
   }
@@ -205,12 +208,7 @@ export async function authorizeObject(
 export async function authorizeResourceAccess(
   ctx: RequestContext,
   permissionId: PermissionId,
-  resource: {
-    kind: ResourceKind;
-    resourceId: string;
-    ownerBusinessId: string | null;
-    level: ResourceAccessLevel;
-  },
+  resource: { kind: ResourceKind; resourceId: string; ownerBusinessId: string | null; level: ResourceAccessLevel },
   notFoundMessage: string,
   notFoundResource?: NotFoundResource,
 ): Promise<void> {
@@ -220,11 +218,7 @@ export async function authorizeResourceAccess(
     permissionId,
     {
       objectId: resource.resourceId,
-      resource: {
-        kind: resource.kind,
-        ownerBusinessId: resource.ownerBusinessId,
-        level: resource.level,
-      },
+      resource: { kind: resource.kind, ownerBusinessId: resource.ownerBusinessId, level: resource.level },
     },
     notFoundMessage,
     notFoundResource,
@@ -240,13 +234,7 @@ export async function requireResource<T extends { id: string; ownerBusinessId: s
   notFoundMessage: string,
   notFoundResource?: NotFoundResource,
 ): Promise<T> {
-  if (!row) {
-    throw new AppError(
-      'NOT_FOUND',
-      notFoundMessage,
-      notFoundResource === undefined ? {} : { resource: notFoundResource },
-    );
-  }
+  if (!row) throw notFoundErr(notFoundMessage, notFoundResource);
   await authorizeResourceAccess(
     ctx,
     permissionId,

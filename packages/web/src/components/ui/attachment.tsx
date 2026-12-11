@@ -18,7 +18,7 @@ const ATT_ORI = {
 } as const;
 type AttStatus = 'idle' | 'uploading' | 'processing' | 'error' | 'done';
 
-export function Attachment({
+export const Attachment = ({
   className,
   state = 'done',
   size = 'default',
@@ -27,17 +27,12 @@ export function Attachment({
   ...props
 }: ElementPartProps<
   'div',
-  {
-    slot: 'attachment';
-    state: AttStatus;
-    size: keyof typeof ATT_SIZE;
-    orientation: keyof typeof ATT_ORI;
-  }
+  { slot: 'attachment'; state: AttStatus; size: keyof typeof ATT_SIZE; orientation: keyof typeof ATT_ORI }
 > & {
   state?: AttStatus;
   size?: keyof typeof ATT_SIZE | null | undefined;
   orientation?: keyof typeof ATT_ORI | null | undefined;
-}) {
+}) => {
   const s = size ?? 'default';
   const o = orientation ?? 'horizontal';
   return renderElement(
@@ -60,16 +55,16 @@ export function Attachment({
     render,
     { slot: 'attachment', state, size: s, orientation: o },
   );
-}
+};
 
-export function AttachmentMedia({
+export const AttachmentMedia = ({
   className,
   variant = 'icon',
   render,
   ...props
 }: ElementPartProps<'div', { slot: 'attachment-media'; variant: 'icon' | 'image' }> & {
   variant?: 'icon' | 'image' | null | undefined;
-}) {
+}) => {
   const v = variant ?? 'icon';
   return renderElement(
     'div',
@@ -89,7 +84,7 @@ export function AttachmentMedia({
     render,
     { slot: 'attachment-media', variant: v },
   );
-}
+};
 
 export const AttachmentContent = renderPart(
   'div',
@@ -114,7 +109,6 @@ export const AttachmentActions = renderPart(
 export const AttachmentAction = ({ variant, size = 'icon-xs', ...props }: React.ComponentProps<typeof Button>) => (
   <Button variant={variant ?? 'ghost'} size={size} {...props} />
 );
-
 export const AttachmentTrigger = ({
   className,
   render,
@@ -137,9 +131,7 @@ export const AttachmentGroup = ({
   className,
   children,
   ...props
-}: Omit<React.ComponentProps<typeof ScrollAreaViewport>, 'className'> & {
-  className?: string | undefined;
-}) => (
+}: Omit<React.ComponentProps<typeof ScrollAreaViewport>, 'className'> & { className?: string | undefined }) => (
   <ScrollArea className={cn('w-full min-w-0', className)}>
     <ScrollAreaViewport
       className="flex snap-x snap-mandatory scroll-px-1 gap-3 overscroll-x-contain py-1 *:data-[slot=attachment]:flex-none *:data-[slot=attachment]:snap-start [--fade-start:0px] [--fade-end:0px] not-data-at-x-start:[--fade-start:12px] not-data-at-x-end:[--fade-end:12px] [mask-image:linear-gradient(to_right,transparent,black_var(--fade-start),black_calc(100%-var(--fade-end)),transparent)] rtl:[mask-image:linear-gradient(to_left,transparent,black_var(--fade-start),black_calc(100%-var(--fade-end)),transparent)]"

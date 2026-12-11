@@ -1,11 +1,17 @@
+import { Plus, Trash2 } from 'lucide-react';
 import { type ComponentProps, type ReactNode, type RefObject, useId, useState } from 'react';
 import {
+  type ArrayPath,
   type Control,
   Controller,
   type ControllerRenderProps,
   type DefaultValues,
+  type FieldArray,
+  type FieldArrayWithId,
   type FieldPath,
   type FieldValues,
+  useFieldArray,
+  type UseFieldArrayReturn,
   type UseFormReturn,
 } from 'react-hook-form';
 import type { z } from 'zod';
@@ -274,5 +280,68 @@ export function SwitchField<T extends FieldValues, N extends FieldPath<T>, TOutp
         </Field>
       )}
     />
+  );
+}
+
+export function FormFieldArray<T extends FieldValues, N extends ArrayPath<T>, TOutput extends FieldValues = T>(p: {
+  control: Control<T, unknown, TOutput>;
+  name: N;
+  label: string;
+  description?: ReactNode | undefined;
+  addLabel?: string | undefined;
+  emptyLabel?: string | undefined;
+  defaultItem: FieldArray<T, N> | (() => FieldArray<T, N>);
+  disabled?: boolean | undefined;
+  maxItems?: number | undefined;
+  error?: string | undefined;
+  className?: string | undefined;
+  renderRow: (
+    item: FieldArrayWithId<T, N, 'id'>,
+    index: number,
+    api: Pick<UseFieldArrayReturn<T, N, 'id'>, 'remove' | 'move' | 'append'> & { disabled: boolean },
+  ) => ReactNode;
+}) {
+  const arr = useFieldArray({ control: p.control, name: p.name });
+  const disabled = Boolean(p.disabled);
+  const canAdd = !disabled && (p.maxItems === undefined || arr.fields.length < p.maxItems);
+  const addItem = () =>
+    arr.append(typeof p.defaultItem === 'function' ? (p.defaultItem as () => FieldArray<T, N>)() : p.defaultItem);
+  return (
+    <Field data-disabled={disabled} data-invalid={Boolean(p.error)} className={p.className}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <FieldLabel>{p.label}</FieldLabel>
+          {p.description && <FieldDescription>{p.description}</FieldDescription>}
+        </div>
+        <Button type="button" variant="outline" size="sm" disabled={!canAdd} onClick={addItem}>
+          <Plus data-icon="inline-start" />
+          {p.addLabel ?? '添加'}
+        </Button>
+      </div>
+      {arr.fields.length === 0 ? (
+        p.emptyLabel && <p className="text-xs text-muted-foreground">{p.emptyLabel}</p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {arr.fields.map((item, idx) => (
+            <div key={item.id} className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                {p.renderRow(item, idx, { remove: arr.remove, move: arr.move, append: arr.append, disabled })}
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`移除第 ${idx + 1} 项`}
+                disabled={disabled}
+                onClick={() => arr.remove(idx)}
+              >
+                <Trash2 aria-hidden="true" />
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+      {p.error && <FieldError>{p.error}</FieldError>}
+    </Field>
   );
 }

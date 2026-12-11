@@ -1,141 +1,111 @@
-import {
-  AGENT_WORKFLOW_CONTENT_MAX,
-  type AgentInput,
-  agentInputSchema,
-  agentWorkflowInputSchema,
-  effortSchema,
-  mcpJsonEntrySchema,
-  type ServerInput,
-  serverInputSchema,
-  type SkillInput,
-  skillInputSchema,
-  slugSchema,
-} from '@agentport/shared';
-import {
-  type Expression,
-  type ObjectExpression,
-  parseExpressionAt,
-  type SpreadElement,
-  tokenizer,
-  tokTypes,
-} from 'acorn';
+import * as S from '@agentport/shared';
+import * as acorn from 'acorn';
 import type { z } from 'zod';
 
-import { fail, invalidInput } from './errors.js';
+import { invalidInput } from './errors.js';
 import { parseMarkdownFrontmatter, splitHeading, stripBom } from './plugin-display.js';
 import { isRecord } from './record.js';
-import {
-  CHILD_AGENT_FRONTMATTER_KEYS,
-  GENERATED_SUFFIX_END,
-  GENERATED_SUFFIX_START,
-  type SkillProvenance,
-  type WorkspacePlugin,
-} from './workspace.js';
+import * as W from './workspace.js';
 
-export type ParsedSkill = SkillInput & SkillProvenance;
+export type ParsedSkill = S.SkillInput & W.SkillProvenance;
 
-function terminalGeneratedSuffix(text: string): { start: number; end: number } | null {
-  const lines: Array<{ v: string; s: number; e: number }> = [];
-  for (let s = 0; ;) {
-    const nl = text.indexOf('\n', s);
-    const e = nl === -1 ? text.length : nl;
-    lines.push({ v: text.slice(s, e), s, e });
-    if (nl === -1) break;
-    s = nl + 1;
-  }
-  let last = lines.length - 1;
-  while (last >= 0 && lines[last]?.v.trim() === '') last--;
-  if (last < 0 || lines[last]?.v.trim() !== GENERATED_SUFFIX_END) return null;
-  for (let i = last - 1; i >= 0; i--) {
-    if (lines[i]?.v.trim() === GENERATED_SUFFIX_START) {
-      return { start: lines[i]?.s ?? 0, end: lines[last]?.e ?? text.length };
+function terminalGeneratedSuffixStart(text: string): number | null {
+  for (let end = text.length; end > 0;) {
+    const nl = text.lastIndexOf('\n', end - 1);
+    const line = text.slice(nl + 1, end).trim();
+    if (!line) {
+      end = nl === -1 ? 0 : nl;
+      continue;
     }
+    if (line !== W.GENERATED_SUFFIX_END) return null;
+    for (let pos = nl; pos >= 0;) {
+      const prev = pos > 0 ? text.lastIndexOf('\n', pos - 1) : -1;
+      if (text.slice(prev + 1, pos).trim() === W.GENERATED_SUFFIX_START) return prev + 1;
+      pos = prev;
+    }
+    return null;
   }
   return null;
 }
-
+const nonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const assertProjectMemory = (v: unknown, label: string, path: string) => {
-  if (v !== undefined && v !== 'project') {
-    fail('INVALID_INPUT', `${label}的 memory 仅支持 project；user 与 local 未纳入平台的挂载与导出契约`, { path });
+  if (v !== undefined && v !== 'project')
+    invalidInput(`${label}的 memory 仅支持 project；user 与 local 未纳入平台的挂载与导出契约`, path);
+};
+const stringList = (v: unknown, label: string, field: string, path: string): string[] =>
+  v === undefined
+    ? []
+    : Array.isArray(v) && v.every((i) => typeof i === 'string')
+      ? (v as string[])
+      : invalidInput(`${label}的 ${field} 必须是字符串列表`, path);
+
+function parseDoc(
+  content: string,
+  label: string,
+  path: string,
+  allowed: ReadonlySet<string> | string,
+  opts?: { maxBytes?: number; strictTag?: string; errPath?: (first: string) => string },
+) {
+  const res = parseMarkdownFrontmatter(content, label, path, opts?.maxBytes ? { maxBytes: opts.maxBytes } : undefined);
+  const set = typeof allowed === 'string' ? new Set(allowed.split(',')) : allowed;
+  const u = [...res.fields.keys()].filter((k) => !set.has(k));
+  if (u.length) {
+    const msg = opts?.strictTag
+      ? `不支持的${opts.strictTag}前置字段：${u.join('、')}（可能改变运行时行为）`
+      : `${label}含不支持的字段：${u.join('、')}`;
+    invalidInput(msg, opts?.errPath ? opts.errPath(u[0] ?? '') : `${path}/${u[0] ?? ''}`);
   }
-};
-const stringList = (v: unknown, label: string, field: string, path: string): string[] => {
-  if (v === undefined) return [];
-  if (!Array.isArray(v) || v.some((i) => typeof i !== 'string')) {
-    fail('INVALID_INPUT', `${label}的 ${field} 必须是字符串列表`, { path });
-  }
-  return v as string[];
-};
-const checkKeys = (
-  fields: Map<string, unknown>,
-  allowed: ReadonlySet<string>,
-  msg: (u: string[]) => string,
-  pathOf: (first: string) => string,
-) => {
-  const u = [...fields.keys()].filter((k) => !allowed.has(k));
-  if (u.length) invalidInput(msg(u), pathOf(u[0] ?? ''));
-};
-const parseWithZod = <T>(
+  return res;
+}
+function parseWithZod<T>(
   schema: z.ZodType<T>,
   data: unknown,
   label: string,
-  mapField: (raw: string) => string,
-  pathPrefix = '/',
-): T => {
+  mapField: (raw: string) => string = (f) => f,
+  prefix = '/',
+): T {
   const p = schema.safeParse(data);
   if (p.success) return p.data;
   const issue = p.error.issues[0];
   const field = mapField(String(issue?.path[0] ?? 'name'));
-  invalidInput(`${label}的 ${field} 无效：${issue?.message ?? '字段不合法'}`, `${pathPrefix}${field}`);
-};
+  return invalidInput(`${label}的 ${field} 无效：${issue?.message ?? '字段不合法'}`, `${prefix}${field}`);
+}
 
 export function parseClaudeMd(content: string): { name: string; systemPrompt: string } {
   const text = stripBom(content).replace(/\r\n/g, '\n');
   const first = text.split('\n', 1)[0] ?? '';
   const h = /^#[ \t]+(.+?)[ \t]*$/.exec(first);
-  if (!h?.[1]) fail('INVALID_INPUT', 'CLAUDE.md 必须以一行 `# 智能体名称` 开头', { path: '/CLAUDE.md' });
+  if (!h?.[1]) invalidInput('CLAUDE.md 必须以一行 `# 智能体名称` 开头', '/CLAUDE.md');
   const after = text.slice(first.length + 1);
-  const sfx = terminalGeneratedSuffix(after);
   return {
     name: h[1].trim(),
     systemPrompt: after
-      .slice(0, sfx?.start ?? after.length)
+      .slice(0, terminalGeneratedSuffixStart(after) ?? after.length)
       .replace(/^\r?\n/, '')
       .trim(),
   };
 }
 
 export function parseChildAgentMd(content: string, path: string) {
-  const { fields, body } = parseMarkdownFrontmatter(content, '子智能体文件', path, {
+  const { fields, body } = parseDoc(content, '子智能体文件', path, W.CHILD_AGENT_FRONTMATTER_KEYS, {
     maxBytes: 200_000,
   });
-  checkKeys(
-    fields,
-    CHILD_AGENT_FRONTMATTER_KEYS,
-    (u) => `子智能体文件含不支持的字段：${u.join('、')}`,
-    (f) => `${path}/${f}`,
-  );
   assertProjectMemory(fields.get('memory'), '子智能体文件', `${path}/memory`);
-  const name = fields.get('name');
-  if (typeof name !== 'string' || !slugSchema.safeParse(name).success) {
+  const [name, model, maxTurns, effort, description] = ['name', 'model', 'maxTurns', 'effort', 'description'].map((k) =>
+    fields.get(k),
+  );
+  if (typeof name !== 'string' || !S.slugSchema.safeParse(name).success)
     invalidInput('子智能体文件的 name 必须是合法 slug', `${path}/name`);
-  }
-  const model = fields.get('model');
-  if (typeof model !== 'string' || !model.trim() || model === 'inherit') {
+  if (!nonEmptyStr(model) || model === 'inherit')
     invalidInput('子智能体文件的 model 必须是非空模型名', `${path}/model`);
-  }
-  const maxTurns = fields.get('maxTurns');
-  if (maxTurns !== undefined && (!Number.isInteger(maxTurns) || (maxTurns as number) <= 0)) {
+  if (maxTurns !== undefined && (!Number.isInteger(maxTurns) || (maxTurns as number) <= 0))
     invalidInput('子智能体文件的 maxTurns 必须是正整数', `${path}/maxTurns`);
-  }
-  const effort = fields.get('effort');
-  const effortLevel = effortSchema.options.find((l) => l === effort);
+  const effortLevel = S.effortSchema.options.find((l) => l === effort);
   if (effort !== undefined && effortLevel === undefined)
     invalidInput('子智能体文件的 effort 取值不合法', `${path}/effort`);
-  const description = fields.get('description');
   const text = body.replace(/\r\n/g, '\n');
-  const sfx = terminalGeneratedSuffix(text);
-  const { body: rest, displayName } = splitHeading(text.slice(0, sfx?.start ?? text.length));
+  const sfx = terminalGeneratedSuffixStart(text);
+  const { body: rest, displayName } = splitHeading(text.slice(0, sfx ?? text.length));
   let prompt = rest.replace(/^(?:[ \t]*\n)+/, '');
   if (displayName !== undefined && typeof description === 'string') {
     const para = description.replace(/\r\n/g, '\n');
@@ -143,55 +113,34 @@ export function parseChildAgentMd(content: string, path: string) {
     else if (prompt.startsWith(`${para}\n\n`)) prompt = prompt.slice(para.length + 2);
   }
   prompt = prompt.trim();
-  if (!prompt && !sfx) invalidInput('子智能体文件的正文不能为空', path);
+  if (!prompt && sfx === null) invalidInput('子智能体文件的正文不能为空', path);
+  const list = (k: string) => stringList(fields.get(k), '子智能体文件', k, path);
   return {
     slug: name,
     name: displayName ?? name,
     description: typeof description === 'string' ? description : '',
     model,
-    maxTurns: (maxTurns as number | undefined) ?? agentInputSchema.shape.maxTurns.parse(undefined),
-    ...(effortLevel === undefined ? {} : { effort: effortLevel }),
-    skills: stringList(fields.get('skills'), '子智能体文件', 'skills', path),
-    mcpServers: stringList(fields.get('mcpServers'), '子智能体文件', 'mcpServers', path),
-    disallowedTools: stringList(fields.get('disallowedTools'), '子智能体文件', 'disallowedTools', path),
+    maxTurns: (maxTurns as number | undefined) ?? S.agentInputSchema.shape.maxTurns.parse(undefined),
+    ...(effortLevel !== undefined && { effort: effortLevel }),
+    skills: list('skills'),
+    mcpServers: list('mcpServers'),
+    disallowedTools: list('disallowedTools'),
     systemPrompt: prompt,
   };
 }
 
-const RULE_KEYS = new Set(['paths']);
 export function parseRuleMd(content: string, slug: string, path: string) {
   const text = stripBom(content);
   if (!/^---[ \t]*\r?\n/.test(text)) return { slug, content: text.trim(), globs: '' };
-  const { fields, body } = parseMarkdownFrontmatter(text, '规则文件', path);
-  checkKeys(
-    fields,
-    RULE_KEYS,
-    (u) => `规则文件含不支持的字段：${u.join('、')}`,
-    (f) => `${path}/${f}`,
-  );
-  return {
-    slug,
-    content: body.trim(),
-    globs: stringList(fields.get('paths'), '规则文件', 'paths', path).join(', '),
-  };
+  const { fields, body } = parseDoc(text, '规则文件', path, 'paths');
+  return { slug, content: body.trim(), globs: stringList(fields.get('paths'), '规则文件', 'paths', path).join(', ') };
 }
-
-const STYLE_KEYS = new Set(['name', 'description', 'keep-coding-instructions']);
 export function parseOutputStyleMd(content: string, slug: string, path: string) {
-  const { fields, body } = parseMarkdownFrontmatter(content, '输出风格文件', path);
-  checkKeys(
-    fields,
-    STYLE_KEYS,
-    (u) => `输出风格文件含不支持的字段：${u.join('、')}`,
-    (f) => `${path}/${f}`,
-  );
-  const name = fields.get('name');
+  const { fields, body } = parseDoc(content, '输出风格文件', path, 'name,description,keep-coding-instructions');
+  const [name, keep, desc] = [fields.get('name'), fields.get('keep-coding-instructions'), fields.get('description')];
   if (name !== undefined && name !== slug) invalidInput('输出风格文件的 name 必须与文件名一致', `${path}/name`);
-  const keep = fields.get('keep-coding-instructions');
-  if (keep !== undefined && typeof keep !== 'boolean') {
+  if (keep !== undefined && typeof keep !== 'boolean')
     invalidInput('keep-coding-instructions 必须是布尔值', `${path}/keep-coding-instructions`);
-  }
-  const desc = fields.get('description');
   return {
     slug,
     description: typeof desc === 'string' ? desc : '',
@@ -200,35 +149,31 @@ export function parseOutputStyleMd(content: string, slug: string, path: string) 
   };
 }
 
-const AGENT_MD_KEYS = new Set(['name', 'description', 'model', 'maxTurns', 'effort', 'memory']);
-export function parseAgentMd(content: string): { agent: AgentInput; warnings: string[] } {
-  const { fields, body: rawBody } = parseMarkdownFrontmatter(content, '智能体文件', '/agentMd');
-  checkKeys(
-    fields,
-    AGENT_MD_KEYS,
-    (u) => `不支持的智能体前置字段：${u.join('、')}（可能改变运行时行为）`,
-    (f) => `/${f}`,
+export function parseAgentMd(content: string): { agent: S.AgentInput; warnings: string[] } {
+  const { fields, body: rawBody } = parseDoc(
+    content,
+    '智能体文件',
+    '/agentMd',
+    'name,description,model,maxTurns,effort,memory',
+    { strictTag: '智能体', errPath: (f) => `/${f}` },
   );
   assertProjectMemory(fields.get('memory'), '智能体文件', '/memory');
-  const desc = fields.get('description');
-  if (typeof desc !== 'string' || !desc.trim()) invalidInput('智能体文件的 description 不能为空', '/description');
-  const model = fields.get('model');
+  const [name, desc, model] = [fields.get('name'), fields.get('description'), fields.get('model')];
+  if (!nonEmptyStr(desc)) invalidInput('智能体文件的 description 不能为空', '/description');
   if (model !== undefined) {
-    if (typeof model !== 'string' || !model.trim()) invalidInput('智能体文件的 model 必须是非空字符串', '/model');
-    if (model === 'inherit') {
+    if (!nonEmptyStr(model)) invalidInput('智能体文件的 model 必须是非空字符串', '/model');
+    if (model === 'inherit')
       invalidInput('智能体文件的 model 不支持 inherit（导入的是根智能体，无父会话可继承）', '/model');
-    }
   }
   const body = rawBody.trim();
   if (!body) invalidInput('智能体文件的正文（系统提示）不能为空', '/body');
-  const name = fields.get('name');
   const agent = parseWithZod(
-    agentInputSchema,
+    S.agentInputSchema,
     {
       slug: name,
       name,
       description: desc,
-      ...(model === undefined ? {} : { model }),
+      ...(model !== undefined && { model }),
       systemPrompt: body,
       maxTurns: fields.get('maxTurns'),
       effort: fields.get('effort'),
@@ -239,7 +184,6 @@ export function parseAgentMd(content: string): { agent: AgentInput; warnings: st
   return { agent, warnings: ['仅导入角色定义；平台运行限制与权限采用默认值，请检查后运行。'] };
 }
 
-const SKILL_MD_KEYS = new Set(['name', 'description', 'license', 'compatibility', 'metadata']);
 function plainValue(v: unknown, path: string): unknown {
   if (v instanceof Map)
     return Object.fromEntries([...v].map(([k, x]) => [String(k), plainValue(x, `${path}.${String(k)}`)]));
@@ -247,34 +191,26 @@ function plainValue(v: unknown, path: string): unknown {
   if (typeof v === 'number' && !Number.isFinite(v)) invalidInput(`SKILL.md 的 ${path} 必须是有限数字`, '/metadata');
   return v;
 }
-
 export function parseSkillMd(content: string, options?: { slug?: string }): { skill: ParsedSkill; warnings: string[] } {
-  const { fields, body: rawBody } = parseMarkdownFrontmatter(content, 'SKILL.md', '/skillMd');
-  checkKeys(
-    fields,
-    SKILL_MD_KEYS,
-    (u) => `不支持的 SKILL.md 前置字段：${u.join('、')}（可能改变运行时行为）`,
-    () => '/skillMd',
+  const { fields, body: rawBody } = parseDoc(
+    content,
+    'SKILL.md',
+    '/skillMd',
+    'name,description,license,compatibility,metadata',
+    { strictTag: ' SKILL.md ', errPath: () => '/skillMd' },
   );
   const { body: instructions, displayName } = splitHeading(rawBody);
   const rawName = fields.get('name');
-  const data = parseWithZod(
-    skillInputSchema,
-    {
-      slug: options?.slug ?? rawName,
-      name: displayName ?? rawName,
-      description: fields.get('description'),
-      body: instructions.trim(),
-    },
-    'SKILL.md',
-    (f) => (f === 'slug' ? 'name' : f),
-  );
-  const skill: ParsedSkill = {
-    slug: data.slug,
-    name: data.name,
-    description: data.description,
-    body: data.body,
+  const raw = {
+    slug: options?.slug ?? rawName,
+    name: displayName ?? rawName,
+    description: fields.get('description'),
+    body: instructions.trim(),
   };
+  const { slug, name, description, body } = parseWithZod(S.skillInputSchema, raw, 'SKILL.md', (f) =>
+    f === 'slug' ? 'name' : f,
+  );
+  const skill: ParsedSkill = { slug, name, description, body };
   for (const key of ['license', 'compatibility'] as const) {
     const val = fields.get(key);
     if (val === undefined) continue;
@@ -296,13 +232,10 @@ export function buildSkillDraft(i: {
   runId: string;
   steps: Array<{ kind: 'user' | 'assistant' | 'tool'; text?: string; name?: string | null }>;
 }) {
-  const prompt = i.steps.find((s) => s.kind === 'user' && s.text?.trim())?.text?.trim() ?? '';
-  const assistant = i.steps
-    .filter((s) => s.kind === 'assistant' && s.text?.trim())
-    .map((s) => s.text?.trim() ?? '')
-    .join('\n\n')
-    .trim();
-  const tools = [...new Set(i.steps.filter((s) => s.kind === 'tool' && s.name).map((s) => s.name ?? ''))];
+  const texts = (kind: 'user' | 'assistant') =>
+    i.steps.flatMap((s) => (s.kind === kind && s.text?.trim() ? [s.text.trim()] : []));
+  const [prompt, assistant] = [texts('user')[0] ?? '', texts('assistant').join('\n\n')];
+  const tools = [...new Set(i.steps.flatMap((s) => (s.kind === 'tool' && s.name ? [s.name] : [])))];
   const task = (prompt.split('\n').find((l) => l.trim()) ?? prompt).trim() || `运行 ${i.runId}`;
   const name = `${i.agentName} · ${task}`.slice(0, 120);
   const description = (task.length > 140 ? `${task.slice(0, 137)}…` : task) || '从一次运行沉淀的技能';
@@ -317,111 +250,105 @@ export function buildSkillDraft(i: {
     .replace(/[^a-z0-9-_]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-+|-+$/g, '');
-  const slug = cleaned
-    ? (/^[a-z0-9]/.test(cleaned) ? cleaned : `skill-${cleaned}`).slice(0, 64)
-    : `run-${i.runId.slice(-8)}`.slice(0, 64);
+  const slug = (
+    cleaned ? (/^[a-z0-9]/.test(cleaned) ? cleaned : `skill-${cleaned}`) : `run-${i.runId.slice(-8)}`
+  ).slice(0, 64);
   return { slug, name, description, body: `# ${name}\n\n${sections.join('\n\n')}\n` };
 }
 
-const ENTRY_FIELDS = new Set(['type', 'command', 'args', 'env', 'url', 'headers']);
+const ENTRY_FIELDS = new Set('type,command,args,env,url,headers'.split(','));
 const safeNames = (keys: string[]) => keys.filter((k) => /^[\w.-]{1,64}$/.test(k)).join('、') || '（已省略）';
-const MCP_ISSUE_TEXT: Partial<Record<string, string>> = {
-  invalid_type: '类型或取值不合法',
-  invalid_value: '类型或取值不合法',
-  invalid_format: '格式不合法',
-  too_small: '长度不合法',
-  too_big: '长度不合法',
-  invalid_key: '的键名不合法',
-};
-
-function describeMcpIssue(issue: z.core.$ZodIssue): string {
+const MCP_ISSUE_TEXT: Record<string, string> = Object.fromEntries(
+  'invalid_type=类型或取值不合法,invalid_value=类型或取值不合法,invalid_format=格式不合法,too_small=长度不合法,too_big=长度不合法,invalid_key=的键名不合法'
+    .split(',')
+    .map((p) => p.split('=') as [string, string]),
+);
+const describeMcpIssue = (issue: z.core.$ZodIssue): string => {
   const field =
     issue.path
       .flatMap((s) => (typeof s === 'number' ? [`[${s}]`] : typeof s === 'string' && ENTRY_FIELDS.has(s) ? [s] : []))
       .join('.') || '条目';
-  if (issue.code === 'unrecognized_keys') return `${field} 含未知字段：${safeNames(issue.keys)}`;
-  if (issue.code === 'custom') return `${field}：${issue.message}`;
-  return `${field} ${MCP_ISSUE_TEXT[issue.code] ?? '不合法'}`;
-}
+  return issue.code === 'unrecognized_keys'
+    ? `${field} 含未知字段：${safeNames(issue.keys)}`
+    : issue.code === 'custom'
+      ? `${field}：${issue.message}`
+      : `${field} ${MCP_ISSUE_TEXT[issue.code] ?? '不合法'}`;
+};
 
-export function parseMcpJson(text: string): ServerInput[] {
-  if (Buffer.byteLength(text, 'utf8') > 1_048_576) invalidInput('文件超过 1 MiB 上限', 'mcpJson');
+export function parseMcpJson(text: string): S.ServerInput[] {
+  function bad(m: string): never {
+    return invalidInput(m, 'mcpJson');
+  }
+  if (Buffer.byteLength(text, 'utf8') > 1_048_576) bad('文件超过 1 MiB 上限');
   let root: unknown;
   try {
     root = JSON.parse(stripBom(text));
   } catch {
-    invalidInput('不是合法的 JSON', 'mcpJson');
+    bad('不是合法的 JSON');
   }
-  if (!isRecord(root)) invalidInput('顶层必须是对象', 'mcpJson');
+  if (!isRecord(root)) bad('顶层必须是对象');
   const unknownRoot = Object.keys(root).filter((k) => k !== 'mcpServers');
-  if (unknownRoot.length) invalidInput(`顶层含未知字段：${safeNames(unknownRoot)}`, 'mcpJson');
-  if (!isRecord(root.mcpServers)) invalidInput('缺少 mcpServers 对象', 'mcpJson');
+  if (unknownRoot.length) bad(`顶层含未知字段：${safeNames(unknownRoot)}`);
+  if (!isRecord(root.mcpServers)) bad('缺少 mcpServers 对象');
   const entries = Object.entries(root.mcpServers);
-  if (!entries.length) invalidInput('mcpServers 至少需要一个 Server', 'mcpJson');
-  if (entries.length > 100) invalidInput('mcpServers 最多 100 个 Server', 'mcpJson');
+  if (!entries.length) bad('mcpServers 至少需要一个 Server');
+  if (entries.length > 100) bad('mcpServers 最多 100 个 Server');
   return entries.map(([name, entry]) => {
-    if (!isRecord(entry)) invalidInput('Server 条目必须是对象', 'mcpJson');
-    if (!slugSchema.safeParse(name).success) invalidInput('Server 名称只能是 1-64 位小写字母、数字、- 或 _', 'mcpJson');
-    if (
-      entry.type !== undefined &&
-      entry.type !== 'stdio' &&
-      entry.type !== 'http' &&
-      entry.type !== 'streamable-http'
-    ) {
-      invalidInput('type 仅支持 http / streamable-http；stdio 条目省略 type', 'mcpJson');
-    }
-    const parsed = mcpJsonEntrySchema.safeParse(entry);
-    if (!parsed.success)
-      invalidInput(`「${name}」配置不合法：${parsed.error.issues.map(describeMcpIssue).join('；')}`, 'mcpJson');
-    const input = serverInputSchema.safeParse({
+    if (!isRecord(entry)) bad('Server 条目必须是对象');
+    if (!S.slugSchema.safeParse(name).success) bad('Server 名称只能是 1-64 位小写字母、数字、- 或 _');
+    if (entry.type !== undefined && !['stdio', 'http', 'streamable-http'].includes(entry.type as string))
+      bad('type 仅支持 http / streamable-http；stdio 条目省略 type');
+    const parsed = S.mcpJsonEntrySchema.safeParse(entry);
+    if (!parsed.success) bad(`「${name}」配置不合法：${parsed.error.issues.map(describeMcpIssue).join('；')}`);
+    const input = S.serverInputSchema.safeParse({
       ...parsed.data,
       name,
       kind: parsed.data.type === 'stdio' ? 'stdio' : 'http',
       description: '',
     });
-    if (!input.success) invalidInput(`「${name}」配置不完整`, 'mcpJson');
+    if (!input.success) bad(`「${name}」配置不完整`);
     return input.data;
   });
 }
 
-function readMetaLiteral(node: Expression | SpreadElement | null, depth: number): string | undefined {
-  if (depth > 64) invalidInput('meta 字面量嵌套过深', '/workflow');
+function badWf(m: string, p = '/workflow'): never {
+  return invalidInput(m, p);
+}
+function readMetaLiteral(node: acorn.Expression | acorn.SpreadElement | null, depth: number): string | undefined {
+  if (depth > 64) badWf('meta 字面量嵌套过深');
   if (node?.type === 'Literal') {
     if (typeof node.value === 'string') return node.value;
     if (node.value === null || typeof node.value === 'number' || typeof node.value === 'boolean') return undefined;
   } else if (node?.type === 'TemplateLiteral') {
-    if (node.expressions.length) invalidInput('meta 不支持模板插值', '/workflow');
-    return node.quasis[0]?.value.cooked ?? invalidInput('meta 的字符串字面量转义不合法', '/workflow');
+    if (node.expressions.length) badWf('meta 不支持模板插值');
+    return node.quasis[0]?.value.cooked ?? badWf('meta 的字符串字面量转义不合法');
   } else if (
     node?.type === 'UnaryExpression' &&
     (node.operator === '+' || node.operator === '-') &&
     node.argument.type === 'Literal' &&
     typeof node.argument.value === 'number'
-  ) {
+  )
     return undefined;
-  } else if (node?.type === 'ArrayExpression') {
+  else if (node?.type === 'ArrayExpression') {
     for (const item of node.elements) readMetaLiteral(item, depth + 1);
     return undefined;
   } else if (node?.type === 'ObjectExpression') {
     readMetaFields(node, depth + 1);
     return undefined;
   }
-  return invalidInput('meta 只支持字符串、数字、布尔、null 及其数组/对象字面量', '/workflow');
+  return badWf('meta 只支持字符串、数字、布尔、null 及其数组/对象字面量');
 }
-
-function readMetaFields(node: ObjectExpression, depth: number) {
+function readMetaFields(node: acorn.ObjectExpression, depth: number) {
   const fields = new Map<string, string | undefined>();
   for (const p of node.properties) {
-    if (p.type !== 'Property' || p.kind !== 'init' || p.computed || p.method || p.shorthand) {
-      invalidInput('meta 只能包含字面量字段', '/workflow');
-    }
+    if (p.type !== 'Property' || p.kind !== 'init' || p.computed || p.method || p.shorthand)
+      badWf('meta 只能包含字面量字段');
     const name = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null;
-    if (typeof name !== 'string') invalidInput('meta 的对象键必须是标识符或字符串字面量', '/workflow');
-    if (fields.has(name)) invalidInput(`meta 的 ${name} 重复`, '/workflow');
+    if (typeof name !== 'string') badWf('meta 的对象键必须是标识符或字符串字面量');
+    if (fields.has(name)) badWf(`meta 的 ${name} 重复`);
     const val = readMetaLiteral(p.value, depth);
-    if (depth === 0 && (name === 'name' || name === 'description') && val === undefined) {
-      invalidInput(`meta 的 ${name} 必须是字符串字面量`, `/workflow/${name}`);
-    }
+    if (depth === 0 && (name === 'name' || name === 'description') && val === undefined)
+      badWf(`meta 的 ${name} 必须是字符串字面量`, `/workflow/${name}`);
     fields.set(name, val);
   }
   return fields;
@@ -429,49 +356,44 @@ function readMetaFields(node: ObjectExpression, depth: number) {
 
 export function parseWorkflowMeta(content: string): { name: string; description: string } {
   const text = stripBom(content).replace(/\r\n/g, '\n');
-  if (text.length > AGENT_WORKFLOW_CONTENT_MAX) {
-    invalidInput(`工作流脚本不能超过 ${AGENT_WORKFLOW_CONTENT_MAX} 个字符`, '/workflow');
-  }
+  if (text.length > S.AGENT_WORKFLOW_CONTENT_MAX) badWf(`工作流脚本不能超过 ${S.AGENT_WORKFLOW_CONTENT_MAX} 个字符`);
   const opts = { ecmaVersion: 'latest', sourceType: 'module', preserveParens: true } as const;
-  let metaObj: ObjectExpression;
+  const { tokTypes: T } = acorn;
+  let fields: Map<string, string | undefined>;
   try {
-    const tokens = tokenizer(text, opts);
-    const hdr = [tokTypes._export, tokTypes._const, tokTypes.name, tokTypes.eq, tokTypes.braceL];
+    const tokens = acorn.tokenizer(text, opts);
+    const hdr = [T._export, T._const, T.name, T.eq, T.braceL];
     const start = hdr.map(() => tokens.getToken());
     if (
       !start[2] ||
       !start[4] ||
       start.some((t, i) => t.type !== hdr[i]) ||
       text.slice(start[2].start, start[2].end) !== 'meta'
-    ) {
-      invalidInput('工作流脚本的第一条语句必须是 `export const meta = { name, description, ... }`', '/workflow');
-    }
-    const meta = parseExpressionAt(text, start[4].start, opts);
-    if (meta.type !== 'ObjectExpression') invalidInput('meta 只能包含字面量字段', '/workflow');
-    const next = tokenizer(text.slice(meta.end), opts).getToken();
+    )
+      badWf('工作流脚本的第一条语句必须是 `export const meta = { name, description, ... }`');
+    const meta = acorn.parseExpressionAt(text, start[4].start, opts);
+    if (meta.type !== 'ObjectExpression') badWf('meta 只能包含字面量字段');
+    const next = acorn.tokenizer(text.slice(meta.end), opts).getToken();
     if (
-      next.type !== tokTypes.semi &&
-      next.type !== tokTypes.eof &&
+      next.type !== T.semi &&
+      next.type !== T.eof &&
       !/[\n\r\u2028\u2029]/.test(text.slice(meta.end, meta.end + next.start))
-    ) {
-      invalidInput('meta 声明未结束', '/workflow');
-    }
-    metaObj = meta;
+    )
+      badWf('meta 声明未结束');
+    fields = readMetaFields(meta, 0);
   } catch (err) {
-    if (err instanceof SyntaxError) invalidInput('工作流脚本的 meta 语法不合法', '/workflow');
-    if (err instanceof RangeError) invalidInput('meta 字面量嵌套过深', '/workflow');
+    if (err instanceof SyntaxError) badWf('工作流脚本的 meta 语法不合法');
+    if (err instanceof RangeError) badWf('meta 字面量嵌套过深');
     throw err;
   }
-  const fields = readMetaFields(metaObj, 0);
-  const name = fields.get('name');
-  const description = fields.get('description');
-  if (name === undefined) invalidInput('meta 缺少 name', '/workflow/name');
-  if (description === undefined) invalidInput('meta 缺少 description', '/workflow/description');
+  const [name, description] = [fields.get('name'), fields.get('description')];
+  if (name === undefined) badWf('meta 缺少 name', '/workflow/name');
+  if (description === undefined) badWf('meta 缺少 description', '/workflow/description');
   const parsed = parseWithZod(
-    agentWorkflowInputSchema,
+    S.agentWorkflowInputSchema,
     { slug: 'workflow', name, description, content: text },
     'meta',
-    (f) => f,
+    undefined,
     '/workflow/',
   );
   return { name: parsed.name, description: parsed.description };
@@ -485,21 +407,19 @@ function parseJsonObj(s: string): Record<string, unknown> | null {
     return null;
   }
 }
-
 export function renderPlugin(p: {
   slug: string;
   runtimeName: string;
   allowHooks: boolean;
   allowMcp: boolean;
   files: Array<{ path: string; content: string; executable: boolean }>;
-}): WorkspacePlugin {
+}): W.WorkspacePlugin {
   const MANIFEST = '.claude-plugin/plugin.json';
   const kept = p.files.filter(
     (f) =>
       (p.allowHooks || (f.path !== 'hooks' && !f.path.startsWith('hooks/'))) && (p.allowMcp || f.path !== '.mcp.json'),
   );
-  const mf = kept.find((f) => f.path === MANIFEST);
-  const manifest = mf ? parseJsonObj(mf.content) : null;
+  const manifest = parseJsonObj(kept.find((f) => f.path === MANIFEST)?.content ?? '');
   const rewrite =
     manifest !== null &&
     (manifest.name !== p.runtimeName ||
@@ -515,19 +435,15 @@ export function renderPlugin(p: {
   );
   const mcpNames = new Set<string>();
   if (p.allowMcp) {
-    if (manifest && isRecord(manifest.mcpServers)) for (const n of Object.keys(manifest.mcpServers)) mcpNames.add(n);
-    const mcp = files.find((f) => f.path === '.mcp.json')?.content;
-    const obj = mcp !== undefined ? parseJsonObj(mcp) : null;
-    const servers = obj ? (obj.mcpServers ?? obj) : null;
-    if (isRecord(servers)) for (const n of Object.keys(servers)) mcpNames.add(n);
+    const mcpObj = parseJsonObj(files.find((f) => f.path === '.mcp.json')?.content ?? '');
+    for (const src of [manifest?.mcpServers, mcpObj?.mcpServers ?? mcpObj])
+      if (isRecord(src)) for (const n of Object.keys(src)) mcpNames.add(n);
   }
+  const skillNames = files.flatMap((f) => /^skills\/([^/]+)\/SKILL\.md$/.exec(f.path)?.[1] ?? []);
   return {
     slug: p.slug,
     runtimeName: p.runtimeName,
-    skillNames: files.flatMap((f) => {
-      const m = /^skills\/([^/]+)\/SKILL\.md$/.exec(f.path);
-      return m?.[1] ? [m[1]] : [];
-    }),
+    skillNames,
     mcpServerNames: [...mcpNames],
     hasAgents: files.some((f) => /^agents\/.+\.md$/.test(f.path)),
     files,

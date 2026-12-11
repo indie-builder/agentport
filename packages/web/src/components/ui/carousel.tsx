@@ -2,7 +2,7 @@
 
 import * as P from '@ui-sdk/react/carousel';
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ElementType, ReactNode } from 'react';
 
 import { buttonVariants } from '@/components/ui/button';
 import { mergeClassName, styled, vstyled } from '@/components/ui/part-class';
@@ -19,44 +19,48 @@ export const CarouselContent = vstyled(P.CarouselContent, '', {
   gap: { default: '', variable: 'gap-(--carousel-gap)' },
 });
 
-const navCls = (pos: 'overlay' | 'inline', start: boolean) =>
-  cn(
-    buttonVariants({ variant: 'outline', size: 'icon-sm' }),
-    'touch-manipulation rounded-icon',
-    pos === 'overlay'
-      ? start
-        ? 'absolute inset-y-0 -start-12 my-auto'
-        : 'absolute inset-y-0 -end-12 my-auto'
-      : 'static inset-auto translate-y-0',
+const navPart = <C extends ElementType>(Comp: C, start: boolean, icon: ReactNode, sr: string) => {
+  const Tag = Comp as ElementType;
+  return ({
+    className,
+    children,
+    position = 'overlay',
+    ...props
+  }: ComponentProps<C> & { position?: 'overlay' | 'inline' | undefined }) => (
+    <Tag
+      className={mergeClassName(
+        cn(
+          buttonVariants({ variant: 'outline', size: 'icon-sm' }),
+          'touch-manipulation rounded-icon',
+          position === 'overlay'
+            ? start
+              ? 'absolute inset-y-0 -start-12 my-auto'
+              : 'absolute inset-y-0 -end-12 my-auto'
+            : 'static inset-auto translate-y-0',
+        ),
+        className as string | ((s: never) => string | undefined) | undefined,
+      )}
+      {...props}
+    >
+      {children ?? (
+        <>
+          {icon}
+          <span className="sr-only">{sr}</span>
+        </>
+      )}
+    </Tag>
   );
+};
 
-export const CarouselPrevious = ({
-  className,
-  children,
-  position = 'overlay',
-  ...props
-}: ComponentProps<typeof P.CarouselPrevious> & { position?: 'overlay' | 'inline' | undefined }) => (
-  <P.CarouselPrevious className={mergeClassName(navCls(position, true), className)} {...props}>
-    {children ?? (
-      <>
-        <ChevronLeftIcon aria-hidden="true" className="rtl:rotate-180" />
-        <span className="sr-only">上一张</span>
-      </>
-    )}
-  </P.CarouselPrevious>
+export const CarouselPrevious = navPart(
+  P.CarouselPrevious,
+  true,
+  <ChevronLeftIcon aria-hidden="true" className="rtl:rotate-180" />,
+  '上一张',
 );
-export const CarouselNext = ({
-  className,
-  children,
-  position = 'overlay',
-  ...props
-}: ComponentProps<typeof P.CarouselNext> & { position?: 'overlay' | 'inline' | undefined }) => (
-  <P.CarouselNext className={mergeClassName(navCls(position, false), className)} {...props}>
-    {children ?? (
-      <>
-        <ChevronRightIcon aria-hidden="true" className="rtl:rotate-180" />
-        <span className="sr-only">下一张</span>
-      </>
-    )}
-  </P.CarouselNext>
+export const CarouselNext = navPart(
+  P.CarouselNext,
+  false,
+  <ChevronRightIcon aria-hidden="true" className="rtl:rotate-180" />,
+  '下一张',
 );

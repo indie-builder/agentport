@@ -254,9 +254,7 @@ export function MarkdownFileCrudPanel<TItem extends MarkdownFileItem, TValues ex
       </div>
       <ConfirmDialog
         open={confirmAction !== null}
-        onClose={() => {
-          if (!pending) setConfirmAction(null);
-        }}
+        onClose={() => !pending && setConfirmAction(null)}
         title={delMeta?.title ?? '放弃未保存的更改？'}
         description={delMeta?.description ?? '当前内容尚未保存，继续操作将丢失未保存的改动。'}
         confirmLabel={delMeta ? '删除' : '放弃并继续'}

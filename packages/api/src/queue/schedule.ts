@@ -1,14 +1,10 @@
-import { createServiceLogger, logEvent, type Logger } from '@agentport/core/logger';
+import type { Logger } from '@agentport/core/logger';
 import { SCHEDULE_TRIGGERS_QUEUE, type ScheduleTriggerJob } from '@agentport/shared';
-import { createBunRedisClient, Queue } from 'bullmq';
-import { RedisClient } from 'bun';
+import type { Queue } from 'bullmq';
 
 import type { Config } from '../config.js';
+import { closeQueue, configureQueueProducer, lazyQueue } from './producer.js';
 
-const { version }: { version: string } = await Bun.file(new URL('../../../../package.json', import.meta.url)).json();
-
-let queue: Queue<ScheduleTriggerJob> | undefined;
-let connection: ReturnType<typeof createBunRedisClient> | undefined;
 let logger: Logger | undefined;
 
 export function configureScheduleLogger(log: Logger): void {
@@ -17,23 +13,10 @@ export function configureScheduleLogger(log: Logger): void {
 
 export function getScheduleQueue(
   redisUrl: string,
-  nodeEnv: Config['NODE_ENV'] = 'development',
+  _nodeEnv: Config['NODE_ENV'] = 'development',
 ): Queue<ScheduleTriggerJob> {
-  if (!queue) {
-    logger ??= createServiceLogger({ service: 'api', env: nodeEnv, version, level: 'info' });
-    const log = logger;
-    connection = createBunRedisClient(new RedisClient(redisUrl));
-    queue = new Queue<ScheduleTriggerJob>(SCHEDULE_TRIGGERS_QUEUE, { connection });
-    queue.on('error', (err: Error) =>
-      logEvent(log, 'queue error', { queue: SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
-    );
-  }
-  return queue;
+  configureQueueProducer(redisUrl, logger);
+  return lazyQueue<ScheduleTriggerJob>(SCHEDULE_TRIGGERS_QUEUE);
 }
 
-export async function closeScheduleQueue(): Promise<void> {
-  await queue?.close();
-  await connection?.quit();
-  queue = undefined;
-  connection = undefined;
-}
+export const closeScheduleQueue = () => closeQueue(SCHEDULE_TRIGGERS_QUEUE);

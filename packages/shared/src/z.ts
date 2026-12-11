@@ -21,7 +21,7 @@ export const nnInt = i.nonnegative();
 export const posInt = i.positive();
 export const safeNn = nnInt.safe();
 export const iso = z.iso.datetime();
-export const unk = z.unknown();
+const unk = z.unknown();
 export const srec = z.record(s, s);
 export const arr = z.array;
 export const sa = arr(s);
@@ -63,34 +63,55 @@ const BASE = {
 } as const;
 type BaseMap = typeof BASE;
 type EnumOf<Vs extends string> = z.ZodEnum<{ [K in SplitSep<Vs, '|'>]: K }>;
-type ModOf<T extends z.ZodType, M extends string> = M extends ''
-  ? T
-  : M extends 'o'
-    ? z.ZodOptional<T>
-    : M extends 'n'
-      ? z.ZodNullable<T>
-      : M extends 'no'
-        ? z.ZodOptional<z.ZodNullable<T>>
-        : M extends '0' | '1'
-          ? z.ZodDefault<T>
-          : M extends 'n0'
-            ? z.ZodDefault<z.ZodNullable<T>>
-            : never;
-type PrimTok<K extends string> = K extends keyof BaseMap
-  ? BaseMap[K]
-  : K extends `${infer B extends keyof BaseMap}no`
-    ? ModOf<BaseMap[B], 'no'>
-    : K extends `${infer B extends keyof BaseMap}n0`
-      ? ModOf<BaseMap[B], 'n0'>
-      : K extends `${infer B extends keyof BaseMap}o`
-        ? ModOf<BaseMap[B], 'o'>
-        : K extends `${infer B extends keyof BaseMap}n`
-          ? ModOf<BaseMap[B], 'n'>
-          : K extends `${infer B extends keyof BaseMap}0`
-            ? ModOf<BaseMap[B], '0'>
-            : K extends `${infer B extends keyof BaseMap}1`
-              ? ModOf<BaseMap[B], '1'>
+type ModMap<T extends z.ZodType> = {
+  '': T;
+  o: z.ZodOptional<T>;
+  n: z.ZodNullable<T>;
+  no: z.ZodOptional<z.ZodNullable<T>>;
+  '0': z.ZodDefault<T>;
+  '1': z.ZodDefault<T>;
+  n0: z.ZodDefault<z.ZodNullable<T>>;
+};
+type Suffix<K extends string, M extends Record<string, z.ZodType>> = K extends keyof M
+  ? M[K]
+  : K extends `${infer B extends keyof M & string}no`
+    ? ModMap<M[B]>['no']
+    : K extends `${infer B extends keyof M & string}n0`
+      ? ModMap<M[B]>['n0']
+      : K extends `${infer B extends keyof M & string}o`
+        ? ModMap<M[B]>['o']
+        : K extends `${infer B extends keyof M & string}n`
+          ? ModMap<M[B]>['n']
+          : K extends `${infer B extends keyof M & string}0`
+            ? ModMap<M[B]>['0']
+            : K extends `${infer B extends keyof M & string}1`
+              ? ModMap<M[B]>['1']
               : never;
+type EnumMap<A extends string> = {
+  e: EnumOf<A>;
+  'e?': z.ZodOptional<EnumOf<A>>;
+  'e!': z.ZodNullable<EnumOf<A>>;
+  'e!?': z.ZodOptional<z.ZodNullable<EnumOf<A>>>;
+  'e!0': z.ZodDefault<z.ZodNullable<EnumOf<A>>>;
+  ea: z.ZodArray<EnumOf<A>>;
+  eao: z.ZodOptional<z.ZodArray<EnumOf<A>>>;
+};
+type SizedMap = {
+  s: typeof s;
+  ne: typeof s;
+  tne: typeof s;
+  tr: typeof s;
+  i: typeof n;
+  n: typeof n;
+  sa: typeof sa;
+  nea: typeof sa;
+  d: z.ZodDefault<typeof s>;
+  td: z.ZodDefault<typeof s>;
+  id: z.ZodDefault<typeof n>;
+  nd: z.ZodDefault<typeof n>;
+  ci: z.ZodDefault<typeof n>;
+  pio: z.ZodOptional<typeof n>;
+};
 type EntryKey<P extends string> = P extends `${infer K}:${string}` ? K : P;
 type EntryVal<P extends string> = P extends `${string}:${infer K}`
   ? K extends `${infer Tag}:${infer Arg}`
@@ -104,81 +125,49 @@ type EntryVal<P extends string> = P extends `${string}:${infer K}`
           ? Arg extends `${infer V extends boolean}`
             ? z.ZodLiteral<V>
             : never
-          : Tag extends 'e'
-            ? EnumOf<Arg>
-            : Tag extends 'e?'
-              ? z.ZodOptional<EnumOf<Arg>>
-              : Tag extends 'e!'
-                ? z.ZodNullable<EnumOf<Arg>>
-                : Tag extends 'e!?'
-                  ? z.ZodOptional<z.ZodNullable<EnumOf<Arg>>>
-                  : Tag extends 'e!0'
-                    ? z.ZodDefault<z.ZodNullable<EnumOf<Arg>>>
-                    : Tag extends `e=${string}`
-                      ? z.ZodDefault<EnumOf<Arg>>
-                      : Tag extends 'ea'
-                        ? z.ZodArray<EnumOf<Arg>>
-                        : Tag extends 'eao'
-                          ? z.ZodOptional<z.ZodArray<EnumOf<Arg>>>
-                          : Tag extends 'd' | 'td'
-                            ? z.ZodDefault<typeof s>
-                            : Tag extends 's' | 'ne' | 'tne'
-                              ? typeof s
-                              : Tag extends 'so' | 'neo' | 'tneo' | 'tro'
-                                ? z.ZodOptional<typeof s>
-                                : Tag extends 'sn' | 'nen' | 'tnen'
-                                  ? typeof sn
-                                  : Tag extends 'sno' | 'neno' | 'tneno'
-                                    ? z.ZodOptional<typeof sn>
-                                    : Tag extends 'sn0' | 'nen0' | 'tnen0'
-                                      ? z.ZodDefault<typeof sn>
-                                      : Tag extends 'i' | 'n'
-                                        ? typeof n
-                                        : Tag extends 'io' | 'no' | 'pio'
-                                          ? z.ZodOptional<typeof n>
-                                          : Tag extends 'in' | 'nn'
-                                            ? z.ZodNullable<typeof n>
-                                            : Tag extends 'ino' | 'nno'
-                                              ? z.ZodOptional<z.ZodNullable<typeof n>>
-                                              : Tag extends 'in0' | 'nn0'
-                                                ? z.ZodDefault<z.ZodNullable<typeof n>>
-                                                : Tag extends 'id' | 'nd' | 'ci'
-                                                  ? z.ZodDefault<typeof n>
-                                                  : Tag extends 'sa' | 'nea'
-                                                    ? typeof sa
-                                                    : Tag extends 'sao' | 'neao'
-                                                      ? z.ZodOptional<typeof sa>
-                                                      : Tag extends 'sa0' | 'nea0'
-                                                        ? z.ZodDefault<typeof sa>
-                                                        : never
-    : PrimTok<K>
+          : Tag extends keyof EnumMap<Arg>
+            ? EnumMap<Arg>[Tag]
+            : Tag extends `e=${string}`
+              ? z.ZodDefault<EnumOf<Arg>>
+              : Suffix<Tag, SizedMap>
+    : Suffix<K, BaseMap>
   : typeof s;
 type SpecShape<Spec extends string> = { [P in SplitSep<Spec, ','> as EntryKey<P>]: EntryVal<P> };
 
 const mkEnum = (v: string) => z.enum(v.split('|') as [string, ...string[]]);
-const applyMod = (base: z.ZodType, mod: string, k: string): z.ZodType => {
-  if (!mod) return base;
-  if (mod === 'o') return base.optional();
-  if (mod === 'n') return base.nullable();
-  if (mod === 'no') return base.nullable().optional();
-  if (mod === 'n0') return base.nullable().default(null);
-  if (mod === '1') return base.default(true);
-  if (mod === '0') {
-    if (k === 'b') return base.default(false);
-    if (k === 'sa' || k === 'nea') return base.default([]);
-    if (k === 'r' || k === 'sr') return base.default({});
-    if (k === 'ni' || k === 'n0' || k === 'i' || k === 'n') return base.default(0);
-    return base.default('');
-  }
-  throw new Error(`Unknown modifier: ${mod}`);
+const MODS: Record<string, (base: z.ZodType, k: string) => z.ZodType> = {
+  '': (b0) => b0,
+  o: (b0) => b0.optional(),
+  n: (b0) => b0.nullable(),
+  no: (b0) => b0.nullable().optional(),
+  n0: (b0) => b0.nullable().default(null),
+  '1': (b0) => b0.default(true),
+  '0': (b0, k) =>
+    b0.default(
+      k === 'b'
+        ? false
+        : k === 'sa' || k === 'nea'
+          ? []
+          : k === 'r' || k === 'sr'
+            ? {}
+            : /^(n0|ni|i|n)$/.test(k)
+              ? 0
+              : '',
+    ),
 };
-const rng = <N extends { min(v: number): N; max(v: number): N }>(base: N, arg: string) => {
-  const [bounds, def] = arg.split('=');
-  const [lo, hi] = (bounds ?? '').split('..');
-  let out = base;
-  if (lo) out = out.min(Number(lo));
-  if (hi) out = out.max(Number(hi));
-  return { out, def };
+const applyMod = (base: z.ZodType, mod: string, k: string): z.ZodType => {
+  const fn = MODS[mod];
+  if (!fn) throw new Error(`Unknown modifier: ${mod}`);
+  return fn(base, k);
+};
+const ENUM_MODS: Record<string, (e: z.ZodType) => z.ZodType> = {
+  e: (e) => e,
+  'e?': (e) => e.optional(),
+  'e!': (e) => e.nullable(),
+  'e!?': (e) => e.nullable().optional(),
+  'e!0': (e) => e.nullable().default(null),
+  ea: (e) => arr(e),
+  eao: (e) => arr(e).optional(),
 };
 function parseFieldType(t: string): z.ZodType {
   const ci = t.indexOf(':');
@@ -193,29 +182,25 @@ function parseFieldType(t: string): z.ZodType {
   if (tag === 'l') return z.literal(arg);
   if (tag === 'ln') return z.literal(Number(arg));
   if (tag === 'lb') return z.literal(arg === 'true');
-  if (tag === 'e') return mkEnum(arg);
-  if (tag === 'e?') return mkEnum(arg).optional();
-  if (tag === 'e!') return mkEnum(arg).nullable();
-  if (tag === 'e!?') return mkEnum(arg).nullable().optional();
-  if (tag === 'e!0') return mkEnum(arg).nullable().default(null);
+  const em = ENUM_MODS[tag];
+  if (em) return em(mkEnum(arg));
   if (tag.startsWith('e=')) return mkEnum(arg).default(tag.slice(2));
-  if (tag === 'ea') return arr(mkEnum(arg));
-  if (tag === 'eao') return arr(mkEnum(arg)).optional();
   if (tag === 'pio') return posInt.max(Number(arg)).optional();
   if (/^(ci|[in](?:o|n|no|n0|d)?)$/.test(tag)) {
-    const { out, def } = rng(tag === 'ci' ? z.coerce.number().int() : tag[0] === 'i' ? i : n, arg);
-    if (tag === 'id' || tag === 'nd' || tag === 'ci') return out.default(Number(def));
-    return applyMod(out, tag.slice(1), tag[0] ?? 'n');
+    const [bounds = '', def] = arg.split('=');
+    const [lo, hi] = bounds.split('..');
+    let out = tag === 'ci' ? z.coerce.number().int() : tag[0] === 'i' ? i : n;
+    if (lo) out = out.min(Number(lo));
+    if (hi) out = out.max(Number(hi));
+    return tag === 'id' || tag === 'nd' || tag === 'ci'
+      ? out.default(Number(def))
+      : applyMod(out, tag.slice(1), tag[0] ?? 'n');
   }
   const eq = arg.indexOf('=');
   const max = Number(eq === -1 ? arg : arg.slice(0, eq));
-  const def = eq === -1 ? '' : arg.slice(eq + 1);
-  if (tag === 'd' || tag === 'td') return (tag === 'td' ? tr : s).max(max).default(def);
+  if (tag === 'd' || tag === 'td') return (tag === 'td' ? tr : s).max(max).default(eq === -1 ? '' : arg.slice(eq + 1));
   const sm = /^(tne|ne|tr|s|nea|sa)(no|n0|[on0]?)$/.exec(tag);
-  if (sm?.[1]) {
-    const base = BASE[sm[1] as 's' | 'ne' | 'tr' | 'tne' | 'sa' | 'nea'];
-    return applyMod(base.max(max), sm[2] ?? '', sm[1]);
-  }
+  if (sm?.[1]) return applyMod(BASE[sm[1] as 's' | 'ne' | 'tr' | 'tne' | 'sa' | 'nea'].max(max), sm[2] ?? '', sm[1]);
   throw new Error(`Unknown schema token: ${t}`);
 }
 
@@ -237,16 +222,18 @@ export const F = <S extends string, V extends z.ZodType>(csv: S, schema: V) =>
   Object.fromEntries(csv.split(',').map((k) => [k, schema])) as Record<SplitSep<S, ','>, V>;
 
 export function patchOf<Shape extends z.ZodRawShape>(schema: z.ZodObject<Shape>) {
-  const shape: Record<string, z.ZodType> = {};
-  for (const [k, v] of Object.entries(schema.shape)) {
-    shape[k] = (v instanceof z.ZodDefault ? (v.unwrap() as z.ZodType) : (v as z.ZodType)).optional();
-  }
+  const shape: Record<string, z.ZodType> = Object.fromEntries(
+    Object.entries(schema.shape).map(([k, v]) => [
+      k,
+      (v instanceof z.ZodDefault ? (v.unwrap() as z.ZodType) : (v as z.ZodType)).optional(),
+    ]),
+  );
   return z.object(shape) as z.ZodObject<{
     [K in keyof Shape]: z.ZodOptional<Shape[K] extends z.ZodDefault<infer U> ? U : Shape[K]>;
   }>;
 }
 
-export interface ParsedUrl {
+interface ParsedUrl {
   username: string;
   password: string;
   hostname: string;
@@ -320,7 +307,7 @@ const MiB = 1024 * KiB;
 export const ATTACHMENT_LIMITS = {
   count: 5,
   totalBytes: 10 * MiB,
-  textBytes: 1 * MiB,
+  textBytes: MiB,
   imageBytes: 5 * MiB,
   pdfBytes: 10 * MiB,
   filenameChars: 120,

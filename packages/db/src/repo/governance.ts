@@ -1,58 +1,41 @@
 import { fail } from '@agentport/core';
-import {
-  type AgentDefinition,
-  agentPermissionAllows,
-  type BudgetInput,
-  type BudgetScopeKind,
-  buildWebhookEventEnvelope,
-  type Department,
-  type DepartmentInput,
-  type DepartmentMembersInput,
-  type GovernanceResource,
-  type HandoverTransferResult,
-  type PermissionId,
-  type ResourceGrantInput,
-  type ResourceKind,
-  utcMonthStart,
-} from '@agentport/shared';
-import { and, asc, count, desc, eq, getTableColumns, gte, inArray, lt, ne, or, sql } from 'drizzle-orm';
+import * as SH from '@agentport/shared';
+import { and, asc, count, eq, gte, inArray, lt, ne, or, type SQL, sql } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
 import { findMissingBusinessIds, getAgentRelation, getIdentity, getUserAccess, hasBusinessHistory } from './access.js';
 import * as C from './crud.js';
-import { createNotification, type CursorPage, cursorValueSql, keysetPage, type LoadArgs } from './crud.js';
 import { ilikeContains } from './like.js';
 import { enqueueWebhookEvent } from './security.js';
 
-const {
-  agentRuns: ar,
-  agentSchedules: asch,
-  agents: ag,
-  authUsers: au,
-  budgetLimits: bl,
-  dataDomainQueryLogs: ddql,
-  departmentMembers: dm,
-  departments: dep,
-  knowledgeBases: kb,
-  knowledgeDocuments: kd,
-  resourceGrants: rg,
-  servers: sv,
-} = S;
-
+const { agentRuns: ar, agentSchedules: asch, agents: ag, authUsers: au } = S;
+const { budgetLimits: bl, dataDomainQueryLogs: ddql, departmentMembers: dm, departments: dep } = S;
+const { knowledgeBases: kb, knowledgeDocuments: kd, resourceGrants: rg, servers: sv } = S;
 const { resourceTables, listAlertRecipientBusinessIds } = C;
 export { listAlertRecipientBusinessIds, resourceTables };
+
+const [depC, blC] = [C.entityCrud(dep), C.entityCrud(bl)];
+const acctCols = { name: au.name, userId: au.id, disabled: au.disabled };
+type AcctFields = { businessId: string; name: string | null; userId: string | null; disabled: boolean | null };
+const withAcct = <T extends AcctFields>({ userId, disabled, ...r }: T) => ({
+  ...r,
+  name: r.name ?? r.businessId,
+  accountActive: userId !== null && disabled === false,
+});
 
 // ── Resources & Grants ────────────────────────────────────────────────────────
 
 export async function listGovernanceResources(
   db: DbHandle,
-  kind: ResourceKind,
+  kind: SH.ResourceKind,
   i: { q?: string | undefined; cursor?: string | undefined; limit: number },
-): Promise<CursorPage<GovernanceResource> | null> {
+): Promise<C.CursorPage<SH.GovernanceResource> | null> {
   const t = resourceTables[kind];
-  const page = await keysetPage(db, {
+  const cols = { id: t.id, name: t.name, ownerBusinessId: t.ownerBusinessId, ownerName: au.name };
+  const page = await C.keysetPage(db, {
     table: t,
     cursor: i.cursor,
     limit: i.limit,
@@ -61,176 +44,125 @@ export async function listGovernanceResources(
     valueCursor: (r) => r.name,
     cursorKind: 'text',
     where: [i.q ? ilikeContains(t.name, i.q) : undefined],
-    load: ({ where, limit }: LoadArgs) =>
+    load: ({ where, limit }: C.LoadArgs) =>
       db
-        .select({ id: t.id, name: t.name, ownerBusinessId: t.ownerBusinessId, ownerName: au.name })
+        .select(cols)
         .from(t)
         .leftJoin(au, eq(au.businessId, t.ownerBusinessId))
         .where(where)
-        .orderBy(asc(t.name), asc(t.id))
+        .orderBy(...C.orderPair(t.name, t.id, 'asc'))
         .limit(limit),
   });
-  return (
-    page && {
-      items: page.items.map((r) => ({ resourceKind: kind, ...r })),
-      nextCursor: page.nextCursor,
-    }
-  );
+  return page && { items: page.items.map((r) => ({ resourceKind: kind, ...r })), nextCursor: page.nextCursor };
 }
 
-const withAccount = <
-  T extends { businessId: string; name: string | null; userId: string | null; disabled: boolean | null },
->({
-  userId,
-  disabled,
-  ...r
-}: T) => ({ ...r, name: r.name ?? r.businessId, accountActive: userId !== null && disabled === false });
+const queryGrants = async (db: DbHandle, kind: SH.ResourceKind, resId: string, biz?: string) =>
+  (
+    await db
+      .select({ ...C.pickCols(rg, 'resourceKind', 'resourceId', 'businessId', 'canUse', 'canManage'), ...acctCols })
+      .from(rg)
+      .leftJoin(au, eq(au.businessId, rg.businessId))
+      .where(C.whereAnd(eq(rg.resourceKind, kind), eq(rg.resourceId, resId), C.optEq(rg.businessId, biz)))
+      .orderBy(asc(rg.businessId))
+  ).map(withAcct);
 
-export async function listResourceGrants(db: DbHandle, kind: ResourceKind, resourceId: string) {
-  const rows = await db
-    .select({
-      ...C.pickCols(rg, 'resourceKind', 'resourceId', 'businessId', 'canUse', 'canManage'),
-      name: au.name,
-      userId: au.id,
-      disabled: au.disabled,
-    })
-    .from(rg)
-    .leftJoin(au, eq(au.businessId, rg.businessId))
-    .where(and(eq(rg.resourceKind, kind), eq(rg.resourceId, resourceId)))
-    .orderBy(asc(rg.businessId));
-  return rows.map(withAccount);
+export const listResourceGrants = (db: DbHandle, kind: SH.ResourceKind, resId: string) => queryGrants(db, kind, resId);
+export async function deleteResourceGrant(db: Database, kind: SH.ResourceKind, resId: string, biz: string) {
+  if (!(await C.deleteWhere(db, rg, eq(rg.resourceKind, kind), eq(rg.resourceId, resId), eq(rg.businessId, biz))))
+    fail('NOT_FOUND', '资源授权不存在');
 }
 
-export function upsertResourceGrant(db: Database, i: ResourceGrantInput) {
+export function upsertResourceGrant(db: Database, i: SH.ResourceGrantInput) {
   if (!i.canUse && !i.canManage) fail('INVALID_INPUT', '至少授予使用或管理权限');
   return db.transaction(async (tx) => {
     const t = resourceTables[i.resourceKind];
     if (!(await C.existsWhere(tx, t, eq(t.id, i.resourceId)))) fail('NOT_FOUND', '资源不存在');
     if (!(await hasBusinessHistory(tx, i.businessId))) fail('INVALID_INPUT', '成员必须是已登记的业务身份');
-    await C.upsertOne(tx, rg, { id: newId('resourceGrant'), ...i }, [rg.resourceKind, rg.resourceId, rg.businessId], {
-      canUse: i.canUse,
-      canManage: i.canManage,
-      updatedAt: new Date(),
-    });
-    const m = (await listResourceGrants(tx, i.resourceKind, i.resourceId)).find((r) => r.businessId === i.businessId);
-    if (!m) fail('NOT_FOUND', '资源授权不存在');
-    return m;
-  });
-}
-
-export async function deleteResourceGrant(db: Database, kind: ResourceKind, resourceId: string, businessId: string) {
-  if (
-    !(await C.deleteWhere(
-      db,
+    const set = { canUse: i.canUse, canManage: i.canManage, updatedAt: new Date() };
+    await C.upsertOne(
+      tx,
       rg,
-      eq(rg.resourceKind, kind),
-      eq(rg.resourceId, resourceId),
-      eq(rg.businessId, businessId),
-    ))
-  )
-    fail('NOT_FOUND', '资源授权不存在');
+      { id: newId('resourceGrant'), ...i },
+      [rg.resourceKind, rg.resourceId, rg.businessId],
+      set,
+    );
+    return (
+      (await queryGrants(tx, i.resourceKind, i.resourceId, i.businessId))[0] ?? fail('NOT_FOUND', '资源授权不存在')
+    );
+  });
 }
 
 // ── Departments ───────────────────────────────────────────────────────────────
 
-function departmentMembersFor(db: DbHandle, ids: string[]) {
-  if (ids.length === 0) return Promise.resolve([]);
-  return db
-    .select({
-      departmentId: dm.departmentId,
-      businessId: dm.businessId,
-      isManager: dm.isManager,
-      name: au.name,
-      userId: au.id,
-      disabled: au.disabled,
-    })
-    .from(dm)
-    .leftJoin(au, eq(au.businessId, dm.businessId))
-    .where(inArray(dm.departmentId, ids))
-    .orderBy(asc(dm.businessId));
-}
+const deptMembersFor = (db: DbHandle, ids: string[]) =>
+  ids.length === 0
+    ? Promise.resolve([])
+    : db
+        .select({ departmentId: dm.departmentId, businessId: dm.businessId, isManager: dm.isManager, ...acctCols })
+        .from(dm)
+        .leftJoin(au, eq(au.businessId, dm.businessId))
+        .where(inArray(dm.departmentId, ids))
+        .orderBy(asc(dm.businessId));
 
-const toDepartment = (
-  r: typeof dep.$inferSelect,
-  members: Awaited<ReturnType<typeof departmentMembersFor>>,
-): Department => ({
+const toDept = (r: typeof dep.$inferSelect, members: Awaited<ReturnType<typeof deptMembersFor>>): SH.Department => ({
   ...r,
   createdAt: r.createdAt.toISOString(),
   updatedAt: r.updatedAt.toISOString(),
-  members: members.filter((m) => m.departmentId === r.id).map(({ departmentId: _, ...m }) => withAccount(m)),
+  members: members.filter((m) => m.departmentId === r.id).map(({ departmentId: _, ...m }) => withAcct(m)),
 });
 
 export async function listDepartments(
   db: DbHandle,
   i: { cursor?: string | undefined; limit: number },
-): Promise<CursorPage<Department> | null> {
-  const page = await C.listKeyset(db, dep, {
-    cursor: i.cursor,
-    limit: i.limit,
-    column: dep.name,
-    direction: 'asc',
-    valueCursor: (r) => r.name,
-    cursorKind: 'text',
-  });
+): Promise<C.CursorPage<SH.Department> | null> {
+  const page = await C.listValueKeyset(db, dep, { column: dep.name, direction: 'asc', cursorKind: 'text', ...i });
   if (!page) return null;
-  const members = await departmentMembersFor(
+  const members = await deptMembersFor(
     db,
     page.items.map((r) => r.id),
   );
-  return { items: page.items.map((r) => toDepartment(r, members)), nextCursor: page.nextCursor };
+  return { items: page.items.map((r) => toDept(r, members)), nextCursor: page.nextCursor };
 }
 
-async function getDepartmentById(db: DbHandle, id: string) {
-  const r = await C.getById(db, dep, id);
-  return r && toDepartment(r, await departmentMembersFor(db, [id]));
-}
-
-function normalizeDeptName(raw: string) {
+function normDeptName(raw: string) {
   const name = raw.trim();
   if (!name || name.length > 128) fail('INVALID_INPUT', '部门名称须为 1 到 128 个字符');
   return name;
 }
 
-export async function createDepartment(db: Database, i: DepartmentInput) {
-  const row = await C.insertIgnore(db, dep, {
-    id: newId('department'),
-    name: normalizeDeptName(i.name),
-  });
-  if (!row) fail('CONFLICT', '部门名称已存在');
-  return toDepartment(row, []);
+export async function createDepartment(db: Database, i: SH.DepartmentInput) {
+  const row = await C.insertIgnore(db, dep, { id: newId('department'), name: normDeptName(i.name) });
+  return row ? toDept(row, []) : fail('CONFLICT', '部门名称已存在');
 }
 
-export async function updateDepartment(db: Database, id: string, i: DepartmentInput) {
-  const name = normalizeDeptName(i.name);
+export async function updateDepartment(db: Database, id: string, i: SH.DepartmentInput) {
+  const name = normDeptName(i.name);
   if (await C.existsWhere(db, dep, eq(dep.name, name), ne(dep.id, id))) fail('CONFLICT', '部门名称已存在');
-  if (!(await C.updateExists(db, dep, { name, updatedAt: new Date() }, eq(dep.id, id))))
-    fail('NOT_FOUND', '部门不存在');
-  const d = await getDepartmentById(db, id);
-  if (!d) fail('NOT_FOUND', '部门不存在');
-  return d;
+  const row = (await depC.update(db, id, { name, updatedAt: new Date() })) ?? fail('NOT_FOUND', '部门不存在');
+  return toDept(row, await deptMembersFor(db, [id]));
 }
 
 export async function deleteDepartment(db: Database, id: string) {
-  if (!(await C.deleteById(db, dep, id))) fail('NOT_FOUND', '部门不存在');
+  if (!(await depC.del(db, id))) fail('NOT_FOUND', '部门不存在');
 }
 
-export async function setDepartmentMembers(db: Database, id: string, i: DepartmentMembersInput) {
+export async function setDepartmentMembers(db: Database, id: string, i: SH.DepartmentMembersInput) {
   const members = [...i.members].sort((a, b) =>
     a.businessId < b.businessId ? -1 : a.businessId > b.businessId ? 1 : 0,
   );
   const ids = members.map((m) => m.businessId);
   if (new Set(ids).size !== ids.length) fail('INVALID_INPUT', '部门成员不能重复');
-  await C.rethrowUnique(
+  const row = await C.rethrowUnique(
     () =>
       db.transaction(async (tx) => {
-        if (!(await C.forUpd(tx, dep, eq(dep.id, id)))) fail('NOT_FOUND', '部门不存在');
-        if ((await findMissingBusinessIds(tx, ids)).length > 0) fail('INVALID_INPUT', '成员必须是已登记的业务身份');
+        if (!(await depC.lock(tx, id))) fail('NOT_FOUND', '部门不存在');
+        if ((await findMissingBusinessIds(tx, ids)).length) fail('INVALID_INPUT', '成员必须是已登记的业务身份');
         await tx.delete(dm).where(eq(dm.departmentId, id));
-        if (ids.length > 0) {
+        if (ids.length) {
           await tx.delete(dm).where(inArray(dm.businessId, ids));
           await tx.insert(dm).values(members.map((m) => ({ departmentId: id, ...m })));
         }
-        await tx.update(dep).set({ updatedAt: new Date() }).where(eq(dep.id, id));
+        return (await depC.update(tx, id, { updatedAt: new Date() })) ?? fail('NOT_FOUND', '部门不存在');
       }),
     (err) => {
       if (C.isPgConstraint(err, ['23505'], 'department_members_business_idx'))
@@ -238,74 +170,65 @@ export async function setDepartmentMembers(db: Database, id: string, i: Departme
       throw err;
     },
   );
-  const d = await getDepartmentById(db, id);
-  if (!d) fail('NOT_FOUND', '部门不存在');
-  return d;
+  return toDept(row, await deptMembersFor(db, [id]));
 }
 
-export const getDepartmentIdForBusinessId = async (db: DbHandle, businessId: string) =>
-  (await C.getOne(db, dm, eq(dm.businessId, businessId)))?.departmentId ?? null;
+export const getDepartmentIdForBusinessId = (db: DbHandle, biz: string) =>
+  C.val(db, dm, dm.departmentId, eq(dm.businessId, biz));
 
 // ── Budgets & Quotas ──────────────────────────────────────────────────────────
 
-function monthWindow(now = new Date()) {
-  const since = utcMonthStart(now);
+function monthWin(now = new Date()) {
+  const since = SH.utcMonthStart(now);
   return {
     since,
     until: new Date(Date.UTC(since.getUTCFullYear(), since.getUTCMonth() + 1, 1)),
     key: now.toISOString().slice(0, 7),
   };
 }
-
-const scopeTable = (kind: Exclude<BudgetScopeKind, 'user'>) =>
+const scopeTable = (kind: Exclude<SH.BudgetScopeKind, 'user'>) =>
   kind === 'department' ? dep : kind === 'agent' ? ag : resourceTables[kind];
+const scopeEq = (k: SH.BudgetScopeKind, id: string) => and(eq(bl.scopeKind, k), eq(bl.scopeId, id));
 
-async function budgetScopeNames(db: DbHandle, kind: BudgetScopeKind, ids: string[]) {
+async function budgetScopeNames(db: DbHandle, kind: SH.BudgetScopeKind, ids: string[]) {
   const uniq = [...new Set(ids)];
-  if (uniq.length === 0) return new Map<string, string>();
-  const rows =
-    kind === 'user'
-      ? await db.select({ id: au.businessId, name: au.name }).from(au).where(inArray(au.businessId, uniq))
-      : await db
-          .select({ id: scopeTable(kind).id, name: scopeTable(kind).name })
-          .from(scopeTable(kind))
-          .where(inArray(scopeTable(kind).id, uniq));
+  if (!uniq.length) return new Map<string, string>();
+  const [tbl, idCol, nameCol] =
+    kind === 'user' ? [au, au.businessId, au.name] : [scopeTable(kind), scopeTable(kind).id, scopeTable(kind).name];
+  const rows = await db.select({ id: idCol, name: nameCol }).from(tbl).where(inArray(idCol, uniq));
   return new Map(rows.map((r) => [r.id, r.name]));
 }
+const budgetScopeName = async (db: DbHandle, kind: SH.BudgetScopeKind, id: string) =>
+  kind === 'user'
+    ? ((await getIdentity(db, id))?.name ?? null)
+    : ((await budgetScopeNames(db, kind, [id])).get(id) ?? null);
 
-async function budgetScopeName(db: DbHandle, kind: BudgetScopeKind, id: string) {
-  if (kind === 'user') return (await getIdentity(db, id))?.name ?? null;
-  return (await budgetScopeNames(db, kind, [id])).get(id) ?? null;
-}
-
-async function usedBudgets(db: DbHandle, kind: BudgetScopeKind, ids: string[]) {
+async function usedBudgets(db: DbHandle, kind: SH.BudgetScopeKind, ids: string[]) {
   const uniq = [...new Set(ids)];
-  if (uniq.length === 0) return new Map<string, number>();
-  const { since, until } = monthWindow();
-  if (kind === 'knowledge_base' || kind === 'data_domain') {
-    const [tbl, idCol, extra] =
-      kind === 'knowledge_base'
-        ? ([kd, kd.baseId, undefined] as const)
-        : ([ddql, ddql.dataDomainId, and(gte(ddql.createdAt, since), lt(ddql.createdAt, until))] as const);
-    const rows = await db
-      .select({ id: idCol, used: count() })
-      .from(tbl)
-      .where(and(inArray(idCol, uniq), extra))
-      .groupBy(idCol);
-    return new Map(rows.map((r) => [r.id, Number(r.used)]));
-  }
-  const col = kind === 'agent' ? ar.agentId : kind === 'user' ? ar.initiatedBy : ar.departmentId;
+  if (!uniq.length) return new Map<string, number>();
+  const { since, until } = monthWin();
+  const inMonth = (c: AnyPgColumn) => and(gte(c, since), lt(c, until));
+  const [tbl, col, agg, extra] =
+    kind === 'knowledge_base'
+      ? ([kd, kd.baseId, count(), undefined] as const)
+      : kind === 'data_domain'
+        ? ([ddql, ddql.dataDomainId, count(), inMonth(ddql.createdAt)] as const)
+        : ([
+            ar,
+            kind === 'agent' ? ar.agentId : kind === 'user' ? ar.initiatedBy : ar.departmentId,
+            sql<number>`coalesce(sum(${ar.costUsd}),0)::float`,
+            inMonth(ar.startedAt),
+          ] as const);
   const rows = await db
-    .select({ id: col, used: sql<number>`coalesce(sum(${ar.costUsd}),0)::float` })
-    .from(ar)
-    .where(and(inArray(col, uniq), gte(ar.startedAt, since), lt(ar.startedAt, until)))
+    .select({ id: col, used: agg })
+    .from(tbl)
+    .where(and(inArray(col, uniq), extra))
     .groupBy(col);
-  return new Map(rows.flatMap((r) => (r.id === null ? [] : [[r.id, r.used]])));
+  return new Map(rows.flatMap((r) => (r.id === null ? [] : [[r.id, Number(r.used)]])));
 }
 
-const usedBudget = async (db: DbHandle, kind: BudgetScopeKind, id: string) =>
+const usedBudget = async (db: DbHandle, kind: SH.BudgetScopeKind, id: string) =>
   (await usedBudgets(db, kind, [id])).get(id) ?? 0;
-
 const formatBudget = (r: typeof bl.$inferSelect, scopeName: string, used: number) => ({
   ...r,
   scopeName,
@@ -316,26 +239,12 @@ const formatBudget = (r: typeof bl.$inferSelect, scopeName: string, used: number
 });
 
 export async function listBudgetStatuses(db: DbHandle, i: { cursor?: string | undefined; limit: number }) {
-  const page = await keysetPage(db, {
-    table: bl,
-    cursor: i.cursor,
-    limit: i.limit,
-    column: bl.updatedAt,
-    direction: 'desc',
-    valueCursor: (r) => r.cursorValue,
-    cursorKind: 'timestamp',
-    where: [],
-    load: ({ where, limit }: LoadArgs) =>
-      db
-        .select({ ...getTableColumns(bl), cursorValue: cursorValueSql(bl.updatedAt) })
-        .from(bl)
-        .where(where)
-        .orderBy(desc(bl.updatedAt), desc(bl.id))
-        .limit(limit),
-  });
+  const page = await C.listValueKeyset(db, bl, { column: bl.updatedAt, cursor: i.cursor, limit: i.limit });
   if (!page) return null;
-  const namesByKind = new Map<BudgetScopeKind, Map<string, string>>();
-  const usedByKind = new Map<BudgetScopeKind, Map<string, number>>();
+  const [namesByKind, usedByKind] = [
+    new Map<SH.BudgetScopeKind, Map<string, string>>(),
+    new Map<SH.BudgetScopeKind, Map<string, number>>(),
+  ];
   await Promise.all(
     [...Map.groupBy(page.items, (r) => r.scopeKind)].map(async ([kind, rows]) => {
       const ids = rows.map((r) => r.scopeId);
@@ -345,7 +254,7 @@ export async function listBudgetStatuses(db: DbHandle, i: { cursor?: string | un
     }),
   );
   return {
-    items: page.items.map(({ cursorValue: _, ...r }) =>
+    items: page.items.map((r) =>
       formatBudget(
         r,
         namesByKind.get(r.scopeKind)?.get(r.scopeId) ?? r.scopeId,
@@ -356,54 +265,55 @@ export async function listBudgetStatuses(db: DbHandle, i: { cursor?: string | un
   };
 }
 
-export async function upsertBudget(db: Database, i: BudgetInput) {
+export async function upsertBudget(db: Database, i: SH.BudgetInput) {
   const expected =
     i.scopeKind === 'knowledge_base' ? 'documents' : i.scopeKind === 'data_domain' ? 'queries_month' : 'cost_usd_month';
   if (i.metric !== expected) fail('INVALID_INPUT', '预算范围与指标不匹配');
   const okNum = (v: number, max = Infinity) => Number.isFinite(v) && v >= 0 && v <= max;
   if (!okNum(i.limitValue) || !okNum(i.alertRatio, 1)) fail('INVALID_INPUT', '预算限额或告警比例无效');
-  const scopeName = await budgetScopeName(db, i.scopeKind, i.scopeId);
-  if (scopeName === null) fail('INVALID_INPUT', '预算范围不存在');
-  const values = {
-    scopeKind: i.scopeKind,
-    scopeId: i.scopeId,
-    metric: i.metric,
+  const scopeName = (await budgetScopeName(db, i.scopeKind, i.scopeId)) ?? fail('INVALID_INPUT', '预算范围不存在');
+  const vals = {
+    ...C.pickCols(i, 'scopeKind', 'scopeId', 'metric', 'enabled'),
     limitValue: String(i.limitValue),
     alertRatio: String(i.alertRatio),
-    enabled: i.enabled,
   };
-  const row = await C.upsertOne(
-    db,
-    bl,
-    { id: newId('budgetLimit'), ...values },
-    [bl.scopeKind, bl.scopeId, bl.metric],
-    { ...values, updatedAt: new Date() },
-  );
+  const row = await C.upsertOne(db, bl, { id: newId('budgetLimit'), ...vals }, [bl.scopeKind, bl.scopeId, bl.metric], {
+    ...vals,
+    updatedAt: new Date(),
+  });
   return formatBudget(row, scopeName, await usedBudget(db, row.scopeKind, row.scopeId));
 }
 
 export async function deleteBudget(db: Database, id: string) {
-  if (!(await C.deleteById(db, bl, id))) fail('NOT_FOUND', '预算不存在');
+  if (!(await blC.del(db, id))) fail('NOT_FOUND', '预算不存在');
 }
 
-const SCOPE_LABELS: Record<BudgetScopeKind, string> = {
+const SCOPE_LABELS: Record<SH.BudgetScopeKind, string> = {
   user: '用户',
   department: '部门',
   agent: '专家',
   knowledge_base: '知识库',
   data_domain: '数据域',
 };
+const checkUsdBudget = async (tx: Transaction, kind: SH.BudgetScopeKind, id: string, limit: number) => {
+  const used = await usedBudget(tx, kind, id);
+  if (used >= limit)
+    fail(
+      'BUDGET_EXCEEDED',
+      `${SCOPE_LABELS[kind]}本月预算已用尽（已用 $${used.toFixed(2)} / 上限 $${limit.toFixed(2)}）`,
+    );
+};
 
 export async function assertRunBudget(
   tx: Transaction,
-  i: { agentId: string; initiatedBy: string | null; definition?: AgentDefinition | null },
+  i: { agentId: string; initiatedBy: string | null; definition?: SH.AgentDefinition | null },
 ) {
   const deptId = i.initiatedBy === null ? null : await getDepartmentIdForBusinessId(tx, i.initiatedBy);
   const scopes = [
-    and(eq(bl.scopeKind, 'agent'), eq(bl.scopeId, i.agentId)),
-    ...(i.initiatedBy !== null ? [and(eq(bl.scopeKind, 'user'), eq(bl.scopeId, i.initiatedBy))] : []),
-    ...(deptId !== null ? [and(eq(bl.scopeKind, 'department'), eq(bl.scopeId, deptId))] : []),
-  ];
+    scopeEq('agent', i.agentId),
+    i.initiatedBy !== null ? scopeEq('user', i.initiatedBy) : undefined,
+    deptId !== null ? scopeEq('department', deptId) : undefined,
+  ].filter((c): c is SQL => c !== undefined);
   const rows = await tx
     .select()
     .from(bl)
@@ -411,111 +321,71 @@ export async function assertRunBudget(
     .orderBy(bl.id)
     .for('update');
   await Promise.all(
-    rows
-      .filter((r) => r.enabled)
-      .map(async (r) => {
-        const used = await usedBudget(tx, r.scopeKind, r.scopeId);
-        const limit = Number(r.limitValue);
-        if (used >= limit)
-          fail(
-            'BUDGET_EXCEEDED',
-            `${SCOPE_LABELS[r.scopeKind]}本月预算已用尽（已用 $${used.toFixed(2)} / 上限 $${limit.toFixed(2)}）`,
-          );
-      }),
+    rows.filter((r) => r.enabled).map((r) => checkUsdBudget(tx, r.scopeKind, r.scopeId, Number(r.limitValue))),
   );
   if (!rows.some((r) => r.scopeKind === 'agent')) {
-    const [agent] = await tx.select({ limit: ag.monthlyBudgetUsd }).from(ag).where(eq(ag.id, i.agentId)).limit(1);
-    const limit = i.definition
+    const raw = i.definition
       ? i.definition.agent.monthlyBudgetUsd
-      : agent?.limit == null
-        ? null
-        : Number(agent.limit);
-    if (limit !== null) {
-      const used = await usedBudget(tx, 'agent', i.agentId);
-      if (used >= limit)
-        fail('BUDGET_EXCEEDED', `专家本月预算已用尽（已用 $${used.toFixed(2)} / 上限 $${limit.toFixed(2)}）`);
-    }
+      : await C.val(tx, ag, ag.monthlyBudgetUsd, eq(ag.id, i.agentId));
+    if (raw != null) await checkUsdBudget(tx, 'agent', i.agentId, Number(raw));
   }
 }
 
 async function assertQuota(db: DbHandle, kind: 'knowledge_base' | 'data_domain', id: string, add = 1) {
-  const row = await C.getOne(
-    db,
-    bl,
-    eq(bl.scopeKind, kind),
-    eq(bl.scopeId, id),
-    eq(bl.metric, kind === 'knowledge_base' ? 'documents' : 'queries_month'),
-    eq(bl.enabled, true),
-  );
+  const metric = kind === 'knowledge_base' ? 'documents' : 'queries_month';
+  const row = await C.getOne(db, bl, scopeEq(kind, id), eq(bl.metric, metric), eq(bl.enabled, true));
   if (!row) return;
-  const used = await usedBudget(db, kind, id);
-  const limit = Number(row.limitValue);
+  const [used, limit] = [await usedBudget(db, kind, id), Number(row.limitValue)];
   if (used + add > limit)
     fail(
       'BUDGET_EXCEEDED',
-      kind === 'knowledge_base'
-        ? `知识库文档配额已用尽（已用 ${used} / 上限 ${limit}）`
-        : `数据域本月查询配额已用尽（已用 ${used} / 上限 ${limit}）`,
+      `${kind === 'knowledge_base' ? '知识库文档' : '数据域本月查询'}配额已用尽（已用 ${used} / 上限 ${limit}）`,
     );
 }
-
 export const assertKnowledgeDocumentQuota = (db: DbHandle, baseId: string, add = 1) =>
   assertQuota(db, 'knowledge_base', baseId, add);
-export const assertDataDomainQueryQuota = (db: DbHandle, dataDomainId: string) =>
-  assertQuota(db, 'data_domain', dataDomainId);
+export const assertDataDomainQueryQuota = (db: DbHandle, ddId: string) => assertQuota(db, 'data_domain', ddId);
 
-async function notifyBudget(db: Database, kind: BudgetScopeKind, id: string) {
-  const row = await C.getOne(db, bl, eq(bl.scopeKind, kind), eq(bl.scopeId, id), eq(bl.enabled, true));
+async function notifyBudget(db: Database, kind: SH.BudgetScopeKind, id: string) {
+  const row = await C.getOne(db, bl, scopeEq(kind, id), eq(bl.enabled, true));
   if (!row) return;
-  const used = await usedBudget(db, kind, id);
-  const limit = Number(row.limitValue);
+  const [used, limit] = [await usedBudget(db, kind, id), Number(row.limitValue)];
   if (used < limit * Number(row.alertRatio)) return;
-  const tier = used >= limit ? 'exceeded' : 'alert';
-  const name = (await budgetScopeName(db, kind, id)) ?? id;
+  const [tier, name] = [used >= limit ? 'exceeded' : 'alert', (await budgetScopeName(db, kind, id)) ?? id];
+  const rt = kind === 'knowledge_base' || kind === 'data_domain' ? resourceTables[kind] : null;
   const extraQ =
     kind === 'department'
       ? db
-          .select({ businessId: dm.businessId })
+          .select({ id: dm.businessId })
           .from(dm)
           .innerJoin(au, eq(au.businessId, dm.businessId))
           .where(and(eq(dm.departmentId, id), eq(dm.isManager, true), eq(au.disabled, false)))
-      : kind === 'knowledge_base' || kind === 'data_domain'
+      : rt
         ? db
-            .select({ businessId: au.businessId })
-            .from(resourceTables[kind])
-            .innerJoin(au, eq(au.businessId, resourceTables[kind].ownerBusinessId))
-            .where(and(eq(resourceTables[kind].id, id), eq(au.disabled, false)))
+            .select({ id: au.businessId })
+            .from(rt)
+            .innerJoin(au, eq(au.businessId, rt.ownerBusinessId))
+            .where(and(eq(rt.id, id), eq(au.disabled, false)))
         : Promise.resolve([]);
   const [admins, extra] = await Promise.all([listAlertRecipientBusinessIds(db), extraQ]);
-  const recipients = new Set([...admins, ...extra.map((e) => e.businessId), ...(kind === 'user' ? [id] : [])]);
-  const sourceId = `budget:${kind}:${id}:${row.metric}:${monthWindow().key}:${tier}`;
-  const eventId = newId('webhookEvent');
-  const payload = JSON.stringify(
-    buildWebhookEventEnvelope({
-      id: eventId,
-      type: 'budget.alert',
-      data: { kind, scopeId: id, name, used, limit, metric: row.metric, tier },
-    }),
-  );
+  const recipients = new Set([...admins, ...extra.map((e) => e.id), ...(kind === 'user' ? [id] : [])]);
+  const [sourceId, eventId] = [`budget:${kind}:${id}:${row.metric}:${monthWin().key}:${tier}`, newId('webhookEvent')];
+  const data = { kind, scopeId: id, name, used, limit, metric: row.metric, tier };
+  const payload = JSON.stringify(SH.buildWebhookEventEnvelope({ id: eventId, type: 'budget.alert', data }));
   const title = `${SCOPE_LABELS[kind]}${tier === 'exceeded' ? '预算或配额已用尽' : '预算或配额即将用尽'}`;
+  const notif = {
+    kind: 'budget_alert' as const,
+    title,
+    body: `「${name}」已使用 ${used}，限额 ${limit}`,
+    link: '/governance?tab=budgets',
+    sourceId,
+  };
+  const wh = { eventId, eventType: 'budget.alert' as const, sourceId, payload };
   await Promise.all(
     [...recipients].map((businessId) =>
       db.transaction(async (tx) => {
-        await createNotification(tx, {
-          businessId,
-          kind: 'budget_alert',
-          title,
-          body: `「${name}」已使用 ${used}，限额 ${limit}`,
-          link: '/governance?tab=budgets',
-          sourceId,
-        });
-        await enqueueWebhookEvent(tx, {
-          eventId,
-          eventType: 'budget.alert',
-          sourceId,
-          ownerBusinessId: businessId,
-          payload,
-        });
+        await C.createNotification(tx, { businessId, ...notif });
+        await enqueueWebhookEvent(tx, { ownerBusinessId: businessId, ...wh });
       }),
     ),
   );
@@ -523,8 +393,7 @@ async function notifyBudget(db: Database, kind: BudgetScopeKind, id: string) {
 
 export const notifyKnowledgeDocumentQuota = (db: Database, baseId: string) =>
   notifyBudget(db, 'knowledge_base', baseId);
-export const notifyDataDomainQueryQuota = (db: Database, dataDomainId: string) =>
-  notifyBudget(db, 'data_domain', dataDomainId);
+export const notifyDataDomainQueryQuota = (db: Database, ddId: string) => notifyBudget(db, 'data_domain', ddId);
 export const notifyRunBudgets = async (
   db: Database,
   i: { initiatedBy: string | null; departmentId: string | null },
@@ -537,16 +406,25 @@ export const notifyRunBudgets = async (
 
 // ── Handover ──────────────────────────────────────────────────────────────────
 
+const HANDOVER_RES = [
+  { key: 'knowledgeBases', kind: 'knowledge_base', perm: 'knowledge.update' },
+  { key: 'dataDomains', kind: 'data_domain', perm: 'data_domains.update' },
+  { key: 'skills', kind: 'skill', perm: 'skills.update' },
+  { key: 'servers', kind: 'server', perm: 'servers.update' },
+  { key: 'plugins', kind: 'plugin', perm: 'plugins.update' },
+  { key: 'runtimeEnvironments', kind: 'runtime_environment', perm: 'runtime_environments.update' },
+] as const satisfies readonly { key: string; kind: SH.ResourceKind; perm: SH.PermissionId }[];
+
+const ownedItems = (db: DbHandle, t: typeof ag | (typeof resourceTables)[SH.ResourceKind], biz: string) =>
+  db.select({ id: t.id, name: t.name }).from(t).where(eq(t.ownerBusinessId, biz)).orderBy(asc(t.name));
+
 export async function handoverChecklist(db: DbHandle, businessId: string) {
-  const identity = await getIdentity(db, businessId);
-  if (!identity) fail('NOT_FOUND', '业务身份不存在');
-  const [account, agentRows, resourceRows, schedules, departments] = await Promise.all([
+  const identity = (await getIdentity(db, businessId)) ?? fail('NOT_FOUND', '业务身份不存在');
+  const [account, agents, resEntries, schedules, departments] = await Promise.all([
     C.getOne(db, au, eq(au.businessId, businessId)),
-    db.select({ id: ag.id, name: ag.name }).from(ag).where(eq(ag.ownerBusinessId, businessId)).orderBy(asc(ag.name)),
+    ownedItems(db, ag, businessId),
     Promise.all(
-      Object.values(resourceTables).map((t) =>
-        db.select({ id: t.id, name: t.name }).from(t).where(eq(t.ownerBusinessId, businessId)).orderBy(asc(t.name)),
-      ),
+      HANDOVER_RES.map(async ({ key, kind }) => [key, await ownedItems(db, resourceTables[kind], businessId)] as const),
     ),
     db
       .select({ id: asch.id, name: asch.name, agentName: ag.name, agentId: asch.agentId })
@@ -560,130 +438,89 @@ export async function handoverChecklist(db: DbHandle, businessId: string) {
       .innerJoin(dep, eq(dep.id, dm.departmentId))
       .where(eq(dm.businessId, businessId)),
   ]);
+  type ResKey = (typeof HANDOVER_RES)[number]['key'];
   const items = {
-    agents: agentRows,
-    knowledgeBases: resourceRows[0] ?? [],
-    dataDomains: resourceRows[1] ?? [],
-    skills: resourceRows[2] ?? [],
-    servers: resourceRows[3] ?? [],
-    plugins: resourceRows[4] ?? [],
-    runtimeEnvironments: resourceRows[5] ?? [],
+    agents,
+    ...(Object.fromEntries(resEntries) as Record<ResKey, { id: string; name: string }[]>),
     schedules,
   };
   const counts = Object.fromEntries(Object.entries(items).map(([k, v]) => [k, v.length])) as Record<
     keyof typeof items,
     number
   >;
-  return {
-    businessId,
-    name: identity.name,
-    status: account ? (account.disabled ? ('disabled' as const) : ('active' as const)) : ('deleted' as const),
-    counts,
-    items,
-    departments,
-  };
+  const status = account ? (account.disabled ? ('disabled' as const) : ('active' as const)) : ('deleted' as const);
+  return { businessId, name: identity.name, status, counts, items, departments };
 }
 
-export function transferAll(
-  db: Database,
-  fromBusinessId: string,
-  toBusinessId: string,
-): Promise<HandoverTransferResult> {
-  if (fromBusinessId === toBusinessId) fail('INVALID_INPUT', '接收人不能与原负责人相同');
+export function transferAll(db: Database, fromBiz: string, toBiz: string): Promise<SH.HandoverTransferResult> {
+  if (fromBiz === toBiz) fail('INVALID_INPUT', '接收人不能与原负责人相同');
   return db.transaction(async (tx) => {
-    if (!(await getIdentity(tx, fromBusinessId))) fail('NOT_FOUND', '原业务身份不存在');
-    const [target] = await tx
-      .select({ id: au.id })
-      .from(au)
-      .where(and(eq(au.businessId, toBusinessId), eq(au.disabled, false)))
-      .for('share');
-    if (!target) fail('INVALID_INPUT', '接收人必须是启用账户');
-    const cl = await handoverChecklist(tx, fromBusinessId);
-    const baseIds = cl.items.knowledgeBases.map((r) => r.id);
-    const domainIds = cl.items.dataDomains.map((r) => r.id);
+    if (!(await getIdentity(tx, fromBiz))) fail('NOT_FOUND', '原业务身份不存在');
+    if (!(await C.forShare(tx, au, eq(au.businessId, toBiz), eq(au.disabled, false))))
+      fail('INVALID_INPUT', '接收人必须是启用账户');
+    const cl = await handoverChecklist(tx, fromBiz);
+    const idsOf = (xs: { id: string }[]) => xs.map((r) => r.id);
+    const [baseIds, domainIds] = [idsOf(cl.items.knowledgeBases), idsOf(cl.items.dataDomains)];
     const compConds = [
-      ...(baseIds.length
-        ? [inArray(sv.id, tx.select({ id: kb.serverId }).from(kb).where(inArray(kb.id, baseIds)))]
-        : []),
-      ...(domainIds.length
-        ? [and(eq(sv.kind, 'data_domain'), inArray(sql<string>`${sv.config}->>'dataDomainId'`, domainIds))]
-        : []),
-    ];
-    const compRows = compConds.length
-      ? await tx
-          .select({ id: sv.id })
-          .from(sv)
-          .where(or(...compConds))
-      : [];
-    const serverIds = [...new Set([...cl.items.servers.map((r) => r.id), ...compRows.map((r) => r.id)])];
-    const { grants } = await getUserAccess(tx, toBusinessId);
-    const req: [number, PermissionId][] = [
+      baseIds.length
+        ? inArray(sv.id, tx.select({ id: kb.serverId }).from(kb).where(inArray(kb.id, baseIds)))
+        : undefined,
+      domainIds.length
+        ? and(eq(sv.kind, 'data_domain'), inArray(sql<string>`${sv.config}->>'dataDomainId'`, domainIds))
+        : undefined,
+    ].filter((c): c is SQL => c !== undefined);
+    const compIds = compConds.length ? await C.pluck(tx, sv, sv.id, { where: [or(...compConds)] }) : [];
+    const byKind = Object.fromEntries(
+      HANDOVER_RES.map(({ key, kind }) => [
+        kind,
+        kind === 'server' ? [...new Set([...idsOf(cl.items.servers), ...compIds])] : idsOf(cl.items[key]),
+      ]),
+    ) as Record<SH.ResourceKind, string[]>;
+    const { grants } = await getUserAccess(tx, toBiz);
+    const canOwn = (pid: SH.PermissionId) =>
+      grants.some((g) => g.permissionId === pid && (g.scope === 'own_data' || g.scope === 'platform'));
+    const req: [number, SH.PermissionId][] = [
       [cl.counts.agents, 'agents.create'],
-      [cl.counts.knowledgeBases, 'knowledge.update'],
-      [cl.counts.dataDomains, 'data_domains.update'],
-      [cl.counts.skills, 'skills.update'],
-      [serverIds.length, 'servers.update'],
-      [cl.counts.plugins, 'plugins.update'],
-      [cl.counts.runtimeEnvironments, 'runtime_environments.update'],
+      ...HANDOVER_RES.map(({ kind, perm }): [number, SH.PermissionId] => [byKind[kind].length, perm]),
     ];
-    if (
-      req.some(
-        ([n, pid]) =>
-          n > 0 && !grants.some((g) => g.permissionId === pid && (g.scope === 'own_data' || g.scope === 'platform')),
-      )
-    )
-      fail('INVALID_INPUT', '接收人缺少待转资源的本人或平台管理权限');
-    const movedAgents = new Set(cl.items.agents.map((r) => r.id));
+    if (req.some(([n, pid]) => n > 0 && !canOwn(pid))) fail('INVALID_INPUT', '接收人缺少待转资源的本人或平台管理权限');
+    const movedAgents = new Set(idsOf(cl.items.agents));
     const schedOk = await Promise.all(
       cl.items.schedules.map(async (s) => {
-        const rel = await getAgentRelation(tx, s.agentId, toBusinessId);
+        const rel = await getAgentRelation(tx, s.agentId, toBiz);
         const eff = movedAgents.has(s.agentId)
-          ? { ...rel, ownerBusinessId: toBusinessId, canUse: true, canMaintain: true }
+          ? { ...rel, ownerBusinessId: toBiz, canUse: true, canMaintain: true }
           : rel;
         return (
-          agentPermissionAllows(grants, 'agents.use', eff, toBusinessId) &&
-          agentPermissionAllows(grants, 'schedules.manage', eff, toBusinessId)
+          SH.agentPermissionAllows(grants, 'agents.use', eff, toBiz) &&
+          SH.agentPermissionAllows(grants, 'schedules.manage', eff, toBiz)
         );
       }),
     );
     if (schedOk.some((ok) => !ok)) fail('INVALID_INPUT', '接收人缺少执行待转定时任务所需的专家权限');
-    const owner = { ownerBusinessId: toBusinessId, updatedAt: new Date() };
-    const byKind = {
-      knowledge_base: baseIds,
-      data_domain: domainIds,
-      skill: cl.items.skills.map((r) => r.id),
-      server: serverIds,
-      plugin: cl.items.plugins.map((r) => r.id),
-      runtime_environment: cl.items.runtimeEnvironments.map((r) => r.id),
-    };
+    const owner = { ownerBusinessId: toBiz, updatedAt: new Date() };
     const [agentCnt, resCnts, schedCnt] = await Promise.all([
-      cl.items.agents.length
-        ? C.updateCount(tx, ag, owner, eq(ag.ownerBusinessId, fromBusinessId), inArray(ag.id, [...movedAgents]))
+      movedAgents.size
+        ? C.updateCount(tx, ag, owner, eq(ag.ownerBusinessId, fromBiz), inArray(ag.id, [...movedAgents]))
         : Promise.resolve(0),
       Promise.all(
-        (Object.entries(resourceTables) as [ResourceKind, (typeof resourceTables)[ResourceKind]][]).map(
-          async ([kind, t]) => ({
+        HANDOVER_RES.map(async ({ kind }) => {
+          const [t, ids] = [resourceTables[kind], byKind[kind]];
+          const scope = kind === 'server' ? undefined : eq(t.ownerBusinessId, fromBiz);
+          return {
             resourceKind: kind,
-            count: byKind[kind].length
-              ? await C.updateCount(
-                  tx,
-                  t,
-                  owner,
-                  inArray(t.id, byKind[kind]),
-                  kind === 'server' ? undefined : eq(t.ownerBusinessId, fromBusinessId),
-                )
-              : 0,
-          }),
-        ),
+            count: ids.length ? await C.updateCount(tx, t, owner, inArray(t.id, ids), scope) : 0,
+          };
+        }),
       ),
       C.updateCount(
         tx,
         asch,
-        { executeAsBusinessId: toBusinessId, updatedAt: new Date() },
-        eq(asch.executeAsBusinessId, fromBusinessId),
+        { executeAsBusinessId: toBiz, updatedAt: new Date() },
+        eq(asch.executeAsBusinessId, fromBiz),
       ),
     ]);
-    const transferred: HandoverTransferResult['transferred'] = [
+    const transferred: SH.HandoverTransferResult['transferred'] = [
       { resourceKind: 'agent', count: agentCnt },
       ...resCnts,
       { resourceKind: 'schedule', count: schedCnt },

@@ -1,141 +1,28 @@
 import { SECRET_MASK } from '@agentport/shared';
 import { isMap, parseDocument } from 'yaml';
 
-import { splitHeading, stripBom } from './plugin-display.js';
+import { splitFrontmatter, splitHeading, stripBom } from './plugin-display.js';
 import { isRecord } from './record.js';
 
-const WREN_MODEL_PATH = /^models\/[^/]+\/metadata\.yml$/;
-const WREN_VIEW_PATH = /^views\/[^/]+\/metadata\.yml$/;
-const WREN_CUBE_PATH = /^cubes\/[^/]+\/metadata\.yml$/;
-const WREN_SQL_DOC_PATH = /^knowledge\/sql\/.+\.md$/;
-const WREN_RULE_DOC_PATH = /^knowledge\/rules\/.+\.md$/;
-const WREN_GLOSSARY_DOC_PATH = /^knowledge\/glossary\/.+\.md$/;
-const WREN_METRICS_DOC_PATH = /^knowledge\/metrics\/.+\.md$/;
-const WREN_CAVEATS_DOC_PATH = /^knowledge\/caveats\/.+\.md$/;
+const MODEL_RE = /^models\/[^/]+\/metadata\.yml$/;
+const YAML_MAP_RE =
+  /^(?:wren_project|relationships|knowledge\/knowledge|(?:models|views|cubes)\/[^/]+\/metadata)\.yml$/;
+const SQL_DOC_RE = /^knowledge\/sql\/.+\.md$/;
+const SECRET_SUBS =
+  'password,secret,token,credential,connection_url,connectionurl,access_key,private_key,key_id,keyid,ssl_ca,sslca'.split(
+    ',',
+  );
+const SECRET_BOUNDARY_RE = /(?:^|[_-])(?:pat|dsn)(?:$|[_-])/;
+const DOC_BUCKET_RE = /^knowledge\/(rules|glossary|metrics|caveats)\/.+\.md$/;
 
-const SUBSTRING_SECRET_KEYS = [
-  'password',
-  'secret',
-  'token',
-  'credential',
-  'connection_url',
-  'connectionurl',
-  'access_key',
-  'private_key',
-  'key_id',
-  'keyid',
-  'ssl_ca',
-  'sslca',
-];
-const BOUNDARY_SECRET_RE = /(?:^|[_-])(?:pat|dsn)(?:$|[_-])/;
-
-export interface WrenContextDocument {
-  path: string;
-  name: string;
-  content: string;
-}
-
-export interface WrenSqlExample {
-  path: string;
-  nl: string;
-  sql: string;
-  description: string;
-}
-
-export interface WrenProjectContext {
-  rules: WrenContextDocument[];
-  queries: WrenSqlExample[];
-  glossary: WrenContextDocument[];
-  metrics: WrenContextDocument[];
-  caveats: WrenContextDocument[];
-}
-
-export interface WrenMdlColumn {
-  name: string;
-  type: string;
-  description: string;
-  isCalculated: boolean;
-  notNull: boolean;
-  relationship: string | null;
-  expression: string | null;
-  properties: Record<string, unknown>;
-}
-
-export interface WrenMdlRowLevelAccessControl {
-  name: string;
-  requiredProperties: string[];
-  condition: string;
-}
-
-export interface WrenMdlModel {
-  name: string;
-  description: string;
-  columns: WrenMdlColumn[];
-  primaryKey: string | null;
-  refSql: string | null;
-  rowLevelAccessControls: WrenMdlRowLevelAccessControl[];
-  properties: Record<string, unknown>;
-}
-
-export interface WrenMdlView {
-  name: string;
-  statement: string;
-  description: string;
-  properties: Record<string, unknown>;
-}
-
-export interface WrenMdlRelationship {
-  name: string;
-  models: string[];
-  joinType: string;
-  condition: string;
-  properties: Record<string, unknown>;
-}
-
-export interface WrenMdlCube {
-  name: string;
-  baseObject: string;
-  description: string;
-  dimensions: unknown[];
-  measures: unknown[];
-  timeGrains: unknown[];
-  properties: Record<string, unknown>;
-}
-
-export interface WrenMdlModelSummary {
-  name: string;
-  description: string;
-  columnCount: number;
-  primaryKey: string | null;
-}
-
-export interface WrenMdlCubeSummary {
-  name: string;
-  baseObject: string;
-  description: string;
-  dimensionCount: number;
-  measureCount: number;
-}
-
-export interface ParsedWrenMdl {
-  catalog: string;
-  schema: string;
-  dataSource: string;
-  models: WrenMdlModel[];
-  views: WrenMdlView[];
-  relationships: WrenMdlRelationship[];
-  cubes: WrenMdlCube[];
-  listModels: () => WrenMdlModelSummary[];
-  describeModel: (name: string) => WrenMdlModel | null;
-  listCubes: () => WrenMdlCubeSummary[];
-  describeCube: (name: string) => WrenMdlCube | null;
-  requiredSessionProperties: () => string[];
-}
-
-const str = (v: unknown): string => (typeof v === 'string' ? v : '');
-const nonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
-const readDescription = (obj: Record<string, unknown>): string =>
-  str(obj.description) || (isRecord(obj.properties) ? str(obj.properties.description) : '');
+export type WrenSqlExample = Record<'path' | 'nl' | 'sql' | 'description', string>;
+const str = (v: unknown) => (typeof v === 'string' ? v : '');
+const optStr = (v: unknown) => (typeof v === 'string' ? v : null);
+const recs = (v: unknown) => (Array.isArray(v) ? v : []).filter(isRecord);
+const propsOf = (o: Record<string, unknown>) => (isRecord(o.properties) ? o.properties : {});
+const descOf = (o: Record<string, unknown>) => str(o.description) || str(propsOf(o).description);
+const stemOf = (p: string) => (p.split('/').at(-1) ?? p).replace(/\.[^.]+$/, '');
+const arr = (a: unknown, b?: unknown) => (Array.isArray(a) ? a : Array.isArray(b) ? b : []);
 
 function parseYamlValue(content: string): { ok: true; value: unknown; isMap: boolean } | { ok: false } {
   const doc = parseDocument(content);
@@ -146,207 +33,133 @@ function parseYamlValue(content: string): { ok: true; value: unknown; isMap: boo
     return { ok: false };
   }
 }
-
 export function normalizeWrenProjectPath(path: string): string | null {
-  if (!path || path.includes('\x00') || path.includes('\\') || path.startsWith('/') || path.endsWith('/')) {
-    return null;
-  }
+  if (!path || path.includes('\x00') || path.includes('\\') || path.startsWith('/') || path.endsWith('/')) return null;
   const parts = path.split('/').filter((p) => p && p !== '.');
   const tail = parts.at(-1);
-  if (!parts.length || parts.includes('..') || tail === '.env' || tail === 'profiles.yml') {
-    return null;
-  }
-  return parts.join('/');
+  return !parts.length || parts.includes('..') || tail === '.env' || tail === 'profiles.yml' ? null : parts.join('/');
 }
 
 export function validateWrenProjectFiles(
   files: Record<string, string>,
   opts?: { expectedDatasource?: string },
 ): { ok: true } | { ok: false; error: string } {
+  const err = (error: string) => ({ ok: false as const, error });
   const entries: Array<{ path: string; norm: string; content: string }> = [];
   const seen = new Map<string, string>();
   for (const [path, content] of Object.entries(files)) {
     const norm = normalizeWrenProjectPath(path);
-    if (!norm) return { ok: false, error: `文件路径不合法：${path}` };
+    if (!norm) return err(`文件路径不合法：${path}`);
     const prev = seen.get(norm);
-    if (prev !== undefined) return { ok: false, error: `文件路径冲突：${prev} 与 ${path}` };
+    if (prev !== undefined) return err(`文件路径冲突：${prev} 与 ${path}`);
     seen.set(norm, path);
     entries.push({ path, norm, content });
   }
-  if (!seen.has('wren_project.yml')) return { ok: false, error: '缺少必需文件 wren_project.yml' };
-  if (![...seen.keys()].some((n) => WREN_MODEL_PATH.test(n))) {
-    return { ok: false, error: '至少需要一个 models/<表>/metadata.yml 模型文件' };
-  }
-
+  if (!seen.has('wren_project.yml')) return err('缺少必需文件 wren_project.yml');
+  if (![...seen.keys()].some((n) => MODEL_RE.test(n))) return err('至少需要一个 models/<表>/metadata.yml 模型文件');
   for (const { path, norm, content } of entries) {
-    if (norm === 'wren_project.yml') {
-      const parsed = parseYamlValue(content);
-      if (!parsed.ok || !parsed.isMap || !isRecord(parsed.value)) {
-        return { ok: false, error: `文件 ${path} 不是合法 YAML 映射` };
+    if (YAML_MAP_RE.test(norm)) {
+      const p = parseYamlValue(content);
+      if (norm === 'relationships.yml') {
+        if (!p.ok || !p.isMap || !isRecord(p.value) || !Array.isArray(p.value.relationships))
+          return err('relationships.yml 必须是包含 relationships 数组的 YAML 映射');
+      } else if (!p.ok || !p.isMap || (norm === 'wren_project.yml' && !isRecord(p.value)))
+        return err(`文件 ${path} 不是合法 YAML 映射`);
+      else if (norm === 'wren_project.yml' && isRecord(p.value)) {
+        if (!str(p.value.name).trim()) return err('wren_project.yml 缺少非空字符串 name');
+        const ds = str(p.value.data_source).trim();
+        if (!ds) return err('wren_project.yml 缺少非空字符串 data_source');
+        if (opts?.expectedDatasource && ds.toLowerCase() !== opts.expectedDatasource.trim().toLowerCase()) {
+          return err(
+            `wren_project.yml 的 data_source（${str(p.value.data_source)}）与数据域数据源（${opts.expectedDatasource}）不一致`,
+          );
+        }
       }
-      if (!nonEmptyStr(parsed.value.name)) return { ok: false, error: 'wren_project.yml 缺少非空字符串 name' };
-      if (!nonEmptyStr(parsed.value.data_source)) {
-        return { ok: false, error: 'wren_project.yml 缺少非空字符串 data_source' };
-      }
-      if (
-        opts?.expectedDatasource &&
-        parsed.value.data_source.trim().toLowerCase() !== opts.expectedDatasource.trim().toLowerCase()
-      ) {
-        return {
-          ok: false,
-          error: `wren_project.yml 的 data_source（${parsed.value.data_source}）与数据域数据源（${opts.expectedDatasource}）不一致`,
-        };
-      }
-    } else if (norm === 'relationships.yml') {
-      const parsed = parseYamlValue(content);
-      if (!parsed.ok || !parsed.isMap || !isRecord(parsed.value) || !Array.isArray(parsed.value.relationships)) {
-        return { ok: false, error: 'relationships.yml 必须是包含 relationships 数组的 YAML 映射' };
-      }
-    } else if (
-      WREN_MODEL_PATH.test(norm) ||
-      WREN_VIEW_PATH.test(norm) ||
-      WREN_CUBE_PATH.test(norm) ||
-      norm === 'knowledge/knowledge.yml'
-    ) {
-      const parsed = parseYamlValue(content);
-      if (!parsed.ok || !parsed.isMap) return { ok: false, error: `文件 ${path} 不是合法 YAML 映射` };
-    } else if (WREN_SQL_DOC_PATH.test(norm)) {
-      if (!content.trim()) return { ok: false, error: `文件 ${path} 不能为空` };
+    } else if (SQL_DOC_RE.test(norm)) {
+      if (!content.trim()) return err(`文件 ${path} 不能为空`);
     } else if (/\.ya?ml$/.test(norm)) {
-      if (!parseYamlValue(content).ok) return { ok: false, error: `文件 ${path} 不是合法 YAML` };
+      if (!parseYamlValue(content).ok) return err(`文件 ${path} 不是合法 YAML`);
     } else if (norm.endsWith('.json')) {
       try {
         JSON.parse(content);
       } catch {
-        return { ok: false, error: `文件 ${path} 不是合法 JSON` };
+        return err(`文件 ${path} 不是合法 JSON`);
       }
     }
   }
   return { ok: true };
 }
 
-function splitLooseFrontmatter(raw: string): { fields: Record<string, unknown>; body: string } {
+function splitLoose(raw: string): { fields: Record<string, unknown>; body: string } {
   const text = stripBom(raw).replace(/\r\n/g, '\n');
-  const openEnd = text.indexOf('\n');
-  const firstLine = openEnd === -1 ? text : text.slice(0, openEnd);
-  if (!/^---[ \t]*$/.test(firstLine)) return { fields: {}, body: text };
-  let start = openEnd + 1;
-  while (start <= text.length) {
-    const end = text.indexOf('\n', start);
-    const lineEnd = end === -1 ? text.length : end;
-    if (/^---[ \t]*$/.test(text.slice(start, lineEnd))) {
-      const parsed = parseYamlValue(text.slice(openEnd + 1, start));
-      const body = end === -1 ? '' : text.slice(end + 1);
-      return parsed.ok && parsed.isMap && isRecord(parsed.value)
-        ? { fields: parsed.value, body }
-        : { fields: {}, body: text };
-    }
-    if (end === -1) break;
-    start = end + 1;
-  }
-  return { fields: {}, body: text };
+  const s = splitFrontmatter(text);
+  if (s.kind !== 'ok') return { fields: {}, body: text };
+  const p = parseYamlValue(s.frontmatter);
+  return p.ok && p.isMap && isRecord(p.value) ? { fields: p.value, body: s.body } : { fields: {}, body: text };
 }
 
-const fileStem = (path: string) => (path.split('/').at(-1) ?? path).replace(/\.[^.]+$/, '');
-
-function parseMarkdownContextDoc(path: string, raw: string): WrenContextDocument | null {
-  const { fields, body } = splitLooseFrontmatter(raw);
-  const { displayName } = splitHeading(body);
-  const content = body.trim();
-  if (!content) return null;
-  const name = str(fields.title).trim() || str(fields.name).trim() || displayName || fileStem(path);
-  return { path, name, content };
-}
-
-function parseSqlMarkdown(path: string, raw: string): WrenSqlExample | null {
-  const { fields, body } = splitLooseFrontmatter(raw);
-  const { body: withoutHeading, displayName } = splitHeading(body);
-  const sqlFence = /```sql[ \t]*\n([\s\S]*?)```/i.exec(body) ?? /```[^\n]*\n([\s\S]*?)```/.exec(body);
-  const sql = str(fields.sql).trim() || (sqlFence?.[1] ?? '').trim();
-  const prose = withoutHeading.replace(/```[\s\S]*?```/g, '').trim();
-  const firstProseLine =
-    prose
-      .split('\n')
-      .map((l) => l.trim())
-      .find(Boolean) ?? '';
-  const nl =
-    str(fields.nl).trim() ||
-    str(fields.question).trim() ||
-    str(fields.title).trim() ||
-    displayName ||
-    firstProseLine ||
-    fileStem(path);
-  const description = str(fields.description).trim() || (prose !== nl ? prose : '');
-  if (!sql && !nl) return null;
-  return { path, nl, sql, description };
-}
-
-function parseLegacyQueriesYaml(path: string, raw: string): WrenSqlExample[] {
-  const parsed = parseYamlValue(raw);
-  if (!parsed.ok) return [];
-  const items = Array.isArray(parsed.value)
-    ? parsed.value
-    : isRecord(parsed.value) && Array.isArray(parsed.value.queries)
-      ? parsed.value.queries
-      : [];
-  const out: WrenSqlExample[] = [];
-  for (const item of items) {
-    if (!isRecord(item)) continue;
-    const nl = str(item.nl).trim() || str(item.question).trim() || str(item.name).trim();
-    const sql = str(item.sql).trim();
-    const description = str(item.description).trim();
-    if (nl || sql) out.push({ path, nl, sql, description });
-  }
-  return out;
-}
-
-export function extractWrenProjectContext(projectFiles: Record<string, string>): WrenProjectContext {
-  const rules: WrenContextDocument[] = [];
+export function extractWrenProjectContext(projectFiles: Record<string, string>) {
+  type Doc = { path: string; name: string; content: string };
+  const docs: Record<'rules' | 'glossary' | 'metrics' | 'caveats', Doc[]> = {
+    rules: [],
+    glossary: [],
+    metrics: [],
+    caveats: [],
+  };
   const queries: WrenSqlExample[] = [];
-  const glossary: WrenContextDocument[] = [];
-  const metrics: WrenContextDocument[] = [];
-  const caveats: WrenContextDocument[] = [];
-
   const entries = Object.entries(projectFiles)
     .flatMap(([rawPath, content]) => {
       const norm = normalizeWrenProjectPath(rawPath);
       return norm ? [{ norm, content }] : [];
     })
     .sort((a, b) => (a.norm < b.norm ? -1 : a.norm > b.norm ? 1 : 0));
-
   for (const { norm, content } of entries) {
-    if (norm === 'instructions.md' || WREN_RULE_DOC_PATH.test(norm)) {
-      const doc = parseMarkdownContextDoc(norm, content);
-      if (doc) rules.push(doc);
-    } else if (WREN_SQL_DOC_PATH.test(norm)) {
-      const ex = parseSqlMarkdown(norm, content);
-      if (ex) queries.push(ex);
-    } else if (norm === 'queries.yml' || norm === 'queries.yaml') {
-      queries.push(...parseLegacyQueriesYaml(norm, content));
-    } else if (WREN_GLOSSARY_DOC_PATH.test(norm)) {
-      const doc = parseMarkdownContextDoc(norm, content);
-      if (doc) glossary.push(doc);
-    } else if (WREN_METRICS_DOC_PATH.test(norm)) {
-      const doc = parseMarkdownContextDoc(norm, content);
-      if (doc) metrics.push(doc);
-    } else if (WREN_CAVEATS_DOC_PATH.test(norm)) {
-      const doc = parseMarkdownContextDoc(norm, content);
-      if (doc) caveats.push(doc);
+    const isSql = SQL_DOC_RE.test(norm);
+    const bucket = isSql
+      ? null
+      : norm === 'instructions.md'
+        ? 'rules'
+        : (DOC_BUCKET_RE.exec(norm)?.[1] as keyof typeof docs | undefined);
+    if (!isSql && !bucket) continue;
+    const { fields, body } = splitLoose(content);
+    const { body: withoutHeading, displayName } = splitHeading(body);
+    if (isSql) {
+      const fence = /```sql[ \t]*\n([\s\S]*?)```/i.exec(body) ?? /```[^\n]*\n([\s\S]*?)```/.exec(body);
+      const sql = str(fields.sql).trim() || (fence?.[1] ?? '').trim();
+      const prose = withoutHeading.replace(/```[\s\S]*?```/g, '').trim();
+      const nl =
+        str(fields.nl).trim() ||
+        str(fields.question).trim() ||
+        str(fields.title).trim() ||
+        displayName ||
+        prose
+          .split('\n')
+          .map((l) => l.trim())
+          .find(Boolean) ||
+        stemOf(norm);
+      if (sql || nl)
+        queries.push({
+          path: norm,
+          nl,
+          sql,
+          description: str(fields.description).trim() || (prose !== nl ? prose : ''),
+        });
+    } else if (bucket && body.trim()) {
+      const name = str(fields.title).trim() || str(fields.name).trim() || displayName || stemOf(norm);
+      docs[bucket].push({ path: norm, name, content: body.trim() });
     }
   }
-
-  return { rules, queries, glossary, metrics, caveats };
+  return { ...docs, queries };
 }
 
 function findByName<T extends { name: string }>(items: readonly T[], name: string): T | null {
   const target = name.trim();
   if (!target) return null;
-  return (
-    items.find((x) => x.name === target) ?? items.find((x) => x.name.toLowerCase() === target.toLowerCase()) ?? null
-  );
+  const lower = target.toLowerCase();
+  return items.find((x) => x.name === target) ?? items.find((x) => x.name.toLowerCase() === lower) ?? null;
 }
 
-export function parseWrenMdl(mdlManifest: string): ParsedWrenMdl | null {
+export function parseWrenMdl(mdlManifest: string) {
   let raw: unknown;
   try {
     raw = JSON.parse(mdlManifest);
@@ -354,62 +167,52 @@ export function parseWrenMdl(mdlManifest: string): ParsedWrenMdl | null {
     return null;
   }
   if (!isRecord(raw)) return null;
-
-  const models: WrenMdlModel[] = (Array.isArray(raw.models) ? raw.models : []).filter(isRecord).map((m) => ({
+  const models = recs(raw.models).map((m) => ({
     name: str(m.name),
-    description: readDescription(m),
-    columns: (Array.isArray(m.columns) ? m.columns : []).filter(isRecord).map((c) => ({
+    description: descOf(m),
+    columns: recs(m.columns).map((c) => ({
       name: str(c.name),
       type: str(c.type),
-      description: readDescription(c),
+      description: descOf(c),
       isCalculated: c.isCalculated === true,
       notNull: c.notNull === true,
-      relationship: typeof c.relationship === 'string' ? c.relationship : null,
-      expression: typeof c.expression === 'string' ? c.expression : null,
-      properties: isRecord(c.properties) ? c.properties : {},
+      relationship: optStr(c.relationship),
+      expression: optStr(c.expression),
+      properties: propsOf(c),
     })),
-    primaryKey: typeof m.primaryKey === 'string' && m.primaryKey ? m.primaryKey : null,
-    refSql: typeof m.refSql === 'string' ? m.refSql : null,
-    rowLevelAccessControls: (Array.isArray(m.rowLevelAccessControls) ? m.rowLevelAccessControls : [])
-      .filter(isRecord)
-      .map((r) => ({
-        name: str(r.name),
-        condition: str(r.condition),
-        requiredProperties: (Array.isArray(r.requiredProperties) ? r.requiredProperties : [])
-          .map((p) => (typeof p === 'string' ? p : isRecord(p) ? str(p.name) : ''))
-          .filter((p) => p.length > 0),
-      })),
-    properties: isRecord(m.properties) ? m.properties : {},
+    primaryKey: optStr(m.primaryKey) || null,
+    refSql: optStr(m.refSql),
+    rowLevelAccessControls: recs(m.rowLevelAccessControls).map((r) => ({
+      name: str(r.name),
+      condition: str(r.condition),
+      requiredProperties: arr(r.requiredProperties)
+        .map((p) => (typeof p === 'string' ? p : isRecord(p) ? str(p.name) : ''))
+        .filter(Boolean),
+    })),
+    properties: propsOf(m),
   }));
-
-  const views: WrenMdlView[] = (Array.isArray(raw.views) ? raw.views : []).filter(isRecord).map((v) => ({
+  const views = recs(raw.views).map((v) => ({
     name: str(v.name),
     statement: str(v.statement),
-    description: readDescription(v),
-    properties: isRecord(v.properties) ? v.properties : {},
+    description: descOf(v),
+    properties: propsOf(v),
   }));
-
-  const relationships: WrenMdlRelationship[] = (Array.isArray(raw.relationships) ? raw.relationships : [])
-    .filter(isRecord)
-    .map((r) => ({
-      name: str(r.name),
-      models: Array.isArray(r.models) ? r.models.filter((x): x is string => typeof x === 'string') : [],
-      joinType: str(r.joinType),
-      condition: str(r.condition),
-      properties: isRecord(r.properties) ? r.properties : {},
-    }));
-
-  const rawCubes = Array.isArray(raw.cubes) ? raw.cubes : Array.isArray(raw.metrics) ? raw.metrics : [];
-  const cubes: WrenMdlCube[] = rawCubes.filter(isRecord).map((c) => ({
+  const relationships = recs(raw.relationships).map((r) => ({
+    name: str(r.name),
+    models: arr(r.models).filter((x): x is string => typeof x === 'string'),
+    joinType: str(r.joinType),
+    condition: str(r.condition),
+    properties: propsOf(r),
+  }));
+  const cubes = recs(arr(raw.cubes, raw.metrics)).map((c) => ({
     name: str(c.name),
     baseObject: str(c.baseObject) || str(c.model),
-    description: readDescription(c),
-    dimensions: Array.isArray(c.dimensions) ? c.dimensions : Array.isArray(c.dimension) ? c.dimension : [],
-    measures: Array.isArray(c.measures) ? c.measures : Array.isArray(c.measure) ? c.measure : [],
-    timeGrains: Array.isArray(c.timeGrains) ? c.timeGrains : Array.isArray(c.timeGrain) ? c.timeGrain : [],
-    properties: isRecord(c.properties) ? c.properties : {},
+    description: descOf(c),
+    dimensions: arr(c.dimensions, c.dimension),
+    measures: arr(c.measures, c.measure),
+    timeGrains: arr(c.timeGrains, c.timeGrain),
+    properties: propsOf(c),
   }));
-
   return {
     catalog: str(raw.catalog),
     schema: str(raw.schema),
@@ -419,42 +222,39 @@ export function parseWrenMdl(mdlManifest: string): ParsedWrenMdl | null {
     relationships,
     cubes,
     listModels: () =>
-      models.map((m) => ({
-        name: m.name,
-        description: m.description,
-        columnCount: m.columns.length,
-        primaryKey: m.primaryKey,
+      models.map(({ name, description, columns, primaryKey }) => ({
+        name,
+        description,
+        columnCount: columns.length,
+        primaryKey,
       })),
-    describeModel: (name) => findByName(models, name),
+    describeModel: (name: string) => findByName(models, name),
     listCubes: () =>
-      cubes.map((c) => ({
-        name: c.name,
-        baseObject: c.baseObject,
-        description: c.description,
-        dimensionCount: c.dimensions.length,
-        measureCount: c.measures.length,
+      cubes.map(({ name, baseObject, description, dimensions, measures }) => ({
+        name,
+        baseObject,
+        description,
+        dimensionCount: dimensions.length,
+        measureCount: measures.length,
       })),
-    describeCube: (name) => findByName(cubes, name),
+    describeCube: (name: string) => findByName(cubes, name),
     requiredSessionProperties: () =>
       [...new Set(models.flatMap((m) => m.rowLevelAccessControls.flatMap((r) => r.requiredProperties)))].sort(),
   };
 }
+export type ParsedWrenMdl = NonNullable<ReturnType<typeof parseWrenMdl>>;
 
-export function isWrenSecretKey(key: string): boolean {
-  const normalized = key
+const isSecretKey = (key: string) => {
+  const norm = key
     .trim()
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .toLowerCase();
-  return SUBSTRING_SECRET_KEYS.some((hint) => normalized.includes(hint)) || BOUNDARY_SECRET_RE.test(normalized);
-}
-
-export function maskWrenConnection(conn: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.entries(conn).map(([k, v]) => [k, isWrenSecretKey(k) ? (v ? SECRET_MASK : '') : v]));
-}
-
-export function mergeWrenConnection(
+  return SECRET_SUBS.some((h) => norm.includes(h)) || SECRET_BOUNDARY_RE.test(norm);
+};
+export const maskWrenConnection = (conn: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(Object.entries(conn).map(([k, v]) => [k, isSecretKey(k) ? (v ? SECRET_MASK : '') : v]));
+export const mergeWrenConnection = (
   existing: Record<string, string>,
   incoming: Record<string, string>,
-): Record<string, string> {
-  return Object.fromEntries(Object.entries(incoming).map(([k, v]) => [k, v === SECRET_MASK ? (existing[k] ?? '') : v]));
-}
+): Record<string, string> =>
+  Object.fromEntries(Object.entries(incoming).map(([k, v]) => [k, v === SECRET_MASK ? (existing[k] ?? '') : v]));

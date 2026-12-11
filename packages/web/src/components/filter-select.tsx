@@ -1,6 +1,18 @@
 import { useOptimisticValue } from '../lib/use-optimistic-value.js';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from './ui/select.js';
 
+export const toOpts = <T extends string>(map: Record<T, string>, all?: { value?: string; label: string } | string) => [
+  ...(all
+    ? [
+        {
+          value: typeof all === 'string' ? 'all' : (all.value ?? 'all'),
+          label: typeof all === 'string' ? all : all.label,
+        },
+      ]
+    : []),
+  ...(Object.entries(map) as [T, string][]).map(([value, label]) => ({ value, label })),
+];
+
 export function FilterSelect({
   value,
   onValueChange,

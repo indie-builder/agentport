@@ -80,14 +80,8 @@ const TOKEN_SCOPES: [string[], string][] = [
 const grayscaleTheme = (name: string): ThemeRegistration => ({
   name,
   type: 'light',
-  colors: {
-    'editor.background': 'var(--shiki-background)',
-    'editor.foreground': 'var(--shiki-foreground)',
-  },
-  tokenColors: TOKEN_SCOPES.map(([scope, key]) => ({
-    scope,
-    settings: { foreground: `var(--shiki-${key})` },
-  })),
+  colors: { 'editor.background': 'var(--shiki-background)', 'editor.foreground': 'var(--shiki-foreground)' },
+  tokenColors: TOKEN_SCOPES.map(([scope, key]) => ({ scope, settings: { foreground: `var(--shiki-${key})` } })),
 });
 
 const SHIKI_THEMES: [ThemeRegistration, ThemeRegistration] = [
@@ -109,57 +103,36 @@ const heading =
   );
 
 type SafeHref =
-  | { kind: 'incomplete' }
-  | { kind: 'plugin'; path: string }
-  | { kind: 'fragment'; href: string }
-  | { kind: 'mailto'; href: string }
-  | { kind: 'http'; href: string };
+  { kind: 'incomplete' } | { kind: 'plugin'; path: string } | { kind: 'fragment' | 'mailto' | 'http'; href: string };
 
 const hasControlChar = (s: string) => {
-  for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
+  for (let i = 0; i < s.length; i += 1) if (s.charCodeAt(i) <= 0x1f || s.charCodeAt(i) === 0x7f) return true;
   return false;
 };
 
 function classifyHref(raw: string | undefined): SafeHref | null {
   if (!raw || raw !== raw.trim() || hasControlChar(raw)) return null;
   if (raw === 'streamdown:incomplete-link') return { kind: 'incomplete' };
-  if (raw.startsWith(PLUGIN_PREFIX)) {
-    try {
+  try {
+    if (raw.startsWith(PLUGIN_PREFIX))
       return { kind: 'plugin', path: decodeURIComponent(raw.slice(PLUGIN_PREFIX.length)) };
-    } catch {
-      return null;
-    }
-  }
-  if (raw.startsWith('#')) {
-    if (raw.length <= 1 || /\s/.test(raw)) return null;
-    try {
+    if (raw.startsWith('#')) {
+      if (raw.length <= 1 || /\s/.test(raw)) return null;
       decodeURIComponent(raw.slice(1));
-    } catch {
-      return null;
+      return { kind: 'fragment', href: raw };
     }
-    return { kind: 'fragment', href: raw };
-  }
-  if (/^https?:\/\//i.test(raw)) {
-    try {
+    if (/^https?:\/\//i.test(raw)) {
       const url = new URL(raw);
       return (url.protocol === 'https:' || url.protocol === 'http:') && url.hostname
         ? { kind: 'http', href: raw }
         : null;
-    } catch {
-      return null;
     }
-  }
-  if (/^mailto:/i.test(raw)) {
-    if (/\s/.test(raw) || raw.slice('mailto:'.length).trim() === '') return null;
-    try {
-      const url = new URL(raw);
-      return url.protocol === 'mailto:' ? { kind: 'mailto', href: raw } : null;
-    } catch {
-      return null;
+    if (/^mailto:/i.test(raw)) {
+      if (/\s/.test(raw) || raw.slice(7).trim() === '') return null;
+      return new URL(raw).protocol === 'mailto:' ? { kind: 'mailto', href: raw } : null;
     }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -177,9 +150,7 @@ const anchorComponent =
         <span className={cn(LINK_CLS, 'text-fg')}>{children}</span>
       );
     }
-    if (!parsed || parsed.kind === 'incomplete') {
-      return <span className={cn(LINK_CLS, 'text-fg')}>{children}</span>;
-    }
+    if (!parsed || parsed.kind === 'incomplete') return <span className={cn(LINK_CLS, 'text-fg')}>{children}</span>;
     return (
       <a
         {...props}
@@ -206,19 +177,12 @@ const baseComponents: Components = {
   h6: heading('h6', 'mt-3 mb-1 text-subheading font-semibold'),
   a: anchorComponent(),
 };
+const NON_STATIC_COMPONENTS: Components = { ...baseComponents, img: blockedImage };
 
-const NON_STATIC_COMPONENTS: Components = {
-  ...baseComponents,
-  img: blockedImage,
-};
-
-type MdNode = {
-  type: string;
-  value?: string;
-  url?: string;
-  identifier?: string;
-  children?: MdNode[];
-};
+type MdNode = { type: string; value?: string; url?: string; identifier?: string; children?: MdNode[] };
+type RehypePlugins = NonNullable<Parameters<typeof Streamdown>[0]['rehypePlugins']>;
+type RehypeTuple = Extract<RehypePlugins[number], readonly unknown[]>;
+type RemarkPlugins = NonNullable<Parameters<typeof Streamdown>[0]['remarkPlugins']>;
 
 const htmlAsText = () => (tree: MdNode) => {
   const walk = (nodes: MdNode[]) => {
@@ -232,18 +196,13 @@ const htmlAsText = () => (tree: MdNode) => {
   walk(tree.children ?? []);
 };
 
-type RehypePlugins = NonNullable<Parameters<typeof Streamdown>[0]['rehypePlugins']>;
-type RehypeTuple = Extract<RehypePlugins[number], readonly unknown[]>;
-
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isRehypeTuple = (plugin: RehypePlugins[number] | undefined): plugin is RehypeTuple => Array.isArray(plugin);
 
 function createRehypePlugins(allowImages: boolean): RehypePlugins {
-  const sanitizeTuple = defaultRehypePlugins.sanitize;
-  const hardenTuple = defaultRehypePlugins.harden;
   const out: RehypePlugins = [];
-  if (isRehypeTuple(sanitizeTuple)) {
-    const [fn, opts] = sanitizeTuple;
+  if (isRehypeTuple(defaultRehypePlugins.sanitize)) {
+    const [fn, opts] = defaultRehypePlugins.sanitize;
     const baseOpts = isRecord(opts) ? opts : {};
     const baseProtocols = isRecord(baseOpts.protocols) ? baseOpts.protocols : {};
     out.push([
@@ -259,10 +218,9 @@ function createRehypePlugins(allowImages: boolean): RehypePlugins {
       },
     ]);
   }
-  if (isRehypeTuple(hardenTuple)) {
-    const [fn] = hardenTuple;
+  if (isRehypeTuple(defaultRehypePlugins.harden)) {
     out.push([
-      fn,
+      defaultRehypePlugins.harden[0],
       {
         allowedImagePrefixes: allowImages ? ['*'] : [],
         allowedLinkPrefixes: ['*'],
@@ -281,8 +239,7 @@ const createUrlTransform =
   (url, key, node) => {
     if (key === 'href' && node.tagName === 'a') {
       const parsed = classifyHref(url);
-      if (!parsed || (parsed.kind === 'plugin' && !allowPluginLinks)) return undefined;
-      return url;
+      return !parsed || (parsed.kind === 'plugin' && !allowPluginLinks) ? undefined : url;
     }
     if (!allowImages && (key === 'src' || key === 'longDesc' || key === 'srcSet')) return undefined;
     if (key === 'cite') return classifyHref(url)?.kind === 'http' ? url : undefined;
@@ -294,7 +251,6 @@ const NON_STATIC_REHYPE = createRehypePlugins(false);
 const STATIC_URL_TRANSFORM = createUrlTransform(true, true);
 const NON_STATIC_URL_TRANSFORM = createUrlTransform(false, false);
 const STATIC_REMARK = [...Object.values(defaultRemarkPlugins), htmlAsText];
-type RemarkPlugins = NonNullable<Parameters<typeof Streamdown>[0]['remarkPlugins']>;
 
 export interface MarkdownFileLinks {
   from: string;
@@ -315,9 +271,7 @@ function resolvePluginFile(from: string, href: string, files: ReadonlySet<string
     if (s === '..') {
       if (!segs.length) return undefined;
       segs.pop();
-      continue;
-    }
-    segs.push(s);
+    } else segs.push(s);
   }
   const path = segs.join('/');
   return files.has(path) ? path : undefined;

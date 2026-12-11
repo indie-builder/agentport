@@ -8,6 +8,7 @@ import { MCP_JSON_INVALID_MESSAGE } from '../../http/errors.js';
 import * as Z from '../../lib/package-zip.js';
 import {
   authExportedServers,
+  authResources,
   isDataDomainPackageServer,
   type PackageResourceAuthorization,
   type PackageSidecar,
@@ -29,29 +30,44 @@ type PkgFiles = {
   warnings: string[];
   executablePaths?: readonly string[];
 };
+
 const P = S.AGENT_PACKAGE_PATHS;
 const L = S.AGENT_PACKAGE_LIMITS;
 const SC = S.AGENT_PACKAGE_SIDECAR;
-function bad(m: string, p?: string): never {
-  Z.invalid(m, p);
-}
-function conf(m: string): never {
-  C.fail('CONFLICT', m);
-}
-const lim = (n: number, max: number, m: string) => Z.assertLimit(n, max, m);
-const cap = (n: number, max: number, m: string) => Z.assertLimit(n, max, m, 'CONFLICT');
-function groupBy<T, K>(rows: readonly T[], keyOf: (r: T) => K) {
-  const m = new Map<K, T[]>();
-  for (const r of rows) {
-    const k = keyOf(r);
-    const list = m.get(k);
-    if (list) list.push(r);
-    else m.set(k, [r]);
-  }
-  return m;
-}
+const bad: typeof Z.invalid = Z.invalid;
+const conf: typeof Z.conflict = Z.conflict;
+const lim = Z.assertLimit;
+const cap = (n: number, max: number, m: string) => lim(n, max, m, 'CONFLICT');
+const AGENT_KEYS = [
+  'slug',
+  'name',
+  'role',
+  'description',
+  'model',
+  'allowedTools',
+  'disallowedTools',
+  'permissionMode',
+  'uiFormat',
+  'maxTurns',
+  'timeoutMs',
+  'enabled',
+] as const;
+const SUB_KEYS = ['slug', 'enabled', 'allowedTools', 'disallowedTools', 'permissionMode', 'timeoutMs'] as const;
+const EXACT_PATHS = new Set<string>([P.claudeMd, P.mcpJson, P.settings, SC]);
+const CHILD_DEFAULTS = {
+  role: '通用助手',
+  pluginBindings: [],
+  uiFormat: 'markdown' as const,
+  monthlyBudgetUsd: null,
+  budgetAlertRatio: 0.8,
+  visibility: 'private' as const,
+  tags: [],
+};
+
 const pRules = (rs: RuleRow[]) => rs.map(({ slug, content, globs }) => ({ slug, content, globs }));
 const pStyles = (ss: StyleRow[]) => ss.map(({ id: _i, agentId: _a, createdAt: _c, updatedAt: _u, ...s }) => s);
+const sum = <T>(xs: T[], fn: (x: T) => number) => xs.reduce((n, x) => n + fn(x), 0);
+
 function checkTools(tools: string[], path: string) {
   const reason = unsupportedAllowedTool(tools);
   if (reason !== undefined) bad(reason, `${path}/allowedTools`);
@@ -67,18 +83,22 @@ function assertDefLimits(rules: RuleRow[], styles: StyleRow[], owner: string, pa
   ] as ReadonlyArray<[string, ReadonlyArray<{ slug: string }>]>) {
     Z.assertUnique(
       list,
-      (e) => {
-        if (!S.slugSchema.safeParse(e.slug).success)
-          bad(`${owner} 的${label}必须使用合法、唯一的 slug`, `${path}/${e.slug}`);
-        return e.slug;
-      },
+      (e) =>
+        S.slugSchema.safeParse(e.slug).success
+          ? e.slug
+          : bad(`${owner} 的${label}必须使用合法、唯一的 slug`, `${path}/${e.slug}`),
       (e) => bad(`${owner} 的${label}必须使用合法、唯一的 slug`, `${path}/${e.slug}`),
     );
   }
 }
 
 function assertSkillFiles(skill: string, files: Array<{ path: string; content: string }>, isExport = false) {
-  (isExport ? cap : lim)(files.length, L.skillFiles, `技能「${skill}」的资源文件超过 ${L.skillFiles} 个，请减少后重试`);
+  lim(
+    files.length,
+    L.skillFiles,
+    `技能「${skill}」的资源文件超过 ${L.skillFiles} 个，请减少后重试`,
+    isExport ? 'CONFLICT' : 'INVALID_INPUT',
+  );
   for (const f of files)
     Z.parseSchemaOrFail(S.skillFileInputSchema.shape.path, f.path, (i) => ({
       message: `技能「${skill}」的资源路径「${f.path}」不合法：${i?.message ?? '路径格式不合法'}`,
@@ -87,15 +107,6 @@ function assertSkillFiles(skill: string, files: Array<{ path: string; content: s
   const c = S.findSkillResourcePathConflict(files.map((f) => f.path));
   if (c) bad(`技能「${skill}」的资源路径「${c.path}」冲突或占用了 SKILL.md`, `.claude/skills/${skill}/${c.path}`);
   return files;
-}
-
-async function authAll(
-  auth: PkgAuth | undefined,
-  kind: PackageResourceAuthorization['kind'],
-  rows: ReadonlyArray<{ id: string; ownerBusinessId: string | null }>,
-) {
-  if (!auth?.authorizeResource) return;
-  for (const r of rows) await auth.authorizeResource({ kind, resourceId: r.id, ownerBusinessId: r.ownerBusinessId });
 }
 
 export async function buildAgentPackage(
@@ -123,10 +134,8 @@ export async function buildAgentPackage(
     row.parentId === null ? repo.agents.listWorkflows(db, row.id) : Promise.resolve([]),
     repo.agents.listHookFiles(db, row.id),
   ]);
-  const rulesMap = groupBy(rRows, (r) => r.agentId);
-  const stylesMap = groupBy(sRows, (s) => s.agentId);
-  const rootServers = srvMap.get(row.id) ?? [];
-  const rootSkills = skMap.get(row.id) ?? [];
+  const [rulesMap, stylesMap] = [Map.groupBy(rRows, (r) => r.agentId), Map.groupBy(sRows, (s) => s.agentId)];
+  const [rootServers, rootSkills] = [srvMap.get(row.id) ?? [], skMap.get(row.id) ?? []];
   const allServers = C.unionById([rootServers, ...children.map((c) => srvMap.get(c.id) ?? [])]);
   const allSkills = C.unionById([rootSkills, ...children.map((c) => skMap.get(c.id) ?? [])]);
 
@@ -148,7 +157,7 @@ export async function buildAgentPackage(
     `该智能体有 ${hookFiles.length} 个 hook 脚本，超过导出上限 ${L.hookFiles} 个；请先减少脚本`,
   );
   const ddSlugBySrv = await authExportedServers(db, allServers, auth);
-  await authAll(auth, 'skill', allSkills);
+  await authResources(auth, 'skill', allSkills);
 
   const [skillFiles, openuiTools] = await Promise.all([
     repo.servers.getSkillFilesBySkillIds(
@@ -161,8 +170,7 @@ export async function buildAgentPackage(
     ...repo.servers.toSkillDefinition(sk),
     files: skillFiles.get(sk.id) ?? [],
   });
-  const rootRules = rulesMap.get(row.id) ?? [];
-  const rootStyles = stylesMap.get(row.id) ?? [];
+  const [rootRules, rootStyles] = [rulesMap.get(row.id) ?? [], stylesMap.get(row.id) ?? []];
   assertDefLimits(rootRules, rootStyles, row.slug, '');
   for (const c of children)
     assertDefLimits(rulesMap.get(c.id) ?? [], stylesMap.get(c.id) ?? [], c.slug, `${P.agentsDir}${c.slug}.md`);
@@ -186,42 +194,33 @@ export async function buildAgentPackage(
       openuiTools,
     }),
   );
+  const settingsObj = {
+    env: S.PORTABLE_TODO_ENV,
+    ...(selStyle ? { outputStyle: selStyle } : {}),
+    ...(row.hooksEnabled && row.hooksConfig ? { hooks: row.hooksConfig } : {}),
+  };
   const files: Record<string, string> = {
     [P.claudeMd]: ws.claudeMd,
     [P.mcpJson]: ws.mcpJson,
-    [P.settings]: `${JSON.stringify(
-      {
-        env: S.PORTABLE_TODO_ENV,
-        ...(selStyle ? { outputStyle: selStyle } : {}),
-        ...(row.hooksEnabled && row.hooksConfig ? { hooks: row.hooksConfig } : {}),
-      },
-      null,
-      2,
-    )}\n`,
+    [P.settings]: `${JSON.stringify(settingsObj, null, 2)}\n`,
   };
-  for (const r of rootRules) files[`${P.rulesDir}${r.slug}.md`] = C.renderRuleMd(r);
-  for (const s of rootStyles) files[`${P.outputStylesDir}${s.slug}.md`] = C.renderOutputStyleMd(s);
+  for (const r of ws.rules) files[`${P.rulesDir}${r.slug}.md`] = r.content;
+  for (const s of ws.outputStyles) files[`${P.outputStylesDir}${s.slug}.md`] = s.content;
   for (const w of workflows) files[`${P.workflowsDir}${w.slug}.js`] = w.content;
+  for (const c of ws.subAgents) files[`${P.agentsDir}${c.slug}.md`] = c.content;
+  for (const sk of ws.skills) {
+    files[`${P.skillsDir}${sk.slug}/SKILL.md`] = sk.content;
+    for (const f of sk.files) files[`${P.skillsDir}${sk.slug}/${f.path}`] = f.content;
+  }
   const executablePaths: string[] = [];
   for (const f of hookFiles) {
     const p = `${P.hooksDir}${f.path}`;
     files[p] = f.content;
     if (f.executable) executablePaths.push(p);
   }
-  for (const sk of allSkills) {
-    const base = `${P.skillsDir}${sk.slug}/`;
-    files[`${base}SKILL.md`] = C.renderSkillMd(withFiles(sk));
-    for (const f of skillFiles.get(sk.id) ?? []) files[`${base}${f.path}`] = f.content;
-  }
-  for (const c of children)
-    files[`${P.agentsDir}${c.slug}.md`] = C.renderSubAgentMd({
-      agent: C.toWorkspaceAgent({ ...c, serverNames: (srvMap.get(c.id) ?? []).map((s) => s.name) }),
-      servers: srvEntries,
-      skills: (skMap.get(c.id) ?? []).map(withFiles),
-    });
 
   const genIds = allServers.filter((s) => s.kind === 'generated').map((s) => s.id);
-  const toolsBySrv = groupBy(
+  const toolsBySrv = Map.groupBy(
     genIds.length
       ? await db
           .select()
@@ -235,14 +234,14 @@ export async function buildAgentPackage(
     ? await repo.platform.getRuntimeEnvironmentRow(db, row.runtimeEnvironmentId)
     : null;
   if (row.runtimeEnvironmentId && !env) conf('该专家绑定的运行环境已不存在，无法导出；请重新选择运行环境');
-  if (env) await authAll(auth, 'runtime_environment', [env]);
+  if (env) await authResources(auth, 'runtime_environment', [env]);
 
   const sidecar = Z.parseSchemaOrFail(
     packageSidecarSchema,
     {
       version: S.AGENT_PACKAGE_SIDECAR_VERSION,
       agent: {
-        ...pick(row, [...AGENT_KEYS, ...AGENT_KEYS2]),
+        ...Z.pick(row, AGENT_KEYS),
         maxBudgetUsd: Number(row.maxBudgetUsd),
         monthlyBudgetUsd: row.monthlyBudgetUsd === null ? null : Number(row.monthlyBudgetUsd),
         budgetAlertRatio: Number(row.budgetAlertRatio),
@@ -263,16 +262,13 @@ export async function buildAgentPackage(
         ),
       ),
       subAgents: children.map((c) => ({
-        ...pick(c, SUB_KEYS),
+        ...Z.pick(c, SUB_KEYS),
         maxBudgetUsd: Number(c.maxBudgetUsd),
         rules: pRules(rulesMap.get(c.id) ?? []),
         outputStyles: pStyles(stylesMap.get(c.id) ?? []),
       })),
     },
-    (i) => ({
-      message: `智能体定义无法导出：${i?.message ?? '字段不合法'}`,
-      path: i?.path.map(String).join('/'),
-    }),
+    (i) => ({ message: `智能体定义无法导出：${i?.message ?? '字段不合法'}`, path: i?.path.map(String).join('/') }),
   );
   files[SC] = `${JSON.stringify(sidecar, null, 2)}\n`;
 
@@ -280,7 +276,7 @@ export async function buildAgentPackage(
   if (auth?.authorizeResource)
     for (const b of bound) {
       const pl = await repo.servers.getPlugin(db, b.pluginId);
-      if (pl) await authAll(auth, 'plugin', [pl]);
+      if (pl) await authResources(auth, 'plugin', [pl]);
     }
   return {
     files,
@@ -293,15 +289,11 @@ export async function buildAgentPackage(
 }
 
 export async function packAgentPackage(pkg: PkgFiles): Promise<Buffer> {
-  const bytes = Object.values(pkg.files).reduce((t, c) => t + Buffer.byteLength(c, 'utf8'), 0);
+  const bytes = sum(Object.values(pkg.files), (c) => Buffer.byteLength(c, 'utf8'));
   cap(bytes, S.AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES, '专家包解压后超过 4 MiB，请减少提示词、技能或工具定义后重试');
   const execs = new Set(pkg.executablePaths);
   const body = Z.encodePackageEntries(
-    Object.entries(pkg.files).map(([path, content]) => ({
-      path,
-      content,
-      executable: execs.has(path),
-    })),
+    Object.entries(pkg.files).map(([path, content]) => ({ path, content, executable: execs.has(path) })),
   );
   return Z.packZipVerified(body, {
     maxBytes: S.AGENT_PACKAGE_MAX_BYTES,
@@ -311,31 +303,26 @@ export async function packAgentPackage(pkg: PkgFiles): Promise<Buffer> {
   });
 }
 
-const EXACT_PATHS = new Set<string>([P.claudeMd, P.mcpJson, P.settings, SC]);
 const isKnownPath = (p: string) =>
   EXACT_PATHS.has(p) ||
   [P.agentsDir, P.rulesDir, P.outputStylesDir].some((d) => p.startsWith(d) && /^[^/]+\.md$/.test(p.slice(d.length))) ||
-  (p.startsWith(P.skillsDir) &&
-    p.slice(P.skillsDir.length).split('/').length >= 2 &&
-    Boolean(p.slice(P.skillsDir.length).split('/')[0])) ||
+  (p.startsWith(P.skillsDir) && /^[^/]+\//.test(p.slice(P.skillsDir.length))) ||
   (p.startsWith(P.workflowsDir) && /^[^/]+\.js$/.test(p.slice(P.workflowsDir.length))) ||
   (p.startsWith(P.hooksDir) && S.agentHookFilePathSchema.safeParse(p.slice(P.hooksDir.length)).success);
-const pick = <T extends Record<string, unknown>, K extends keyof T>(o: T, ks: readonly K[]) =>
-  Object.fromEntries(ks.map((k) => [k, o[k]])) as Pick<T, K>;
-const AGENT_KEYS = ['slug', 'name', 'role', 'description', 'model', 'allowedTools'] as const;
-const AGENT_KEYS2 = ['disallowedTools', 'permissionMode', 'uiFormat', 'maxTurns', 'timeoutMs', 'enabled'] as const;
-const SUB_KEYS = ['slug', 'enabled', 'allowedTools', 'disallowedTools', 'permissionMode', 'timeoutMs'] as const;
+
 const listDir = (files: Map<string, string>, pre: string, ext: string) =>
   [...files]
     .filter(([p]) => p.startsWith(pre) && p.endsWith(ext) && !p.slice(pre.length).includes('/'))
     .map(([path, content]) => ({ slug: path.slice(pre.length, -ext.length), path, content }))
     .sort((a, b) => a.slug.localeCompare(b.slug));
+
 const uniqSlugs = (es: ReadonlyArray<{ slug: string }>, label: string, path: string) =>
   Z.assertUnique(
     es,
     (e) => e.slug,
     (e) => bad(`${label}「${e.slug}」重复`, path),
   );
+
 function checkRefs(refs: string[], known: Set<string>, label: string, path: string) {
   Z.assertUnique(
     refs,
@@ -344,27 +331,28 @@ function checkRefs(refs: string[], known: Set<string>, label: string, path: stri
   );
   for (const v of refs) if (!known.has(v)) bad(`引用的「${v}」不在包内的 ${label} 中`, path);
 }
+
 const parseSidecar = (raw: unknown): PackageSidecar =>
   Z.parseSchemaOrFail(packageSidecarSchema, raw, (i) => ({
     message: `${SC} 不合法：${i?.message ?? '字段校验失败'}`,
     path: `${SC}/${(i?.path ?? []).map(String).join('/')}`,
   }));
+
 function readSettings(text: string | undefined) {
   if (text === undefined) return { outputStyle: null, hooks: null };
   const raw = Z.parseJsonStrict(text, '.claude/settings.json 不是合法 JSON', P.settings);
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
-    bad('.claude/settings.json 顶层必须是对象', P.settings);
+  if (!Z.isObj(raw)) bad('.claude/settings.json 顶层必须是对象', P.settings);
   if (Object.keys(raw).some((k) => k !== 'outputStyle' && k !== 'env' && k !== 'hooks'))
     bad('.claude/settings.json 含平台不支持的配置项', P.settings);
-  const rec = raw as Record<string, unknown>;
-  if (rec.outputStyle !== undefined && typeof rec.outputStyle !== 'string')
+  if (raw.outputStyle !== undefined && typeof raw.outputStyle !== 'string')
     bad('.claude/settings.json 的 outputStyle 必须是字符串', `${P.settings}/outputStyle`);
-  const hooks = Z.parseSchemaOrFail(S.agentHooksConfigSchema, rec.hooks, () => ({
+  const hooks = Z.parseSchemaOrFail(S.agentHooksConfigSchema, raw.hooks, () => ({
     message: '.claude/settings.json 的 hooks 配置无效或超过大小上限',
     path: `${P.settings}/hooks`,
   }));
-  return { outputStyle: typeof rec.outputStyle === 'string' ? rec.outputStyle : null, hooks };
+  return { outputStyle: typeof raw.outputStyle === 'string' ? raw.outputStyle : null, hooks };
 }
+
 function parseSlugDir<T extends { slug: string }>(
   files: Map<string, string>,
   pre: string,
@@ -382,15 +370,6 @@ function parseSlugDir<T extends { slug: string }>(
   lim(items.length, limit, `${label}超过 ${limit} ${unit}，请减少后重试`);
   return items;
 }
-const CHILD_DEFAULTS = {
-  role: '通用助手',
-  pluginBindings: [],
-  uiFormat: 'markdown' as const,
-  monthlyBudgetUsd: null,
-  budgetAlertRatio: 0.8,
-  visibility: 'private' as const,
-  tags: [],
-};
 
 export function parseAgentPackage(
   files: Map<string, string>,
@@ -407,8 +386,8 @@ export function parseAgentPackage(
     const mcp = files.get(P.mcpJson);
     if (mcp !== undefined) {
       const m = Z.parseJsonStrict(mcp, MCP_JSON_INVALID_MESSAGE, P.mcpJson);
-      const srv = typeof m === 'object' && m !== null ? (m as { mcpServers?: unknown }).mcpServers : null;
-      if (typeof srv === 'object' && srv !== null && Object.keys(srv).length)
+      const srv = Z.isRec(m) ? m.mcpServers : null;
+      if (Z.isRec(srv) && Object.keys(srv).length)
         bad('目录包含 MCP 配置；连接器绑定与凭据属于平台元数据，请附带 agentport.json 或先在平台创建连接器', P.mcpJson);
     }
     const rawSlug = opts.slug ?? claude.name;
@@ -427,11 +406,7 @@ export function parseAgentPackage(
     .map(([path, content]) =>
       Z.parseSchemaOrFail(
         S.agentHookFileInputSchema,
-        {
-          path: path.slice(P.hooksDir.length),
-          content,
-          executable: opts.executables?.get(path) ?? false,
-        },
+        { path: path.slice(P.hooksDir.length), content, executable: opts.executables?.get(path) ?? false },
         (i) => ({ message: `hook 脚本不合法：${i?.message ?? '字段校验失败'}`, path }),
       ),
     )
@@ -455,7 +430,8 @@ export function parseAgentPackage(
     ...C.parseWorkflowMeta(c),
     content: c,
   }));
-  const skDirs = groupBy(
+
+  const skDirs = Map.groupBy(
     [...files]
       .filter(([p]) => p.startsWith(P.skillsDir))
       .map(([p, content]) => {
@@ -583,12 +559,11 @@ export async function importAgentPackage(
     rtId = env.id;
     if (auth?.authorizeResource) {
       const row = await repo.platform.getRuntimeEnvironmentRow(db, rtId);
-      if (row) await authAll(auth, 'runtime_environment', [row]);
+      if (row) await authResources(auth, 'runtime_environment', [row]);
     }
   }
 
   const { srvEntries, preAuthorizedServers } = await resolveImportedServers(db, parsed.servers, opts, auth);
-
   const authFn = auth?.authorizeResource;
   const created = await repo.agents.importAgentPackage(
     db,
@@ -616,7 +591,6 @@ export async function importAgentPackage(
       ? (r) => (r.kind === 'server' && preAuthorizedServers.has(r.resourceId) ? Promise.resolve() : authFn(r))
       : undefined,
   );
-  const sum = <T>(xs: T[], fn: (x: T) => number) => xs.reduce((n, x) => n + fn(x), 0);
   return {
     ...created,
     counts: {

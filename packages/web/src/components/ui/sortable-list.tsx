@@ -159,4 +159,4 @@ function SortableListItem({
   );
 }
 
-export { SortableList, SortableListHandle, SortableListItem, sortableList };
+export { SortableList, SortableListHandle, SortableListItem };

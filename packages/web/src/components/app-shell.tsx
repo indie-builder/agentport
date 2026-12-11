@@ -42,6 +42,13 @@ const AVATAR_TONES = [
   'bg-avatar-5',
   'bg-avatar-6',
 ] as const;
+const SIDEBAR_EASE = 'duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none';
+const navCls = (iconOnly: boolean, active?: boolean) =>
+  cn(
+    'relative flex h-8 items-center text-sm transition-colors duration-150 ease-out-soft',
+    iconOnly ? 'w-8 justify-center rounded-tag p-0' : 'gap-2.5 rounded-item px-2',
+    active ? 'bg-sidebar-selected text-selected-foreground' : 'text-fg hover:bg-sidebar-hover',
+  );
 
 const LazyCommandPalette = lazy(() => import('./command-palette.js').then((m) => ({ default: m.CommandPalette })));
 const LazyKeyboardShortcutsDialog = lazy(() =>
@@ -82,11 +89,7 @@ function SidebarLink({
             aria-label={label}
             aria-current={active ? 'page' : undefined}
             activeOptions={{ exact: true, includeSearch: false }}
-            className={cn(
-              'relative flex h-8 items-center text-sm transition-colors duration-150 ease-out-soft',
-              iconOnly ? 'w-8 justify-center rounded-tag' : 'gap-2.5 rounded-item px-2',
-              active ? 'bg-sidebar-selected text-selected-foreground' : 'text-fg hover:bg-sidebar-hover',
-            )}
+            className={navCls(iconOnly, active)}
           >
             <span className="flex size-4 shrink-0 items-center justify-center">
               <Icon aria-hidden="true" />
@@ -112,9 +115,7 @@ function AccessDenied({
   onLogout: () => void;
 }) {
   const client = useQueryClient();
-  const refresh = () => {
-    void client.invalidateQueries({ queryKey: meQuery.queryKey });
-  };
+  const refresh = () => void client.invalidateQueries({ queryKey: meQuery.queryKey });
   return (
     <Page>
       <PageTopbar>
@@ -293,9 +294,9 @@ export function AppShell() {
         >
           <Skeleton className="mb-3 h-8 w-full" />
           <div className="flex flex-col gap-2">
-            <Skeleton className="h-8 w-full" />
-            <Skeleton className="h-8 w-full" />
-            <Skeleton className="h-8 w-full" />
+            {[0, 1, 2].map((n) => (
+              <Skeleton key={n} className="h-8 w-full" />
+            ))}
           </div>
         </div>
         <div className="flex flex-1 flex-col gap-4 bg-surface px-6 pb-6">
@@ -326,6 +327,13 @@ export function AppShell() {
   if (!user) return null;
 
   const avatarTone = pickAvatarTone(user.user.username);
+  const initial = (Array.from(user.user.name.trim())[0] ?? Array.from(user.user.username)[0] ?? '').toUpperCase();
+  const displayName = user.user.name || user.user.username;
+  const roleNames = user.roles.map((r) => r.name).join('、');
+  const unreadCount = unread.data?.unreadCount ?? 0;
+  const notifLabel = unreadCount > 0 ? `通知（${unreadCount} 条未读）` : '通知';
+  const badge = unreadCount > 99 ? '99+' : unreadCount;
+
   const toggleSidebar = () => {
     const mode = sidebarMode === 'expanded' ? 'rail' : 'expanded';
     restoreToggleFocus.current = mode !== 'rail' && document.activeElement === sidebarToggle.current;
@@ -334,15 +342,10 @@ export function AppShell() {
     writeStorage(COLLAPSE_KEY, mode);
   };
 
-  const sidebar = (drawer: boolean) => {
+  const renderSidebar = (drawer: boolean) => {
     const iconOnly = !drawer && sidebarMode === 'rail' && !preview;
     const interactiveRail = !drawer && sidebarMode === 'rail';
-    const initial = (Array.from(user.user.name.trim())[0] ?? Array.from(user.user.username)[0] ?? '').toUpperCase();
-    const displayName = user.user.name || user.user.username;
-    const roleNames = user.roles.map((r) => r.name).join('、');
-    const unreadCount = unread.data?.unreadCount ?? 0;
-    const notifLabel = unreadCount > 0 ? `通知（${unreadCount} 条未读）` : '通知';
-    const badge = unreadCount > 99 ? '99+' : unreadCount;
+    const onNav = () => (drawer ? setMobileOpen(false) : setPreviewing(false));
     const avatar = (
       <span
         className={cn(
@@ -360,7 +363,6 @@ export function AppShell() {
         <span className="text-muted-foreground"> · {roleNames || user.user.username}</span>
       </span>
     );
-    const onNav = () => (drawer ? setMobileOpen(false) : setPreviewing(false));
     return (
       <aside
         className={cn(
@@ -368,7 +370,8 @@ export function AppShell() {
           drawer
             ? 'w-full'
             : cn(
-                'absolute inset-y-0 left-0 border-r border-line transition-[width] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+                'absolute inset-y-0 left-0 border-r border-line transition-[width]',
+                SIDEBAR_EASE,
                 iconOnly ? 'w-(--sidebar-collapsed)' : 'w-(--sidebar-width)',
               ),
           !drawer && preview && 'shadow-overlay',
@@ -380,7 +383,8 @@ export function AppShell() {
             drawer
               ? 'px-3 py-4'
               : cn(
-                  'transition-[padding] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+                  'transition-[padding]',
+                  SIDEBAR_EASE,
                   iconOnly ? 'p-(--sidebar-pad-collapsed)' : 'p-(--sidebar-pad)',
                 ),
           )}
@@ -508,13 +512,7 @@ export function AppShell() {
                     aria-label={notifLabel}
                     aria-current={meta?.notifications ? 'page' : undefined}
                     onClick={onNav}
-                    className={cn(
-                      'flex h-8 items-center text-sm transition-colors duration-150 ease-out-soft',
-                      iconOnly ? 'relative w-8 justify-center rounded-tag p-0' : 'gap-2.5 rounded-item px-2',
-                      meta?.notifications
-                        ? 'bg-sidebar-selected text-selected-foreground'
-                        : 'text-fg hover:bg-sidebar-hover',
-                    )}
+                    className={navCls(iconOnly, meta?.notifications)}
                   >
                     <Bell aria-hidden="true" className="shrink-0" />
                     {!iconOnly && <span className="truncate">通知</span>}
@@ -547,8 +545,9 @@ export function AppShell() {
               >
                 <span
                   className={cn(
-                    'flex h-8 items-center text-sm font-normal text-fg transition-colors duration-150 ease-out-soft group-hover/button:bg-sidebar-hover',
-                    iconOnly ? 'w-8 justify-center rounded-tag p-0' : 'w-full gap-2.5 rounded-item px-2',
+                    navCls(iconOnly),
+                    !iconOnly && 'w-full',
+                    'font-normal group-hover/button:bg-sidebar-hover',
                   )}
                 >
                   <LogOut aria-hidden="true" />
@@ -687,11 +686,12 @@ export function AppShell() {
       </a>
       <div
         className={cn(
-          'relative z-20 hidden shrink-0 transition-[width] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:block',
+          'relative z-20 hidden shrink-0 transition-[width] lg:block',
+          SIDEBAR_EASE,
           sidebarMode === 'expanded' ? 'w-(--sidebar-width)' : 'w-(--sidebar-collapsed)',
         )}
       >
-        {sidebar(false)}
+        {renderSidebar(false)}
       </div>
       <Sheet side="left" open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetContent
@@ -713,7 +713,7 @@ export function AppShell() {
               </Button>
             }
           />
-          {sidebar(true)}
+          {renderSidebar(true)}
         </SheetContent>
       </Sheet>
       <div className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">

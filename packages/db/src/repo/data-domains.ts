@@ -1,6 +1,6 @@
-import { AppError, parseWrenMdl } from '@agentport/core';
+import { fail, parseWrenMdl } from '@agentport/core';
 import type { ResourceAccessFilter } from '@agentport/shared';
-import { and, asc, desc, eq, inArray, lt } from 'drizzle-orm';
+import { and, asc, eq, inArray, lt, type SQL } from 'drizzle-orm';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
@@ -8,22 +8,20 @@ import * as S from '../schema.js';
 import { resourceScopeWhere } from './access.js';
 import * as C from './crud.js';
 
-const {
-  dataDomainEnrichmentProposals: ddep,
-  dataDomainIdentities: ddi,
-  dataDomainQueryApprovals: ddqa,
-  dataDomainQueryLogs: ddql,
-  dataDomains: dd,
-  dataDomainVersions: ddv,
-} = S;
+const { dataDomainEnrichmentProposals: ddep, dataDomainIdentities: ddi, dataDomainQueryApprovals: ddqa } = S;
+const { dataDomainQueryLogs: ddql, dataDomains: dd, dataDomainVersions: ddv } = S;
+const [ddC, ddqaC] = [C.entityCrud(dd), C.childCrud(ddqa, ddqa.dataDomainId)];
+const ddvC = C.childCrud(ddv, ddv.dataDomainId, C.orderPair(ddv.createdAt, ddv.id));
+const ddiC = C.childCrud(ddi, ddi.dataDomainId, [asc(ddi.businessId)]);
+const ddepC = C.childCrud(ddep, ddep.dataDomainId, C.orderPair(ddep.createdAt, ddep.id));
 
 export type DataDomainRow = typeof dd.$inferSelect;
-export type DataDomainVersionRow = typeof ddv.$inferSelect;
+type DomainFields = Pick<
+  typeof dd.$inferInsert,
+  'name' | 'slug' | 'description' | 'datasource' | 'connectionEncrypted' | 'queryApprovalMode' | 'ownerBusinessId'
+>;
 
-const throwSlugConflict = (): never => {
-  throw new AppError('CONFLICT', '数据域标识已被占用，请换一个');
-};
-
+const throwSlug = (): never => fail('CONFLICT', '数据域标识已被占用，请换一个');
 const ddLogTail = (chunk: string, sourceTruncated: boolean) => {
   const { tail, truncated } = C.logTailFields({
     tailColumn: ddv.logTail,
@@ -33,66 +31,53 @@ const ddLogTail = (chunk: string, sourceTruncated: boolean) => {
   });
   return { logTail: tail, logTruncated: truncated };
 };
+const withShare = <T>(db: DbHandle, id: string, fn: (tx: Transaction) => Promise<T>) =>
+  db.transaction(async (tx) => ((await lockDataDomainShare(tx, id)) ? fn(tx) : null));
+const updV = (db: DbHandle, id: string, set: Parameters<typeof ddvC.update>[2], ...w: SQL[]) =>
+  ddvC.update(db, id, { ...set, updatedAt: new Date() }, ...w);
+const updP = (db: DbHandle, id: string, set: Parameters<typeof ddepC.update>[2], ...w: SQL[]) =>
+  ddepC.update(db, id, { ...set, updatedAt: new Date() }, ...w);
+const ddvStale = (olderThan: Date) => [eq(ddv.status, 'building'), lt(ddv.updatedAt, olderThan)] as const;
+const ddepStale = (olderThan: Date) => [eq(ddep.status, 'generating'), lt(ddep.updatedAt, olderThan)] as const;
 
 export const listDataDomainPage = (
   db: DbHandle,
   o: { access: ResourceAccessFilter; cursor?: string | undefined; limit: number },
 ) =>
-  C.listKeyset(db, dd, {
+  ddC.page(db, {
     cursor: o.cursor,
     limit: o.limit,
     direction: 'asc',
     where: [resourceScopeWhere(o.access, dd.id, dd.ownerBusinessId)],
   });
-
-export const getDataDomain = (db: DbHandle, id: string) => C.getById(db, dd, id);
-
-export const getDataDomainForUpdate = (tx: Transaction, id: string) => C.forUpd(tx, dd, eq(dd.id, id));
-
-export const createDataDomain = (
-  db: DbHandle,
-  i: Pick<
-    typeof dd.$inferInsert,
-    | 'name'
-    | 'slug'
-    | 'description'
-    | 'datasource'
-    | 'connectionEncrypted'
-    | 'queryApprovalMode'
-    | 'createdBy'
-    | 'ownerBusinessId'
-  >,
-) => C.rethrowUnique(() => C.insertOne(db, dd, { id: newId('dataDomain'), ...i }), throwSlugConflict);
-
+export const getDataDomain = ddC.get;
+export const getDataDomainForUpdate = ddC.lock;
+export const lockDataDomainShare = async (tx: Transaction, id: string) => (await ddC.share(tx, id)) !== null;
+export const createDataDomain = (db: DbHandle, i: DomainFields & Pick<typeof dd.$inferInsert, 'createdBy'>) =>
+  C.rethrowUnique(() => ddC.insert(db, { id: newId('dataDomain'), ...i }), throwSlug);
 export const updateDataDomain = (
   db: DbHandle,
   id: string,
-  patch: C.PatchOf<
-    Pick<
-      typeof dd.$inferInsert,
-      'name' | 'slug' | 'description' | 'datasource' | 'connectionEncrypted' | 'queryApprovalMode' | 'ownerBusinessId'
-    >
-  > & { onlineVersionId?: null },
-) =>
-  C.rethrowUnique(() => C.updateById(db, dd, id, C.patchFields(patch, { updatedAt: new Date() })), throwSlugConflict);
+  patch: C.PatchOf<DomainFields> & { onlineVersionId?: null },
+) => C.rethrowUnique(() => ddC.update(db, id, C.patchFields(patch, { updatedAt: new Date() })), throwSlug);
 
 export async function deleteDataDomain(db: Transaction, id: string) {
-  if (!(await C.forUpd(db, dd, eq(dd.id, id)))) return false;
+  if (!(await ddC.lock(db, id))) return false;
   if (await C.existsWhere(db, ddv, eq(ddv.dataDomainId, id), inArray(ddv.status, ['queued', 'building'])))
-    throw new AppError('CONFLICT', '数据域仍有排队或构建中的版本，请等待构建结束');
+    fail('CONFLICT', '数据域仍有排队或构建中的版本，请等待构建结束');
   if (await C.existsWhere(db, ddep, eq(ddep.dataDomainId, id), inArray(ddep.status, ['queued', 'generating'])))
-    throw new AppError('CONFLICT', '数据域仍有排队或生成中的 enrich 提案，请等待完成');
-  await db.update(dd).set({ onlineVersionId: null }).where(eq(dd.id, id));
-  await db.delete(dd).where(eq(dd.id, id));
+    fail('CONFLICT', '数据域仍有排队或生成中的 enrich 提案，请等待完成');
+  await ddC.update(db, id, { onlineVersionId: null });
+  await ddC.del(db, id);
   return true;
 }
 
-export const lockDataDomainShare = async (tx: Transaction, id: string) =>
-  (await tx.select({ id: dd.id }).from(dd).where(eq(dd.id, id)).limit(1).for('share')).length > 0;
-
+export const getDataDomainVersion = ddvC.get;
+export const listDataDomainVersions = ddvC.listByParent;
 export const insertDataDomainVersion = (db: DbHandle, dataDomainId: string, projectFiles: Record<string, string>) =>
-  C.insertOne(db, ddv, { id: newId('dataDomainVersion'), dataDomainId, projectFiles });
-
+  ddvC.insert(db, { id: newId('dataDomainVersion'), dataDomainId, projectFiles });
+export const createDataDomainVersion = (db: Database, domainId: string, projectFiles: Record<string, string>) =>
+  withShare(db, domainId, (tx) => insertDataDomainVersion(tx, domainId, projectFiles));
 export const insertReadyDataDomainVersion = (
   db: DbHandle,
   dataDomainId: string,
@@ -100,64 +85,36 @@ export const insertReadyDataDomainVersion = (
   mdlManifest: string,
   logTail = '',
   logTruncated = false,
-) =>
-  db.transaction(async (tx) =>
-    (await lockDataDomainShare(tx, dataDomainId))
-      ? C.insertOne(tx, ddv, {
-          id: newId('dataDomainVersion'),
-          dataDomainId,
-          status: 'ready',
-          projectFiles,
-          mdlManifest,
-          logTail,
-          logTruncated,
-        })
-      : null,
-  );
-
-export const createDataDomainVersion = (db: Database, dataDomainId: string, projectFiles: Record<string, string>) =>
-  db.transaction(async (tx) =>
-    (await lockDataDomainShare(tx, dataDomainId)) ? insertDataDomainVersion(tx, dataDomainId, projectFiles) : null,
-  );
-
-export const getDataDomainVersion = (db: DbHandle, id: string) => C.getById(db, ddv, id);
-export const listDataDomainVersions = (db: DbHandle, dataDomainId: string) =>
-  C.listRows(db, ddv, {
-    where: [eq(ddv.dataDomainId, dataDomainId)],
-    orderBy: [desc(ddv.createdAt), desc(ddv.id)],
-  });
-
+) => {
+  const row = {
+    id: newId('dataDomainVersion'),
+    dataDomainId,
+    status: 'ready' as const,
+    projectFiles,
+    mdlManifest,
+    logTail,
+    logTruncated,
+  };
+  return withShare(db, dataDomainId, (tx) => ddvC.insert(tx, row));
+};
 export const claimDataDomainVersionBuild = (db: DbHandle, id: string) =>
-  C.updateById(db, ddv, id, { status: 'building', updatedAt: new Date() }, eq(ddv.status, 'queued'));
-
-export const requeueDataDomainVersionBuild = (db: DbHandle, dataDomainId: string, versionId: string) =>
-  C.updateById(
+  updV(db, id, { status: 'building' }, eq(ddv.status, 'queued'));
+export const completeDataDomainVersionBuild = (db: DbHandle, id: string, mdlManifest: string) =>
+  updV(db, id, { status: 'ready', mdlManifest }, eq(ddv.status, 'building'));
+export const failDataDomainVersionBuild = (db: DbHandle, id: string, expected: 'queued' | 'building') =>
+  updV(db, id, { status: 'failed' }, eq(ddv.status, expected));
+export const requeueDataDomainVersionBuild = (db: DbHandle, domainId: string, verId: string) =>
+  updV(
     db,
-    ddv,
-    versionId,
-    { status: 'queued', logTail: '', logTruncated: false, mdlManifest: null, updatedAt: new Date() },
-    eq(ddv.dataDomainId, dataDomainId),
+    verId,
+    { status: 'queued', logTail: '', logTruncated: false, mdlManifest: null },
+    eq(ddv.dataDomainId, domainId),
     eq(ddv.status, 'failed'),
   );
-
-export const completeDataDomainVersionBuild = (db: DbHandle, id: string, mdlManifest: string) =>
-  C.updateById(db, ddv, id, { status: 'ready', mdlManifest, updatedAt: new Date() }, eq(ddv.status, 'building'));
-
-export const failDataDomainVersionBuild = (db: DbHandle, id: string, expectedStatus: 'queued' | 'building') =>
-  C.updateById(db, ddv, id, { status: 'failed', updatedAt: new Date() }, eq(ddv.status, expectedStatus));
-
 export const listStaleBuildingDataDomainVersions = (db: DbHandle, olderThan: Date) =>
-  C.listRows(db, ddv, { where: [eq(ddv.status, 'building'), lt(ddv.updatedAt, olderThan)] });
-
+  ddvC.list(db, { where: [...ddvStale(olderThan)] });
 export const failStaleDataDomainVersionBuild = (db: DbHandle, id: string, olderThan: Date, text: string) =>
-  C.updateById(
-    db,
-    ddv,
-    id,
-    { status: 'failed', ...ddLogTail(text, false), updatedAt: new Date() },
-    eq(ddv.status, 'building'),
-    lt(ddv.updatedAt, olderThan),
-  );
+  updV(db, id, { status: 'failed', ...ddLogTail(text, false) }, ...ddvStale(olderThan));
 
 export async function appendDataDomainVersionLog(db: DbHandle, id: string, chunk: string, sourceTruncated = false) {
   if (!chunk && !sourceTruncated) return;
@@ -167,48 +124,33 @@ export async function appendDataDomainVersionLog(db: DbHandle, id: string, chunk
     .where(and(eq(ddv.id, id), eq(ddv.status, 'building')));
 }
 
-export const publishDataDomainVersion = (db: Database, dataDomainId: string, versionId: string) =>
+export const publishDataDomainVersion = (db: Database, domainId: string, verId: string) =>
   db.transaction(async (tx) => {
-    const domain = await C.forUpd(tx, dd, eq(dd.id, dataDomainId));
+    const domain = await ddC.lock(tx, domainId);
     if (!domain) return null;
-    const ver = await C.getOne(tx, ddv, eq(ddv.id, versionId), eq(ddv.dataDomainId, dataDomainId));
-    if (!ver) throw new AppError('NOT_FOUND', '该版本不属于当前数据域');
-    if (ver.status !== 'ready') throw new AppError('CONFLICT', '只有构建完成的版本才能设为线上版本');
+    const ver = await ddvC.getByParent(tx, domainId, verId);
+    if (!ver) fail('NOT_FOUND', '该版本不属于当前数据域');
+    if (ver.status !== 'ready') fail('CONFLICT', '只有构建完成的版本才能设为线上版本');
     const mdl = ver.mdlManifest ? parseWrenMdl(ver.mdlManifest) : null;
-    if (!mdl || mdl.dataSource.toLowerCase() !== domain.datasource.toLowerCase()) {
-      throw new AppError('CONFLICT', '版本的数据源与当前数据域不一致，请重新构建');
-    }
-    return C.updateById(tx, dd, dataDomainId, {
-      onlineVersionId: versionId,
-      updatedAt: new Date(),
-    });
+    if (!mdl || mdl.dataSource.toLowerCase() !== domain.datasource.toLowerCase())
+      fail('CONFLICT', '版本的数据源与当前数据域不一致，请重新构建');
+    return ddC.update(tx, domainId, { onlineVersionId: verId, updatedAt: new Date() });
   });
 
-export const listDataDomainIdentities = (db: DbHandle, dataDomainId: string) =>
-  C.listRows(db, ddi, {
-    where: [eq(ddi.dataDomainId, dataDomainId)],
-    orderBy: [asc(ddi.businessId)],
-  });
-
+export const listDataDomainIdentities = ddiC.listByParent;
 export const upsertDataDomainIdentity = (
   db: DbHandle,
   dataDomainId: string,
   businessId: string,
   properties: Record<string, string>,
-) =>
-  C.upsertOne(
-    db,
-    ddi,
-    { id: newId('dataDomainIdentity'), dataDomainId, businessId, properties },
-    [ddi.dataDomainId, ddi.businessId],
-    { properties, updatedAt: new Date() },
-  );
-
-export const deleteDataDomainIdentity = (db: DbHandle, dataDomainId: string, businessId: string) =>
-  C.deleteWhere(db, ddi, eq(ddi.dataDomainId, dataDomainId), eq(ddi.businessId, businessId));
-
-export const resolveDataDomainSessionProperties = async (db: DbHandle, dataDomainId: string, businessId: string) =>
-  (await C.getOne(db, ddi, eq(ddi.dataDomainId, dataDomainId), eq(ddi.businessId, businessId)))?.properties ?? null;
+) => {
+  const row = { id: newId('dataDomainIdentity'), dataDomainId, businessId, properties };
+  return C.upsertOne(db, ddi, row, [ddi.dataDomainId, ddi.businessId], { properties, updatedAt: new Date() });
+};
+export const deleteDataDomainIdentity = (db: DbHandle, domainId: string, biz: string) =>
+  C.deleteWhere(db, ddi, eq(ddi.dataDomainId, domainId), eq(ddi.businessId, biz));
+export const resolveDataDomainSessionProperties = (db: DbHandle, domainId: string, biz: string) =>
+  C.val(db, ddi, ddi.properties, eq(ddi.dataDomainId, domainId), eq(ddi.businessId, biz));
 
 export const writeDataDomainQueryLog = async (
   db: DbHandle,
@@ -216,16 +158,9 @@ export const writeDataDomainQueryLog = async (
 ) => {
   await db.insert(ddql).values({ id: newId('dataDomainQueryLog'), ...entry, errorMessage: entry.errorMessage ?? '' });
 };
-
 export const listDataDomainQueryLogs = (
   db: DbHandle,
-  o: {
-    dataDomainId: string;
-    limit: number;
-    cursor?: string;
-    status?: 'ok' | 'error';
-    runId?: string;
-  },
+  o: { dataDomainId: string; limit: number; cursor?: string; status?: 'ok' | 'error'; runId?: string },
 ) =>
   C.listKeyset(db, ddql, {
     cursor: o.cursor,
@@ -238,9 +173,9 @@ export const getLatestDataDomainQueryApproval = async (
   o: { dataDomainId: string; runId: string; sqlHash: string },
 ) =>
   C.first(
-    await C.listRows(db, ddqa, {
+    await ddqaC.list(db, {
       where: [eq(ddqa.dataDomainId, o.dataDomainId), eq(ddqa.runId, o.runId), eq(ddqa.sqlHash, o.sqlHash)],
-      orderBy: [desc(ddqa.requestedAt), desc(ddqa.id)],
+      orderBy: C.orderPair(ddqa.requestedAt, ddqa.id),
       limit: 1,
     }),
   );
@@ -268,107 +203,64 @@ export const decideDataDomainQueryApproval = (
     decidedByBusinessId: string;
     note: string;
   },
-) =>
-  C.updateById(
-    db,
-    ddqa,
-    o.approvalId,
-    {
-      status: o.status,
-      decidedAt: new Date(),
-      decidedByBusinessId: o.decidedByBusinessId,
-      decisionNote: o.note,
-    },
-    eq(ddqa.dataDomainId, o.dataDomainId),
-    eq(ddqa.status, 'pending'),
-  );
+) => {
+  const set = {
+    status: o.status,
+    decidedAt: new Date(),
+    decidedByBusinessId: o.decidedByBusinessId,
+    decisionNote: o.note,
+  };
+  return ddqaC.update(db, o.approvalId, set, eq(ddqa.dataDomainId, o.dataDomainId), eq(ddqa.status, 'pending'));
+};
 
 export const listDataDomainQueryApprovals = (
   db: DbHandle,
-  o: {
-    dataDomainId: string;
-    limit: number;
-    cursor?: string;
-    status?: 'pending' | 'approved' | 'rejected';
-  },
+  o: { dataDomainId: string; limit: number; cursor?: string; status?: 'pending' | 'approved' | 'rejected' },
 ) =>
-  C.listKeyset(db, ddqa, {
+  ddqaC.page(db, {
     cursor: o.cursor,
     limit: o.limit,
     column: ddqa.requestedAt,
     where: [eq(ddqa.dataDomainId, o.dataDomainId), C.optEq(ddqa.status, o.status)],
   });
 
+export const getDataDomainEnrichmentProposal = ddepC.get;
+export const listDataDomainEnrichmentProposals = ddepC.listByParent;
 export const createDataDomainEnrichmentProposal = (
   db: Database,
-  i: {
-    dataDomainId: string;
-    sourceVersionId: string;
-    instruction: string;
-    createdBy: string;
-    knowledgeBaseIds?: string[];
-  },
+  i: Pick<
+    typeof ddep.$inferInsert,
+    'dataDomainId' | 'sourceVersionId' | 'instruction' | 'createdBy' | 'knowledgeBaseIds'
+  >,
 ) =>
-  db.transaction(async (tx) =>
-    (await lockDataDomainShare(tx, i.dataDomainId))
-      ? C.insertOne(tx, ddep, {
-          id: newId('dataDomainEnrichmentProposal'),
-          ...i,
-          knowledgeBaseIds: i.knowledgeBaseIds ?? [],
-        })
-      : null,
+  withShare(db, i.dataDomainId, (tx) =>
+    ddepC.insert(tx, { id: newId('dataDomainEnrichmentProposal'), ...i, knowledgeBaseIds: i.knowledgeBaseIds ?? [] }),
   );
-
-export const getDataDomainEnrichmentProposal = (db: DbHandle, id: string) => C.getById(db, ddep, id);
-export const listDataDomainEnrichmentProposals = (db: DbHandle, dataDomainId: string) =>
-  C.listRows(db, ddep, {
-    where: [eq(ddep.dataDomainId, dataDomainId)],
-    orderBy: [desc(ddep.createdAt), desc(ddep.id)],
-  });
-
+export const claimDataDomainEnrichmentProposal = (db: DbHandle, id: string) =>
+  updP(db, id, { status: 'generating' }, eq(ddep.status, 'queued'));
 export const completeDataDomainEnrichmentProposal = (
   db: DbHandle,
   id: string,
   i: { summary: string; projectFiles: Record<string, string> },
-) => C.updateById(db, ddep, id, { status: 'ready', ...i, updatedAt: new Date() }, eq(ddep.status, 'generating'));
-
+) => updP(db, id, { status: 'ready', ...i }, eq(ddep.status, 'generating'));
 export const failDataDomainEnrichmentProposal = (
   db: DbHandle,
   id: string,
   error: string,
-  expectedStatus: 'queued' | 'generating' = 'generating',
-) => C.updateById(db, ddep, id, { status: 'failed', error, updatedAt: new Date() }, eq(ddep.status, expectedStatus));
-
+  expected: 'queued' | 'generating' = 'generating',
+) => updP(db, id, { status: 'failed', error }, eq(ddep.status, expected));
 export const listStaleGeneratingDataDomainEnrichmentProposals = (db: DbHandle, olderThan: Date) =>
-  C.listRows(db, ddep, { where: [eq(ddep.status, 'generating'), lt(ddep.updatedAt, olderThan)] });
-
+  ddepC.list(db, { where: [...ddepStale(olderThan)] });
 export const failStaleDataDomainEnrichmentProposal = (db: DbHandle, id: string, olderThan: Date, error: string) =>
-  C.updateById(
-    db,
-    ddep,
-    id,
-    { status: 'failed', error, updatedAt: new Date() },
-    eq(ddep.status, 'generating'),
-    lt(ddep.updatedAt, olderThan),
-  );
-
-export const claimDataDomainEnrichmentProposal = (db: DbHandle, id: string) =>
-  C.updateById(db, ddep, id, { status: 'generating', updatedAt: new Date() }, eq(ddep.status, 'queued'));
-
+  updP(db, id, { status: 'failed', error }, ...ddepStale(olderThan));
 export const decideDataDomainEnrichmentProposal = (
   db: DbHandle,
   i: { id: string; dataDomainId: string; status: 'approved' | 'rejected'; decidedBy: string },
 ) =>
-  C.updateById(
+  updP(
     db,
-    ddep,
     i.id,
-    {
-      status: i.status,
-      decidedAt: new Date(),
-      decidedByBusinessId: i.decidedBy,
-      updatedAt: new Date(),
-    },
+    { status: i.status, decidedAt: new Date(), decidedByBusinessId: i.decidedBy },
     eq(ddep.dataDomainId, i.dataDomainId),
     eq(ddep.status, 'ready'),
   );

@@ -1,55 +1,41 @@
-import type { KnowledgeFaq, KnowledgeLocator, KnowledgeSourceProbeResult } from '@agentport/shared';
-import {
-  KNOWLEDGE_EMBEDDING_DIMENSIONS,
-  knowledgeChunkIndexRoleSchema,
-  knowledgeChunkKindSchema,
-  knowledgeContentKindSchema,
-  knowledgeDisabledReasonSchema,
-  knowledgeDocumentStatusSchema,
-  knowledgeDocumentSummaryStatusSchema,
-  knowledgeJobStatusSchema,
-  knowledgeJobTypeSchema,
-  knowledgeParseStatusSchema,
-  knowledgeSourceConfigTypeSchema,
-  knowledgeSourceRangeKindSchema,
-  knowledgeSourceStatusSchema,
-  knowledgeSourceTypeSchema,
-  knowledgeSyncItemStatusSchema,
-  knowledgeVersionOriginSchema,
-  knowledgeWikiGeneratedBySchema,
-  knowledgeWikiPageStatusSchema,
-} from '@agentport/shared';
+import * as S from '@agentport/shared';
 import { isNotNull, sql } from 'drizzle-orm';
 import {
   type AnyPgColumn,
-  bigint,
-  boolean,
   check,
   customType,
   index,
-  integer,
   jsonb,
   pgTable,
   primaryKey,
   text,
-  uniqueIndex,
   vector,
 } from 'drizzle-orm/pg-core';
 
-import {
-  createdAtCol,
-  enumCol,
-  fk,
-  fkNull,
-  idPk,
-  inCheck,
+import * as H from './helpers.js';
+import { knowledgeBases, knowledgeFolders, knowledgeModelProfiles, knowledgeTags } from './knowledge-bases.js';
+
+const { bigIntDef, boolDef, createdAtCol, enumCol, enumDef, enumReq, fk, fkNull, idPk, idx, inCheck, intDef, intDefs } =
+  H;
+const {
+  intReq,
   jsonArr,
+  jsonCol,
   jsonObj,
+  jsonReq,
+  nInts,
+  nn,
+  nTxts,
   nullInCheck,
   timestamps,
   ts,
-} from './helpers.js';
-import { knowledgeBases, knowledgeFolders, knowledgeModelProfiles, knowledgeTags } from './knowledge-bases.js';
+  tsCols,
+  txt,
+  txtDef,
+} = H;
+const { txtDefs, txts, uidx } = H;
+
+const TAG_ORIGINS = ['manual', 'auto'] as const;
 
 const tsvector = customType<{ data: string }>({
   dataType: () => 'tsvector',
@@ -62,43 +48,35 @@ export const knowledgeDocuments = pgTable(
     id: idPk(),
     baseId: fk('base_id', () => knowledgeBases.id),
     folderId: fkNull('folder_id', () => knowledgeFolders.id),
-    title: text('title').notNull(),
-    sourceType: enumCol('source_type', knowledgeSourceTypeSchema.options).notNull(),
-    contentKind: enumCol('content_kind', knowledgeContentKindSchema.options).notNull().default('document'),
-    sourceId: text('source_id'),
-    sourceConnectionId: text('source_connection_id'),
-    sourceUrl: text('source_url'),
-    sourcePath: text('source_path'),
-    mimeType: text('mime_type').notNull(),
-    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull().default(0),
-    status: enumCol('status', knowledgeDocumentStatusSchema.options).notNull().default('pending'),
-    disabledReason: enumCol('disabled_reason', knowledgeDisabledReasonSchema.options),
-    currentVersionId: text('current_version_id'),
-    summary: text('summary'),
-    summaryStatus: enumCol('summary_status', knowledgeDocumentSummaryStatusSchema.options).notNull().default('none'),
-    summaryVersionId: text('summary_version_id'),
-    summaryGeneratedAt: ts('summary_generated_at'),
-    summaryError: text('summary_error'),
-    contentHash: text('content_hash'),
+    ...txts('title mimeType'),
+    sourceType: enumReq('source_type', S.knowledgeSourceTypeSchema),
+    contentKind: enumDef('content_kind', S.knowledgeContentKindSchema, 'document'),
+    ...nTxts(
+      'sourceId sourceConnectionId sourceUrl sourcePath currentVersionId summary summaryVersionId summaryError contentHash',
+    ),
+    sizeBytes: bigIntDef('size_bytes'),
+    status: enumDef('status', S.knowledgeDocumentStatusSchema, 'pending'),
+    disabledReason: enumCol('disabled_reason', S.knowledgeDisabledReasonSchema),
+    summaryStatus: enumDef('summary_status', S.knowledgeDocumentSummaryStatusSchema, 'none'),
+    ...tsCols('summaryGeneratedAt lastSyncedAt'),
     metadata: jsonObj('metadata'),
-    lastSyncedAt: ts('last_synced_at'),
     ...timestamps(),
   },
   (t) => [
-    index('knowledge_documents_base_status_idx').on(t.baseId, t.status, t.updatedAt.desc()),
-    index('knowledge_documents_base_folder_idx').on(t.baseId, t.folderId),
-    index('knowledge_documents_base_kind_updated_idx').on(t.baseId, t.contentKind, t.updatedAt),
-    index('knowledge_documents_source_connection_idx').on(t.sourceConnectionId),
-    uniqueIndex('knowledge_documents_source_idx').on(t.baseId, t.sourceType, t.sourceId).where(isNotNull(t.sourceId)),
-    inCheck('knowledge_documents_source_type_check', t.sourceType, knowledgeSourceTypeSchema.options),
-    inCheck('knowledge_documents_status_check', t.status, knowledgeDocumentStatusSchema.options),
-    inCheck('knowledge_documents_content_kind_check', t.contentKind, knowledgeContentKindSchema.options),
-    nullInCheck('knowledge_documents_disabled_reason_check', t.disabledReason, knowledgeDisabledReasonSchema.options),
+    idx('knowledge_documents_base_status_idx', [t.baseId, t.status, t.updatedAt.desc()]),
+    idx('knowledge_documents_base_folder_idx', [t.baseId, t.folderId]),
+    idx('knowledge_documents_base_kind_updated_idx', [t.baseId, t.contentKind, t.updatedAt]),
+    idx('knowledge_documents_source_connection_idx', t.sourceConnectionId),
+    uidx('knowledge_documents_source_idx', [t.baseId, t.sourceType, t.sourceId], isNotNull(t.sourceId)),
+    inCheck('knowledge_documents_source_type_check', t.sourceType, S.knowledgeSourceTypeSchema),
+    inCheck('knowledge_documents_status_check', t.status, S.knowledgeDocumentStatusSchema),
+    inCheck('knowledge_documents_content_kind_check', t.contentKind, S.knowledgeContentKindSchema),
+    nullInCheck('knowledge_documents_disabled_reason_check', t.disabledReason, S.knowledgeDisabledReasonSchema),
     check(
       'knowledge_documents_disabled_status_check',
       sql`(${t.status} = 'disabled') = (${t.disabledReason} is not null)`,
     ),
-    inCheck('knowledge_documents_summary_status_check', t.summaryStatus, knowledgeDocumentSummaryStatusSchema.options),
+    inCheck('knowledge_documents_summary_status_check', t.summaryStatus, S.knowledgeDocumentSummaryStatusSchema),
   ],
 );
 
@@ -107,35 +85,26 @@ export const knowledgeDocumentVersions = pgTable(
   {
     id: idPk(),
     documentId: fk('document_id', () => knowledgeDocuments.id),
-    version: integer('version').notNull(),
-    blobSha256: text('blob_sha256').notNull(),
-    markdownSha256: text('markdown_sha256').notNull(),
-    originalFilename: text('original_filename').notNull(),
-    mimeType: text('mime_type').notNull(),
-    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull().default(0),
+    version: intReq('version'),
+    ...txts('blobSha256 markdownSha256 originalFilename mimeType'),
+    sizeBytes: bigIntDef('size_bytes'),
     sourceRevision: text('source_revision'),
-    origin: enumCol('origin', knowledgeVersionOriginSchema.options).notNull().default('source'),
+    origin: enumDef('origin', S.knowledgeVersionOriginSchema, 'source'),
     parentVersionId: fkNull('parent_version_id', (): AnyPgColumn => knowledgeDocumentVersions.id),
     metadata: jsonObj('metadata'),
-    faq: jsonb('faq').$type<KnowledgeFaq>(),
-    parseStatus: enumCol('parse_status', knowledgeParseStatusSchema.options).notNull(),
+    faq: jsonCol<S.KnowledgeFaq>('faq'),
+    parseStatus: enumReq('parse_status', S.knowledgeParseStatusSchema),
     pageMap: jsonArr<{ page: number; startOffset: number; endOffset: number }>('page_map'),
-    images: jsonArr<{
-      name: string;
-      sha256: string;
-      mimeType: string;
-      page: number;
-      warnings: string[];
-    }>('images'),
+    images: jsonArr<{ name: string; sha256: string; mimeType: string; page: number; warnings: string[] }>('images'),
     embeddingProfileId: fk('embedding_profile_id', () => knowledgeModelProfiles.id, 'restrict'),
     ...createdAtCol(),
   },
   (t) => [
-    uniqueIndex('knowledge_document_versions_document_version_idx').on(t.documentId, t.version),
-    index('knowledge_document_versions_blob_idx').on(t.blobSha256),
-    index('knowledge_document_versions_parent_idx').on(t.parentVersionId),
-    inCheck('knowledge_document_versions_parse_status_check', t.parseStatus, knowledgeParseStatusSchema.options),
-    inCheck('knowledge_document_versions_origin_check', t.origin, knowledgeVersionOriginSchema.options),
+    uidx('knowledge_document_versions_document_version_idx', [t.documentId, t.version]),
+    idx('knowledge_document_versions_blob_idx', t.blobSha256),
+    idx('knowledge_document_versions_parent_idx', t.parentVersionId),
+    inCheck('knowledge_document_versions_parse_status_check', t.parseStatus, S.knowledgeParseStatusSchema),
+    inCheck('knowledge_document_versions_origin_check', t.origin, S.knowledgeVersionOriginSchema),
   ],
 );
 
@@ -147,36 +116,31 @@ export const knowledgeChunks = pgTable(
     documentId: fk('document_id', () => knowledgeDocuments.id),
     versionId: fk('version_id', () => knowledgeDocumentVersions.id),
     folderId: fkNull('folder_id', () => knowledgeFolders.id),
-    ordinal: integer('ordinal').notNull(),
-    parentOrdinal: integer('parent_ordinal'),
-    indexRole: enumCol('index_role', knowledgeChunkIndexRoleSchema.options).notNull().default('leaf'),
-    kind: enumCol('kind', knowledgeChunkKindSchema.options).notNull().default('text'),
+    ordinal: intReq('ordinal'),
+    ...nInts('parentOrdinal pageFrom pageTo'),
+    indexRole: enumDef('index_role', S.knowledgeChunkIndexRoleSchema, 'leaf'),
+    kind: enumDef('kind', S.knowledgeChunkKindSchema, 'text'),
     heading: text('heading'),
-    content: text('content').notNull().default(''),
-    searchText: text('search_text').notNull().default(''),
+    ...txtDefs('content searchText'),
     searchVector: tsvector('search_vector').generatedAlwaysAs(sql`to_tsvector('simple', search_text)`),
-    embedding: vector('embedding', { dimensions: KNOWLEDGE_EMBEDDING_DIMENSIONS }),
-    enabled: boolean('enabled').notNull().default(true),
-    editedByUser: boolean('edited_by_user').notNull().default(false),
-    pageFrom: integer('page_from'),
-    pageTo: integer('page_to'),
-    locator: jsonb('locator').$type<KnowledgeLocator>(),
-    tokenCount: integer('token_count').notNull().default(0),
+    embedding: vector('embedding', { dimensions: S.KNOWLEDGE_EMBEDDING_DIMENSIONS }),
+    enabled: boolDef('enabled', true),
+    editedByUser: boolDef('edited_by_user'),
+    locator: jsonCol<S.KnowledgeLocator>('locator'),
+    tokenCount: intDef('token_count'),
     metadata: jsonObj('metadata'),
     ...timestamps(),
   },
   (t) => [
-    uniqueIndex('knowledge_chunks_version_ordinal_idx').on(t.versionId, t.ordinal),
+    uidx('knowledge_chunks_version_ordinal_idx', [t.versionId, t.ordinal]),
     index('knowledge_chunks_search_idx').using('gin', t.searchVector),
-    index('knowledge_chunks_base_document_idx').on(t.baseId, t.documentId),
-    index('knowledge_chunks_parent_lookup_idx')
-      .on(t.versionId, t.parentOrdinal, t.ordinal, t.id)
-      .where(sql`${t.parentOrdinal} is not null`),
+    idx('knowledge_chunks_base_document_idx', [t.baseId, t.documentId]),
+    idx('knowledge_chunks_parent_lookup_idx', [t.versionId, t.parentOrdinal, t.ordinal, t.id], nn(t.parentOrdinal)),
     index('knowledge_chunks_embedding_idx')
       .using('hnsw', t.embedding.op('vector_cosine_ops'))
       .where(sql`${t.enabled} and ${t.embedding} is not null`),
-    inCheck('knowledge_chunks_kind_check', t.kind, knowledgeChunkKindSchema.options),
-    inCheck('knowledge_chunks_index_role_check', t.indexRole, knowledgeChunkIndexRoleSchema.options),
+    inCheck('knowledge_chunks_kind_check', t.kind, S.knowledgeChunkKindSchema),
+    inCheck('knowledge_chunks_index_role_check', t.indexRole, S.knowledgeChunkIndexRoleSchema),
   ],
 );
 
@@ -185,14 +149,12 @@ export const knowledgeDocumentTags = pgTable(
   {
     documentId: fk('document_id', () => knowledgeDocuments.id),
     tagId: fk('tag_id', () => knowledgeTags.id),
-    origin: text('origin', { enum: ['manual', 'auto'] })
-      .notNull()
-      .default('manual'),
+    origin: enumDef('origin', TAG_ORIGINS, 'manual'),
   },
   (t) => [
-    uniqueIndex('knowledge_document_tags_pk').on(t.documentId, t.tagId),
-    index('knowledge_document_tags_tag_idx').on(t.tagId),
-    check('knowledge_document_tags_origin_check', sql`${t.origin} in ('manual', 'auto')`),
+    uidx('knowledge_document_tags_pk', [t.documentId, t.tagId]),
+    idx('knowledge_document_tags_tag_idx', t.tagId),
+    inCheck('knowledge_document_tags_origin_check', t.origin, TAG_ORIGINS),
   ],
 );
 
@@ -201,22 +163,19 @@ export const knowledgeSources = pgTable(
   {
     id: idPk(),
     baseId: fk('base_id', () => knowledgeBases.id),
-    type: enumCol('type', knowledgeSourceConfigTypeSchema.options).notNull(),
-    name: text('name').notNull(),
+    type: enumReq('type', S.knowledgeSourceConfigTypeSchema),
+    name: txt('name'),
     config: jsonObj('config'),
-    secretsEncrypted: text('secrets_encrypted'),
-    status: enumCol('status', knowledgeSourceStatusSchema.options).notNull().default('active'),
-    syncCron: text('sync_cron'),
+    ...nTxts('secretsEncrypted syncCron lastSyncStatus lastError'),
+    status: enumDef('status', S.knowledgeSourceStatusSchema, 'active'),
     cursor: jsonObj('cursor'),
     lastSyncAt: ts('last_sync_at'),
-    lastSyncStatus: text('last_sync_status'),
-    lastError: text('last_error'),
     ...timestamps(),
   },
   (t) => [
-    index('knowledge_sources_base_idx').on(t.baseId),
-    inCheck('knowledge_sources_type_check', t.type, knowledgeSourceConfigTypeSchema.options),
-    inCheck('knowledge_sources_status_check', t.status, knowledgeSourceStatusSchema.options),
+    idx('knowledge_sources_base_idx', t.baseId),
+    inCheck('knowledge_sources_type_check', t.type, S.knowledgeSourceConfigTypeSchema),
+    inCheck('knowledge_sources_status_check', t.status, S.knowledgeSourceStatusSchema),
   ],
 );
 
@@ -225,15 +184,15 @@ export const knowledgeSourceRanges = pgTable(
   {
     id: idPk(),
     sourceId: fk('source_id', () => knowledgeSources.id),
-    kind: enumCol('kind', knowledgeSourceRangeKindSchema.options).notNull(),
-    externalId: text('external_id').notNull(),
+    kind: enumReq('kind', S.knowledgeSourceRangeKindSchema),
+    externalId: txt('external_id'),
     ref: text('ref'),
     paths: jsonArr('paths'),
-    enabled: boolean('enabled').notNull().default(true),
+    enabled: boolDef('enabled', true),
   },
   (t) => [
-    uniqueIndex('knowledge_source_ranges_scope_idx').on(t.sourceId, t.kind, t.externalId, sql`coalesce(${t.ref}, '')`),
-    inCheck('knowledge_source_ranges_kind_check', t.kind, knowledgeSourceRangeKindSchema.options),
+    uidx('knowledge_source_ranges_scope_idx', [t.sourceId, t.kind, t.externalId, sql`coalesce(${t.ref}, '')`]),
+    inCheck('knowledge_source_ranges_kind_check', t.kind, S.knowledgeSourceRangeKindSchema),
   ],
 );
 
@@ -245,7 +204,7 @@ export const knowledgeDocumentSourceRanges = pgTable(
   },
   (t) => [
     primaryKey({ name: 'knowledge_document_source_ranges_pk', columns: [t.documentId, t.rangeId] }),
-    index('knowledge_document_source_ranges_range_idx').on(t.rangeId),
+    idx('knowledge_document_source_ranges_range_idx', t.rangeId),
   ],
 );
 
@@ -254,27 +213,20 @@ export const knowledgeSyncRuns = pgTable(
   {
     id: idPk(),
     sourceId: fk('source_id', () => knowledgeSources.id),
-    status: enumCol('status', knowledgeJobStatusSchema.options).notNull().default('queued'),
-    startedAt: ts('started_at'),
-    endedAt: ts('ended_at'),
-    cursorBefore: jsonb('cursor_before').$type<Record<string, unknown>>(),
-    cursorAfter: jsonb('cursor_after').$type<Record<string, unknown>>(),
+    status: enumDef('status', S.knowledgeJobStatusSchema, 'queued'),
+    ...tsCols('startedAt endedAt'),
+    cursorBefore: jsonCol<Record<string, unknown>>('cursor_before'),
+    cursorAfter: jsonCol<Record<string, unknown>>('cursor_after'),
     stats: jsonb('stats')
-      .$type<{
-        listed: number;
-        created: number;
-        updated: number;
-        disabled: number;
-        failed: number;
-      }>()
+      .$type<{ listed: number; created: number; updated: number; disabled: number; failed: number }>()
       .notNull()
       .default({ listed: 0, created: 0, updated: 0, disabled: 0, failed: 0 }),
     error: text('error'),
     ...createdAtCol(),
   },
   (t) => [
-    index('knowledge_sync_runs_source_idx').on(t.sourceId, t.createdAt.desc()),
-    inCheck('knowledge_sync_runs_status_check', t.status, knowledgeJobStatusSchema.options),
+    idx('knowledge_sync_runs_source_idx', [t.sourceId, t.createdAt.desc()]),
+    inCheck('knowledge_sync_runs_status_check', t.status, S.knowledgeJobStatusSchema),
   ],
 );
 
@@ -285,18 +237,17 @@ export const knowledgeSyncItems = pgTable(
     syncRunId: fk('sync_run_id', () => knowledgeSyncRuns.id),
     sourceId: fk('source_id', () => knowledgeSources.id),
     rangeId: fkNull('range_id', () => knowledgeSourceRanges.id),
-    externalId: text('external_id').notNull(),
+    ...txts('externalId code'),
     documentId: fkNull('document_id', () => knowledgeDocuments.id),
-    status: enumCol('status', knowledgeSyncItemStatusSchema.options).notNull(),
-    code: text('code').notNull(),
-    message: text('message').notNull().default(''),
-    retryable: boolean('retryable').notNull().default(false),
+    status: enumReq('status', S.knowledgeSyncItemStatusSchema),
+    message: txtDef('message'),
+    retryable: boolDef('retryable'),
     ...createdAtCol(),
   },
   (t) => [
-    index('knowledge_sync_items_run_idx').on(t.syncRunId, t.createdAt),
-    index('knowledge_sync_items_source_idx').on(t.sourceId, t.createdAt),
-    inCheck('knowledge_sync_items_status_check', t.status, knowledgeSyncItemStatusSchema.options),
+    idx('knowledge_sync_items_run_idx', [t.syncRunId, t.createdAt]),
+    idx('knowledge_sync_items_source_idx', [t.sourceId, t.createdAt]),
+    inCheck('knowledge_sync_items_status_check', t.status, S.knowledgeSyncItemStatusSchema),
     check('knowledge_sync_items_message_check', sql`char_length(${t.message}) <= 500`),
   ],
 );
@@ -305,27 +256,24 @@ export const knowledgeJobs = pgTable(
   'knowledge_jobs',
   {
     id: idPk(),
-    type: enumCol('type', knowledgeJobTypeSchema.options).notNull(),
+    type: enumReq('type', S.knowledgeJobTypeSchema),
     baseId: fkNull('base_id', () => knowledgeBases.id, 'cascade'),
     documentId: fkNull('document_id', () => knowledgeDocuments.id, 'cascade'),
     sourceId: fkNull('source_id', () => knowledgeSources.id, 'cascade'),
-    status: enumCol('status', knowledgeJobStatusSchema.options).notNull().default('queued'),
-    step: text('step'),
-    progress: integer('progress').notNull().default(0),
-    attempts: integer('attempts').notNull().default(0),
-    error: text('error'),
-    result: jsonb('result').$type<KnowledgeSourceProbeResult>(),
-    payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+    status: enumDef('status', S.knowledgeJobStatusSchema, 'queued'),
+    ...nTxts('step error'),
+    ...intDefs('progress attempts'),
+    result: jsonCol<S.KnowledgeSourceProbeResult>('result'),
+    payload: jsonReq<Record<string, unknown>>('payload'),
     ...createdAtCol(),
-    startedAt: ts('started_at'),
-    endedAt: ts('ended_at'),
+    ...tsCols('startedAt endedAt'),
   },
   (t) => [
-    index('knowledge_jobs_status_created_idx').on(t.status, t.createdAt),
-    index('knowledge_jobs_base_created_idx').on(t.baseId, t.createdAt.desc()),
-    index('knowledge_jobs_document_idx').on(t.documentId),
-    inCheck('knowledge_jobs_type_check', t.type, knowledgeJobTypeSchema.options),
-    inCheck('knowledge_jobs_status_check', t.status, knowledgeJobStatusSchema.options),
+    idx('knowledge_jobs_status_created_idx', [t.status, t.createdAt]),
+    idx('knowledge_jobs_base_created_idx', [t.baseId, t.createdAt.desc()]),
+    idx('knowledge_jobs_document_idx', t.documentId),
+    inCheck('knowledge_jobs_type_check', t.type, S.knowledgeJobTypeSchema),
+    inCheck('knowledge_jobs_status_check', t.status, S.knowledgeJobStatusSchema),
   ],
 );
 
@@ -334,18 +282,17 @@ export const knowledgeWikiPages = pgTable(
   {
     id: idPk(),
     baseId: fk('base_id', () => knowledgeBases.id),
-    slug: text('slug').notNull(),
-    title: text('title').notNull(),
+    ...txts('slug title'),
     parentId: fkNull('parent_id', (): AnyPgColumn => knowledgeWikiPages.id),
-    position: integer('position').notNull().default(0),
-    status: enumCol('status', knowledgeWikiPageStatusSchema.options).notNull().default('draft'),
+    position: intDef('position'),
+    status: enumDef('status', S.knowledgeWikiPageStatusSchema, 'draft'),
     currentVersionId: text('current_version_id'),
     ...timestamps(),
   },
   (t) => [
-    uniqueIndex('knowledge_wiki_pages_base_slug_idx').on(t.baseId, t.slug),
-    index('knowledge_wiki_pages_base_parent_idx').on(t.baseId, t.parentId, t.position),
-    inCheck('knowledge_wiki_pages_status_check', t.status, knowledgeWikiPageStatusSchema.options),
+    uidx('knowledge_wiki_pages_base_slug_idx', [t.baseId, t.slug]),
+    idx('knowledge_wiki_pages_base_parent_idx', [t.baseId, t.parentId, t.position]),
+    inCheck('knowledge_wiki_pages_status_check', t.status, S.knowledgeWikiPageStatusSchema),
   ],
 );
 
@@ -354,16 +301,15 @@ export const knowledgeWikiVersions = pgTable(
   {
     id: idPk(),
     pageId: fk('page_id', () => knowledgeWikiPages.id),
-    version: integer('version').notNull(),
-    markdown: text('markdown').notNull(),
+    version: intReq('version'),
+    ...txts('markdown model'),
     sourceChunkIds: jsonArr('source_chunk_ids'),
-    model: text('model').notNull(),
-    generatedBy: enumCol('generated_by', knowledgeWikiGeneratedBySchema.options).notNull(),
+    generatedBy: enumReq('generated_by', S.knowledgeWikiGeneratedBySchema),
     ...createdAtCol(),
   },
   (t) => [
-    uniqueIndex('knowledge_wiki_versions_page_version_idx').on(t.pageId, t.version),
-    inCheck('knowledge_wiki_versions_generated_by_check', t.generatedBy, knowledgeWikiGeneratedBySchema.options),
+    uidx('knowledge_wiki_versions_page_version_idx', [t.pageId, t.version]),
+    inCheck('knowledge_wiki_versions_generated_by_check', t.generatedBy, S.knowledgeWikiGeneratedBySchema),
   ],
 );
 
@@ -374,10 +320,10 @@ export const knowledgeWikiSources = pgTable(
     documentId: fkNull('document_id', () => knowledgeDocuments.id),
     versionId: fkNull('version_id', () => knowledgeDocumentVersions.id),
     chunkId: fkNull('chunk_id', () => knowledgeChunks.id),
-    stale: boolean('stale').notNull().default(false),
+    stale: boolDef('stale'),
   },
   (t) => [
-    uniqueIndex('knowledge_wiki_sources_page_chunk_idx').on(t.pageId, t.chunkId),
-    index('knowledge_wiki_sources_document_idx').on(t.documentId),
+    uidx('knowledge_wiki_sources_page_chunk_idx', [t.pageId, t.chunkId]),
+    idx('knowledge_wiki_sources_document_idx', t.documentId),
   ],
 );

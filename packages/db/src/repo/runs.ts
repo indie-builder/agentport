@@ -1,21 +1,6 @@
-import { AppError, mergeToolSteps, toStep } from '@agentport/core';
-import {
-  type AccessFilter,
-  type AgentDefinition,
-  type AgentDefinitionServer,
-  agentPermissionAllows,
-  buildRunWebhookEvent,
-  decodeCursor,
-  encodeCursor,
-  isActiveRunStatus,
-  type ResolvedRuntimeEnvironment,
-  type RunErrorKind,
-  type RunPendingAction,
-  type RunStatus,
-  type RunStep,
-  type RunTrigger,
-} from '@agentport/shared';
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, or, type SQL, sql } from 'drizzle-orm';
+import { fail, mergeToolSteps, toStep } from '@agentport/core';
+import * as SH from '@agentport/shared';
+import * as D from 'drizzle-orm';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
@@ -23,61 +8,17 @@ import * as S from '../schema.js';
 import { getAgentRelation, getAuthUserForPrincipal, getUserAccess, ownerScopeWhere } from './access.js';
 import { getAgentsByIds, getAgentVersion, getBoundServersByAgentIds } from './agents.js';
 import * as C from './crud.js';
-import {
-  type CursorPage,
-  cursorValueSql,
-  getRunChannelAccess,
-  isCanonicalTimestamp,
-  keysetPage,
-  markChannelWakeEnqueued,
-} from './crud.js';
 import { markBySource } from './ops.js';
 import { consumeInstructionPolicyApproval } from './runs-policy.js';
 import { enqueueWebhookEvent } from './security.js';
 
-const {
-  agentRuns: ar,
-  agentServers: asv,
-  agents: ag,
-  approvalRequests: apr,
-  channelWakes: cw,
-  conversations: cv,
-  messages: msg,
-  runFeedback: rf,
-  runInstructions: ri,
-  runQuestions: rq,
-  servers: sv,
-} = S;
+const { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, or, sql } = D;
+const { agentRuns: ar, agentServers: asv, agents: ag, approvalRequests: apr, channelWakes: cw } = S;
+const { conversations: cv, messages: msg, runFeedback: rf, runInstructions: ri, runQuestions: rq, servers: sv } = S;
 
-export type RunFeedbackRow = typeof rf.$inferSelect;
-export type RunListItem = Pick<
-  typeof ar.$inferSelect,
-  | 'id'
-  | 'scheduleId'
-  | 'agentId'
-  | 'status'
-  | 'startedAt'
-  | 'endedAt'
-  | 'latencyMs'
-  | 'costUsd'
-  | 'turns'
-  | 'inputTokens'
-  | 'outputTokens'
-  | 'error'
-  | 'agentVersion'
-> & { agentName: string | null };
-
-export type RunDetail = {
-  run: RunListItem &
-    Pick<
-      typeof ar.$inferSelect,
-      'conversationId' | 'channelId' | 'channelTriggerMessageId' | 'initiatedBy' | 'sessionId' | 'sandboxId'
-    > & {
-      runtimeEnvironment: ResolvedRuntimeEnvironment | null;
-    };
-  steps: RunStep[];
-  conversation: { id: string; agentId: string; title: string };
-};
+const arCrud = C.entityCrud(ar);
+const rfCrud = C.childCrud(rf, rf.runId, C.orderPair(rf.createdAt, rf.id, 'asc'));
+const nowSql = sql`clock_timestamp()`;
 
 export type RecheckApproval = (
   tx: Transaction,
@@ -88,60 +29,38 @@ export type RecheckApproval = (
 
 export const neverStartedFailureFilter = () =>
   and(eq(ar.status, 'failed'), eq(ar.errorKind, 'infra'), isNull(ar.startedAt));
-
 export const isNeverStartedFailure = (
   run: { status: string; errorKind: string | null; startedAt: Date | null } | null | undefined,
 ) => run?.status === 'failed' && run.errorKind === 'infra' && run.startedAt === null;
 
 const runCols = {
-  ...C.pickCols(
-    ar,
-    'id',
-    'agentId',
-    'status',
-    'trigger',
-    'scheduleId',
-    'startedAt',
-    'endedAt',
-    'latencyMs',
-    'costUsd',
-    'turns',
-    'inputTokens',
-    'outputTokens',
-    'error',
-    'agentVersion',
-  ),
+  ...C.pickCols(ar, 'id', 'agentId', 'status', 'trigger', 'scheduleId', 'startedAt', 'endedAt'),
+  ...C.pickCols(ar, 'latencyMs', 'costUsd', 'turns', 'inputTokens', 'outputTokens', 'error', 'agentVersion'),
   agentName: ag.name,
 };
 
+type RunFilter = { agentId?: string; status?: SH.RunStatus; trigger?: SH.RunTrigger };
+
 export async function listRuns(
   db: Database,
-  o: {
-    agentId?: string;
-    status?: RunStatus;
-    trigger?: RunTrigger;
-    since?: Date;
-    cursor?: string;
-    limit: number;
-    access: AccessFilter;
-  },
-): Promise<CursorPage<RunListItem> | null> {
-  const filters: SQL[] = [
+  o: RunFilter & { since?: Date; cursor?: string; limit: number; access: SH.AccessFilter },
+) {
+  const filters: (D.SQL | undefined)[] = [
     isNull(ar.channelId),
-    ...[
-      ownerScopeWhere(ar.initiatedBy, o.access),
-      C.optEq(ar.agentId, o.agentId),
-      C.optEq(ar.status, o.status),
-      C.optEq(ar.trigger, o.trigger),
-      o.since && gte(ar.startedAt, o.since),
-    ].filter((c): c is SQL => c !== undefined),
+    ownerScopeWhere(ar.initiatedBy, o.access),
+    C.optEq(ar.agentId, o.agentId),
+    C.optEq(ar.status, o.status),
+    C.optEq(ar.trigger, o.trigger),
+    o.since && gte(ar.startedAt, o.since),
   ];
   if (o.cursor !== undefined) {
-    const parts = decodeCursor(o.cursor, 2);
-    const [curStart, anchorId] = parts ?? [];
-    if (!parts || curStart === undefined || !anchorId || anchorId.includes('\u0000')) return null;
-    if (curStart !== '' && !isCanonicalTimestamp(curStart)) return null;
-    if (!(await C.existsWhere(db, ar, ...filters, eq(ar.id, anchorId)))) return null;
+    const [curStart, anchorId] = SH.decodeCursor(o.cursor, 2) ?? [];
+    const bad =
+      curStart === undefined ||
+      !anchorId ||
+      anchorId.includes('\u0000') ||
+      (curStart !== '' && !C.isCanonicalTimestamp(curStart));
+    if (bad || !(await C.existsWhere(db, ar, ...filters, eq(ar.id, anchorId)))) return null;
     filters.push(
       curStart === ''
         ? sql`(${ar.startedAt} is null and ${ar.id} < ${anchorId})`
@@ -149,71 +68,49 @@ export async function listRuns(
     );
   }
   const rows = await db
-    .select({ ...runCols, startedAtCursor: cursorValueSql(ar.startedAt) })
+    .select({ ...runCols, startedAtCursor: C.cursorValueSql(ar.startedAt) })
     .from(ar)
     .leftJoin(ag, eq(ag.id, ar.agentId))
-    .where(and(...filters))
+    .where(C.whereAnd(...filters))
     .orderBy(sql`${ar.startedAt} desc nulls last`, desc(ar.id))
     .limit(o.limit + 1);
   const last = rows.length > o.limit ? rows[o.limit - 1] : undefined;
   return {
     items: rows.slice(0, o.limit).map(({ startedAtCursor: _, ...item }) => item),
-    nextCursor: last ? encodeCursor([last.startedAtCursor ?? '', last.id]) : null,
+    nextCursor: last ? SH.encodeCursor([last.startedAtCursor ?? '', last.id]) : null,
   };
 }
 
+type PersonalRunFilter = RunFilter & { businessId: string; since: Date; until: Date };
 const personalRunWhere = (businessId: string, since: Date, until: Date) => [
   eq(ar.subjectKind, 'user'),
   eq(ar.initiatedBy, businessId),
   gte(ar.createdAt, since),
   lte(ar.createdAt, until),
 ];
-
-const personalRunRows = (db: Database, businessId: string, where: SQL | undefined, limit: number) =>
-  db
-    .select({
-      ...runCols,
-      createdAt: ar.createdAt,
-      conversationId: sql<
-        string | null
-      >`case when ${cv.createdBy} = ${businessId} then ${ar.conversationId} else null end`,
-    })
-    .from(ar)
-    .leftJoin(ag, eq(ag.id, ar.agentId))
-    .leftJoin(cv, eq(cv.id, ar.conversationId))
-    .where(where)
-    .orderBy(desc(ar.createdAt), desc(ar.id))
-    .limit(limit);
-
-const personalFilters = (o: {
-  businessId: string;
-  since: Date;
-  until: Date;
-  agentId?: string;
-  status?: RunStatus;
-  trigger?: RunTrigger;
-}) => [
+const personalFilters = (o: PersonalRunFilter) => [
   ...personalRunWhere(o.businessId, o.since, o.until),
   isNull(ar.channelId),
   C.optEq(ar.agentId, o.agentId),
   C.optEq(ar.status, o.status),
   C.optEq(ar.trigger, o.trigger),
 ];
+const personalRunRows = (db: Database, businessId: string, where: D.SQL | undefined, limit: number) => {
+  const conversationId = sql<
+    string | null
+  >`case when ${cv.createdBy} = ${businessId} then ${ar.conversationId} else null end`;
+  return db
+    .select({ ...runCols, createdAt: ar.createdAt, conversationId })
+    .from(ar)
+    .leftJoin(ag, eq(ag.id, ar.agentId))
+    .leftJoin(cv, eq(cv.id, ar.conversationId))
+    .where(where)
+    .orderBy(...C.orderPair(ar.createdAt, ar.id))
+    .limit(limit);
+};
 
-export const listPersonalRuns = (
-  db: Database,
-  o: {
-    businessId: string;
-    since: Date;
-    until: Date;
-    agentId?: string;
-    status?: RunStatus;
-    trigger?: RunTrigger;
-    cursor?: string;
-    limit: number;
-  },
-) =>
-  keysetPage(db, {
+export const listPersonalRuns = (db: Database, o: PersonalRunFilter & { cursor?: string; limit: number }) =>
+  C.keysetPage(db, {
     table: ar,
     cursor: o.cursor,
     limit: o.limit,
@@ -221,58 +118,35 @@ export const listPersonalRuns = (
     load: ({ where, limit }) => personalRunRows(db, o.businessId, where, limit),
   });
 
-export async function listPersonalRunsForExport(
-  db: Database,
-  o: {
-    businessId: string;
-    since: Date;
-    until: Date;
-    agentId?: string;
-    status?: RunStatus;
-    trigger?: RunTrigger;
-  },
-) {
+export async function listPersonalRunsForExport(db: Database, o: PersonalRunFilter) {
   const rows = await personalRunRows(db, o.businessId, C.whereAnd(...personalFilters(o)), 5001);
   return { items: rows.slice(0, 5000), truncated: rows.length > 5000 };
 }
 
-export async function personalUsageSummary(db: Database, o: { businessId: string; since: Date; until: Date }) {
-  const [r] = await db
-    .select({
-      runCount: sql<number>`count(*)::int`,
-      succeeded: sql<number>`count(*) filter (where ${ar.status} = 'succeeded')::int`,
-      failed: sql<number>`count(*) filter (where ${ar.status} = 'failed')::int`,
-      cancelled: sql<number>`count(*) filter (where ${ar.status} = 'cancelled')::int`,
-      timeout: sql<number>`count(*) filter (where ${ar.status} = 'timeout')::int`,
-      queued: sql<number>`count(*) filter (where ${ar.status} = 'queued')::int`,
-      running: sql<number>`count(*) filter (where ${ar.status} = 'running')::int`,
-      inputTokens: sql<number>`coalesce(sum(${ar.inputTokens}), 0)::int`,
-      outputTokens: sql<number>`coalesce(sum(${ar.outputTokens}), 0)::int`,
-      costUsd: sql<string | null>`sum(${ar.costUsd})::text`,
-      costRecordedRuns: sql<number>`count(*) filter (where ${ar.costUsd} is not null)::int`,
-    })
-    .from(ar)
-    .where(and(...personalRunWhere(o.businessId, o.since, o.until)));
-  const runCount = r?.runCount ?? 0;
-  const costRecordedRuns = r?.costRecordedRuns ?? 0;
-  return {
-    runCount,
-    succeeded: r?.succeeded ?? 0,
-    failed: r?.failed ?? 0,
-    cancelled: r?.cancelled ?? 0,
-    timeout: r?.timeout ?? 0,
-    queued: r?.queued ?? 0,
-    running: r?.running ?? 0,
-    inputTokens: r?.inputTokens ?? 0,
-    outputTokens: r?.outputTokens ?? 0,
-    costUsd: r?.costUsd ?? null,
-    costRecordedRuns,
-    costMissingRuns: runCount - costRecordedRuns,
-  };
-}
+const statusCount = (s: SH.RunStatus) => sql<number>`count(*) filter (where ${ar.status} = ${s})::int`;
 
-export const isRunActive = async (db: Database, runId: string) =>
-  isActiveRunStatus((await C.getById(db, ar, runId))?.status);
+export async function personalUsageSummary(db: Database, o: { businessId: string; since: Date; until: Date }) {
+  const cols = {
+    runCount: sql<number>`count(*)::int`,
+    succeeded: statusCount('succeeded'),
+    failed: statusCount('failed'),
+    cancelled: statusCount('cancelled'),
+    timeout: statusCount('timeout'),
+    queued: statusCount('queued'),
+    running: statusCount('running'),
+    inputTokens: sql<number>`coalesce(sum(${ar.inputTokens}), 0)::int`,
+    outputTokens: sql<number>`coalesce(sum(${ar.outputTokens}), 0)::int`,
+    costUsd: sql<string | null>`sum(${ar.costUsd})::text`,
+    costRecordedRuns: sql<number>`count(*) filter (where ${ar.costUsd} is not null)::int`,
+  };
+  const r = C.mustFirst(
+    await db
+      .select(cols)
+      .from(ar)
+      .where(and(...personalRunWhere(o.businessId, o.since, o.until))),
+  );
+  return { ...r, costMissingRuns: r.runCount - r.costRecordedRuns };
+}
 
 const runServerScope = (serverId: string) =>
   sql`((${ar.serverIds} is not null and ${ar.serverIds} @> ${JSON.stringify([serverId])}::jsonb) or (${ar.serverIds} is null and exists (select 1 from ${asv} where ${asv.serverId} = ${serverId} and (${asv.agentId} = ${ar.agentId} or exists (select 1 from ${ag} child where child.id = ${asv.agentId} and child.parent_id = ${ar.agentId} and child.enabled)))))`;
@@ -281,114 +155,115 @@ export async function getRunServerSnapshot(
   db: DbHandle,
   runId: string,
   serverId: string,
-): Promise<AgentDefinitionServer | null> {
-  const cols = C.pickCols(ar, 'agentId', 'agentVersion', 'definitionSnapshot', 'startedAt', 'serverIds');
-  const [run] = await db.select(cols).from(ar).where(eq(ar.id, runId)).limit(1);
+): Promise<SH.AgentDefinitionServer | null> {
+  const runColsSnap = C.pickCols(ar, 'agentId', 'agentVersion', 'definitionSnapshot', 'startedAt', 'serverIds');
+  const [run] = await db.select(runColsSnap).from(ar).where(eq(ar.id, runId)).limit(1);
   if (!run) return null;
   const ver = run.agentVersion !== null ? await getAgentVersion(db, run.agentId, run.agentVersion) : null;
   if (run.definitionSnapshot === null && run.agentVersion !== null && !ver?.definition)
-    throw new AppError('FORBIDDEN', '主智能体发布版本不存在，无法确认工具定义');
+    fail('FORBIDDEN', '主智能体发布版本不存在，无法确认工具定义');
   const def = run.definitionSnapshot ?? ver?.definition ?? null;
-  const agC = C.pickCols(ag, 'id', 'publishedVersion', 'publishedAt', 'enabled');
-  const liveRefs = def ? null : await db.select(agC).from(ag).where(eq(ag.parentId, run.agentId)).orderBy(asc(ag.id));
+  const agCols = C.pickCols(ag, 'id', 'publishedVersion', 'publishedAt', 'enabled');
+  const liveRefs = def
+    ? null
+    : await db.select(agCols).from(ag).where(eq(ag.parentId, run.agentId)).orderBy(asc(ag.id));
   const rawRefs = def ? def.resources.subAgents : (liveRefs ?? []);
   const subIds = rawRefs.map((c) => c.id);
   const liveRows = liveRefs ?? (subIds.length ? await getAgentsByIds(db, subIds) : []);
   const liveMap = new Map(liveRows.map((c) => [c.id, c.enabled]));
-  const children: { agentId: string; definition: AgentDefinition | null }[] = [];
+  const children: { agentId: string; definition: SH.AgentDefinition | null }[] = [];
   let failReason: string | null = null;
   for (const ref of rawRefs) {
     const pv = ref.publishedVersion;
     const cVer = pv === null ? null : await getAgentVersion(db, ref.id, pv);
     const pubAt = 'publishedAt' in ref ? ref.publishedAt : null;
-    const stale = def === null && pv !== null && (!run.startedAt || !pubAt || pubAt > run.startedAt);
     if (liveMap.get(ref.id) !== true) failReason ??= '子专家已停用或移除，无法确认工具定义';
     else if (def !== null && pv === null) failReason ??= '子专家未固定发布版本，无法确认工具定义';
     else if (pv !== null && !cVer?.definition) failReason ??= '子专家发布版本不存在，无法确认工具定义';
-    else if (stale) failReason ??= '子专家在运行开始后重新发布，无法确认工具定义';
+    else if (def === null && pv !== null && (!run.startedAt || !pubAt || pubAt > run.startedAt))
+      failReason ??= '子专家在运行开始后重新发布，无法确认工具定义';
     else children.push({ agentId: ref.id, definition: cVer?.definition ?? null });
   }
   const liveIds = [run.agentId, ...children.filter((c) => c.definition === null).map((c) => c.agentId)];
   const live = liveIds.length ? await getBoundServersByAgentIds(db, liveIds) : null;
-  const of = (aid: string, d: AgentDefinition | null): AgentDefinitionServer[] =>
+  const of = (aid: string, d: SH.AgentDefinition | null): SH.AgentDefinitionServer[] =>
     d ? d.resources.servers : (live?.get(aid) ?? []).map((r) => ({ ...r, updatedAt: r.updatedAt.toISOString() }));
-  const all = [...of(run.agentId, def), ...children.flatMap((c) => of(c.agentId, c.definition))];
-  const server = all.find((s) => s.id === serverId);
-  if (failReason && (def === null || !server)) throw new AppError('FORBIDDEN', failReason);
-  if (!server) throw new AppError('FORBIDDEN', '工具所属连接器绑定已移除或变更，无法确认工具定义');
+  const server = [...of(run.agentId, def), ...children.flatMap((c) => of(c.agentId, c.definition))].find(
+    (s) => s.id === serverId,
+  );
+  if (failReason && (def === null || !server)) fail('FORBIDDEN', failReason);
+  if (!server) fail('FORBIDDEN', '工具所属连接器绑定已移除或变更，无法确认工具定义');
   return server;
 }
 
-export const getRunConversationId = async (db: Database, runId: string) =>
-  (await C.getById(db, ar, runId))?.conversationId ?? null;
-export const getRunInitiator = async (db: DbHandle, runId: string) =>
-  (await C.getById(db, ar, runId))?.initiatedBy ?? null;
-export const getRunAgentId = async (db: DbHandle, runId: string) => (await C.getById(db, ar, runId))?.agentId ?? null;
+export const isRunActive = async (db: Database, runId: string) =>
+  SH.isActiveRunStatus((await C.val(db, ar, ar.status, eq(ar.id, runId))) ?? undefined);
+export const getRunConversationId = (db: Database, runId: string) => C.val(db, ar, ar.conversationId, eq(ar.id, runId));
+export const getRunInitiator = (db: DbHandle, runId: string) => C.val(db, ar, ar.initiatedBy, eq(ar.id, runId));
+export const getRunAgentId = (db: DbHandle, runId: string) => C.val(db, ar, ar.agentId, eq(ar.id, runId));
 export const isRunBoundToServer = (db: DbHandle, runId: string, serverId: string) =>
   C.existsWhere(db, ar, eq(ar.id, runId), runServerScope(serverId));
 
 const unstartedCols = C.pickCols(ar, 'id', 'agentId', 'conversationId', 'channelId', 'initiatedBy', 'metadata');
-type FailedUnstarted = Pick<
-  typeof ar.$inferSelect,
-  'id' | 'agentId' | 'conversationId' | 'channelId' | 'initiatedBy' | 'metadata'
->;
+type UnstartedRun = Pick<typeof ar.$inferSelect, keyof typeof unstartedCols>;
+
+const transitionQueuedRun = (
+  db: DbHandle,
+  runId: string,
+  status: 'failed' | 'cancelled',
+  where: D.SQL | undefined,
+  error: string | null,
+  patch?: Partial<typeof ar.$inferInsert>,
+  after?: (tx: Transaction, row: UnstartedRun) => Promise<void>,
+) =>
+  db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(ar)
+      .set({ status, endedAt: new Date(), ...patch })
+      .where(and(eq(ar.id, runId), where))
+      .returning(unstartedCols);
+    if (!row) return undefined;
+    await after?.(tx, row);
+    if (row.initiatedBy !== null) {
+      const ev = SH.buildRunWebhookEvent({ status, error, eventId: newId('webhookEvent') }, row);
+      await enqueueWebhookEvent(tx, { ...ev, ownerBusinessId: row.initiatedBy });
+    }
+    return row;
+  });
 
 export const failUnstartedRun = (
   db: DbHandle,
   runId: string,
-  i: {
-    error: string;
-    errorKind: Extract<RunErrorKind, 'agent' | 'infra'>;
-    includeNeverStarted?: boolean;
-  },
-  afterFail?: (tx: Transaction, row: FailedUnstarted) => Promise<void>,
+  i: { error: string; errorKind: Extract<SH.RunErrorKind, 'agent' | 'infra'>; includeNeverStarted?: boolean },
+  afterFail?: (tx: Transaction, row: UnstartedRun) => Promise<void>,
 ) =>
-  db.transaction(async (tx) => {
-    const [failed] = await tx
-      .update(ar)
-      .set({ status: 'failed', endedAt: new Date(), error: i.error, errorKind: i.errorKind })
-      .where(
-        and(
-          eq(ar.id, runId),
-          i.includeNeverStarted ? or(eq(ar.status, 'queued'), neverStartedFailureFilter()) : eq(ar.status, 'queued'),
-        ),
-      )
-      .returning(unstartedCols);
-    if (!failed) return undefined;
-    await afterFail?.(tx, failed);
-    if (failed.initiatedBy !== null)
-      await enqueueWebhookEvent(tx, {
-        ...buildRunWebhookEvent({ status: 'failed', error: i.error, eventId: newId('webhookEvent') }, failed),
-        ownerBusinessId: failed.initiatedBy,
-      });
-    return failed;
-  });
+  transitionQueuedRun(
+    db,
+    runId,
+    'failed',
+    i.includeNeverStarted ? or(eq(ar.status, 'queued'), neverStartedFailureFilter()) : eq(ar.status, 'queued'),
+    i.error,
+    { error: i.error, errorKind: i.errorKind },
+    afterFail,
+  );
 
 export const cancelQueuedRun = (db: DbHandle, runId: string) =>
-  db.transaction(async (tx) => {
-    const [q] = await tx
-      .update(ar)
-      .set({ status: 'cancelled', endedAt: new Date() })
-      .where(and(eq(ar.id, runId), eq(ar.status, 'queued')))
-      .returning(unstartedCols);
-    if (!q) return undefined;
+  transitionQueuedRun(db, runId, 'cancelled', eq(ar.status, 'queued'), null, undefined, async (tx, q) => {
     if (q.channelId !== null) await requeueUndeliveredInstructionWakes(tx, { runId: q.id, agentId: q.agentId });
-    if (q.initiatedBy !== null)
-      await enqueueWebhookEvent(tx, {
-        ...buildRunWebhookEvent({ status: 'cancelled', error: null, eventId: newId('webhookEvent') }, q),
-        ownerBusinessId: q.initiatedBy,
-      });
-    return q;
   });
 
 export async function getRunApprovalSubject(db: DbHandle, runId: string) {
-  const [run] = await db
-    .select(
-      C.pickCols(ar, 'agentId', 'subjectKind', 'initiatedBy', 'serviceId', 'channelId', 'conversationId', 'trigger'),
-    )
-    .from(ar)
-    .where(eq(ar.id, runId))
-    .limit(1);
+  const cols = C.pickCols(
+    ar,
+    'agentId',
+    'subjectKind',
+    'initiatedBy',
+    'serviceId',
+    'channelId',
+    'conversationId',
+    'trigger',
+  );
+  const [run] = await db.select(cols).from(ar).where(eq(ar.id, runId)).limit(1);
   if (!run || (run.trigger === 'channel' && run.channelId === null)) return null;
   if (run.subjectKind === 'service')
     return run.serviceId === 'system' || run.serviceId === 'mcp'
@@ -404,70 +279,59 @@ export async function getRunApprovalSubject(db: DbHandle, runId: string) {
   if (!account || account.disabled || !rel.exists || rel.inactive) return null;
   let channelRole: string | null = null;
   if (channelId === null) {
-    if (!agentPermissionAllows(access.grants, 'agents.use', rel, initiatedBy)) return null;
+    if (!SH.agentPermissionAllows(access.grants, 'agents.use', rel, initiatedBy)) return null;
   } else {
     const lane = conversationId
-      ? await getRunChannelAccess(db, {
-          channelId,
-          agentId,
-          conversationId,
-          businessId: initiatedBy,
-        })
+      ? await C.getRunChannelAccess(db, { channelId, agentId, conversationId, businessId: initiatedBy })
       : null;
-    if (
-      !lane ||
-      lane.conversationChannelId !== channelId ||
-      lane.conversationAgentId !== agentId ||
-      lane.archivedAt !== null ||
-      !lane.role ||
-      lane.role === 'viewer' ||
-      lane.bindingStatus !== 'active'
-    )
-      return null;
+    const valid =
+      lane &&
+      lane.conversationChannelId === channelId &&
+      lane.conversationAgentId === agentId &&
+      lane.archivedAt === null &&
+      lane.role &&
+      lane.role !== 'viewer' &&
+      lane.bindingStatus === 'active';
+    if (!valid) return null;
     channelRole = lane.role;
   }
-  const roles = access.roles.map((r) => `platform:${r.id}`);
-  if (rel.ownerBusinessId === initiatedBy) roles.push('agent:owner');
-  if (rel.canMaintain) roles.push('agent:maintainer');
-  if (rel.canUse || rel.canMaintain || rel.organizationVisible || rel.isDefault) roles.push('agent:user');
-  if (channelRole !== null) roles.push(`channel:${channelRole}`);
-  return { agentId, subjectKind: run.subjectKind, roles };
+  return {
+    agentId,
+    subjectKind: run.subjectKind,
+    roles: [
+      ...access.roles.map((r) => `platform:${r.id}`),
+      ...(rel.ownerBusinessId === initiatedBy ? ['agent:owner'] : []),
+      ...(rel.canMaintain ? ['agent:maintainer'] : []),
+      ...(rel.canUse || rel.canMaintain || rel.organizationVisible || rel.isDefault ? ['agent:user'] : []),
+      ...(channelRole !== null ? [`channel:${channelRole}`] : []),
+    ],
+  };
 }
 
-export async function setRunMcpToken(
+const patchRun = async (db: Database, id: string, set: Partial<typeof ar.$inferInsert>) => {
+  await db.update(ar).set(set).where(eq(ar.id, id));
+};
+export const setRunMcpToken = (
   db: Database,
   runId: string,
   mcpTokenHash: string,
   mcpTokenExpiresAt: Date,
   modelTokenHash?: string | null,
   serverIds?: string[],
-) {
-  await db
-    .update(ar)
-    .set(C.patchFields({ modelTokenHash, serverIds }, { mcpTokenHash, mcpTokenExpiresAt }))
-    .where(eq(ar.id, runId));
-}
+) => patchRun(db, runId, C.patchFields({ modelTokenHash, serverIds }, { mcpTokenHash, mcpTokenExpiresAt }));
+export const setRunModelTokenHash = (db: Database, runId: string, modelTokenHash: string | null) =>
+  patchRun(db, runId, { modelTokenHash });
+export const clearRunTokens = (db: Database, runId: string) =>
+  patchRun(db, runId, { mcpTokenHash: null, mcpTokenExpiresAt: null, modelTokenHash: null });
 
-export const setRunModelTokenHash = async (db: Database, runId: string, modelTokenHash: string | null) => {
-  await db.update(ar).set({ modelTokenHash }).where(eq(ar.id, runId));
-};
-
-export const clearRunTokens = async (db: Database, runId: string) => {
-  await db
-    .update(ar)
-    .set({ mcpTokenHash: null, mcpTokenExpiresAt: null, modelTokenHash: null })
-    .where(eq(ar.id, runId));
-};
-
-export async function findRunByModelToken(db: Database, tokenHash: string) {
-  const [r] = await db
-    .select({ runId: ar.id, conversationId: ar.conversationId, agentId: ar.agentId })
-    .from(ar)
-    .where(and(eq(ar.modelTokenHash, tokenHash), eq(ar.status, 'running')))
-    .limit(1);
-  return r ?? null;
-}
-
+export const findRunByModelToken = async (db: Database, tokenHash: string) =>
+  C.first(
+    await db
+      .select({ runId: ar.id, conversationId: ar.conversationId, agentId: ar.agentId })
+      .from(ar)
+      .where(and(eq(ar.modelTokenHash, tokenHash), eq(ar.status, 'running')))
+      .limit(1),
+  );
 export const getRunToken = async (db: Database, runId: string, serverId: string) =>
   C.first(
     await db
@@ -480,43 +344,34 @@ export const getRunToken = async (db: Database, runId: string, serverId: string)
 // ── Tool approval requests ────────────────────────────────────────────────────
 
 type RunToolKey = { runId: string; serverId: string; toolName: string };
-const runToolScope = (k: RunToolKey) =>
-  and(eq(apr.runId, k.runId), eq(apr.serverId, k.serverId), eq(apr.toolName, k.toolName), isNull(apr.supersededAt));
-
-export const getCurrentApproval = (db: DbHandle, i: RunToolKey & { decisionHash: string }) =>
-  C.getOne(db, apr, runToolScope(i), eq(apr.decisionHash, i.decisionHash));
-
-export const getApprovalById = (db: DbHandle, i: RunToolKey & { approvalId: string }) =>
-  C.getOne(
-    db,
-    apr,
-    eq(apr.id, i.approvalId),
-    eq(apr.runId, i.runId),
-    eq(apr.serverId, i.serverId),
-    eq(apr.toolName, i.toolName),
-  );
-
+const aprKey = (k: RunToolKey) =>
+  and(eq(apr.runId, k.runId), eq(apr.serverId, k.serverId), eq(apr.toolName, k.toolName));
+const undecidedApr = () => [isNull(apr.approvedAt), isNull(apr.deniedAt)];
+const activeAprWhere = (now: Date | D.SQL = nowSql) => [
+  isNull(apr.supersededAt),
+  ...undecidedApr(),
+  or(isNull(apr.expiresAt), gt(apr.expiresAt, now)),
+];
 const aprRet = { id: apr.id, runId: apr.runId, channelId: apr.channelId };
-const markRead = (db: Transaction, rows: { id: string; runId: string | null; channelId: string | null }[]) =>
+const markRead = (tx: Transaction, rows: { id: string; runId: string | null; channelId: string | null }[]) =>
   Promise.all(
     rows.flatMap((r) =>
       r.runId
-        ? [markBySource(db, 'approval', r.channelId ? `channel-approval:${r.id}` : `approval:${r.runId}:${r.id}`)]
+        ? [markBySource(tx, 'approval', r.channelId ? `channel-approval:${r.id}` : `approval:${r.runId}:${r.id}`)]
         : [],
     ),
   );
 
+export const getCurrentApproval = (db: DbHandle, i: RunToolKey & { decisionHash: string }) =>
+  C.getOne(db, apr, aprKey(i), isNull(apr.supersededAt), eq(apr.decisionHash, i.decisionHash));
+export const getApprovalById = (db: DbHandle, i: RunToolKey & { approvalId: string }) =>
+  C.getOne(db, apr, eq(apr.id, i.approvalId), aprKey(i));
+export const lockRunForApproval = arCrud.lock;
+
 export async function supersedeMismatchedApprovals(db: Transaction, i: RunToolKey & { decisionHash: string | null }) {
-  const h = i.decisionHash === null ? undefined : ne(apr.decisionHash, i.decisionHash);
-  const w = and(runToolScope(i), isNotNull(apr.decisionHash), h);
-  await markRead(
-    db,
-    await db
-      .update(apr)
-      .set({ supersededAt: sql`clock_timestamp()` })
-      .where(w)
-      .returning(aprRet),
-  );
+  const mismatch = i.decisionHash === null ? undefined : ne(apr.decisionHash, i.decisionHash);
+  const where = and(aprKey(i), isNull(apr.supersededAt), isNotNull(apr.decisionHash), mismatch);
+  await markRead(db, await db.update(apr).set({ supersededAt: nowSql }).where(where).returning(aprRet));
 }
 
 export async function voidPendingToolApprovals(
@@ -526,14 +381,8 @@ export async function voidPendingToolApprovals(
   by: string,
 ) {
   if (!names.length) return [];
-  const pending = [
-    eq(apr.serverId, serverId),
-    inArray(apr.toolName, [...names]),
-    isNull(apr.approvedAt),
-    isNull(apr.deniedAt),
-  ];
-  const now = sql`clock_timestamp()`;
-  const patch = { supersededAt: now, deniedAt: now, deniedByBusinessId: by };
+  const pending = [eq(apr.serverId, serverId), inArray(apr.toolName, [...names]), ...undecidedApr()];
+  const patch = { supersededAt: nowSql, deniedAt: nowSql, deniedByBusinessId: by };
   const runRows = await tx
     .update(apr)
     .set(patch)
@@ -547,31 +396,17 @@ export async function voidPendingToolApprovals(
   return [...runRows, ...uiRows].map((r) => r.id);
 }
 
-export const lockRunForApproval = (tx: Transaction, runId: string) => C.forUpd(tx, ar, eq(ar.id, runId));
+const isLiveApproval = (r: typeof apr.$inferSelect) =>
+  r.approvedAt !== null || r.deniedAt !== null || r.expiresAt === null || r.expiresAt.getTime() > Date.now();
 
 export async function requestApproval(
   tx: Transaction,
-  i: RunToolKey & {
-    decisionHash: string;
-    expiresAt?: Date | null;
-    argumentsSummary?: Record<string, unknown> | null;
-  },
+  i: RunToolKey & { decisionHash: string; expiresAt?: Date | null; argumentsSummary?: Record<string, unknown> | null },
 ) {
   const run = await lockRunForApproval(tx, i.runId);
   const existing = await getCurrentApproval(tx, i);
-  if (
-    existing &&
-    (existing.approvedAt !== null ||
-      existing.deniedAt !== null ||
-      existing.expiresAt === null ||
-      existing.expiresAt.getTime() > Date.now())
-  )
-    return existing;
-  if (existing)
-    await tx
-      .update(apr)
-      .set({ supersededAt: sql`clock_timestamp()` })
-      .where(eq(apr.id, existing.id));
+  if (existing && isLiveApproval(existing)) return existing;
+  if (existing) await tx.update(apr).set({ supersededAt: nowSql }).where(eq(apr.id, existing.id));
   return C.insertOne(tx, apr, { id: newId('approval'), ...i, channelId: run?.channelId ?? null });
 }
 
@@ -579,27 +414,20 @@ export const expireStaleApprovals = (db: DbHandle, now: Date) =>
   db
     .update(apr)
     .set({ expiredAt: now })
-    .where(
-      and(
-        isNull(apr.approvedAt),
-        isNull(apr.deniedAt),
-        isNull(apr.expiredAt),
-        isNotNull(apr.expiresAt),
-        lte(apr.expiresAt, now),
-      ),
-    )
+    .where(and(...undecidedApr(), isNull(apr.expiredAt), isNotNull(apr.expiresAt), lte(apr.expiresAt, now)))
     .returning(C.pickCols(apr, 'id', 'runId', 'serverId', 'toolName', 'conversationId', 'channelId'));
 
 export async function listApprovalRequests(db: Database, runId: string) {
+  const cols = {
+    ...C.pickCols(apr, 'id', 'serverId', 'toolName', 'createdAt', 'approvedAt', 'deniedAt', 'expiresAt'),
+    serverName: sv.name,
+  };
   const rows = await db
-    .select({
-      ...C.pickCols(apr, 'id', 'serverId', 'toolName', 'createdAt', 'approvedAt', 'deniedAt', 'expiresAt'),
-      serverName: sv.name,
-    })
+    .select(cols)
     .from(apr)
     .leftJoin(sv, eq(sv.id, apr.serverId))
     .where(and(eq(apr.runId, runId), isNull(apr.supersededAt), isNotNull(apr.decisionHash)))
-    .orderBy(asc(apr.createdAt), asc(apr.id));
+    .orderBy(...C.orderPair(apr.createdAt, apr.id, 'asc'));
   return rows.map((r) => ({ ...r, runId }));
 }
 
@@ -612,28 +440,22 @@ export async function applyApprovalDecision(
     approvedAt?: Date | null;
     decision: 'approve' | 'deny';
     businessId: string;
-    scopeWhere: SQL;
+    scopeWhere: D.SQL;
   },
   recheck: RecheckApproval,
 ) {
-  if (i.decisionHash === null || i.supersededAt !== null) return { kind: 'decision_changed' as const };
-  const current = await recheck(tx, { runId: i.runId, serverId: i.serverId, toolName: i.toolName });
-  if (current !== i.decisionHash) return { kind: 'decision_changed' as const };
+  const current =
+    i.decisionHash === null || i.supersededAt !== null
+      ? null
+      : await recheck(tx, C.pickCols(i, 'runId', 'serverId', 'toolName'));
+  if (current === null || current !== i.decisionHash) return { kind: 'decision_changed' as const };
   if (i.decision === 'approve' && i.approvedAt != null) return { kind: 'already_approved' as const };
-  const decided = await C.updateOne(
-    tx,
-    apr,
+  const patch =
     i.decision === 'approve'
-      ? { approvedAt: sql`clock_timestamp()`, approvedByBusinessId: i.businessId }
-      : { deniedAt: sql`clock_timestamp()`, deniedByBusinessId: i.businessId },
-    eq(apr.id, i.approvalId),
-    i.scopeWhere,
-    eq(apr.decisionHash, current),
-    isNull(apr.supersededAt),
-    isNull(apr.approvedAt),
-    isNull(apr.deniedAt),
-    or(isNull(apr.expiresAt), gt(apr.expiresAt, sql`clock_timestamp()`)),
-  );
+      ? { approvedAt: nowSql, approvedByBusinessId: i.businessId }
+      : { deniedAt: nowSql, deniedByBusinessId: i.businessId };
+  const where = [eq(apr.id, i.approvalId), i.scopeWhere, eq(apr.decisionHash, current), ...activeAprWhere()];
+  const decided = await C.updateOne(tx, apr, patch, ...where);
   return decided ? { kind: 'ok' as const, approval: decided } : { kind: 'conflict' as const };
 }
 
@@ -647,118 +469,87 @@ export const decideToolApproval = (
     const approval = await C.getOne(tx, apr, eq(apr.id, i.approvalId), eq(apr.runId, i.runId));
     if (!run || run.channelId !== null || !approval) return { kind: 'not_found' as const };
     if (run.status !== 'running') return { kind: 'conflict' as const };
-    const res = await applyApprovalDecision(
-      tx,
-      {
-        ...C.pickCols(approval, 'serverId', 'toolName', 'decisionHash', 'supersededAt', 'approvedAt'),
-        ...C.pickCols(i, 'approvalId', 'runId', 'decision', 'businessId'),
-        scopeWhere: eq(apr.runId, i.runId),
-      },
-      recheck,
-    );
+    const ctx = {
+      ...C.pickCols(approval, 'serverId', 'toolName', 'decisionHash', 'supersededAt', 'approvedAt'),
+      ...i,
+      scopeWhere: eq(apr.runId, i.runId),
+    };
+    const res = await applyApprovalDecision(tx, ctx, recheck);
     if (res.kind === 'already_approved')
       return {
         kind: 'ok' as const,
         approval,
         waiting: approval.expiresAt !== null && approval.expiresAt.getTime() > Date.now(),
       };
-    if (res.kind !== 'ok') return { kind: 'conflict' as const };
-    return { kind: 'ok' as const, approval: res.approval, waiting: res.approval.expiresAt !== null };
+    return res.kind === 'ok'
+      ? { kind: 'ok' as const, approval: res.approval, waiting: res.approval.expiresAt !== null }
+      : { kind: 'conflict' as const };
   });
 
-export async function getRunPendingAction(db: DbHandle, runId: string): Promise<RunPendingAction | null> {
+export async function getRunPendingAction(db: DbHandle, runId: string): Promise<SH.RunPendingAction | null> {
   const now = new Date();
+  const aprConds = [eq(apr.runId, runId), isNotNull(apr.decisionHash), isNull(apr.expiredAt), ...activeAprWhere(now)];
   const [a, q] = await Promise.all([
-    C.countWhere(
-      db,
-      apr,
-      eq(apr.runId, runId),
-      isNotNull(apr.decisionHash),
-      and(isNull(apr.supersededAt), isNull(apr.approvedAt), isNull(apr.deniedAt), isNull(apr.expiredAt)),
-      or(isNull(apr.expiresAt), gt(apr.expiresAt, now)),
-    ),
+    C.countWhere(db, apr, ...aprConds),
     C.countWhere(db, rq, eq(rq.runId, runId), eq(rq.status, 'pending'), gt(rq.expiresAt, now)),
   ]);
   return a > 0 ? { type: 'tool_approval', count: a } : q > 0 ? { type: 'question', count: q } : null;
 }
 
-export async function getRunDetail(db: Database, runId: string): Promise<RunDetail | null> {
+const runDetailCols = {
+  ...runCols,
+  ...C.pickCols(ar, 'conversationId', 'channelId', 'channelTriggerMessageId', 'initiatedBy', 'sessionId', 'sandboxId'),
+  env: {
+    environmentId: ar.runtimeEnvironmentId,
+    environmentName: ar.runtimeEnvironmentName,
+    versionId: ar.runtimeEnvironmentVersionId,
+    imageId: ar.runtimeEnvironmentImageId,
+  },
+  conversationAgentId: cv.agentId,
+  conversationTitle: cv.title,
+};
+
+export async function getRunDetail(db: Database, runId: string) {
   const [row] = await db
-    .select({
-      ...runCols,
-      ...C.pickCols(
-        ar,
-        'conversationId',
-        'channelId',
-        'channelTriggerMessageId',
-        'initiatedBy',
-        'sessionId',
-        'sandboxId',
-        'runtimeEnvironmentId',
-        'runtimeEnvironmentName',
-        'runtimeEnvironmentVersionId',
-        'runtimeEnvironmentImageId',
-      ),
-      conversationAgentId: cv.agentId,
-      conversationTitle: cv.title,
-    })
+    .select(runDetailCols)
     .from(ar)
     .leftJoin(ag, eq(ag.id, ar.agentId))
     .leftJoin(cv, eq(cv.id, ar.conversationId))
     .where(eq(ar.id, runId))
     .limit(1);
   if (!row) return null;
-  const {
-    conversationAgentId,
-    conversationTitle,
-    runtimeEnvironmentId,
-    runtimeEnvironmentName,
-    runtimeEnvironmentVersionId,
-    runtimeEnvironmentImageId,
-    ...run
-  } = row;
-  const runtimeEnvironment =
-    runtimeEnvironmentId && runtimeEnvironmentName && runtimeEnvironmentVersionId && runtimeEnvironmentImageId
-      ? {
-          environmentId: runtimeEnvironmentId,
-          environmentName: runtimeEnvironmentName,
-          versionId: runtimeEnvironmentVersionId,
-          imageId: runtimeEnvironmentImageId,
-        }
-      : null;
+  const { conversationAgentId, conversationTitle, env, ...run } = row;
   const msgRows = await db
     .select(C.pickCols(msg, 'id', 'role', 'content', 'createdAt'))
     .from(msg)
     .where(eq(msg.runId, runId))
-    .orderBy(asc(msg.createdAt), asc(msg.id));
+    .orderBy(...C.orderPair(msg.createdAt, msg.id, 'asc'));
+  const hasEnv = env.environmentId && env.environmentName && env.versionId && env.imageId;
+  const runtimeEnvironment = hasEnv ? (env as SH.ResolvedRuntimeEnvironment) : null;
+  const conversation = {
+    id: run.conversationId,
+    agentId: conversationAgentId ?? run.agentId,
+    title: conversationTitle ?? '',
+  };
   return {
     run: { ...run, runtimeEnvironment },
-    steps: mergeToolSteps(msgRows.map(toStep).filter((s): s is RunStep => s !== null)),
-    conversation: {
-      id: run.conversationId,
-      agentId: conversationAgentId ?? run.agentId,
-      title: conversationTitle ?? '',
-    },
+    steps: mergeToolSteps(msgRows.map(toStep).filter((s): s is SH.RunStep => s !== null)),
+    conversation,
   };
 }
 
 // ── Run feedback ──────────────────────────────────────────────────────────────
 
 export const createRunFeedback = (db: DbHandle, input: Omit<typeof rf.$inferInsert, 'id' | 'createdAt'>) =>
-  C.insertOne(db, rf, { id: newId('runFeedback'), ...input });
-export const listRunFeedback = (db: DbHandle, runId: string) =>
-  C.listRows(db, rf, { where: [eq(rf.runId, runId)], orderBy: [asc(rf.createdAt), asc(rf.id)] });
-export const getRunFeedback = (db: DbHandle, id: string) => C.getById(db, rf, id);
+  rfCrud.insert(db, { id: newId('runFeedback'), ...input });
+export const listRunFeedback = rfCrud.listByParent;
+export const getRunFeedback = rfCrud.get;
 export const setRunFeedbackEvalCase = (db: DbHandle, id: string, evalCaseId: string) =>
-  C.updateById(db, rf, id, { evalCaseId }, isNull(rf.evalCaseId));
-export const getRunMessage = async (db: DbHandle, runId: string, messageId: string) =>
-  C.first(
-    await db
-      .select({ id: msg.id })
-      .from(msg)
-      .where(and(eq(msg.id, messageId), eq(msg.runId, runId), eq(msg.role, 'assistant')))
-      .limit(1),
-  );
+  rfCrud.update(db, id, { evalCaseId }, isNull(rf.evalCaseId));
+export const getRunMessage = async (db: DbHandle, runId: string, messageId: string) => {
+  const id = await C.val(db, msg, msg.id, eq(msg.id, messageId), eq(msg.runId, runId), eq(msg.role, 'assistant'));
+  return id ? { id } : null;
+};
 
 // ── Run instructions ──────────────────────────────────────────────────────────
 
@@ -775,71 +566,47 @@ export const createRunInstruction = (
   },
 ) =>
   db.transaction(async (tx) => {
-    const run = await C.forUpd(tx, ar, eq(ar.id, i.runId));
-    if (!run || !isActiveRunStatus(run.status)) return 'run_ended' as const;
-    if (!(await markChannelWakeEnqueued(tx, i.wake))) return 'claim_lost' as const;
-    if (i.consumePolicyApprovalId !== undefined) {
-      await consumeInstructionPolicyApproval(tx, run, {
-        approvalId: i.consumePolicyApprovalId,
-        fallbackDestination: i.fallbackDestination,
-      });
-    }
-    await tx
-      .insert(ri)
-      .values({
-        id: newId('runInstruction'),
-        runId: i.runId,
-        channelMessageId: i.channelMessageId,
-        body: i.body,
-        createdBy: i.createdBy,
-      })
-      .onConflictDoNothing();
+    const run = await arCrud.lock(tx, i.runId);
+    if (!run || !SH.isActiveRunStatus(run.status)) return 'run_ended' as const;
+    if (!(await C.markChannelWakeEnqueued(tx, i.wake))) return 'claim_lost' as const;
+    const pol = { approvalId: i.consumePolicyApprovalId, fallbackDestination: i.fallbackDestination };
+    await consumeInstructionPolicyApproval(tx, run, pol);
+    const row = { id: newId('runInstruction'), ...C.pickCols(i, 'runId', 'channelMessageId', 'body', 'createdBy') };
+    await tx.insert(ri).values(row).onConflictDoNothing();
     return 'enqueued' as const;
   });
 
 export async function requeueUndeliveredInstructionWakes(db: DbHandle, i: { runId: string; agentId: string }) {
-  const rows = await db
-    .select({ channelMessageId: ri.channelMessageId })
-    .from(ri)
-    .where(and(eq(ri.runId, i.runId), isNull(ri.deliveredAt), isNotNull(ri.channelMessageId)));
-  const channelMessageIds = rows.flatMap((r) => (r.channelMessageId !== null ? [r.channelMessageId] : []));
-  if (channelMessageIds.length === 0) return 0;
-  return C.updateCount(
-    db,
-    cw,
-    {
-      status: 'pending',
-      claimedAt: null,
-      nextAttemptAt: new Date(),
-      updatedAt: new Date(),
-      lastError: '运行已结束，追加指令未送达，已重新唤醒',
-    },
-    eq(cw.agentId, i.agentId),
-    inArray(cw.channelMessageId, channelMessageIds),
-    eq(cw.status, 'enqueued'),
-  );
+  const where = [eq(ri.runId, i.runId), isNull(ri.deliveredAt), isNotNull(ri.channelMessageId)];
+  const ids = (await C.pluck(db, ri, ri.channelMessageId, { where })).filter((id): id is string => id !== null);
+  if (ids.length === 0) return 0;
+  const now = new Date();
+  const patch = {
+    status: 'pending' as const,
+    claimedAt: null,
+    nextAttemptAt: now,
+    updatedAt: now,
+    lastError: '运行已结束，追加指令未送达，已重新唤醒',
+  };
+  const conds = [eq(cw.agentId, i.agentId), inArray(cw.channelMessageId, ids), eq(cw.status, 'enqueued')];
+  return C.updateCount(db, cw, patch, ...conds);
 }
 
-export const resetInstructionDeliveryForRun = (db: DbHandle, runId: string) =>
-  db
-    .update(ri)
-    .set({ deliveredAt: null })
-    .where(eq(ri.runId, runId))
-    .then(() => undefined);
-
+export const resetInstructionDeliveryForRun = async (db: DbHandle, runId: string) => {
+  await db.update(ri).set({ deliveredAt: null }).where(eq(ri.runId, runId));
+};
 export const listPendingRunInstructions = (db: DbHandle, runId: string) =>
   db
     .select({ id: ri.id, body: ri.body })
     .from(ri)
     .where(and(eq(ri.runId, runId), isNull(ri.deliveredAt)))
-    .orderBy(asc(ri.createdAt), asc(ri.id));
-
-export const markRunInstructionDelivered = (db: DbHandle, id: string) =>
-  db
+    .orderBy(...C.orderPair(ri.createdAt, ri.id, 'asc'));
+export const markRunInstructionDelivered = async (db: DbHandle, id: string) => {
+  await db
     .update(ri)
     .set({ deliveredAt: new Date() })
-    .where(and(eq(ri.id, id), isNull(ri.deliveredAt)))
-    .then(() => undefined);
+    .where(and(eq(ri.id, id), isNull(ri.deliveredAt)));
+};
 
 export * from './runs-external.js';
 export * from './runs-questions.js';

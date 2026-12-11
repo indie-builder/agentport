@@ -8,13 +8,12 @@ import { cn } from '@/lib/cn';
 const triggerCls =
   'group/accordion-trigger relative flex flex-1 items-start justify-between rounded-lg border border-transparent text-start text-sm font-medium transition-colors duration-150 ease-out-soft outline-none focus-visible:ring-2 focus-visible:ring-ring data-disabled:pointer-events-none data-disabled:opacity-50 **:data-[slot=accordion-trigger-icon]:ms-auto **:data-[slot=accordion-trigger-icon]:size-4 **:data-[slot=accordion-trigger-icon]:text-muted-foreground';
 
-export function Accordion<T extends string = string>({
+export const Accordion = <T extends string = string>({
   className,
   ...props
-}: OptClass<ComponentProps<typeof P.Accordion<T>>>) {
-  return <P.Accordion<T> className={mergeClassName('flex w-full flex-col', className)} {...props} />;
-}
-
+}: OptClass<ComponentProps<typeof P.Accordion<T>>>) => (
+  <P.Accordion<T> className={mergeClassName('flex w-full flex-col', className)} {...props} />
+);
 export const AccordionItem = styled(P.AccordionItem, 'not-last:border-b');
 
 export const AccordionTrigger = ({
@@ -28,44 +27,32 @@ export const AccordionTrigger = ({
   gap?: 'default' | 'sm' | undefined;
   padding?: 'default' | 'md' | undefined;
   underline?: boolean | undefined;
-}) => {
-  const icon = (
-    <ChevronDownIcon
-      data-slot="accordion-trigger-icon"
-      className="pointer-events-none shrink-0 transition-transform duration-150 ease-out-soft group-data-open/accordion-trigger:rotate-180"
-    />
-  );
-  return (
-    <P.AccordionHeader className="flex">
-      <P.AccordionTrigger
-        className={mergeClassName(
-          cn(
-            triggerCls,
-            gap === 'sm' && 'gap-2',
-            padding === 'default' ? 'py-2.5' : 'py-3',
-            underline ? 'hover:underline' : 'hover:no-underline',
-          ),
-          className,
-        )}
-        {...props}
-      >
-        {typeof children === 'function' ? (
-          (s) => (
-            <>
-              {children(s)}
-              {icon}
-            </>
-          )
-        ) : (
-          <>
-            {children}
-            {icon}
-          </>
-        )}
-      </P.AccordionTrigger>
-    </P.AccordionHeader>
-  );
-};
+}) => (
+  <P.AccordionHeader className="flex">
+    <P.AccordionTrigger
+      className={mergeClassName(
+        cn(
+          triggerCls,
+          gap === 'sm' && 'gap-2',
+          padding === 'default' ? 'py-2.5' : 'py-3',
+          underline ? 'hover:underline' : 'hover:no-underline',
+        ),
+        className,
+      )}
+      {...props}
+    >
+      {(s) => (
+        <>
+          {typeof children === 'function' ? children(s) : children}
+          <ChevronDownIcon
+            data-slot="accordion-trigger-icon"
+            className="pointer-events-none shrink-0 transition-transform duration-150 ease-out-soft group-data-open/accordion-trigger:rotate-180"
+          />
+        </>
+      )}
+    </P.AccordionTrigger>
+  </P.AccordionHeader>
+);
 
 export const AccordionContent = ({
   className,

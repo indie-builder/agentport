@@ -28,11 +28,14 @@ const parseDate = (v: string | null | undefined) => {
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? null : d;
 };
+const fmtDate =
+  (fmt: Intl.DateTimeFormat, fallback = '—') =>
+  (v: string | null | undefined) => {
+    const d = parseDate(v);
+    return d ? fmt.format(d) : fallback;
+  };
 
-export const formatDateTime = (v: string | null | undefined): string => {
-  const d = parseDate(v);
-  return d ? dtFmt.format(d) : '—';
-};
+export const formatDateTime = fmtDate(dtFmt);
 export const formatLastUsed = (v: string | null | undefined): string | null => {
   const d = parseDate(v);
   return d ? dtFmt.format(d) : null;
@@ -41,18 +44,10 @@ export const badgeCreatedAt = (v: string | undefined): { label: string; iso: str
   const d = parseDate(v);
   return d && v ? { label: badgeFmt.format(d), iso: v } : { label: '未记录', iso: null };
 };
-export const formatUtcDateTime = (v: string | null | undefined): string => {
-  const d = parseDate(v);
-  return d ? utcFmt.format(d) : '—';
-};
-export const formatZonedDateTime = (v: string | null | undefined, timeZone: string): string => {
-  const d = parseDate(v);
-  return d ? dtf({ ...dtOpts, timeZone }).format(d) : '—';
-};
-export const formatDate = (v: string | null | undefined): string => {
-  const d = parseDate(v);
-  return d ? dateFmt.format(d) : '—';
-};
+export const formatUtcDateTime = fmtDate(utcFmt);
+export const formatZonedDateTime = (v: string | null | undefined, timeZone: string): string =>
+  fmtDate(dtf({ ...dtOpts, timeZone }))(v);
+export const formatDate = fmtDate(dateFmt);
 export function formatRelative(v: string | null | undefined): string {
   const d = parseDate(v);
   if (!d) return '—';
@@ -102,9 +97,7 @@ export const shortId = (id: string): string => {
   const body = i > 0 ? id.slice(i + 1) : id;
   return body.length > 8 ? body.slice(-8) : body;
 };
-export const runtimeEnvironmentOptions = (
-  envs: readonly { id: string; name: string; isDefault: boolean }[],
-): { value: string; label: string }[] => [
+export const runtimeEnvironmentOptions = (envs: readonly { id: string; name: string; isDefault: boolean }[]) => [
   { value: 'default', label: envs.find((e) => e.isDefault)?.name ?? '平台默认环境' },
   ...envs.filter((e) => !e.isDefault).map((e) => ({ value: e.id, label: e.name })),
 ];
@@ -170,13 +163,8 @@ export const evalComparisonStatusVariant = {
   head_only: 'outline',
   unverified: 'warn',
 } as const satisfies Record<EvalCmpStatus, 'success' | 'danger' | 'default' | 'warn' | 'outline'>;
-export const auditStatusLabel: Record<AuditStatus, string> = {
-  ok: '成功',
-  error: '错误',
-  denied: '拒绝',
-};
-export const auditStatusVariant = {
-  ok: 'success',
-  error: 'danger',
-  denied: 'warn',
-} as const satisfies Record<AuditStatus, 'success' | 'danger' | 'warn'>;
+export const auditStatusLabel: Record<AuditStatus, string> = { ok: '成功', error: '错误', denied: '拒绝' };
+export const auditStatusVariant = { ok: 'success', error: 'danger', denied: 'warn' } as const satisfies Record<
+  AuditStatus,
+  'success' | 'danger' | 'warn'
+>;

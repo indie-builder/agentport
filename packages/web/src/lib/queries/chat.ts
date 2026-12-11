@@ -1,51 +1,35 @@
-import type { OutputContent } from '@agentport/shared';
+import type { ConversationDetail, OutputContent } from '@agentport/shared';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef } from 'react';
 
-import {
-  api,
-  ApiError,
-  type ConversationDetail,
-  type ConversationSearchOptions,
-  nativeRequest,
-  type OutputShareList,
-} from '../api.js';
-import { rpc } from '../orpc.js';
+import { api, ApiError } from '../api.js';
+import { type ApiClient, rpc } from '../orpc.js';
 import type { SharePreviewKind } from '../output-preview.js';
 import * as F from './_factory.js';
-import { useCursorList } from './client.js';
 
 export const chatKeys = {
   conversations: (...ids: [] | [string | null]) => ['conversations', ...ids] as const,
   conversation: F.kn('conversation'),
   outputs: F.kn('conversation-outputs'),
   runOutputs: (id: string | null, r: string) => ['run-outputs', id, r] as const,
-  outputContent: (id: string | null, r: string | null, p: string | null) =>
-    ['conversation-output-content', id, r, p] as const,
-  outputFile: (id: string | null, r: string | null, p: string | null) =>
-    ['conversation-output-file', id, r, p] as const,
-  outputBlob: (id: string | null, r: string | null, p: string | null) =>
-    ['conversation-output-blob', id, r, p] as const,
-  search: (o: ConversationSearchOptions) =>
-    ['conversation-search', o.q ?? '', o.agentId ?? null, o.limit ?? 20, o.cursor ?? null] as const,
   outputShares: (c: string | null, r: string | null, p: string | null) => ['output-shares', c, r, p] as const,
   outputSharesAll: ['output-shares'] as const,
-  publicOutputShare: (id: string, t: string | null) => ['public-output-share', id, t] as const,
-  publicOutputSharePreview: (id: string, t: string, k: Exclude<SharePreviewKind, 'none'>) =>
-    ['public-output-share-preview', id, t, k] as const,
 };
 
+type OutputShareList = Awaited<ReturnType<ApiClient['outputShares']['list']>>;
 const ch = rpc.chat;
 const enc = encodeURIComponent;
-const M5 = 5 * 60_000;
+const outPath = (id: string | null, r: string | null, p: string | null, kind: 'content' | 'download') =>
+  `/conversations/${id ?? ''}/outputs/${enc(r ?? '')}/${kind}?path=${enc(p ?? '')}`;
+const pubOpts = { retry: false, staleTime: 0, gcTime: 0 } as const;
+const hasAll = (a: string | null, b: string | null, c: string | null) => a !== null && b !== null && c !== null;
 
 export const useConversations = (agentId: string | null) =>
-  F.useFlat(
-    chatKeys.conversations(agentId),
-    (c, s) =>
-      ch.listConversations({ query: { ...(agentId ? { agentId } : {}), ...(c ? { cursor: c } : {}) } }, F.sig(s)),
-    { enabled: agentId !== null, staleTime: 0 },
-  );
+  F.usePage(chatKeys.conversations(agentId), ch.listConversations, 0, agentId ? { agentId } : {}, {
+    enabled: agentId !== null,
+    staleTime: 0,
+    select: F.flat,
+  });
 export const useConversation = (id: string | null) =>
   useInfiniteQuery({
     queryKey: chatKeys.conversation(id),
@@ -74,55 +58,40 @@ export const useConversationOutputs = (id: string | null, runId: string | null =
     { enabled: id !== null, staleTime: 0 },
   );
 export const useOutputContent = (id: string | null, r: string | null, p: string | null) =>
-  F.useQ(
-    chatKeys.outputContent(id, r, p),
-    ({ signal }) =>
-      nativeRequest<OutputContent>(`/conversations/${id ?? ''}/outputs/${enc(r ?? '')}/content?path=${enc(p ?? '')}`, {
-        signal,
-      }),
-    { enabled: id !== null && r !== null && p !== null, staleTime: M5 },
-  );
+  F.useNat<OutputContent>(['conversation-output-content', id, r, p], outPath(id, r, p, 'content'), {
+    enabled: hasAll(id, r, p),
+    ...F.M5,
+  });
 export const useOutputFile = (id: string | null, r: string | null, p: string | null, enabled: boolean) =>
   F.useQ(
-    chatKeys.outputFile(id, r, p),
+    ['conversation-output-file', id, r, p],
     ({ signal }) => ch.output({ params: { id: id ?? '', runId: r ?? '' }, query: { path: p ?? '' } }, F.sig(signal)),
-    { enabled: id !== null && r !== null && p !== null && enabled, staleTime: M5 },
+    { enabled: hasAll(id, r, p) && enabled, ...F.M5 },
   );
 export const useOutputBlob = (id: string | null, r: string | null, p: string | null, enabled: boolean) =>
-  F.useQ(
-    chatKeys.outputBlob(id, r, p),
-    ({ signal }) =>
-      nativeRequest<Blob>(`/conversations/${id ?? ''}/outputs/${enc(r ?? '')}/download?path=${enc(p ?? '')}`, {
-        signal,
-        responseType: 'blob',
-      }),
-    { enabled: id !== null && r !== null && p !== null && enabled, staleTime: M5 },
-  );
+  F.useNat<Blob>(['conversation-output-blob', id, r, p], outPath(id, r, p, 'download'), {
+    enabled: hasAll(id, r, p) && enabled,
+    ...F.M5,
+    responseType: 'blob',
+  });
 export const useOutputShares = (id: string | null, r: string | null, p: string | null) =>
   F.useQ(
     chatKeys.outputShares(id, r, p),
     ({ signal }) =>
       rpc.outputShares.list({ params: { id: id ?? '' }, query: { runId: r ?? '', path: p ?? '' } }, F.sig(signal)),
-    { enabled: id !== null && r !== null && p !== null, staleTime: 0 },
+    { enabled: hasAll(id, r, p), staleTime: 0 },
   );
-export const useCreateOutputShare = F.mut(
-  (v: { conversationId: string; runId: string; path: string }) =>
-    rpc.outputShares.create({
-      params: { id: v.conversationId },
-      body: { runId: v.runId, path: v.path },
-    }),
-  (c, share, v) => {
-    const key = chatKeys.outputShares(v.conversationId, v.runId, v.path);
-    c.setQueryData<OutputShareList>(key, (o) => ({
-      items: [share, ...(o?.items ?? []).filter((x) => x.id !== share.id)],
-    }));
-    F.inv(c, key);
-  },
-);
+export const useCreateOutputShare = F.asIdBodyM('conversationId', rpc.outputShares.create, (c, share, v) => {
+  const key = chatKeys.outputShares(v.conversationId, v.runId, v.path);
+  c.setQueryData<OutputShareList>(key, (o) => ({
+    items: [share, ...(o?.items ?? []).filter((x) => x.id !== share.id)],
+  }));
+  F.inv(c, key);
+});
 export const useRevokeOutputShare = F.idM(rpc.outputShares.revoke, [chatKeys.outputSharesAll]);
 export const useBranchConversation = F.mut(
   ({ id, fromMessageId }: { id: string; fromMessageId?: string }) =>
-    ch.branchConversation({ params: { id }, body: fromMessageId ? { fromMessageId } : {} }),
+    ch.branchConversation({ params: { id }, body: F.def({ fromMessageId }) }),
   [chatKeys.conversations()],
 );
 export const useRenameConversation = F.pFieldM('id', 'title', ch.renameConversation, (c, _, v) =>
@@ -133,39 +102,29 @@ export const useDeleteConversation = F.idM(ch.deleteConversation, (c, _, id) =>
 );
 export function useConversationSearch(q: string, enabled: boolean, limit = 20) {
   const client = useQueryClient();
-  const queryKey = useMemo(() => chatKeys.search({ ...(q ? { q } : {}), limit }), [q, limit]);
-  const prev = useRef(queryKey);
+  const key = useMemo(() => ['conversation-search', q, null, limit, null] as const, [q, limit]);
+  const prev = useRef(key);
   useEffect(() => {
-    if (prev.current === queryKey) return;
-    const old = prev.current;
-    prev.current = queryKey;
-    void client.cancelQueries({ queryKey: old });
-  }, [client, queryKey]);
-  return useCursorList({
-    queryKey,
-    queryFn: (c, s) => ch.searchConversations({ query: F.pg(limit, c, q ? { q } : {}) }, F.sig(s)),
-    enabled,
-    staleTime: 0,
-  });
+    if (prev.current !== key) {
+      void client.cancelQueries({ queryKey: prev.current });
+      prev.current = key;
+    }
+  }, [client, key]);
+  return F.usePage(key, ch.searchConversations, limit, q ? { q } : {}, { enabled, staleTime: 0 });
 }
-export function usePublicOutputShare(shareId: string, token: string | null) {
-  const query = F.useQ(chatKeys.publicOutputShare(shareId, token), () => api.publicOutputShare(shareId, token ?? ''), {
+export function usePublicOutputShare(id: string, token: string | null) {
+  const q = F.useQ(['public-output-share', id, token], () => api.publicOutputShare(id, token ?? ''), {
+    ...pubOpts,
     enabled: token !== null,
-    retry: false,
-    staleTime: 0,
-    gcTime: 0,
   });
-  return {
-    ...query,
-    isInvalid: token === null || (query.isError && query.error instanceof ApiError && query.error.status === 404),
-  };
+  return { ...q, isInvalid: token === null || (q.isError && q.error instanceof ApiError && q.error.status === 404) };
 }
 export const usePublicOutputSharePreview = (id: string, token: string, kind: Exclude<SharePreviewKind, 'none'>) =>
   F.useQ<{ kind: 'blob'; blob: Blob } | { kind: 'text'; content: string }>(
-    chatKeys.publicOutputSharePreview(id, token, kind),
+    ['public-output-share-preview', id, token, kind],
     async () =>
       kind === 'image' || kind === 'pdf'
         ? { kind: 'blob', blob: await api.publicOutputShareDownload(id, token) }
         : { kind: 'text', content: (await api.publicOutputShareContent(id, token)).content },
-    { retry: false, staleTime: 0, gcTime: 0 },
+    pubOpts,
   );

@@ -1,38 +1,33 @@
-import { KNOWLEDGE_JOB_TIMEOUT_MS, type KnowledgeJob } from '@agentport/shared';
-import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
+import { KNOWLEDGE_JOB_TIMEOUT_MS, type KnowledgeDocumentVersion, type KnowledgeJob } from '@agentport/shared';
+import type * as S from '@agentport/shared';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 
-import { ApiError, type KnowledgeDocumentVersion, type KnowledgeSearchOptions, nativeRequest } from '../api.js';
+import { ApiError, type KnowledgeFaqBatchResult, type KnowledgeFaqDetail, nativeRequest } from '../api.js';
 import { type ApiClient, rpc } from '../orpc.js';
 import * as F from './_factory.js';
-import { useCursorList, useDrainPages } from './client.js';
+import { useDrainPages } from './client.js';
 
-const kb = rpc.knowledge.bases;
-const kd = rpc.knowledge.documents;
-const kc = rpc.knowledge.chunks;
-const kj = rpc.knowledge.jobs;
+const kr = rpc.knowledge;
+const { bases: kb, documents: kd, jobs: kj, faqs: kf, sources: ks, wiki: kw } = kr;
+const kc = kr.chunks;
+const mp = kr.modelProfiles;
 type KB = ApiClient['knowledge'];
-type BasePatch = Parameters<KB['bases']['update']>[0]['body'];
-type DocFilter = Parameters<KB['bases']['documents']>[0]['query'];
-type SaveManualBody = Parameters<KB['documents']['saveManual']>[0]['body'];
+type FaqFilter = Omit<Parameters<KB['bases']['faqs']>[0]['query'], 'isRecommended'> & { isRecommended?: boolean };
+type FaqBatchInput =
+  | {
+      action: 'publish';
+      importBatchId?: string;
+      items: Array<{ documentId: string; versionId: string; expectedVersionId: string | null }>;
+    }
+  | { action: 'enable' | 'disable' | 'delete'; importBatchId?: never; items: Array<{ documentId: string }> };
+type FaqVersion = NonNullable<KnowledgeFaqDetail['draftVersion']>;
+type SearchOpts = Partial<Omit<S.KnowledgeSearchQuery, 'q'>> & Pick<S.KnowledgeSearchQuery, 'q'>;
 type ImportPkgResult = {
   baseId: string;
   serverId: string;
-  counts: {
-    folders: number;
-    tags: number;
-    documents: number;
-    versions: number;
-    chunks: number;
-    wikiPages: number;
-  };
+  counts: Record<'folders' | 'tags' | 'documents' | 'versions' | 'chunks' | 'wikiPages', number>;
 };
-
-export const boolParam = (v: boolean): 'true' | 'false' => (v ? 'true' : 'false');
-export const isMissingJob = (e: unknown): boolean => e instanceof ApiError && e.status === 404;
-export const isTerminalKnowledgeJob = (s: string | undefined): boolean =>
-  s === 'succeeded' || s === 'failed' || s === 'cancelled';
-
 type PollJob = {
   status: string;
   type?: string;
@@ -41,229 +36,178 @@ type PollJob = {
   startedAt?: string | null;
   summaryStatus?: string;
 };
-export function knowledgeShouldPoll(items: readonly PollJob[] | undefined): boolean {
+type QRes<T> = { data?: T | undefined; error?: unknown; isSuccess?: boolean; isError: boolean; isFetching: boolean };
+
+export const isMissingJob = (e: unknown): boolean => e instanceof ApiError && e.status === 404;
+export const isTerminalKnowledgeJob = (s: string | undefined): boolean =>
+  s === 'succeeded' || s === 'failed' || s === 'cancelled';
+export const knowledgeShouldPoll = (items: readonly PollJob[] | undefined): boolean => {
   const now = Date.now();
   return (items ?? []).some((i) => {
-    const p =
-      i.summaryStatus === 'pending' ||
-      i.summaryStatus === 'generating' ||
+    const active =
+      ['pending', 'generating'].includes(i.summaryStatus ?? '') ||
       ['pending', 'queued', 'running', 'processing'].includes(i.status);
-    if (!p) return false;
+    if (!active) return false;
     const win =
       i.type && Object.hasOwn(KNOWLEDGE_JOB_TIMEOUT_MS, i.type)
         ? KNOWLEDGE_JOB_TIMEOUT_MS[i.type as KnowledgeJob['type']]
         : 30 * 60_000;
     return now - new Date(i.startedAt ?? i.updatedAt ?? i.createdAt).getTime() < win;
   });
-}
+};
 
-const k = (n: string) => (id: string) => ['knowledge', n, id] as const;
-const kNull = (n: string) => (id: string | null) => ['knowledge', n, id] as const;
+const kp = (...p: unknown[]) => ['knowledge', ...p] as const;
+const k = (n: string) => (id: string) => kp(n, id);
 export const knowledgeKeys = {
   all: ['knowledge'] as const,
-  bases: ['knowledge', 'bases'] as const,
-  pins: ['knowledge', 'base-pins'] as const,
-  base: k('base'),
-  summary: k('base-summary'),
-  activity: k('base-activity'),
+  bases: kp('bases'),
   documents: k('documents'),
-  images: (id: string, q: string) => ['knowledge', 'images', id, q] as const,
-  document: kNull('document'),
-  documentVersions: k('document-versions'),
-  documentDiff: (id: string, f: string, t: string) => ['knowledge', 'document-diff', id, f, t] as const,
-  manual: k('manual'),
   faqs: k('faqs'),
-  faqAll: ['knowledge', 'faq'] as const,
   faq: k('faq'),
-  faqDrafts: ['knowledge', 'faq-drafts'] as const,
-  faqDraftList: (ids: string[]) => ['knowledge', 'faq-drafts', ...ids] as const,
-  faqCitationVersion: (d: string, v: string) => ['knowledge', 'faq-citation-version', d, v] as const,
-  chunks: (d: string, v: string) => ['knowledge', 'chunks', d, v] as const,
-  chunksOfDocument: k('chunks'),
-  markdown: k('markdown'),
-  original: k('original'),
-  versionDetails: k('version-details'),
-  search: (id: string, o: KnowledgeSearchOptions) => ['knowledge', 'search', id, o] as const,
+  faqDrafts: kp('faq-drafts'),
   jobs: k('jobs'),
-  batchJobs: (id: string, ids: string[]) => ['knowledge', 'jobs', 'batch', id, ...ids] as const,
-  job: k('job'),
-  folders: k('folders'),
-  tags: k('tags'),
   sources: k('sources'),
   sourceRuns: k('source-runs'),
-  syncItems: (s: string, r: string, st?: string) => ['knowledge', 'sync-items', s, r, st ?? 'all'] as const,
-  syncItemsAll: (s: string, r: string) => ['knowledge', 'sync-items', s, r] as const,
   wikiPages: k('wiki-pages'),
   wikiPage: k('wiki-page'),
   wikiLinks: k('wiki-links'),
-  wikiGraph: k('wiki-graph'),
-  wikiDiff: (p: string, f: string, t: string) => ['knowledge', 'wiki-diff', p, f, t] as const,
-  wikiCitationVersion: (p: string, v: string) => ['knowledge', 'wiki-citation-version', p, v] as const,
-  profiles: ['knowledge', 'model-profiles'] as const,
-  profileSelections: ['knowledge', 'model-profiles', 'selection'] as const,
 };
 const K = knowledgeKeys;
+const [PINS, PROFILES] = [kp('base-pins'), kp('model-profiles')];
+const [kBase, kDoc, kDocV, kMan] = [k('base'), k('document'), k('document-versions'), k('manual')];
+const [kChk, kFld, kTag, kGr] = [k('chunks'), k('folders'), k('tags'), k('wiki-graph')];
 
-export const knowledgeJobQuery = (jobId: string | null) =>
-  queryOptions({
-    queryKey: K.job(jobId ?? ''),
-    queryFn: () => kj.get({ params: { jobId: jobId ?? '' } }),
-    enabled: jobId !== null,
+export const knowledgeJobQuery = (id: string | null) =>
+  F.qO(kp('job', id ?? ''), () => kj.get({ params: { jobId: id ?? '' } }), {
+    enabled: id !== null,
     retry: (n, e) => !isMissingJob(e) && n < 1,
     refetchInterval: (q) =>
       isTerminalKnowledgeJob(q.state.data?.status) || isMissingJob(q.state.error) ? false : 2_000,
   });
 
-export async function findPagedVersion<T extends { id: string }>(
+async function findPagedVersion<T extends { id: string }>(
   load: (c: string | undefined) => Promise<{ items: T[]; nextCursor: string | null }>,
   versionId: string,
 ): Promise<T | null> {
   const seen = new Set<string>();
-  let cursor: string | undefined;
-  for (;;) {
-    const page = await load(cursor);
-    const found = page.items.find((i) => i.id === versionId);
-    if (found) return found;
-    if (page.nextCursor === null || seen.has(page.nextCursor)) return null;
-    seen.add(page.nextCursor);
-    cursor = page.nextCursor;
+  for (let c: string | undefined; ;) {
+    const p = await load(c);
+    const found = p.items.find((i) => i.id === versionId);
+    if (found || p.nextCursor === null || seen.has(p.nextCursor)) return found ?? null;
+    seen.add(p.nextCursor);
+    c = p.nextCursor;
   }
 }
 
-const structKeys = (id: string) => [K.folders(id), K.tags(id), K.documents(id)] as const;
+const structKeys = (id: string) => [kFld(id), kTag(id), K.documents(id)] as const;
 const importKeys = (id: string) => [K.documents(id), K.jobs(id), K.bases] as const;
-const docVerKeys = (b: string, d: string) =>
-  [K.documentVersions(d), K.documents(b), K.manual(d), K.document(d)] as const;
-const chunkKeys = (b: string, d: string) => [K.chunksOfDocument(d), K.documentVersions(d), K.documents(b)] as const;
+const docVerKeys = (b: string, d: string) => [kDocV(d), K.documents(b), kMan(d), kDoc(d)] as const;
+const chunkKeys = (b: string, d: string) => [kChk(d), kDocV(d), K.documents(b)] as const;
 const invGen = (b: string) => (c: Parameters<typeof F.inv>[0], _: unknown, d: string) =>
-  Promise.all([K.document(d), K.documents(b), K.jobs(b)].map((queryKey) => c.invalidateQueries({ queryKey })));
+  Promise.all([kDoc(d), K.documents(b), K.jobs(b)].map((queryKey) => c.invalidateQueries({ queryKey })));
+const faqInv = (c: Parameters<typeof F.inv>[0], b: string, d: string) => F.inv(c, K.faqs(b), K.faq(d), K.documents(b));
+const wikiInv = (b: string) => (c: Parameters<typeof F.inv>[0], _: unknown, v: { pageId: string }) =>
+  F.inv(c, K.wikiPage(v.pageId), K.wikiPages(b), kGr(b));
+const bools = <T extends Record<string, boolean | undefined>>(o: T) =>
+  Object.fromEntries(Object.entries(o).flatMap(([n, v]) => (v === undefined ? [] : [[n, v ? 'true' : 'false']]))) as {
+    [N in keyof T]?: 'true' | 'false';
+  };
+const chunk = <T>(items: T[], size = 100): T[][] =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
+const addMissing = <T>(m: Set<string>, ids: string[] | undefined, list: T[], idOf: (x: T) => string) => {
+  const s = new Set(list.map(idOf));
+  for (const id of ids ?? []) if (!s.has(id)) m.add(id);
+};
+const pollDocs =
+  (ms: number) => (q: { state: { data: { pages: Array<{ items: readonly PollJob[] }> } | undefined } }) =>
+    knowledgeShouldPoll(q.state.data?.pages.flatMap((p) => p.items)) ? ms : false;
+async function runFaqBatch(id: string, body: FaqBatchInput): Promise<KnowledgeFaqBatchResult> {
+  const res = (await kb.faqBatch({ params: { id }, body })).body;
+  if (!Array.isArray((res as { results?: unknown }).results))
+    throw new ApiError(500, '批量操作响应格式不正确，请稍后重试。');
+  return res;
+}
 
+// --- Bases, Taxonomy, Documents, Chunks & Jobs ---
 export const useKnowledgeBases = F.flatQ(K.bases, kb.list);
-export const useKnowledgeBasePins = F.sQ(K.pins, (o) => kb.pins({}, o), { retry: false });
-export const useSetKnowledgeBasePin = F.mut(
-  (v: { baseId: string; pinned: boolean }) => kb.setPin({ params: { id: v.baseId }, body: { pinned: v.pinned } }),
-  [K.pins],
-);
-export const useKnowledgeBase = F.idQ(K.base, kb.get, { staleTime: 0 });
-export const useKnowledgeBaseSummary = F.idQ(K.summary, kb.summary, {
+export const useKnowledgeBasePins = F.sQ(PINS, (o) => kb.pins({}, o), { retry: false });
+export const useSetKnowledgeBasePin = F.asIdBodyM('baseId', kb.setPin, [PINS]);
+export const useKnowledgeBase = F.idQ(kBase, kb.get, F.ST0);
+export const useKnowledgeBaseSummary = F.idQ(k('base-summary'), kb.summary, {
   staleTime: 0,
-  refetchInterval: (q) => (knowledgeShouldPoll(q.state.data?.lastJob ? [q.state.data.lastJob] : []) ? 3_000 : false),
+  refetchInterval: F.poll(3_000, (d) => knowledgeShouldPoll(d.lastJob ? [d.lastJob] : [])),
 });
 export const useKnowledgeBaseActivity = (id: string) =>
-  F.useQ(K.activity(id), async () => (await kb.activity({ params: { id }, query: { limit: 20 } })).items, {
-    staleTime: 0,
-  });
+  F.useQ(
+    kp('base-activity', id),
+    async () => (await kb.activity({ params: { id }, query: { limit: 20 } })).items,
+    F.ST0,
+  );
 export const useCreateKnowledgeBase = F.bodyM(kb.create, [K.bases]);
 export const usePreviewKnowledgeChunks = F.sBodyM(kb.chunkPreview);
-export const useDuplicateKnowledgeBase = F.mut(
-  (v: { baseId: string; body: { name?: string; slug?: string; description?: string } }) =>
-    kb.duplicate({ params: { id: v.baseId }, body: v.body }),
-  [K.bases],
+export const useDuplicateKnowledgeBase = F.pBM('id', 'baseId', 'body', kb.duplicate, [K.bases]);
+export const useUpdateKnowledgeBase = F.pBM('id', 'baseId', 'patch', kb.update, (c, _, v) =>
+  F.inv(c, K.bases, kBase(v.baseId)),
 );
-export const useUpdateKnowledgeBase = F.mut(
-  (v: { baseId: string; patch: BasePatch }) => kb.update({ params: { id: v.baseId }, body: v.patch }),
-  (c, _, v) => F.inv(c, K.bases, K.base(v.baseId)),
-);
-export const useDeleteKnowledgeBase = F.mut(
-  async (id: string) => {
-    await kb.remove({ params: { id } });
-  },
-  [K.bases],
-);
-export const useKnowledgeFolders = F.idQ(K.folders, kb.folders);
+export const useDeleteKnowledgeBase = F.idM(kb.remove, [K.bases]);
+export const useKnowledgeFolders = F.idQ(kFld, kb.folders);
 export const useCreateKnowledgeFolder = F.sBodyM(kb.createFolder, structKeys);
-export const useUpdateKnowledgeFolder = F.sPatchM('folderId', rpc.knowledge.folders.update, structKeys);
-export const useDeleteKnowledgeFolder = F.sPM('folderId', rpc.knowledge.folders.remove, structKeys, true);
-export const useKnowledgeTags = F.idQ(K.tags, kb.tags);
+export const useUpdateKnowledgeFolder = F.sPatchM('folderId', kr.folders.update, structKeys);
+export const useDeleteKnowledgeFolder = F.sPM('folderId', kr.folders.remove, structKeys);
+export const useKnowledgeTags = F.idQ(kTag, kb.tags);
 export const useCreateKnowledgeTag = F.sFieldM('name', kb.createTag, structKeys);
-export const useRenameKnowledgeTag = F.sPFieldM('tagId', 'name', rpc.knowledge.tags.update, structKeys);
-export const useDeleteKnowledgeTag = F.sPM('tagId', rpc.knowledge.tags.remove, structKeys, true);
-export const useKnowledgeDocuments = (id: string, filter: DocFilter) =>
-  useCursorList({
-    queryKey: [...K.documents(id), filter],
-    queryFn: (c, s) => kb.documents({ params: { id }, query: F.pg(50, c, filter) }, F.sig(s)),
-    refetchInterval: (q) => (knowledgeShouldPoll(q.state.data?.pages.flatMap((p) => p.items)) ? 3_000 : false),
-  });
-export const useKnowledgeImages = (id: string, filter: { q: string }) =>
-  useCursorList({
-    queryKey: K.images(id, filter.q),
-    queryFn: (c, s) => kb.images({ params: { id }, query: F.pg(50, c, filter.q ? { q: filter.q } : {}) }, F.sig(s)),
-  });
-export const useKnowledgeDocument = F.nPQ('documentId', K.document, kd.get, {
+export const useRenameKnowledgeTag = F.sPFieldM('tagId', 'name', kr.tags.update, structKeys);
+export const useDeleteKnowledgeTag = F.sPM('tagId', kr.tags.remove, structKeys);
+export const useKnowledgeDocuments = (id: string, f: Parameters<KB['bases']['documents']>[0]['query']) =>
+  F.useIdPage([...K.documents(id), f], id, kb.documents, 50, f, { refetchInterval: pollDocs(3_000) });
+export const useKnowledgeImages = (id: string, f: { q: string }) =>
+  F.useIdPage(kp('images', id, f.q), id, kb.images, 50, f.q ? { q: f.q } : {});
+export const useKnowledgeDocument = F.nPQ('documentId', kDoc, kd.get, {
   staleTime: 0,
-  refetchInterval: (q) => (knowledgeShouldPoll(q.state.data ? [q.state.data] : []) ? 3_000 : false),
+  refetchInterval: F.poll(3_000, (d) => knowledgeShouldPoll([d])),
 });
-export const useUploadKnowledgeDocument = F.sBodyM(kb.upload, (id) => [
-  K.documents(id),
-  K.folders(id),
-  K.jobs(id),
-  K.bases,
-]);
+export const useUploadKnowledgeDocument = F.sBodyM(kb.upload, (id) => [K.documents(id), kFld(id), K.jobs(id), K.bases]);
 export const useCreateKnowledgeManualDocument = F.sBodyM(kb.createManual, importKeys);
 export const useImportKnowledgeUrl = F.sBodyM(kb.createUrl, importKeys);
 export const useExportKnowledgeBase = F.mut((id: string) =>
   nativeRequest<Blob>(`/knowledge/bases/${id}/export`, { responseType: 'blob' }),
 );
 export const useImportKnowledgeBase = F.mut(
-  (archive: Blob) => nativeRequest<ImportPkgResult>('/knowledge/bases/import', { method: 'POST', body: archive }),
+  (body: Blob) => nativeRequest<ImportPkgResult>('/knowledge/bases/import', { method: 'POST', body }),
   [K.bases],
 );
 export const useUpdateKnowledgeDocument = F.sPatchM('documentId', kd.update, (id) => [K.documents(id)]);
-export const useDeleteKnowledgeDocument = F.sPM(
-  'documentId',
-  kd.remove,
-  (id) => [K.documents(id), K.wikiPages(id)],
+export const useDeleteKnowledgeDocument = F.sPM('documentId', kd.remove, (id) => [K.documents(id), K.wikiPages(id)]);
+export const useKnowledgeDocumentChunks = (documentId: string, v: string | null) =>
+  F.useCur(
+    kp('chunks', documentId, v ?? ''),
+    (c, s) => kd.chunks({ params: { documentId }, query: F.cq(c, v ? { versionId: v } : {}) }, F.sig(s)),
+    { enabled: v !== null },
+  );
+export const useKnowledgeVersionDetails = F.nPQ('versionId', k('version-details'), kr.versions.details, F.M1);
+export const useKnowledgeMarkdown = (v: string | null) =>
+  F.useNat<string>(kp('markdown', v ?? ''), `/knowledge/versions/${v ?? ''}/markdown`, {
+    enabled: v !== null,
+    ...F.M1,
+    responseType: 'text',
+  });
+const chunkM =
+  <V, T>(fn: (x: V, ev: string, d: string) => Promise<T>, jobs?: boolean) =>
+  (b: string, d: string, v: string | null) =>
+    F.useMut((x: V) => fn(x, v ?? '', d), jobs ? [...chunkKeys(b, d), K.jobs(b)] : chunkKeys(b, d));
+export const useUpdateKnowledgeChunk = chunkM(
+  (x: { chunkId: string; patch: { content?: string; heading?: string | null; enabled?: boolean } }, ev) =>
+    kc.update({ params: { chunkId: x.chunkId }, body: { ...x.patch, expectedVersionId: ev } }),
   true,
 );
-export const useKnowledgeDocumentChunks = (documentId: string, versionId: string | null) =>
-  useCursorList({
-    queryKey: K.chunks(documentId, versionId ?? ''),
-    queryFn: (c, s) =>
-      kd.chunks(
-        {
-          params: { documentId },
-          query: { ...(versionId ? { versionId } : {}), ...(c ? { cursor: c } : {}) },
-        },
-        F.sig(s),
-      ),
-    enabled: versionId !== null,
-  });
-export const useKnowledgeVersionDetails = F.nPQ(
-  'versionId',
-  (v) => K.versionDetails(v ?? ''),
-  rpc.knowledge.versions.details,
-  { staleTime: 60_000 },
+export const useCreateKnowledgeChunk = chunkM(
+  (x: { content: string; heading?: string | null }, ev, documentId) =>
+    kd.createChunk({ params: { documentId }, body: { ...x, expectedVersionId: ev } }),
+  true,
 );
-export const useKnowledgeMarkdown = (v: string | null) =>
-  F.useQ(
-    K.markdown(v ?? ''),
-    ({ signal }) =>
-      nativeRequest<string>(`/knowledge/versions/${v ?? ''}/markdown`, {
-        signal,
-        responseType: 'text',
-      }),
-    { enabled: v !== null, staleTime: 60_000 },
-  );
-export const useUpdateKnowledgeChunk = (b: string, d: string, v: string | null) =>
-  F.useMut(
-    (x: { chunkId: string; patch: { content?: string; heading?: string | null; enabled?: boolean } }) =>
-      kc.update({
-        params: { chunkId: x.chunkId },
-        body: { ...x.patch, expectedVersionId: v ?? '' },
-      }),
-    [...chunkKeys(b, d), K.jobs(b)],
-  );
-export const useCreateKnowledgeChunk = (b: string, d: string, v: string | null) =>
-  F.useMut(
-    (x: { content: string; heading?: string | null }) =>
-      kd.createChunk({ params: { documentId: d }, body: { ...x, expectedVersionId: v ?? '' } }),
-    [...chunkKeys(b, d), K.jobs(b)],
-  );
-export const useDeleteKnowledgeChunk = (b: string, d: string, v: string | null) =>
-  F.useMut(
-    (chunkId: string) => kc.remove({ params: { chunkId }, body: { expectedVersionId: v ?? '' } }),
-    chunkKeys(b, d),
-  );
+export const useDeleteKnowledgeChunk = chunkM((chunkId: string, ev) =>
+  kc.remove({ params: { chunkId }, body: { expectedVersionId: ev } }),
+);
 export const useReprocessKnowledgeDocument = (b: string) =>
   F.useMut(
     (documentId: string) => kd.reprocess({ params: { documentId }, body: { confirmOverwriteManualChunks: true } }),
@@ -272,14 +216,14 @@ export const useReprocessKnowledgeDocument = (b: string) =>
 export const useGenerateKnowledgeDocumentSummary = F.sPM('documentId', kd.summary, invGen);
 export const useGenerateKnowledgeDocumentTags = F.sPM('documentId', kd.tagsGenerate, invGen);
 export const useKnowledgeDocumentDiff = (
-  documentId: string,
-  query: { fromVersionId: string; toVersionId: string },
+  d: string,
+  q: { fromVersionId: string; toVersionId: string },
   enabled = true,
 ) =>
   F.useQ(
-    K.documentDiff(documentId, query.fromVersionId, query.toVersionId),
-    ({ signal }) => kd.diff({ params: { documentId }, query }, F.sig(signal)),
-    { enabled, staleTime: 60_000 },
+    kp('document-diff', d, q.fromVersionId, q.toVersionId),
+    ({ signal }) => kd.diff({ params: { documentId: d }, query: q }, F.sig(signal)),
+    { enabled, ...F.M1 },
   );
 export const useDownloadKnowledgeDocuments = (id: string) =>
   F.useMut((documentIds: string[]) =>
@@ -289,13 +233,12 @@ export const useDownloadKnowledgeDocuments = (id: string) =>
       responseType: 'blob',
     }),
   );
-export function useKnowledgeDocumentVersions(documentId: string | null) {
-  const query = useCursorList({
-    queryKey: K.documentVersions(documentId ?? ''),
-    queryFn: (c, s) =>
-      kd.versions({ params: { documentId: documentId ?? '' }, query: c ? { cursor: c } : {} }, F.sig(s)),
-    enabled: documentId !== null,
-  });
+export function useKnowledgeDocumentVersions(id: string | null) {
+  const query = F.useCur(
+    kDocV(id ?? ''),
+    (c, s) => kd.versions({ params: { documentId: id ?? '' }, query: F.cq(c) }, F.sig(s)),
+    { enabled: id !== null },
+  );
   useDrainPages(query);
   return { ...query, versions: query.data?.pages.flatMap((p) => p.items) ?? [] };
 }
@@ -305,41 +248,23 @@ const docVerAct = (fn: typeof kd.rollback, extra?: (b: string, d: string) => rea
       fn({ params: { documentId }, body }),
     (c, _, v) => F.inv(c, ...docVerKeys(b, v.documentId), ...(extra?.(b, v.documentId) ?? [])),
   );
-export const useRollbackKnowledgeDocument = docVerAct(kd.rollback, (_, d) => [K.chunksOfDocument(d)]);
-export const useKnowledgeDocumentManual = F.nPQ('documentId', (id) => K.manual(id ?? ''), kd.manual, {
-  staleTime: 0,
-});
+export const useRollbackKnowledgeDocument = docVerAct(kd.rollback, (_, d) => [kChk(d)]);
+export const useKnowledgeDocumentManual = F.nPQ('documentId', kMan, kd.manual, F.ST0);
 export const useSaveKnowledgeDocumentManual = (b: string) =>
   F.useMut(
-    ({ documentId, ...body }: { documentId: string } & SaveManualBody) =>
+    ({ documentId, ...body }: { documentId: string } & Parameters<KB['documents']['saveManual']>[0]['body']) =>
       kd.saveManual({ params: { documentId }, body }),
     (c, _, v) => F.inv(c, ...docVerKeys(b, v.documentId), K.jobs(b)),
   );
 export const usePublishKnowledgeDocumentVersion = docVerAct(kd.publish);
-export const useBatchKnowledgeDocuments = F.sBodyM(kb.batch, (id) => [
-  K.documents(id),
-  K.folders(id),
-  K.tags(id),
-  K.jobs(id),
-  K.faqs(id),
-]);
-export const useKnowledgeJobs = (baseId: string, filters: { documentId?: string } = {}) =>
-  F.useFlat(
-    [...K.jobs(baseId), filters],
-    (c, s) =>
-      kj.list(
-        {
-          query: {
-            baseId,
-            ...(filters.documentId ? { documentId: filters.documentId } : {}),
-            ...(c ? { cursor: c } : {}),
-          },
-        },
-        F.sig(s),
-      ),
-    {
-      refetchInterval: (q) => (knowledgeShouldPoll(q.state.data?.pages.flatMap((p) => p.items)) ? 2_000 : false),
-    },
+export const useBatchKnowledgeDocuments = F.sBodyM(kb.batch, (id) => [...structKeys(id), K.jobs(id), K.faqs(id)]);
+export const useKnowledgeJobs = (baseId: string, f: { documentId?: string } = {}) =>
+  F.usePage(
+    [...K.jobs(baseId), f],
+    kj.list,
+    0,
+    { baseId, ...(f.documentId ? { documentId: f.documentId } : {}) },
+    { refetchInterval: pollDocs(2_000), select: F.flat },
   );
 export const useRetryKnowledgeJob = F.sPM('jobId', kj.retry, (b) => [K.jobs(b), K.documents(b)]);
 export const useCancelKnowledgeJob = F.sPM('jobId', kj.cancel, (b) => [K.jobs(b), K.documents(b)]);
@@ -362,18 +287,242 @@ export const useRebuildKnowledgeBase = (id: string) =>
     [K.all],
   );
 export const useKnowledgeOriginalBlob = (v: string, enabled = true) =>
-  F.useQ(
-    K.original(v),
-    ({ signal }) => nativeRequest<Blob>(`/knowledge/versions/${v}/content`, { signal, responseType: 'blob' }),
-    { enabled, staleTime: 60_000 },
-  );
-export const useKnowledgeFaqCitationVersion = (documentId: string, versionId: string, enabled: boolean) =>
+  F.useNat<Blob>(kp('original', v), `/knowledge/versions/${v}/content`, { enabled, ...F.M1, responseType: 'blob' });
+export const useKnowledgeFaqCitationVersion = (d: string, v: string, enabled: boolean) =>
   F.useQ<KnowledgeDocumentVersion | null>(
-    K.faqCitationVersion(documentId, versionId),
+    kp('faq-citation-version', d, v),
     ({ signal }) =>
-      findPagedVersion(
-        (c) => kd.versions({ params: { documentId }, query: c ? { cursor: c } : {} }, F.sig(signal)),
-        versionId,
-      ),
-    { enabled, staleTime: 60_000 },
+      findPagedVersion((c) => kd.versions({ params: { documentId: d }, query: F.cq(c) }, F.sig(signal)), v),
+    { enabled, ...F.M1 },
   );
+
+// --- FAQs ---
+export const useKnowledgeFaqs = (id: string, { isRecommended: rec, ...rest }: FaqFilter) =>
+  F.useIdPage([...K.faqs(id), { ...rest, ...F.def({ isRecommended: rec }) }], id, kb.faqs, 50, {
+    ...rest,
+    ...bools({ isRecommended: rec }),
+  });
+export const useKnowledgeFaq = F.nPQ('documentId', K.faq, kf.get, F.ST0);
+export const useCreateKnowledgeFaq = F.sBodyM(kb.createFaq, (id) => [K.faqs(id), K.jobs(id)]);
+export const useUpdateKnowledgeFaq = (b: string) =>
+  F.useMut(
+    (v: { documentId: string } & Parameters<KB['faqs']['update']>[0]['body']) =>
+      kf.update({ params: { documentId: v.documentId }, body: v }),
+    (c, _, v) => {
+      faqInv(c, b, v.documentId);
+      F.inv(c, K.jobs(b));
+    },
+  );
+export const usePublishKnowledgeFaq = (b: string) =>
+  F.useMut(
+    ({ documentId, ...body }: { documentId: string; versionId: string; expectedVersionId: string | null }) =>
+      kf.publish({ params: { documentId }, body }),
+    (c, _, v) => faqInv(c, b, v.documentId),
+  );
+export const useSetKnowledgeFaqStatus = F.sPFieldM(
+  'documentId',
+  'enabled',
+  kf.status,
+  (b) => (c, _, v) => faqInv(c, b, v.documentId),
+);
+export const useDeleteKnowledgeFaq = F.sPM('documentId', kf.remove, (b) => [K.faqs(b)]);
+export const useImportKnowledgeFaqs = (id: string) =>
+  F.useMut(
+    async (body: S.KnowledgeFaqImportInput) => (await kb.importFaqs({ params: { id }, body })).body,
+    [K.faqs(id), K.jobs(id)],
+  );
+export const usePublishKnowledgeFaqBatch = (id: string) =>
+  F.useMut(
+    (body: FaqBatchInput) => runFaqBatch(id, body),
+    [K.faqs(id), K.jobs(id), kp('faq'), K.faqDrafts, K.documents(id)],
+  );
+export const useBatchKnowledgeFaqs = (id: string) =>
+  F.useMut((body: FaqBatchInput) => runFaqBatch(id, body), [K.faqs(id), K.documents(id)]);
+
+export function summarizeFaqDrafts(
+  results: Array<QRes<Array<{ documentId: string; draft: FaqVersion | null }>>>,
+  chunkIds: string[][],
+) {
+  const byDocumentId = new Map<string, FaqVersion | null>();
+  const missing = new Set<string>();
+  results.forEach((r, i) => {
+    for (const x of r.data ?? []) byDocumentId.set(x.documentId, x.draft);
+    if (r.isSuccess && r.data !== undefined) addMissing(missing, chunkIds[i], r.data, (x) => x.documentId);
+  });
+  return {
+    byDocumentId,
+    missing,
+    complete:
+      results.length > 0 && missing.size === 0 && results.every((r) => r.isSuccess && !r.isError && !r.isFetching),
+    errorCount: results.filter((r) => r.isError).length,
+    retrying: results.some((r) => r.isError && r.isFetching),
+  };
+}
+export function useKnowledgeFaqDrafts(documentIds: string[], enabled: boolean) {
+  const chunkIds = chunk(documentIds);
+  const queries = chunkIds.map((ids) => ({
+    queryKey: kp('faq-drafts', ...ids),
+    queryFn: () => kf.drafts({ body: { documentIds: ids } }),
+    enabled: enabled && ids.length > 0,
+    staleTime: 0,
+  }));
+  return { chunkIds, results: useQueries({ queries }) };
+}
+export function summarizeFaqJobs(
+  results: Array<QRes<{ items: Array<{ id: string; status: string }> }>>,
+  chunkIds: string[][],
+) {
+  const byId = new Map<string, string>();
+  const missing = new Set<string>();
+  results.forEach((r, i) => {
+    for (const j of r.data?.items ?? []) byId.set(j.id, j.status);
+    if (r.isError && isMissingJob(r.error)) chunkIds[i]?.forEach((id) => missing.add(id));
+    else if (!r.isError && r.data !== undefined) addMissing(missing, chunkIds[i], r.data.items, (j) => j.id);
+  });
+  return {
+    statuses: new Map(chunkIds.flat().map((id) => [id, byId.get(id)])),
+    missing,
+    error: results.some((r) => r.isError && !isMissingJob(r.error)),
+    retrying: results.some((r) => r.isError && r.isFetching),
+  };
+}
+export function useKnowledgeFaqImportJobs(baseId: string, jobIds: string[]) {
+  const chunkIds = chunk(jobIds);
+  const queries = chunkIds.map((ids) => ({
+    queryKey: kp('jobs', 'batch', baseId, ...ids),
+    queryFn: () => kj.list({ query: { baseId, ids, limit: ids.length } }),
+    enabled: ids.length > 0,
+    retry: (n: number, e: unknown) => !isMissingJob(e) && n < 1,
+    refetchInterval: (q: { state: { data?: { items: Array<{ status: string }> } | undefined; error?: unknown } }) =>
+      isMissingJob(q.state.error) || q.state.data?.items.every((j) => isTerminalKnowledgeJob(j.status)) ? false : 2_000,
+  }));
+  return { chunkIds, results: useQueries({ queries }) };
+}
+export const useExportKnowledgeFaqs = F.mut(
+  (v: { baseId: string; format: 'json' | 'csv'; version: 'published' | 'draft' }) =>
+    nativeRequest<Blob>(`/knowledge/bases/${v.baseId}/faqs/export?format=${v.format}&version=${v.version}`, {
+      responseType: 'blob',
+    }),
+);
+export function useKnowledgeFaqTest(
+  id: string,
+  o: { q: string } & F.Opt<Omit<Parameters<KB['bases']['testFaqs']>[0]['body'], 'q'>>,
+) {
+  const q = o.q.trim();
+  const body = { onlyRecommended: false, faqPriority: false, faqDirectAnswerThreshold: 0.9, ...F.def(o), q };
+  const key = [
+    ...K.faqs(id),
+    'test',
+    { ...body, limit: o.limit ?? 10, rerank: o.rerank ?? true, minVectorScore: o.minVectorScore ?? 0.3 },
+  ];
+  return F.useQ(key, ({ signal }) => kb.testFaqs({ params: { id }, body }, F.sig(signal)), {
+    enabled: q.length > 0,
+    staleTime: 10_000,
+  });
+}
+
+// --- Search, Sources, Wiki & Model Profiles ---
+export function useKnowledgeSearch(id: string, o: SearchOpts) {
+  const { rerank, onlyRecommended, faqPriority, diagnostics, folders, tags, kinds, ...rest } = o;
+  const q = o.q.trim();
+  const query = {
+    folders,
+    tags,
+    kinds,
+    ...F.def({ ...rest, q }),
+    ...bools({ rerank, onlyRecommended, faqPriority, diagnostics }),
+  };
+  return F.useQ(kp('search', id, { ...o, q }), ({ signal }) => kb.search({ params: { id }, query }, F.sig(signal)), {
+    enabled: q.length > 0,
+    staleTime: 10_000,
+  });
+}
+export const useEvaluateKnowledgeRetrieval = F.sBodyM(kb.evaluate);
+export const useKnowledgeSources = F.idFlatQ(K.sources, kb.sources);
+export const useCreateKnowledgeSource = F.sBodyM(kb.createSource, (id) => [K.sources(id)]);
+export const useDeleteKnowledgeSource = (id: string) =>
+  F.useMut(
+    ({ sourceId, documents }: { sourceId: string; documents: 'keep' | 'delete' }) =>
+      ks.remove({ params: { sourceId }, query: { documents } }),
+    [K.sources(id), K.documents(id)],
+  );
+export const useUpdateKnowledgeSource = F.sPatchM('sourceId', ks.update, (id) => [
+  K.sources(id),
+  K.documents(id),
+  K.wikiPages(id),
+  K.faqs(id),
+]);
+export const useTestKnowledgeSource = F.pM('sourceId', ks.test);
+export const useKnowledgeSyncItems = (sId: string | null, rId: string | null, status?: 'failed' | 'skipped') =>
+  F.useCur(
+    kp('sync-items', sId ?? '', rId ?? '', status ?? 'all'),
+    (c) =>
+      ks.runItems({ params: { sourceId: sId ?? '', syncRunId: rId ?? '' }, query: F.cq(c, status ? { status } : {}) }),
+    { enabled: sId !== null && rId !== null },
+  );
+export const useSyncKnowledgeSource = F.sPM(
+  'sourceId',
+  ks.sync,
+  (id) => (c, _, sid) => F.inv(c, K.sourceRuns(sid), K.sources(id), K.jobs(id)),
+);
+export function useKnowledgeSourceRuns(sourceId: string | null) {
+  const client = useQueryClient();
+  const settled = useRef(new Set<string>());
+  const q = F.useQ(K.sourceRuns(sourceId ?? ''), () => ks.runs({ params: { sourceId: sourceId ?? '' }, query: {} }), {
+    enabled: sourceId !== null,
+    select: (p) => p.items,
+    refetchInterval: (st) => (knowledgeShouldPoll(st.state.data?.items) ? 2_000 : false),
+  });
+  useEffect(() => {
+    for (const run of q.data ?? []) {
+      if (!isTerminalKnowledgeJob(run.status) || settled.current.has(run.id)) continue;
+      settled.current.add(run.id);
+      F.inv(client, kp('sync-items', sourceId ?? '', run.id));
+    }
+  }, [client, sourceId, q.data]);
+  return q;
+}
+export const useKnowledgeWikiPages = F.idFlatQ(K.wikiPages, kb.wikiPages);
+export const useKnowledgeWikiPage = (id: string | null) =>
+  F.useQ(K.wikiPage(id ?? ''), () => kw.get({ params: { pageId: id ?? '' }, query: {} }), {
+    enabled: id !== null,
+    staleTime: 0,
+  });
+export const useLoadOlderKnowledgeWikiVersions = F.mut(({ pageId, cursor }: { pageId: string; cursor: string }) =>
+  kw.versions({ params: { pageId }, query: { cursor } }),
+);
+export const useCreateKnowledgeWikiPage = F.sBodyM(kb.createWikiPage, (id) => [K.wikiPages(id), kGr(id)]);
+export const useSaveKnowledgeWikiPage = F.sPatchM('pageId', kw.update, wikiInv);
+export const useKnowledgeWikiGraph = (id: string, enabled = true) =>
+  F.useQ(kGr(id), () => kb.wikiGraph({ params: { id } }), { enabled, staleTime: 30_000 });
+export const useKnowledgeWikiLinks = F.nPQ('pageId', K.wikiLinks, kw.links, { staleTime: 5_000 });
+export const useKnowledgeWikiDiff = (p: string | null, f: string | null, t: string | null) =>
+  F.useQ(
+    kp('wiki-diff', p ?? '', f ?? '', t ?? ''),
+    () => kw.diff({ params: { pageId: p ?? '' }, query: { fromVersionId: f ?? '', toVersionId: t ?? '' } }),
+    { enabled: p !== null && f !== null && t !== null, ...F.M1 },
+  );
+export const useGenerateKnowledgeWikiPage = F.mut(({ pageId, instruction }: { pageId: string; instruction?: string }) =>
+  kw.generate({ params: { pageId }, body: F.def({ instruction }) }),
+);
+export const useRollbackKnowledgeWikiPage = F.sPFieldM('pageId', 'versionId', kw.rollback, wikiInv);
+export const usePublishKnowledgeWikiVersion = F.sPFieldM('pageId', 'versionId', kw.publish, wikiInv);
+export const useKnowledgeWikiCitationVersion = (pageId: string, versionId: string) =>
+  F.useQ(
+    kp('wiki-citation-version', pageId, versionId),
+    () => findPagedVersion((c) => kw.versions({ params: { pageId }, query: F.cq(c) }), versionId),
+    F.M1,
+  );
+export const useKnowledgeModelProfiles = () =>
+  F.useQ(PROFILES, async () => (await mp.list({ query: {} })).flatMap((p) => ('endpointUrl' in p ? [p] : [])), F.M1);
+export const useKnowledgeModelProfileSelections = () =>
+  F.useQ(
+    [...PROFILES, 'selection'],
+    async () =>
+      (await mp.list({ query: { view: 'selection' } })).flatMap((p) => ('supportsImageVectors' in p ? [p] : [])),
+    F.M1,
+  );
+export const useCreateKnowledgeModelProfile = F.bodyM(mp.create, [PROFILES]);
+export const useUpdateKnowledgeModelProfile = F.pBM('profileId', 'id', 'patch', mp.update, [K.all]);
+export const useDeleteKnowledgeModelProfile = F.pM('profileId', mp.remove, [K.all]);
+export const useTestKnowledgeModelProfile = F.pM('profileId', mp.test);

@@ -2,25 +2,18 @@ import type { generateCookie } from 'hono/cookie';
 
 export const AUTH_COOKIE = 'agentport_token';
 
-type HonoCookieAttributes = NonNullable<Parameters<typeof generateCookie>[2]>;
-type CookieAttributes = Omit<HonoCookieAttributes, 'domain'> & { domain?: string | undefined };
+type CookieAttributes = Omit<NonNullable<Parameters<typeof generateCookie>[2]>, 'domain'> & {
+  domain?: string | undefined;
+};
 
 export interface AuthService {
-  $context: Promise<{
-    authCookies: {
-      sessionToken: {
-        name: string;
-        attributes: CookieAttributes;
-      };
-    };
-  }>;
+  $context: Promise<{ authCookies: { sessionToken: { name: string; attributes: CookieAttributes } } }>;
   api: {
     getSession: {
-      (input: {
+      (input: { headers: Headers; query?: { disableRefresh?: boolean }; returnHeaders: true }): Promise<{
+        response: unknown;
         headers: Headers;
-        query?: { disableRefresh?: boolean };
-        returnHeaders: true;
-      }): Promise<{ response: unknown; headers: Headers }>;
+      }>;
       (input: { headers: Headers; query?: { disableRefresh?: boolean }; returnHeaders?: false }): Promise<unknown>;
     };
     signInUsername(input: {

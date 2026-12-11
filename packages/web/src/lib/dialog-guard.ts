@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { type RefObject, useCallback, useRef, useState } from 'react';
 
 export function useDialogClose(onClose: () => void, open = true) {
   const [closing, setClosing] = useState(false);
@@ -34,3 +34,27 @@ export const guardedOpenChange =
       close();
     }
   };
+
+export const focusOf =
+  (target: RefObject<HTMLElement | null> | HTMLElement | null | undefined, fallback?: RefObject<HTMLElement | null>) =>
+  (): HTMLElement | null => {
+    const el = target && 'current' in target ? target.current : target;
+    if (el?.isConnected) return el;
+    return fallback?.current?.isConnected ? fallback.current : null;
+  };
+
+export function useTriggerFocus(fallback?: RefObject<HTMLElement | null>) {
+  const ref = useRef<HTMLElement | null>(null);
+  const capture = useCallback((el: HTMLElement | null) => {
+    ref.current = el;
+  }, []);
+  const track = useCallback((e: { currentTarget: HTMLElement }) => {
+    ref.current = e.currentTarget;
+  }, []);
+  const finalFocus = useCallback(
+    (): HTMLElement | null =>
+      ref.current?.isConnected ? ref.current : fallback?.current?.isConnected ? fallback.current : null,
+    [fallback],
+  );
+  return { ref, capture, track, finalFocus };
+}

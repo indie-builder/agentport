@@ -57,11 +57,11 @@ const permById = new Map<string, PermissionDefinition>(PERMISSIONS.map((p) => [p
 const EXPORT_DEPS = L(
   'agents.config.read,agents.rules.read,agents.styles.read,agents.workflows.read,agents.memory.read',
 );
-export function grantDependencies(permissionId: PermissionId): readonly PermissionId[] {
+export const grantDependencies = (permissionId: PermissionId): readonly PermissionId[] => {
   if (permissionId === 'agents.files.read' || permissionId === 'agents.export') return EXPORT_DEPS;
   const dep = readDeps.get(permissionId);
   return dep ? [dep] : [];
-}
+};
 const SCOPE_COV: Record<AccessScope, readonly AccessScope[]> = {
   own_data: ['own_data'],
   authorized_resources: ['authorized_resources'],
@@ -74,12 +74,10 @@ const SCOPE_COV: Record<AccessScope, readonly AccessScope[]> = {
 export type PermissionGrant = { permissionId: PermissionId; scope: AccessScope };
 export type AccessFilter = { businessId: string; scopes: AccessScope[] };
 export const serviceIdSchema = E('system,mcp');
-export type ServiceId = Inf<typeof serviceIdSchema>;
+type ServiceId = Inf<typeof serviceIdSchema>;
 export const runSubjectKindSchema = E('user,service');
-export type RunSubjectKind = Inf<typeof runSubjectKindSchema>;
 export type ExecutionSubject = { kind: 'user'; businessId: string } | { kind: 'service'; serviceId: ServiceId };
 export const systemKeySchema = E('admin,user,owner,maintainer');
-export type SystemKey = Inf<typeof systemKeySchema>;
 const roleSummarySchema = T('id,name,systemKey:e!:admin|user|owner|maintainer');
 export type RoleSummary = Inf<typeof roleSummarySchema>;
 export type Principal =
@@ -212,10 +210,7 @@ export const accountCreateSchema = TS('roleIds:neao,restore:bo', {
   name: accountNameSchema,
   password: passwordSchema,
 });
-export const accountUpdateSchema = obj({
-  username: usernameSchema.optional(),
-  name: accountNameSchema.optional(),
-})
+export const accountUpdateSchema = obj({ username: usernameSchema.optional(), name: accountNameSchema.optional() })
   .strict()
   .refine((v) => v.username !== undefined || v.name !== undefined, { message: '至少修改一项' });
 export const accountPasswordSchema = obj({ password: passwordSchema }).strict();
@@ -236,7 +231,6 @@ export const updatePersonalProfileInputSchema = obj({ name: accountNameSchema })
   .strict()
   .refine((v) => v.name.trim().length > 0, { message: '姓名不能只包含空白字符', path: ['name'] });
 export const personalProfileSchema = T('businessId,username,name');
-export type PersonalProfile = Inf<typeof personalProfileSchema>;
 export const authMeSchema = du('authenticated', [
   T('authenticated:lb:false'),
   T('authenticated:lb:true', {
@@ -276,13 +270,8 @@ export const DEFAULT_ROLES: readonly {
     grants: [
       ...U_GRANTS,
       { permissionId: 'agents.create', scope: 'own_data' },
-      ...withScope(MAINT_IDS, 'owned_agents'),
-      ...withScope(OWNER_ONLY_IDS, 'owned_agents'),
+      ...withScope([...MAINT_IDS, ...OWNER_ONLY_IDS], 'owned_agents'),
     ],
   },
-  {
-    systemKey: 'maintainer',
-    name: '维护人员',
-    grants: [...U_GRANTS, ...withScope(MAINT_IDS, 'maintained_agents')],
-  },
+  { systemKey: 'maintainer', name: '维护人员', grants: [...U_GRANTS, ...withScope(MAINT_IDS, 'maintained_agents')] },
 ];

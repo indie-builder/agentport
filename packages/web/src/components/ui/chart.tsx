@@ -67,26 +67,17 @@ export function ChartContainer({
   );
 }
 
-function pickKey(...candidates: unknown[]): string {
-  for (const c of candidates) {
-    if (typeof c === 'string') return c;
-    if (typeof c === 'number') return String(c);
-  }
+const pickKey = (...cs: unknown[]): string => {
+  for (const c of cs) if (typeof c === 'string' || typeof c === 'number') return String(c);
   return 'value';
-}
+};
 
 function getCfg(config: ChartConfig, payload: unknown, key: string) {
   if (typeof payload !== 'object' || payload === null) return undefined;
+  const p = payload as Record<string, unknown>;
   const inner =
-    'payload' in payload && typeof payload.payload === 'object' && payload.payload !== null
-      ? payload.payload
-      : undefined;
-  const lk =
-    key in payload && typeof payload[key as keyof typeof payload] === 'string'
-      ? (payload[key as keyof typeof payload] as string)
-      : inner && key in inner && typeof inner[key as keyof typeof inner] === 'string'
-        ? (inner[key as keyof typeof inner] as string)
-        : key;
+    typeof p.payload === 'object' && p.payload !== null ? (p.payload as Record<string, unknown>) : undefined;
+  const lk = typeof p[key] === 'string' ? p[key] : inner && typeof inner[key] === 'string' ? inner[key] : key;
   return lk in config ? config[lk] : config[key];
 }
 
@@ -123,8 +114,8 @@ export function ChartTooltipContent({
       !labelKey && typeof label === 'string'
         ? (config[label]?.label ?? label)
         : getCfg(config, item, pickKey(labelKey, item?.dataKey, item?.name))?.label;
-    if (labelFormatter) return <div className={cn('font-medium', labelClassName)}>{labelFormatter(val, payload)}</div>;
-    return val ? <div className={cn('font-medium', labelClassName)}>{val}</div> : null;
+    const node = labelFormatter ? labelFormatter(val, payload) : val;
+    return node ? <div className={cn('font-medium', labelClassName)}>{node}</div> : null;
   }, [label, labelFormatter, payload, hideLabel, labelClassName, config, labelKey]);
 
   if (!active || !payload?.length) return null;
@@ -201,10 +192,7 @@ export function ChartLegendContent({
   payload,
   verticalAlign = 'bottom',
   nameKey,
-}: React.ComponentProps<'div'> & {
-  hideIcon?: boolean;
-  nameKey?: string;
-} & R.DefaultLegendContentProps) {
+}: React.ComponentProps<'div'> & { hideIcon?: boolean; nameKey?: string } & R.DefaultLegendContentProps) {
   const { config } = useChart();
   if (!payload?.length) return null;
   return (

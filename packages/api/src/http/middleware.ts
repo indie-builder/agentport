@@ -24,23 +24,19 @@ export async function enforceAccess(context: RequestContext, access: RouteAccess
     default:
       return assertNever(access);
   }
-  if (!SAFE_METHODS.has(context.request.method)) {
-    requireTrustedOrigin(context);
-  }
+  if (!SAFE_METHODS.has(context.request.method)) requireTrustedOrigin(context);
 }
 
-export function access(access: RouteAccess): MiddlewareHandler<HttpEnv> {
-  return async (context, next) => {
+export const access =
+  (routeAccess: RouteAccess): MiddlewareHandler<HttpEnv> =>
+  async (context, next) => {
     const req = context.get('context');
     try {
-      await enforceAccess(req, access);
+      await enforceAccess(req, routeAccess);
     } catch (error) {
       await req.limitGlobal();
       throw error;
     }
-    if (access.kind !== 'service') {
-      await req.limitGlobal();
-    }
+    if (routeAccess.kind !== 'service') await req.limitGlobal();
     await next();
   };
-}

@@ -12,22 +12,15 @@ import {
   DatePickerTrigger,
 } from '../../components/ui/date-picker.js';
 import { Input } from '../../components/ui/input.js';
-import { NumberInput, NumberInputControl, NumberInputGroup } from '../../components/ui/number-input.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../components/ui/select.js';
 import { Skeleton } from '../../components/ui/skeleton.js';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table.js';
 import { cn } from '../../lib/cn.js';
 import {
   type AnyRenderer,
   asArray,
-  childProps,
+  OpenUiNumberInput,
+  OpenUiSelect,
+  parseItems,
   type RenderProps,
   safeUrl,
   SimpleTable,
@@ -35,7 +28,6 @@ import {
   uniqueKeys,
 } from './shared.js';
 
-type ColType = 'string' | 'number' | 'action';
 type EditableColumn = {
   type: 'text' | 'number' | 'date-single' | 'select' | 'url';
   key?: string;
@@ -44,25 +36,18 @@ type EditableColumn = {
   options?: Array<{ value: string; label: string }>;
 };
 type EditableRow = { id: string; values: Array<string | number> };
-type EditableDraft = {
-  keys: string[];
-  rows: Array<{ id: string; values: string[] }>;
-  baseline: string[][];
-};
+type EditableDraft = { keys: string[]; rows: Array<{ id: string; values: string[] }>; baseline: string[][] };
 type EditableTableProps = { name: string; columns: EditableColumn[]; data: EditableRow[] };
-type Trend = { direction: 'up' | 'down'; value: number };
 
 function TableRenderer({ props, renderNode }: RenderProps<{ columns: unknown[] }>) {
   const loading = RL.useIsQueryLoading();
-  const cols = (props.columns ?? [])
-    .map((c) => childProps<{ label: string; data: unknown; type?: ColType }>(c))
-    .filter((c): c is { label: string; data: unknown; type?: ColType } => !!c);
+  const cols = parseItems<{ label: string; data: unknown; type?: 'string' | 'number' | 'action' }>(props.columns);
   const rows = cols.map((c) => asArray(c.data ?? []));
   const rowCount = Math.max(...rows.map((r) => r.length), 0);
-  if (rowCount === 0) {
+  if (!rowCount) {
     if (!loading) return null;
     const n = Math.max(cols.length, 3);
-    const cks = Array.from({ length: n }, (_, i) => `col-${i}`);
+    const cks = Array.from({ length: n }, (_, i) => `c${i}`);
     return (
       <div role="status" aria-busy="true" aria-label="表格数据加载中" className="flex min-w-0 flex-col gap-2">
         {['r0', 'r1', 'r2'].map((rk) => (
@@ -115,46 +100,27 @@ function parseDateValue(raw: string): string | null {
   return Number.isNaN(dt.getTime()) ? null : fmt(dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
 }
 
-function EditableCell({
-  column,
-  rowIndex,
-  value,
-  disabled,
-  onChange,
-}: {
+function EditableCell(p: {
   column: EditableColumn;
   rowIndex: number;
   value: string;
   disabled: boolean;
   onChange: (v: string) => void;
 }) {
-  const numRef = React.useRef<HTMLInputElement | null>(null);
-  const label = `${(typeof column.header === 'string' && column.header) || (typeof column.key === 'string' && column.key) || '列'} 第 ${rowIndex + 1} 行`;
-  if (column.type === 'select') {
-    const opts = column.options ?? [];
+  const { column: col, value, disabled, onChange } = p;
+  const label = `${(typeof col.header === 'string' && col.header) || (typeof col.key === 'string' && col.key) || '列'} 第 ${p.rowIndex + 1} 行`;
+  if (col.type === 'select') {
     return (
-      <Select
+      <OpenUiSelect
         value={value || null}
-        items={opts}
+        items={col.options ?? []}
         disabled={disabled}
-        onValueChange={(v) => onChange(typeof v === 'string' ? v : '')}
-      >
-        <SelectTrigger aria-label={label} variant="bare" className="w-full">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectGroup>
-            {opts.map((o) => (
-              <SelectItem key={o.value} value={o.value}>
-                {o.label}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
+        onChange={onChange}
+        triggerProps={{ 'aria-label': label, variant: 'bare' }}
+      />
     );
   }
-  if (column.type === 'date-single') {
+  if (col.type === 'date-single') {
     return (
       <DatePicker
         value={parseDateValue(value)}
@@ -170,73 +136,55 @@ function EditableCell({
       </DatePicker>
     );
   }
-  if (column.type === 'number') {
-    const n = value.trim() ? Number(value.trim()) : Number.NaN;
+  if (col.type === 'number') {
     return (
-      <NumberInput
-        value={Number.isFinite(n) ? n : null}
-        format={{ useGrouping: false, maximumFractionDigits: 12 }}
+      <OpenUiNumberInput
+        bare
+        value={value}
         disabled={disabled}
-        onValueChange={(next, d) => {
-          const raw = numRef.current?.value.trim() ?? '';
-          if (d.reason === 'input-commit' && raw && Number.isFinite(Number(raw))) {
-            d.cancel();
-            return;
-          }
-          onChange(next === null ? '' : String(next));
-        }}
-      >
-        <NumberInputGroup variant="bare">
-          <NumberInputControl ref={numRef} aria-label={label} mono className="text-right" />
-        </NumberInputGroup>
-      </NumberInput>
+        onChange={onChange}
+        controlProps={{ 'aria-label': label, mono: true, className: 'text-right' }}
+      />
     );
   }
-  if (column.type === 'url') {
-    const t = value.trim();
-    const valid = Boolean(t && safeUrl(t));
-    const invalid = Boolean(t && !valid);
-    return (
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <div className="flex min-w-0 items-center gap-1">
-          <Input
-            aria-label={label}
-            aria-invalid={invalid || undefined}
-            type="url"
-            value={value}
-            disabled={disabled}
-            onChange={(e) => onChange(e.target.value)}
-            variant="ghost"
-          />
-          {valid ? (
-            <a
-              href={t}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={`打开${label}`}
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-icon text-muted-foreground transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <ExternalLink aria-hidden="true" className="size-3.5" />
-            </a>
-          ) : null}
-        </div>
-        {invalid ? (
-          <span role="alert" className="px-2 text-xs text-danger">
-            请输入有效的 http(s) 链接
-          </span>
-        ) : null}
-      </div>
-    );
-  }
-  return (
+  const isUrl = col.type === 'url';
+  const t = isUrl ? value.trim() : '';
+  const valid = Boolean(t && safeUrl(t));
+  const invalid = Boolean(t && !valid);
+  const input = (
     <Input
       aria-label={label}
-      type="text"
+      aria-invalid={invalid || undefined}
+      type={isUrl ? 'url' : 'text'}
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
       variant="ghost"
     />
+  );
+  if (!isUrl) return input;
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <div className="flex min-w-0 items-center gap-1">
+        {input}
+        {valid ? (
+          <a
+            href={t}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`打开${label}`}
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-icon text-muted-foreground transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ExternalLink aria-hidden="true" className="size-3.5" />
+          </a>
+        ) : null}
+      </div>
+      {invalid ? (
+        <span role="alert" className="px-2 text-xs text-danger">
+          请输入有效的 http(s) 链接
+        </span>
+      ) : null}
+    </div>
   );
 }
 
@@ -257,7 +205,7 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
     (r): r is EditableRow => r != null && typeof r === 'object',
   );
   const [draft, setDraft] = React.useState<EditableDraft | null>(null);
-  if (cols.length === 0) return null;
+  if (!cols.length) return null;
 
   const fromSource = (): EditableDraft => {
     const rows = source.map((r, ri) => ({
@@ -343,24 +291,23 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
             {dirtyCount} 处修改
           </span>
         ) : null}
-        <Button
-          size="sm"
-          variant="outline"
-          aria-label={rawName ? `重置 ${rawName}` : '重置'}
-          disabled={streaming || dirtyCount === 0}
-          onClick={() => setDraft(null)}
-        >
-          重置
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          aria-label={rawName ? `保存更改 ${rawName}` : '保存更改'}
-          disabled={streaming || dirtyCount === 0}
-          onClick={save}
-        >
-          保存更改
-        </Button>
+        {(
+          [
+            ['重置', () => setDraft(null)],
+            ['保存更改', save],
+          ] as const
+        ).map(([text, onClick]) => (
+          <Button
+            key={text}
+            size="sm"
+            variant="outline"
+            aria-label={rawName ? `${text} ${rawName}` : text}
+            disabled={streaming || dirtyCount === 0}
+            onClick={onClick}
+          >
+            {text}
+          </Button>
+        ))}
       </div>
     </section>
   );
@@ -368,7 +315,12 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
 
 function MetricIndicator({
   props,
-}: RenderProps<{ value: string; subtext?: string; previousValue?: string; trend?: Trend }>) {
+}: RenderProps<{
+  value: string;
+  subtext?: string;
+  previousValue?: string;
+  trend?: { direction: 'up' | 'down'; value: number };
+}>) {
   const t = props.trend;
   const show =
     t && typeof t.value === 'number' && Number.isFinite(t.value) && (t.direction === 'up' || t.direction === 'down');

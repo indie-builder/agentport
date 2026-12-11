@@ -1,4 +1,4 @@
-import { mkdir, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 
 import * as C from '@agentport/core';
 import { type Database, newId, repo } from '@agentport/db';
@@ -30,12 +30,8 @@ const ZIP_LIM: Z.ZipReadLimits = {
 };
 
 const K = repo.knowledge;
-function bad(m: string, p?: string): never {
-  Z.invalid(m, p);
-}
-function conf(m: string): never {
-  C.fail('CONFLICT', m);
-}
+const bad: typeof Z.invalid = Z.invalid;
+const conf: typeof Z.conflict = Z.conflict;
 const stripRuntime = ({ faqImport: _b, faqImportJobId: _j, indexingJobId: _ij, ...r }: Record<string, unknown>) => r;
 const isVec = (m: Record<string, unknown>) => {
   const p = S.knowledgeImageChunkMetadataSchema.safeParse(m);
@@ -94,30 +90,16 @@ export async function exportKnowledgePackage(db: Database, dir: string, baseId: 
     files.push({ path, sha256: C.sha256Hex(data), size: data.length });
   };
 
-  const docPkgs: Manifest['documents'] = [];
+  const docPkgs: unknown[] = [];
   const exportedChunks = new Set<string>();
   for (const doc of docs) {
     const vers = await collectPages((o) => K.listVersions(db, doc.id, o));
     const { knowledgeSourceId: _ks, ...meta } = doc.metadata;
-    const {
-      baseId: _b,
-      sourceConnectionId: _sc,
-      contentHash: _ch,
-      summary: _sm,
-      summaryStatus: _ss,
-      summaryVersionId: _sv,
-      summaryGeneratedAt: _sg,
-      summaryError: _se,
-      createdAt: _ca,
-      updatedAt: _ua,
-      lastSyncedAt,
-      ...docBase
-    } = doc;
     const common = {
-      ...docBase,
+      ...doc,
       tags: tagNames.get(doc.id) ?? [],
       metadata: meta,
-      lastSyncedAt: lastSyncedAt?.toISOString() ?? null,
+      lastSyncedAt: doc.lastSyncedAt?.toISOString() ?? null,
     };
     if (!vers.length) {
       if (doc.contentKind === 'wiki') continue;
@@ -127,14 +109,14 @@ export async function exportKnowledgePackage(db: Database, dir: string, baseId: 
       if (doc.sizeBytes !== orig.length) conf(`文档「${doc.title}」的声明大小与待处理原件不符，无法导出`);
       const origFn =
         typeof meta.originalFilename === 'string' && meta.originalFilename ? meta.originalFilename : `${doc.title}.md`;
-      const origPath = `documents/${doc.id}/pending/original`;
-      addFile(origPath, orig);
+      const originalPath = `documents/${doc.id}/pending/original`;
+      addFile(originalPath, orig);
       docPkgs.push({
         ...common,
         currentVersionId: null,
         versions: [],
         pending: {
-          originalPath: origPath,
+          originalPath,
           originalFilename: origFn.slice(0, 255),
           mimeType: doc.mimeType,
           sizeBytes: orig.length,
@@ -143,17 +125,18 @@ export async function exportKnowledgePackage(db: Database, dir: string, baseId: 
       });
       continue;
     }
-    const verPkgs: Manifest['documents'][number]['versions'] = [];
+    const verPkgs: unknown[] = [];
     for (const v of vers) {
       const orig = await readBlob(dir, v.blobSha256, doc.title, v.version);
       const md = await M.readVersionMarkdown(dir, doc.id, v.id);
+      const mdBuf = md === null ? null : Buffer.from(md, 'utf8');
       const chunks = await collectPages((o) => K.listChunkSummaries(db, v.id, o));
       for (const c of chunks) exportedChunks.add(c.id);
       const vDir = `documents/${doc.id}/${v.id}`;
       addFile(`${vDir}/original`, orig);
-      if (md !== null) addFile(`${vDir}/markdown.md`, Buffer.from(md, 'utf8'));
+      if (mdBuf !== null) addFile(`${vDir}/markdown.md`, mdBuf);
 
-      const images: Manifest['documents'][number]['versions'][number]['images'] = [];
+      const images: unknown[] = [];
       await checkImages(v.images, {
         getData: (img) =>
           Bun.file(C.knowledgeVersionImagePath(dir, doc.id, v.id, img.name))
@@ -163,49 +146,37 @@ export async function exportKnowledgePackage(db: Database, dir: string, baseId: 
         prefix: `文档「${doc.title}」的`,
         verSuf: `（版本 ${v.version}）`,
         fail: (msg) => conf(`${msg}，无法导出`),
-        onValid: (img, data, p) => {
-          addFile(p, data);
-          images.push({ ...img, path: p });
+        onValid: (img, data, path) => {
+          addFile(path, data);
+          images.push({ ...img, path });
         },
       });
-      const { documentId: _di, embeddingProfileId: _ep, createdAt: _vc, ...vBase } = v;
       verPkgs.push({
-        ...vBase,
+        ...v,
         metadata: stripRuntime(v.metadata),
         originalPath: `${vDir}/original`,
-        markdownPath: md === null ? null : `${vDir}/markdown.md`,
-        markdownSha256: md === null ? null : C.sha256Hex(Buffer.from(md, 'utf8')),
+        markdownPath: mdBuf === null ? null : `${vDir}/markdown.md`,
+        markdownSha256: mdBuf === null ? null : C.sha256Hex(mdBuf),
         images,
-        chunks: chunks.map(({ documentId: _d, versionId: _v, ...c }) => c),
+        chunks,
       });
     }
     docPkgs.push({ ...common, versions: verPkgs, pending: null });
   }
 
+  const wikiSrcByPage = Map.groupBy(wikiSrcs, (r) => r.pageId);
   const wikiPkgs = await Promise.all(
-    wikiPages.map(async (p) => {
-      const vers = await collectPages((o) => K.listWikiVersions(db, p.id, o));
-      const { baseId: _b, createdAt: _c, updatedAt: _u, ...pBase } = p;
-      return {
-        ...pBase,
-        versions: vers.map(({ pageId: _pi, createdAt: _vc, sourceChunkIds, ...v }) => ({
-          ...v,
-          sourceChunkIds: sourceChunkIds.filter((id) => exportedChunks.has(id)),
-          unresolvedSourceChunkIds: sourceChunkIds.filter((id) => !exportedChunks.has(id)),
-        })),
-        sources: wikiSrcs
-          .filter((r) => r.pageId === p.id)
-          .map(({ documentId, versionId, chunkId, stale }) => ({
-            documentId,
-            versionId,
-            chunkId,
-            stale,
-          })),
-      };
-    }),
+    wikiPages.map(async (p) => ({
+      ...p,
+      versions: (await collectPages((o) => K.listWikiVersions(db, p.id, o))).map(({ sourceChunkIds, ...v }) => ({
+        ...v,
+        sourceChunkIds: sourceChunkIds.filter((id) => exportedChunks.has(id)),
+        unresolvedSourceChunkIds: sourceChunkIds.filter((id) => !exportedChunks.has(id)),
+      })),
+      sources: wikiSrcByPage.get(p.id) ?? [],
+    })),
   );
 
-  const { slug, name, description, status, settings } = base;
   const checked = Z.parseSchemaOrFail(
     manifestSchema,
     {
@@ -213,28 +184,15 @@ export async function exportKnowledgePackage(db: Database, dir: string, baseId: 
       version: 1,
       exportedAt: new Date().toISOString(),
       base: {
-        slug,
-        name,
-        description,
-        status,
-        settings,
+        ...base,
         embeddingProfileName: emb.name,
         rerankProfileName: rer?.name ?? null,
-        embeddingProfile: {
-          model: emb.model,
-          embeddingProtocol: emb.embeddingProtocol,
-          imageInputEnabled: emb.imageInputEnabled,
-        },
+        embeddingProfile: emb,
         asrProfileName: asr?.name ?? null,
         asrProfile: asr ? { protocol: 'openai_transcriptions' as const, model: asr.model } : null,
       },
-      folders: folders.map(({ id, parentId, name: fn, path }) => ({
-        id,
-        parentId,
-        name: fn,
-        path,
-      })),
-      tags: tags.map(({ id, name: tn }) => ({ id, name: tn })),
+      folders,
+      tags,
       documents: docPkgs,
       wikiPages: wikiPkgs,
       files,
@@ -249,7 +207,7 @@ export async function exportKnowledgePackage(db: Database, dir: string, baseId: 
   await validateAudio(checked, contents, true);
   entries['manifest.json'] = Buffer.from(JSON.stringify(checked), 'utf8');
 
-  const body = await Z.packBinaryZipVerified(entries, {
+  const body = Z.packBinaryZipVerified(entries, {
     maxBytes: KNOWLEDGE_PACKAGE_MAX_BYTES,
     limits: ZIP_LIM,
     label: '知识包',
@@ -277,15 +235,8 @@ export async function importKnowledgePackage(
   if (!archive.length) bad('知识包是空的');
   if (archive.length > KNOWLEDGE_PACKAGE_MAX_BYTES)
     C.fail('PAYLOAD_TOO_LARGE', `知识包超过 ${KNOWLEDGE_PACKAGE_MAX_BYTES} 字节`);
-  let files: Map<string, Buffer>;
-  try {
-    files = new Map([...(await Z.decodeZipEntries(archive, ZIP_LIM))].map(([p, e]) => [p, e.data]));
-  } catch (err) {
-    if (C.isAppError(err)) throw err;
-    bad(Z.ZIP_CORRUPT_MESSAGE);
-  }
-
-  const rawM = files.get('manifest.json');
+  const files = Z.decodeZipEntries(archive, ZIP_LIM);
+  const rawM = files.get('manifest.json')?.data;
   if (!rawM) bad('知识包缺少 manifest.json', 'manifest.json');
   if (rawM.length > MAX_MANIFEST) bad('manifest.json 超过大小上限', 'manifest.json');
   const m = Z.parseSchemaOrFail(
@@ -298,53 +249,46 @@ export async function importKnowledgePackage(
   );
   if (m.base.settings.chunkOverlap >= m.base.settings.chunkTokens) bad(M.CHUNK_OVERLAP_INVALID_MESSAGE);
 
-  const listed = new Map<string, { sha256: string; size: number }>();
+  const contents = new Map<string, Uint8Array>();
   for (const f of m.files) {
     assertEntry(f.path);
     if (f.path === 'manifest.json') bad('manifest.json 不能登记在 files 中', f.path);
-    if (listed.has(f.path)) bad(`manifest 中文件「${f.path}」重复`, f.path);
-    listed.set(f.path, f);
+    if (contents.has(f.path)) bad(`manifest 中文件「${f.path}」重复`, f.path);
+    const data = files.get(f.path)?.data;
+    if (data === undefined) bad(`知识包缺少文件「${f.path}」`, f.path);
+    if (f.size !== data.length) bad(`「${f.path}」大小与 manifest 不符`, f.path);
+    if (f.sha256 !== C.sha256Hex(data)) bad(`「${f.path}」内容与 sha256 不符`, f.path);
+    contents.set(f.path, data);
   }
-  for (const [p, data] of files) {
-    if (p === 'manifest.json') continue;
-    const e = listed.get(p);
-    if (!e) bad(`知识包包含未登记的条目「${p}」`, p);
-    if (e.size !== data.length) bad(`「${p}」大小与 manifest 不符`, p);
-    if (e.sha256 !== C.sha256Hex(data)) bad(`「${p}」内容与 sha256 不符`, p);
-  }
-  const contents = new Map<string, Uint8Array>();
-  for (const p of listed.keys()) {
-    const data = files.get(p);
-    if (data === undefined) bad(`知识包缺少文件「${p}」`, p);
-    contents.set(p, data);
-  }
+  for (const p of files.keys()) if (p !== 'manifest.json' && !contents.has(p)) bad(`知识包包含未登记的条目「${p}」`, p);
   await validateRefs(m, contents);
   await validateAudio(m, contents, false);
-  const restoresPublished =
-    m.documents.some((d) => d.currentVersionId !== null) ||
-    m.wikiPages.some((p) => p.currentVersionId !== null || p.status === 'published' || p.status === 'stale');
-  if (restoresPublished && !opts.canPublish) {
+  if (
+    !opts.canPublish &&
+    (m.documents.some((d) => d.currentVersionId !== null) ||
+      m.wikiPages.some((p) => p.currentVersionId !== null || p.status === 'published' || p.status === 'stale'))
+  )
     C.fail('FORBIDDEN', '导入包含已发布文档或 Wiki 指针的知识包需要 knowledge.publish 权限');
-  }
 
+  const { base: mb } = m;
   const [emb, rer, asr] = await Promise.all([
-    K.findModelProfileByName(db, 'embedding', m.base.embeddingProfileName),
-    m.base.rerankProfileName !== null ? K.findModelProfileByName(db, 'rerank', m.base.rerankProfileName) : null,
-    m.base.asrProfileName !== null ? K.findModelProfileByName(db, 'asr', m.base.asrProfileName) : null,
+    K.findModelProfileByName(db, 'embedding', mb.embeddingProfileName),
+    mb.rerankProfileName !== null ? K.findModelProfileByName(db, 'rerank', mb.rerankProfileName) : null,
+    mb.asrProfileName !== null ? K.findModelProfileByName(db, 'asr', mb.asrProfileName) : null,
   ]);
-  if (!emb) conf(`缺少 embedding 模型 profile「${m.base.embeddingProfileName}」；请先创建同名 profile 再导入`);
+  if (!emb) conf(`缺少 embedding 模型 profile「${mb.embeddingProfileName}」；请先创建同名 profile 再导入`);
   const needsImg =
-    m.base.settings.imageProcessing.enabled ||
+    mb.settings.imageProcessing.enabled ||
     m.documents.some((d) => d.versions.some((v) => v.chunks.some((c) => c.kind === 'image')));
   if (
     needsImg &&
-    (m.base.embeddingProfile.model !== emb.model || m.base.embeddingProfile.embeddingProtocol !== emb.embeddingProtocol)
+    (mb.embeddingProfile.model !== emb.model || mb.embeddingProfile.embeddingProtocol !== emb.embeddingProtocol)
   )
     conf(
       `本机 profile「${emb.name}」与包内 embedding 协议/模型不一致；光描述可用但向量空间不同，请先创建匹配的 profile`,
     );
   if (
-    m.base.settings.imageProcessing.imageVectorEnabled &&
+    mb.settings.imageProcessing.imageVectorEnabled &&
     !S.supportsKnowledgeImageVectors({
       protocol: emb.embeddingProtocol,
       model: emb.model,
@@ -352,41 +296,35 @@ export async function importKnowledgePackage(
     })
   )
     conf(`包内启用了图片向量，但本机 profile「${emb.name}」不具备 cohere_v2 + embed-v4.0 图片能力`);
-  if (m.base.rerankProfileName !== null && !rer)
-    conf(`缺少 rerank 模型 profile「${m.base.rerankProfileName}」；请先创建同名 profile 再导入`);
-  if (m.base.asrProfileName !== null) {
-    const expModel = m.base.asrProfile?.model;
+  if (mb.rerankProfileName !== null && !rer)
+    conf(`缺少 rerank 模型 profile「${mb.rerankProfileName}」；请先创建同名 profile 再导入`);
+  if (mb.asrProfileName !== null) {
+    const expModel = mb.asrProfile?.model;
     if (expModel === undefined) bad('包内 ASR profile 名称缺少协议与模型，无法匹配本机配置');
     if (!asr?.enabled || asr.model !== expModel)
       conf(
-        `缺少匹配的 ASR 模型 profile「${m.base.asrProfileName}」（需启用且 model=${expModel}）；请先创建同名 profile 再导入`,
+        `缺少匹配的 ASR 模型 profile「${mb.asrProfileName}」（需启用且 model=${expModel}）；请先创建同名 profile 再导入`,
       );
   }
-  if (await K.baseSlugExists(db, m.base.slug)) conf(`知识库 slug「${m.base.slug}」已被占用；请先删除同名知识库再导入`);
+  if (await K.baseSlugExists(db, mb.slug)) conf(`知识库 slug「${mb.slug}」已被占用；请先删除同名知识库再导入`);
 
-  const [fId, tId, dId, wpId] = [
+  const allVers = m.documents.flatMap((d) => d.versions);
+  const [fId, tId, dId, wpId, vId, cId] = [
     idMap(m.folders, 'knowledgeFolder'),
     idMap(m.tags, 'knowledgeTag'),
     idMap(m.documents, 'knowledgeDocument'),
     idMap(m.wikiPages, 'knowledgeWikiPage'),
+    idMap(allVers, 'knowledgeVersion'),
+    idMap(
+      allVers.flatMap((v) => v.chunks),
+      'knowledgeChunk',
+    ),
   ];
-  const [vId, cId, wvId, wvOld] = [
-    new Map<string, string>(),
-    new Map<string, string>(),
-    new Map<string, string>(),
-    new Map<string, string>(),
-  ];
-  for (const d of m.documents)
-    for (const v of d.versions) {
-      vId.set(v.id, newId('knowledgeVersion'));
-      for (const c of v.chunks) cId.set(c.id, newId('knowledgeChunk'));
-    }
-  for (const p of m.wikiPages)
-    for (const v of p.versions) {
-      const next = newId('knowledgeWikiVersion');
-      wvId.set(`${p.id}/${v.id}`, next);
-      wvOld.set(v.id, next);
-    }
+  const wvEntries = m.wikiPages.flatMap((p) =>
+    p.versions.map((v) => [p.id, v.id, newId('knowledgeWikiVersion')] as const),
+  );
+  const wvId = new Map(wvEntries.map(([p, v, id]) => [`${p}/${v}`, id]));
+  const wvOld = new Map(wvEntries.map(([, v, id]) => [v, id]));
   const remap = (meta: Record<string, unknown>, maps: Record<string, Map<string, string>>) => {
     const out = { ...meta };
     for (const [k, map] of Object.entries(maps)) {
@@ -420,12 +358,10 @@ export async function importKnowledgePackage(
         const vDir = C.knowledgeVersionDir(dir, nd, nv);
         if (v.markdownPath !== null) {
           createdDirs.add(vDir);
-          await mkdir(vDir, { recursive: true });
           await Bun.write(C.knowledgeVersionMarkdownPath(dir, nd, nv), get(contents, v.markdownPath));
         }
         if (v.images.length) {
           createdDirs.add(vDir);
-          await mkdir(C.knowledgeVersionImagesDir(dir, nd, nv), { recursive: true });
           for (const img of v.images)
             await Bun.write(C.knowledgeVersionImagePath(dir, nd, nv, img.name), get(contents, img.path));
         }
@@ -434,17 +370,12 @@ export async function importKnowledgePackage(
     }
     const fById = new Map(m.folders.map((f) => [f.id, f]));
     const tagByName = new Map(m.tags.map((t) => [t.name, tId.get(t.id)]));
-    const { slug, name, description, status, settings } = m.base;
     await K.importKnowledgePackage(db, {
       baseId,
       serverId,
       ownerBusinessId: opts.ownerBusinessId ?? null,
       base: {
-        slug,
-        name,
-        description,
-        status,
-        settings,
+        ...Z.pick(mb, ['slug', 'name', 'description', 'status', 'settings']),
         embeddingProfileId: emb.id,
         rerankProfileId: rer?.id ?? null,
         asrProfileId: asr?.id ?? null,
@@ -508,7 +439,7 @@ export async function importKnowledgePackage(
     });
   } catch (err) {
     await Promise.all([...createdDirs].map((d) => rm(d, { recursive: true, force: true })));
-    if (isPgCode(err, '23505')) conf(`知识库 slug「${m.base.slug}」或内置 server 名称已被占用`);
+    if (isPgCode(err, '23505')) conf(`知识库 slug「${mb.slug}」或内置 server 名称已被占用`);
     throw err;
   }
   return { baseId, serverId, counts };

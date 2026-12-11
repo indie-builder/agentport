@@ -8,6 +8,7 @@ import {
   count,
   desc,
   eq,
+  getTableColumns,
   gt,
   inArray,
   isNull,
@@ -44,12 +45,11 @@ const TS_CURSOR = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z$/;
 
 export function isCanonicalTimestamp(value: string): boolean {
   const m = TS_CURSOR.exec(value);
-  if (m === null) return false;
+  if (!m) return false;
   const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number) as [number, number, number, number, number, number];
   if (y === 0) return false;
-  const dt = new Date(0);
-  dt.setUTCFullYear(y, mo - 1, d);
-  dt.setUTCHours(h, mi, s, 0);
+  const dt = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+  dt.setUTCFullYear(y);
   return (
     dt.getUTCFullYear() === y &&
     dt.getUTCMonth() === mo - 1 &&
@@ -76,19 +76,10 @@ export function decodeJsonCursor(raw: string): Record<string, unknown> | null {
 
 function decodeValueCursor(raw: string, kind: CursorKind): { v: string; id: string } | null {
   const p = decodeJsonCursor(raw);
-  if (!p) return null;
-  const { v, id } = p;
-  if (
-    typeof v !== 'string' ||
-    typeof id !== 'string' ||
-    !id ||
-    v.includes('\u0000') ||
-    id.includes('\u0000') ||
-    (kind === 'timestamp' && !isCanonicalTimestamp(v))
-  ) {
+  if (!p || typeof p.v !== 'string' || typeof p.id !== 'string' || !p.id) return null;
+  if (p.v.includes('\u0000') || p.id.includes('\u0000') || (kind === 'timestamp' && !isCanonicalTimestamp(p.v)))
     return null;
-  }
-  return { v, id };
+  return { v: p.v, id: p.id };
 }
 
 export function keysetBound(table: KeysetTable, cursorId: string, column: AnyPgColumn, direction: 'asc' | 'desc'): SQL;
@@ -142,25 +133,22 @@ export async function keysetPage<T extends { id: string }>(
   const id = options.id ?? (table as KeysetTable).id;
   if (cursor != null) {
     const col = options.column ?? (table as AnyPgTable & { createdAt: AnyPgColumn }).createdAt;
+    const kind = options.cursorKind ?? 'text';
+    const decoded = valueCursor
+      ? decodeValueCursor(cursor, kind)
+      : cursor.includes('\u0000')
+        ? null
+        : { v: '', id: cursor };
+    if (!decoded) return null;
+    const [anchor] = await db
+      .select({ id })
+      .from(table)
+      .where(and(...filters, eq(id, decoded.id)))
+      .limit(1);
+    if (!anchor) return null;
     if (valueCursor === undefined) {
-      if (cursor.includes('\u0000')) return null;
-      const [anchor] = await db
-        .select({ id })
-        .from(table)
-        .where(and(...filters, eq(id, cursor)))
-        .limit(1);
-      if (!anchor) return null;
       filters.push(keysetBound(table, cursor, col, direction, id));
     } else {
-      const kind = options.cursorKind ?? 'text';
-      const decoded = decodeValueCursor(cursor, kind);
-      if (!decoded) return null;
-      const [anchor] = await db
-        .select({ id })
-        .from(table)
-        .where(and(...filters, eq(id, decoded.id)))
-        .limit(1);
-      if (!anchor) return null;
       const op = direction === 'asc' ? sql.raw('>') : sql.raw('<');
       const val = kind === 'timestamp' ? sql`${decoded.v}::timestamptz` : sql`${decoded.v}`;
       filters.push(sql`(${col}, ${id}) ${op} (${val}, ${decoded.id})`);
@@ -168,6 +156,67 @@ export async function keysetPage<T extends { id: string }>(
   }
   const cursorOf = valueCursor ? (r: T) => encodeJsonCursor({ v: valueCursor(r), id: r.id }) : undefined;
   return paginate(await load({ where: and(...filters), limit: limit + 1 }), limit, cursorOf);
+}
+
+export const orderPair = (col: AnyPgColumn, id: AnyPgColumn, dir: 'asc' | 'desc' = 'desc') =>
+  dir === 'asc' ? [asc(col), asc(id)] : [desc(col), desc(id)];
+
+export async function keysetValuePage<T extends { id: string; cursorValue: string }>(
+  db: DbHandle,
+  options: {
+    table: KeysetTable;
+    column: AnyPgColumn;
+    direction?: 'asc' | 'desc';
+    cursor?: string | null | undefined;
+    limit: number;
+    cursorKind?: CursorKind;
+    where: (SQL | undefined)[];
+    load: (args: LoadArgs) => Promise<T[]>;
+  },
+): Promise<CursorPage<Omit<T, 'cursorValue'>> | null> {
+  const page = await keysetPage(db, {
+    ...options,
+    valueCursor: (r) => r.cursorValue,
+    cursorKind: options.cursorKind ?? 'timestamp',
+  });
+  return page ? { items: page.items.map(({ cursorValue: _, ...item }) => item), nextCursor: page.nextCursor } : null;
+}
+
+export async function listValueKeyset<T extends IdTable>(
+  db: DbHandle,
+  table: T,
+  opts: {
+    column: AnyPgColumn;
+    direction?: 'asc' | 'desc';
+    cursor?: string | null | undefined;
+    limit: number;
+    cursorKind?: CursorKind;
+    where?: (SQL | undefined)[];
+  },
+): Promise<CursorPage<RowOf<T>> | null> {
+  const dir = opts.direction ?? 'desc';
+  const kind = opts.cursorKind ?? 'timestamp';
+  const order = orderPair(opts.column, table.id, dir);
+  const cv = kind === 'timestamp' ? cursorValueSql(opts.column) : opts.column;
+  const page = await keysetValuePage(db, {
+    table,
+    column: opts.column,
+    direction: dir,
+    cursor: opts.cursor,
+    limit: opts.limit,
+    cursorKind: kind,
+    where: opts.where ?? [],
+    load: async ({ where, limit }) => {
+      const rows: object[] = await db
+        .select({ ...getTableColumns(table), cursorValue: cv as SQL<string> })
+        .from(table as AnyPgTable)
+        .where(where)
+        .orderBy(...order)
+        .limit(limit);
+      return rows as (RowOf<T> & { cursorValue: string })[];
+    },
+  });
+  return page as CursorPage<RowOf<T>> | null;
 }
 
 // ── Generic CRUD Helpers ──
@@ -205,55 +254,26 @@ export function patchFields<T extends object, E extends object = Record<string, 
   return out as Partial<T> & E;
 }
 
-export async function getOne<T extends AnyPgTable>(
+async function selectFirst<T extends AnyPgTable>(
   db: DbHandle,
   table: T,
-  ...where: (SQL | undefined)[]
+  where: (SQL | undefined)[],
+  lock?: 'update' | 'share',
 ): Promise<RowOf<T> | null> {
-  return (
-    ((
-      await db
-        .select()
-        .from(table as AnyPgTable)
-        .where(whereAnd(...where))
-        .limit(1)
-    )[0] as RowOf<T> | undefined) ?? null
-  );
+  const q = db
+    .select()
+    .from(table as AnyPgTable)
+    .where(whereAnd(...where))
+    .limit(1);
+  return ((await (lock ? q.for(lock) : q))[0] as RowOf<T> | undefined) ?? null;
 }
 
-export async function forUpd<T extends AnyPgTable>(
-  db: DbHandle,
-  table: T,
-  ...where: (SQL | undefined)[]
-): Promise<RowOf<T> | null> {
-  return (
-    ((
-      await db
-        .select()
-        .from(table as AnyPgTable)
-        .where(whereAnd(...where))
-        .limit(1)
-        .for('update')
-    )[0] as RowOf<T> | undefined) ?? null
-  );
-}
-
-export async function forShare<T extends AnyPgTable>(
-  db: DbHandle,
-  table: T,
-  ...where: (SQL | undefined)[]
-): Promise<RowOf<T> | null> {
-  return (
-    ((
-      await db
-        .select()
-        .from(table as AnyPgTable)
-        .where(whereAnd(...where))
-        .limit(1)
-        .for('share')
-    )[0] as RowOf<T> | undefined) ?? null
-  );
-}
+export const getOne = <T extends AnyPgTable>(db: DbHandle, table: T, ...where: (SQL | undefined)[]) =>
+  selectFirst(db, table, where);
+export const forUpd = <T extends AnyPgTable>(db: DbHandle, table: T, ...where: (SQL | undefined)[]) =>
+  selectFirst(db, table, where, 'update');
+export const forShare = <T extends AnyPgTable>(db: DbHandle, table: T, ...where: (SQL | undefined)[]) =>
+  selectFirst(db, table, where, 'share');
 
 export const getById = <T extends KeysetTable>(db: DbHandle, table: T, id: string, ...where: (SQL | undefined)[]) =>
   getOne(db, table, eq(table.id, id), ...where);
@@ -287,11 +307,7 @@ export async function pluck<C extends AnyPgColumn>(
   return rows.map((r) => r.v as C['_']['data']);
 }
 
-export async function byIdMap<T extends IdTable>(
-  db: DbHandle,
-  table: T,
-  ids: string[],
-): Promise<Map<string, RowOf<T>>> {
+async function byIdMap<T extends IdTable>(db: DbHandle, table: T, ids: string[]): Promise<Map<string, RowOf<T>>> {
   if (ids.length === 0) return new Map();
   const rows = await listRows(db, table, { where: [inArray(table.id, ids)] });
   return new Map(rows.map((r) => [r.id, r]));
@@ -326,7 +342,7 @@ export function listKeyset<T extends IdTable>(
   const dir = opts.direction ?? 'desc';
   const col = opts.column ?? ('createdAt' in table ? (table.createdAt as AnyPgColumn) : undefined);
   if (!col) throw new Error('listKeyset requires opts.column or table.createdAt');
-  const order = dir === 'asc' ? [asc(col), asc(table.id)] : [desc(col), desc(table.id)];
+  const order = orderPair(col, table.id, dir);
   return keysetPage<RowOf<T>>(db, {
     table,
     column: col,
@@ -340,23 +356,16 @@ export function listKeyset<T extends IdTable>(
   });
 }
 
-export async function insertOne<T extends AnyPgTable>(
-  db: DbHandle,
-  table: T,
-  values: PgInsertValue<T>,
-): Promise<RowOf<T>> {
-  return mustFirst((await db.insert(table).values(values).returning()) as RowOf<T>[]);
-}
+export const insertOne = async <T extends AnyPgTable>(db: DbHandle, table: T, values: PgInsertValue<T>) =>
+  mustFirst((await db.insert(table).values(values).returning()) as RowOf<T>[]);
 
 export async function insertBatched<T extends AnyPgTable>(
   db: DbHandle,
   table: T,
   rows: PgInsertValue<T>[],
   size = 500,
-): Promise<void> {
-  for (let i = 0; i < rows.length; i += size) {
-    await db.insert(table).values(rows.slice(i, i + size));
-  }
+) {
+  for (let i = 0; i < rows.length; i += size) await db.insert(table).values(rows.slice(i, i + size));
 }
 
 export async function insertIgnore<T extends AnyPgTable>(
@@ -366,21 +375,19 @@ export async function insertIgnore<T extends AnyPgTable>(
   target?: IndexColumn | IndexColumn[],
 ): Promise<RowOf<T> | null> {
   const q = db.insert(table).values(values);
-  const rows = await (target ? q.onConflictDoNothing({ target }) : q.onConflictDoNothing()).returning();
-  return (rows[0] as RowOf<T> | undefined) ?? null;
+  return (
+    ((await (target ? q.onConflictDoNothing({ target }) : q.onConflictDoNothing()).returning())[0] as
+      RowOf<T> | undefined) ?? null
+  );
 }
 
-export async function upsertOne<T extends AnyPgTable>(
+export const upsertOne = async <T extends AnyPgTable>(
   db: DbHandle,
   table: T,
   values: PgInsertValue<T>,
   target: IndexColumn | IndexColumn[],
   set: PgUpdateSetSource<T>,
-): Promise<RowOf<T>> {
-  return mustFirst(
-    (await db.insert(table).values(values).onConflictDoUpdate({ target, set }).returning()) as RowOf<T>[],
-  );
-}
+) => mustFirst((await db.insert(table).values(values).onConflictDoUpdate({ target, set }).returning()) as RowOf<T>[]);
 
 export async function replaceChild<T extends AnyPgTable>(
   db: DbHandle,
@@ -388,27 +395,24 @@ export async function replaceChild<T extends AnyPgTable>(
   fkCol: AnyPgColumn,
   parentId: string,
   rows: PgInsertValue<T>[],
-): Promise<void> {
+) {
   await db.delete(table).where(eq(fkCol, parentId));
   if (rows.length > 0) await db.insert(table).values(rows);
 }
 
-export async function updateOne<T extends AnyPgTable>(
+export const updateOne = async <T extends AnyPgTable>(
   db: DbHandle,
   table: T,
   set: PgUpdateSetSource<T>,
   ...where: (SQL | undefined)[]
-): Promise<RowOf<T> | null> {
-  return (
-    ((
-      await db
-        .update(table)
-        .set(set)
-        .where(whereAnd(...where))
-        .returning()
-    )[0] as RowOf<T> | undefined) ?? null
-  );
-}
+): Promise<RowOf<T> | null> =>
+  ((
+    await db
+      .update(table)
+      .set(set)
+      .where(whereAnd(...where))
+      .returning()
+  )[0] as RowOf<T> | undefined) ?? null;
 
 export async function updateFresh<T extends IdTable & { updatedAt: AnyPgColumn }>(
   db: DbHandle,
@@ -439,20 +443,19 @@ export const updateById = <T extends KeysetTable>(
   ...where: (SQL | undefined)[]
 ) => updateOne(db, table, set, eq(table.id, id), ...where);
 
-export async function updateCount<T extends AnyPgTable>(
+export const updateCount = async <T extends AnyPgTable>(
   db: DbHandle,
   table: T,
   set: PgUpdateSetSource<T>,
   ...where: (SQL | undefined)[]
-): Promise<number> {
-  return (
+) =>
+  (
     await db
       .update(table)
       .set(set)
       .where(whereAnd(...where))
       .returning()
   ).length;
-}
 
 export const updateExists = async <T extends AnyPgTable>(
   db: DbHandle,
@@ -461,58 +464,80 @@ export const updateExists = async <T extends AnyPgTable>(
   ...where: (SQL | undefined)[]
 ) => (await updateCount(db, table, set, ...where)) > 0;
 
-export async function deleteOne<T extends AnyPgTable>(
+export const deleteOne = async <T extends AnyPgTable>(
   db: DbHandle,
   table: T,
   ...where: (SQL | undefined)[]
-): Promise<RowOf<T> | null> {
-  return (
-    ((
-      await db
-        .delete(table)
-        .where(whereAnd(...where))
-        .returning()
-    )[0] as RowOf<T> | undefined) ?? null
-  );
+): Promise<RowOf<T> | null> =>
+  ((
+    await db
+      .delete(table)
+      .where(whereAnd(...where))
+      .returning()
+  )[0] as RowOf<T> | undefined) ?? null;
+
+export const deleteWhere = async <T extends AnyPgTable>(db: DbHandle, table: T, ...where: (SQL | undefined)[]) =>
+  (await deleteOne(db, table, ...where)) !== null;
+
+export function entityCrud<T extends IdTable>(table: T) {
+  return {
+    get: (db: DbHandle, id: string, ...where: (SQL | undefined)[]) => getById(db, table, id, ...where),
+    lock: (tx: Transaction, id: string, ...where: (SQL | undefined)[]) => forUpd(tx, table, eq(table.id, id), ...where),
+    share: (tx: Transaction, id: string, ...where: (SQL | undefined)[]) =>
+      forShare(tx, table, eq(table.id, id), ...where),
+    del: (db: DbHandle, id: string, ...where: (SQL | undefined)[]) => deleteById(db, table, id, ...where),
+    update: (db: DbHandle, id: string, set: PgUpdateSetSource<T>, ...where: (SQL | undefined)[]) =>
+      updateById(db, table, id, set, ...where),
+    insert: (db: DbHandle, values: PgInsertValue<T>) => insertOne(db, table, values),
+    byIds: (db: DbHandle, ids: string[]) => byIdMap(db, table, ids),
+    list: (db: DbHandle, opts?: { where?: (SQL | undefined)[]; orderBy?: (SQL | AnyPgColumn)[]; limit?: number }) =>
+      listRows(db, table, opts),
+    page: (db: DbHandle, opts: Parameters<typeof listKeyset<T>>[2]) => listKeyset(db, table, opts),
+  };
 }
 
-export async function deleteWhere<T extends AnyPgTable>(
-  db: DbHandle,
-  table: T,
-  ...where: (SQL | undefined)[]
-): Promise<boolean> {
-  return (
-    (
-      await db
-        .delete(table)
-        .where(whereAnd(...where))
-        .returning()
-    ).length > 0
-  );
+export function childCrud<T extends IdTable>(table: T, fkCol: AnyPgColumn, defaultOrder?: (SQL | AnyPgColumn)[]) {
+  return {
+    ...entityCrud(table),
+    listByParent: (db: DbHandle, parentId: string, ...where: (SQL | undefined)[]) =>
+      listRows(db, table, {
+        where: [eq(fkCol, parentId), ...where],
+        ...(defaultOrder ? { orderBy: defaultOrder } : {}),
+      }),
+    getByParent: (db: DbHandle, parentId: string, id: string, ...where: (SQL | undefined)[]) =>
+      getOne(db, table, eq(table.id, id), eq(fkCol, parentId), ...where),
+    delByParent: (db: DbHandle, parentId: string, id: string, ...where: (SQL | undefined)[]) =>
+      deleteWhere(db, table, eq(table.id, id), eq(fkCol, parentId), ...where),
+    countByParent: (db: DbHandle, parentId: string, ...where: (SQL | undefined)[]) =>
+      countWhere(db, table, eq(fkCol, parentId), ...where),
+    replace: (db: DbHandle, parentId: string, rows: PgInsertValue<T>[]) =>
+      replaceChild(db, table, fkCol, parentId, rows),
+    group: <K extends keyof RowOf<T>>(db: DbHandle, parentIds: string[], key: K) =>
+      groupByCol(db, table, fkCol, parentIds, key, defaultOrder),
+  };
 }
 
 export const deleteById = <T extends KeysetTable>(db: DbHandle, table: T, id: string, ...where: (SQL | undefined)[]) =>
   deleteWhere(db, table, eq(table.id, id), ...where);
 
-export async function countWhere(db: DbHandle, table: AnyPgTable, ...where: (SQL | undefined)[]): Promise<number> {
-  const [row] = await db
-    .select({ total: count() })
-    .from(table)
-    .where(whereAnd(...where));
-  return Number(row?.total ?? 0);
-}
-
-export async function existsWhere(db: DbHandle, table: AnyPgTable, ...where: (SQL | undefined)[]): Promise<boolean> {
-  return (
+export const countWhere = async (db: DbHandle, table: AnyPgTable, ...where: (SQL | undefined)[]) =>
+  Number(
     (
       await db
-        .select({ one: sql<number>`1` })
+        .select({ total: count() })
         .from(table)
         .where(whereAnd(...where))
-        .limit(1)
-    ).length > 0
+    )[0]?.total ?? 0,
   );
-}
+
+export const existsWhere = async (db: DbHandle, table: AnyPgTable, ...where: (SQL | undefined)[]) =>
+  (
+    await db
+      .select({ one: sql<number>`1` })
+      .from(table)
+      .where(whereAnd(...where))
+      .limit(1)
+  ).length > 0;
 
 export async function groupByCol<T extends AnyPgTable, K extends keyof RowOf<T>>(
   db: DbHandle,
@@ -594,7 +619,7 @@ const lockXact = async (tx: Transaction, key: string) => {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`);
 };
 
-const lockXactShared = async (tx: Transaction, key: string) => {
+export const lockXactShared = async (tx: Transaction, key: string) => {
   await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtext(${key}))`);
 };
 
@@ -609,18 +634,23 @@ export const lockKnowledgeSyncSource = (tx: Transaction, sourceId: string) =>
 export const lockPolicyApproval = (tx: Transaction, requestedBy: string, payloadHash: string, destination: string) =>
   lockXact(tx, `agentport.policy-approval:${JSON.stringify([requestedBy, payloadHash, destination])}`);
 
+export async function lockAgentTree(tx: Transaction, agentId: string, subAgentIds?: string[]) {
+  const children =
+    subAgentIds?.length === 0
+      ? []
+      : await pluck(tx, S.agents, S.agents.id, {
+          where: [
+            subAgentIds === undefined ? eq(S.agents.parentId, agentId) : inArray(S.agents.id, subAgentIds),
+            eq(S.agents.enabled, true),
+          ],
+          orderBy: [asc(S.agents.id)],
+        });
+  for (const id of [...new Set([agentId, ...children])].sort()) await lockXactShared(tx, `agent:${id}`);
+}
+
 export async function lockRunResources(tx: Transaction, agentId: string, subAgentIds?: string[]) {
   await lockXactShared(tx, AGENT_BINDINGS_LOCK_KEY);
-  const children = await pluck(tx, S.agents, S.agents.id, {
-    where: [
-      subAgentIds === undefined ? eq(S.agents.parentId, agentId) : inArray(S.agents.id, subAgentIds),
-      eq(S.agents.enabled, true),
-    ],
-    orderBy: [asc(S.agents.id)],
-  });
-  for (const id of [...new Set([agentId, ...children])].sort()) {
-    await lockXactShared(tx, `agent:${id}`);
-  }
+  await lockAgentTree(tx, agentId, subAgentIds);
 }
 
 export const resourceTables = {

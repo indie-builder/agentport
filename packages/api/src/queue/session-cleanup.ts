@@ -6,7 +6,6 @@ import {
   type SessionCleanupAck,
   sessionCleanupAckChannel,
   sessionCleanupAckSchema,
-  type SessionCleanupRequest,
   type SessionCleanupTarget,
 } from '@agentport/shared';
 import { RedisClient } from 'bun';
@@ -18,58 +17,39 @@ export interface CloseSessionSandboxesInput {
   requestChannel?: string;
 }
 
-function normalizeTargets(targets: readonly SessionCleanupTarget[]): SessionCleanupTarget[] {
-  const byConversation = new Map<string, Set<string>>();
-  for (const target of targets) {
-    const ids = byConversation.get(target.conversationId) ?? new Set<string>();
-    for (const id of target.sandboxIds) ids.add(id);
-    byConversation.set(target.conversationId, ids);
-  }
-  return [...byConversation].map(([conversationId, ids]) => ({
-    conversationId,
-    sandboxIds: [...ids].sort(),
-  }));
-}
-
-function unavailable(message: string, cause?: unknown): AppError {
-  return new AppError('SERVICE_UNAVAILABLE', message, { cause, retryable: true });
-}
+const unavailable = (message: string, cause?: unknown) =>
+  new AppError('SERVICE_UNAVAILABLE', message, { cause, retryable: true });
 
 export async function closeSessionSandboxes(input: CloseSessionSandboxesInput): Promise<void> {
-  const targets = normalizeTargets(input.targets);
+  const byConv = Map.groupBy(input.targets, (t) => t.conversationId);
+  const targets: SessionCleanupTarget[] = [...byConv].map(([conversationId, list]) => ({
+    conversationId,
+    sandboxIds: [...new Set(list.flatMap((t) => t.sandboxIds))].sort(),
+  }));
   if (targets.length === 0) return;
 
   const timeoutMs = input.timeoutMs ?? SESSION_CLEANUP_TIMEOUT_MS;
   const requestId = crypto.randomUUID();
-  const deadline = Date.now() + timeoutMs;
-  const request: SessionCleanupRequest = { requestId, deadline, targets };
   const channel = sessionCleanupAckChannel(requestId);
-  const requestChannel = input.requestChannel ?? SESSION_CLEANUP_REQUEST_CHANNEL;
-  const subscriber = new RedisClient(input.redisUrl, {
-    autoReconnect: false,
-    connectionTimeout: 2_000,
-  });
-  const publisher = new RedisClient(input.redisUrl, {
-    autoReconnect: false,
-    connectionTimeout: 2_000,
-  });
+  const subscriber = new RedisClient(input.redisUrl, { autoReconnect: false, connectionTimeout: 2_000 });
+  const publisher = new RedisClient(input.redisUrl, { autoReconnect: false, connectionTimeout: 2_000 });
 
   let timer: NodeJS.Timeout | undefined;
   const exchange = (async () => {
     const { promise: ackPromise, resolve } = Promise.withResolvers<SessionCleanupAck>();
     await subscriber.subscribe(channel, (payload, received) => {
       if (received !== channel) return;
-      let raw: unknown;
       try {
-        raw = JSON.parse(payload);
+        const parsed = sessionCleanupAckSchema.safeParse(JSON.parse(payload));
+        if (parsed.success && parsed.data.requestId === requestId) resolve(parsed.data);
       } catch {
         return;
       }
-      const parsed = sessionCleanupAckSchema.safeParse(raw);
-      if (!parsed.success || parsed.data.requestId !== requestId) return;
-      resolve(parsed.data);
     });
-    await publisher.publish(requestChannel, JSON.stringify(request));
+    await publisher.publish(
+      input.requestChannel ?? SESSION_CLEANUP_REQUEST_CHANNEL,
+      JSON.stringify({ requestId, deadline: Date.now() + timeoutMs, targets }),
+    );
     const ack = await ackPromise;
     if (!ack.ok) throw unavailable(`会话容器关闭失败：${ack.error}`);
   })();
@@ -79,10 +59,7 @@ export async function closeSessionSandboxes(input: CloseSessionSandboxesInput): 
     await Promise.race([
       exchange,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(unavailable('等待会话容器关闭确认超时，删除未执行'));
-        }, timeoutMs);
-        timer.unref();
+        timer = setTimeout(() => reject(unavailable('等待会话容器关闭确认超时，删除未执行')), timeoutMs).unref();
       }),
     ]);
   } catch (err) {

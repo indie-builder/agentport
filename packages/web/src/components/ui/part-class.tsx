@@ -136,3 +136,39 @@ export const SEGMENT_INPUT_CLS =
 export const SEGMENT_LITERAL_CLS = 'px-px text-muted-foreground whitespace-pre select-none';
 export const SEGMENT_EDIT_CLS =
   'h-5.5 w-[calc(2ch+4px)] rounded-[calc(var(--radius-item)/2)] border-0 bg-transparent px-0.5 text-center font-[inherit] text-inherit caret-transparent outline-none placeholder:text-muted-foreground selection:bg-transparent focus:bg-primary focus:text-primary-foreground focus:placeholder:text-primary-foreground disabled:cursor-not-allowed data-[type=year]:w-[calc(4ch+4px)] data-[type=dayPeriod]:w-auto data-[type=dayPeriod]:min-w-[calc(2.6ch+4px)] data-[type=dayPeriod]:px-1';
+
+export function segmentInput<
+  R extends ElementType,
+  S extends ElementType,
+  State extends { segments: readonly { key: string; editable: boolean }[] },
+>(Root: R, Segment: S) {
+  type Base = OptClass<ComponentProps<R>>;
+  type Keys = 'value' | 'defaultValue' | 'controller';
+  return ({
+    className,
+    children,
+    value,
+    defaultValue,
+    controller,
+    ...props
+  }: Omit<Base, Keys> & { [K in Keys & keyof Base]?: Base[K] | undefined }) => {
+    const RootTag = Root as ElementType;
+    const SegTag = Segment as ElementType;
+    return (
+      <RootTag
+        {...defined({ value, defaultValue, controller })}
+        className={mergeClassName(
+          SEGMENT_INPUT_CLS,
+          className as string | ((s: never) => string | undefined) | undefined,
+        )}
+        {...props}
+      >
+        {children ??
+          ((s: State) =>
+            s.segments.map((seg) => (
+              <SegTag key={seg.key} segment={seg} className={seg.editable ? SEGMENT_EDIT_CLS : SEGMENT_LITERAL_CLS} />
+            )))}
+      </RootTag>
+    );
+  };
+}

@@ -73,23 +73,19 @@ export interface HistorySnapshot {
 }
 
 type PersistedBlock = NonNullable<Extract<ChatEvent, { type: 'run_finished' }>['messageIds']>[number];
+export type TextDeltaEvent = Extract<ChatEvent, { type: 'text_delta' }>;
 
 const asRec = (v: unknown): Record<string, unknown> | null =>
   typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null;
 const asStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
+const runStart = (items: ChatItem[]) => items.findLastIndex((x) => x.kind === 'user') + 1;
 
 export const toolFailed = (result: string | undefined): boolean => {
   if (result === undefined) return false;
   const t = result.trimStart();
-  return (
-    t.startsWith('需要批准：') ||
-    /^upstream \d{3}:/.test(t) ||
-    /^[Ee]rror:/.test(t) ||
-    /^(?:no_online_version|[A-Z][A-Z0-9_]{2,}):/.test(t)
-  );
+  return /^(?:需要批准：|upstream \d{3}:|[Ee]rror:|(?:no_online_version|[A-Z][A-Z0-9_]{2,}):)/.test(t);
 };
 
-const runStart = (items: ChatItem[]) => items.findLastIndex((x) => x.kind === 'user') + 1;
 const REPLAY_TEXT: Record<string, string> = {
   terminal_missing: '结束事件未收到，正在读取已保存结果。',
   budget: '增量事件超出回放预算，已跳过部分增量；完整块仍会继续显示。',
@@ -98,12 +94,7 @@ const REPLAY_TEXT: Record<string, string> = {
 const REPLAY_SET = new Set(Object.values(REPLAY_TEXT));
 const isReplayNotice = (i: ChatItem) => i.kind === 'notice' && REPLAY_SET.has(i.text);
 
-function findStreamIdx(
-  items: ChatItem[],
-  sid: string | undefined,
-  bi: number | undefined,
-  parent: string | undefined,
-): number {
+function findStreamIdx(items: ChatItem[], sid: string | undefined, bi: number | undefined, parent: string | undefined) {
   if (sid !== undefined) {
     for (let i = items.length - 1; i >= runStart(items); i--) {
       const it = items[i];
@@ -141,21 +132,19 @@ const mkText = (
 export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
   const sid = streamBlockIdOf(ev);
   switch (ev.type) {
-    case 'text_delta': {
-      const idx = findStreamIdx(items, sid, ev.blockIndex, ev.parentToolUseId);
-      const prev = idx >= 0 ? items[idx] : undefined;
-      if (prev?.kind === 'text') return prev.closed ? items : items.with(idx, { ...prev, text: prev.text + ev.text });
-      return [...items, mkText(ev, ev.text, sid)];
-    }
+    case 'text_delta':
     case 'assistant_text': {
       const idx = findStreamIdx(items, sid, ev.blockIndex, ev.parentToolUseId);
       const prev = idx >= 0 ? items[idx] : undefined;
+      if (ev.type === 'text_delta') {
+        if (prev?.kind === 'text') return prev.closed ? items : items.with(idx, { ...prev, text: prev.text + ev.text });
+        return [...items, mkText(ev, ev.text, sid)];
+      }
       const next = mkText(ev, ev.text, sid, true);
       return prev?.kind === 'text' ? items.with(idx, { ...prev, ...next }) : [...items, next];
     }
     case 'assistant_block_start': {
-      if (sid !== undefined) return items;
-      const last = items.at(-1);
+      const last = sid === undefined ? items.at(-1) : undefined;
       return last?.kind === 'text' && last.blockIndex === ev.blockIndex
         ? items.with(-1, { ...last, closed: true })
         : items;
@@ -185,14 +174,7 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
     case 'replay_truncated':
       return items.slice(runStart(items)).some(isReplayNotice)
         ? items
-        : [
-            ...items,
-            {
-              kind: 'notice',
-              tone: 'muted',
-              text: REPLAY_TEXT[ev.reason] ?? REPLAY_TEXT.default ?? '',
-            },
-          ];
+        : [...items, { kind: 'notice', tone: 'muted', text: REPLAY_TEXT[ev.reason] ?? REPLAY_TEXT.default ?? '' }];
     case 'run_finished':
       return items.map((x) =>
         x.kind === 'tool' && x.result === undefined && x.endedAt === undefined ? { ...x, endedAt: Date.now() } : x,
@@ -213,15 +195,9 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
   }
 }
 
-export type TextDeltaEvent = Extract<ChatEvent, { type: 'text_delta' }>;
-
-/**
- * 将同帧内相邻且同块的 text_delta 合并后再应用到消息列表，减少数组克隆与渲染次数。
- */
 export function applyTextDeltas(items: ChatItem[], deltas: readonly TextDeltaEvent[]): ChatItem[] {
   let next = items;
-  let i = 0;
-  while (i < deltas.length) {
+  for (let i = 0; i < deltas.length; i += 1) {
     const first = deltas[i] as TextDeltaEvent;
     const sid = streamBlockIdOf(first);
     let text = first.text;
@@ -231,25 +207,19 @@ export function applyTextDeltas(items: ChatItem[], deltas: readonly TextDeltaEve
         streamBlockIdOf(peek) !== sid ||
         peek.blockIndex !== first.blockIndex ||
         peek.parentToolUseId !== first.parentToolUseId
-      ) {
+      )
         break;
-      }
       text += peek.text;
       i += 1;
     }
     next = applyEvent(next, text === first.text ? first : { ...first, text });
-    i += 1;
   }
   return next;
 }
 
 type OpenUiSegment = ReturnType<typeof segmentOpenUi>[number];
-const SEGMENT_CACHE_LIMIT = 128;
 const segmentCache = new Map<string, readonly OpenUiSegment[]>();
 
-/**
- * 缓存 OpenUI 分段结果（有界 LRU 128 条），避免同一文本在面板与消息体中重复正则分词。
- */
 export function cachedSegmentOpenUi(text: string): readonly OpenUiSegment[] {
   const hit = segmentCache.get(text);
   if (hit !== undefined) {
@@ -259,7 +229,7 @@ export function cachedSegmentOpenUi(text: string): readonly OpenUiSegment[] {
   }
   const segs: readonly OpenUiSegment[] =
     text.length === 0 ? [] : text.includes('```') ? segmentOpenUi(text) : [{ kind: 'markdown', text }];
-  if (segmentCache.size >= SEGMENT_CACHE_LIMIT) {
+  if (segmentCache.size >= 128) {
     const oldest = segmentCache.keys().next().value;
     if (oldest !== undefined) segmentCache.delete(oldest);
   }
@@ -301,7 +271,7 @@ export function historyToItems(messages: ConversationMessage[]): ChatItem[] {
               .filter((p): p is string => p !== null)
               .join('\n')
           : null);
-      if (text !== null && (text !== '' || atts.length > 0 || !Array.isArray(msg.content))) {
+      if (text !== null && (text !== '' || atts.length > 0 || !Array.isArray(msg.content)))
         items.push({
           id: `${msg.id}:0`,
           kind: 'user',
@@ -310,7 +280,6 @@ export function historyToItems(messages: ConversationMessage[]): ChatItem[] {
           ...(atts.length ? { attachments: atts } : {}),
           ...(msg.conversationId ? { messageId: msg.id } : {}),
         });
-      }
       continue;
     }
     const blocks = Array.isArray(msg.content) ? msg.content : [msg.content];
@@ -362,15 +331,7 @@ export function historyToItems(messages: ConversationMessage[]): ChatItem[] {
         if (idx !== undefined && ex?.kind === 'tool') {
           items[idx] = { ...ex, result, ...todoProps, ...extra, resultMessageId: msg.id };
         } else {
-          items.push({
-            id,
-            kind: 'tool',
-            toolUseId: tid,
-            name: '未知工具',
-            result,
-            ...todoProps,
-            ...extra,
-          });
+          items.push({ id, kind: 'tool', toolUseId: tid, name: '未知工具', result, ...todoProps, ...extra });
           if (!toolIdx.has(tid)) toolIdx.set(tid, items.length - 1);
         }
       }
@@ -382,8 +343,13 @@ export function historyToItems(messages: ConversationMessage[]): ChatItem[] {
 export function latestTopLevelTodos(items: ChatItem[]): ProgressTodo[] | undefined {
   let latest: Extract<ChatItem, { kind: 'tool' }> | undefined;
   for (const x of items)
-    if (x.kind === 'tool' && x.parentToolUseId === undefined && x.todos !== undefined)
-      if (!latest || (x.todoSeq ?? 0) >= (latest.todoSeq ?? 0)) latest = x;
+    if (
+      x.kind === 'tool' &&
+      x.parentToolUseId === undefined &&
+      x.todos !== undefined &&
+      (!latest || (x.todoSeq ?? 0) >= (latest.todoSeq ?? 0))
+    )
+      latest = x;
   return latest?.todos?.length ? latest.todos : undefined;
 }
 
@@ -406,8 +372,7 @@ export function mergeOlderHistory(
   const msgs = new Map(snap.messages.map((m) => [m.id, m]));
   let added = false;
   for (const m of data.messages) {
-    const before = m.createdAt !== b.createdAt ? m.createdAt < b.createdAt : m.id <= b.id;
-    if (!msgs.has(m.id) && before) {
+    if (!msgs.has(m.id) && (m.createdAt !== b.createdAt ? m.createdAt < b.createdAt : m.id <= b.id)) {
       msgs.set(m.id, m);
       added = true;
     }
@@ -415,10 +380,7 @@ export function mergeOlderHistory(
   if (!added) return null;
   const ordered = [...msgs.values()].sort((a, c) => a.createdAt.localeCompare(c.createdAt) || a.id.localeCompare(c.id));
   const hist = historyToItems(ordered);
-  return {
-    items: [...hist, ...items.slice(snap.count)],
-    snapshot: { ...snap, messages: ordered, count: hist.length },
-  };
+  return { items: [...hist, ...items.slice(snap.count)], snapshot: { ...snap, messages: ordered, count: hist.length } };
 }
 
 export const titleFromDetail = (detail: ConversationDetail): string =>
@@ -430,11 +392,7 @@ export const titleFromDetail = (detail: ConversationDetail): string =>
 
 export const uniqueMessages = (msgs: ConversationMessage[]) => {
   const seen = new Set<string>();
-  return msgs.filter((m) => {
-    if (seen.has(m.id)) return false;
-    seen.add(m.id);
-    return true;
-  });
+  return msgs.filter((m) => !seen.has(m.id) && Boolean(seen.add(m.id)));
 };
 
 export const replaceLastUserItem = (items: ChatItem[], prompt: ChatItem) => {

@@ -77,25 +77,21 @@ export const DatePickerInput = styled(
   P.DatePickerInput,
   'h-8 w-full min-w-0 flex-1 rounded-item border border-input bg-transparent px-2.5 py-1 text-sm text-fg tabular-nums transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-input-focus disabled:cursor-not-allowed data-disabled:bg-sunken data-disabled:opacity-35 aria-invalid:border-destructive data-invalid:border-destructive in-data-[slot=date-picker-group]:h-full in-data-[slot=date-picker-group]:border-0 in-data-[slot=date-picker-group]:bg-transparent in-data-[slot=date-picker-group]:px-0 in-data-[slot=date-picker-group]:not-first:ps-1 in-data-[slot=date-picker-group]:not-last:pe-1 in-data-[slot=date-picker-group]:data-disabled:bg-transparent in-data-[slot=date-picker-group]:data-disabled:opacity-100',
 );
-export const DatePickerClear = iconPart(
-  P.DatePickerClear,
+const iconBtn = (extra: string) =>
   buttonVariants({
     variant: 'ghost',
     size: 'icon-xs',
-    className:
-      "shrink-0 rounded-icon text-muted-foreground hover:text-fg data-empty:hidden in-data-[slot=date-picker-group]:data-disabled:opacity-100 [&_svg:not([class*='size-'])]:size-3.5",
-  }),
+    className: `shrink-0 rounded-icon text-muted-foreground hover:text-fg in-data-[slot=date-picker-group]:data-disabled:opacity-100 ${extra}`,
+  });
+export const DatePickerClear = iconPart(
+  P.DatePickerClear,
+  iconBtn("data-empty:hidden [&_svg:not([class*='size-'])]:size-3.5"),
   <X aria-hidden="true" />,
   '清除日期',
 );
 export const DatePickerTrigger = iconPart(
   P.DatePickerTrigger,
-  buttonVariants({
-    variant: 'ghost',
-    size: 'icon-xs',
-    className:
-      "shrink-0 rounded-icon text-muted-foreground hover:text-fg in-data-[slot=date-picker-group]:data-disabled:opacity-100 [&_svg:not([class*='size-'])]:size-4",
-  }),
+  iconBtn("[&_svg:not([class*='size-'])]:size-4"),
   <CalendarDays aria-hidden="true" />,
   '选择日期',
 );
@@ -116,34 +112,31 @@ const Heading = styled(P.CalendarHeading, 'text-sm font-medium select-none');
 const Grid = styled(P.CalendarGrid, 'w-full border-collapse');
 const Weekday = styled(P.CalendarWeekday, 'h-7 p-0 text-xs font-normal text-muted-foreground select-none');
 
-function CalendarDay({ className, children, ...props }: OptClass<ComponentProps<typeof P.CalendarDay>>) {
-  return (
-    <P.CalendarDay
-      className={(s) =>
-        cn(
-          'size-(--cell-size) p-0 text-center align-middle text-sm tabular-nums select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-          s.disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
-          !s.disabled && !s.selected && 'hover:bg-hover',
-          s.outside && 'text-muted-foreground',
-          s.selected && 'bg-selected text-selected-foreground',
-          s.today && !s.selected && !s.inRange && 'bg-muted',
-          (!s.inRange || (s.rangeStart && s.rangeEnd)) && 'rounded-(--cell-radius)',
-          s.rangeStart && !s.rangeEnd && 'rounded-s-(--cell-radius) rounded-e-none',
-          s.rangeEnd && !s.rangeStart && 'rounded-e-(--cell-radius) rounded-s-none',
-          s.inRange && !s.rangeStart && !s.rangeEnd && 'rounded-none',
-          typeof className === 'function' ? className(s) : className,
-        )
-      }
-      {...props}
-    >
-      {children ?? ((s) => Number(s.date.slice(8, 10)))}
-    </P.CalendarDay>
-  );
-}
+const CalendarDay = ({ className, children, ...props }: OptClass<ComponentProps<typeof P.CalendarDay>>) => (
+  <P.CalendarDay
+    className={(s) =>
+      cn(
+        'size-(--cell-size) p-0 text-center align-middle text-sm tabular-nums select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+        s.disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
+        !s.disabled && !s.selected && 'hover:bg-hover',
+        s.outside && 'text-muted-foreground',
+        s.selected && 'bg-selected text-selected-foreground',
+        s.today && !s.selected && !s.inRange && 'bg-muted',
+        (!s.inRange || (s.rangeStart && s.rangeEnd)) && 'rounded-(--cell-radius)',
+        s.rangeStart && !s.rangeEnd && 'rounded-s-(--cell-radius) rounded-e-none',
+        s.rangeEnd && !s.rangeStart && 'rounded-e-(--cell-radius) rounded-s-none',
+        s.inRange && !s.rangeStart && !s.rangeEnd && 'rounded-none',
+        typeof className === 'function' ? className(s) : className,
+      )
+    }
+    {...props}
+  >
+    {children ?? ((s) => Number(s.date.slice(8, 10)))}
+  </P.CalendarDay>
+);
 
 function DatePickerCalendar() {
   const count = useContext(MonthsCtx);
-  const offsets = Array.from({ length: count }, (_, i) => i);
   return (
     <div className="flex w-fit flex-col gap-3 [--cell-radius:var(--radius-md)] [--cell-size:--spacing(7)]">
       <div className="relative flex items-center justify-between gap-1">
@@ -152,7 +145,7 @@ function DatePickerCalendar() {
         <CalendarNextBtn />
       </div>
       <div className={cn(count > 1 && 'flex items-start gap-4')}>
-        {offsets.map((offset) => (
+        {Array.from({ length: count }, (_, offset) => (
           <Grid key={offset} offset={offset}>
             <P.CalendarWeekdays>{(i) => <Weekday index={i} />}</P.CalendarWeekdays>
             <P.CalendarWeeks className="[&_tr]:h-9">{(c) => <CalendarDay value={c.date} />}</P.CalendarWeeks>
@@ -163,7 +156,7 @@ function DatePickerCalendar() {
   );
 }
 
-export function DatePickerContent({
+export const DatePickerContent = ({
   className,
   align = 'start',
   alignOffset = 0,
@@ -171,17 +164,15 @@ export function DatePickerContent({
   sideOffset = 4,
   children,
   ...props
-}: OptClass<ComponentProps<typeof P.DatePickerContent>>) {
-  return (
-    <P.DatePickerContent
-      {...{ align, alignOffset, side, sideOffset }}
-      className={mergeClassName(
-        'z-50 flex w-fit max-h-(--available-height) max-w-(--available-width) flex-col gap-2.5 overflow-y-auto overscroll-contain rounded-popover bg-surface p-2.5 text-sm text-fg shadow-overlay ring-1 ring-line outline-none cds-overlay-enter',
-        className,
-      )}
-      {...props}
-    >
-      {children ?? <DatePickerCalendar />}
-    </P.DatePickerContent>
-  );
-}
+}: OptClass<ComponentProps<typeof P.DatePickerContent>>) => (
+  <P.DatePickerContent
+    {...{ align, alignOffset, side, sideOffset }}
+    className={mergeClassName(
+      'z-50 flex w-fit max-h-(--available-height) max-w-(--available-width) flex-col gap-2.5 overflow-y-auto overscroll-contain rounded-popover bg-surface p-2.5 text-sm text-fg shadow-overlay ring-1 ring-line outline-none cds-overlay-enter',
+      className,
+    )}
+    {...props}
+  >
+    {children ?? <DatePickerCalendar />}
+  </P.DatePickerContent>
+);

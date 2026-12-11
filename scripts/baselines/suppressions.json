@@ -2,8 +2,6 @@
   "suppressions": {
     "packages/web/src/components/code-block.tsx": 2,
     "packages/web/src/lib/use-channel-stream.ts": 1,
-    "packages/web/src/openui/components/content.tsx": 2,
-    "packages/web/src/openui/components/layout.tsx": 2,
     "packages/web/src/pages/agents/agents-page.tsx": 1,
     "packages/web/src/pages/overview.tsx": 1,
     "packages/worker/src/knowledge/source-paths.ts": 1

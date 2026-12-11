@@ -109,7 +109,6 @@
     "@agentport/shared": "workspace:*",
     "@ai-sdk/openai-compatible": "^3.0.104",
     "@babel/parser": "^8.1.6",
-    "@babel/traverse": "^8.1.6",
     "@e2e-dev/web": "0.17.2",
     "@openuidev/react-ui": "0.20.3",
     "@types/bun": "catalog:",

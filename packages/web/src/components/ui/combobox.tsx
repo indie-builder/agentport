@@ -45,9 +45,7 @@ export const ComboboxTrigger = ({
   variant = 'default',
   children,
   ...props
-}: ComponentProps<typeof P.ComboboxTrigger> & {
-  variant?: keyof typeof TRIGGER_VAR | null | undefined;
-}) => (
+}: ComponentProps<typeof P.ComboboxTrigger> & { variant?: keyof typeof TRIGGER_VAR | null | undefined }) => (
   <P.ComboboxTrigger
     className={mergeClassName(cn("[&_svg:not([class*='size-'])]:size-4", TRIGGER_VAR[variant ?? 'default']), className)}
     {...props}
@@ -61,34 +59,32 @@ export const ComboboxTrigger = ({
   </P.ComboboxTrigger>
 );
 
-export function ComboboxItem<T = string>({
+export const ComboboxItem = <T = string,>({
   className,
   size = 'default',
   children,
   ...props
-}: ComponentProps<typeof P.ComboboxItem<T>> & { size?: 'default' | 'lg' | null | undefined }) {
-  return (
-    <P.ComboboxItem
-      className={mergeClassName(
-        cn(
-          "relative flex w-full cursor-default items-center gap-2 rounded-md pe-8 ps-1.5 text-sm outline-hidden select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-highlighted:**:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
-          size === 'lg' ? 'py-1.5' : 'py-1',
-        ),
-        className,
-      )}
-      {...props}
-    >
-      {(s) => (
-        <>
-          {typeof children === 'function' ? children(s) : children}
-          <P.ComboboxItemIndicator className="pointer-events-none absolute end-2 flex size-4 items-center justify-center">
-            <CheckIcon aria-hidden="true" className="pointer-events-none" />
-          </P.ComboboxItemIndicator>
-        </>
-      )}
-    </P.ComboboxItem>
-  );
-}
+}: ComponentProps<typeof P.ComboboxItem<T>> & { size?: 'default' | 'lg' | null | undefined }) => (
+  <P.ComboboxItem
+    className={mergeClassName(
+      cn(
+        "relative flex w-full cursor-default items-center gap-2 rounded-md pe-8 ps-1.5 text-sm outline-hidden select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-highlighted:**:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        size === 'lg' ? 'py-1.5' : 'py-1',
+      ),
+      className,
+    )}
+    {...props}
+  >
+    {(s) => (
+      <>
+        {typeof children === 'function' ? children(s) : children}
+        <P.ComboboxItemIndicator className="pointer-events-none absolute end-2 flex size-4 items-center justify-center">
+          <CheckIcon aria-hidden="true" className="pointer-events-none" />
+        </P.ComboboxItemIndicator>
+      </>
+    )}
+  </P.ComboboxItem>
+);
 
 export const ComboboxChip = <T = string,>({ className, ...props }: ComponentProps<typeof P.ComboboxChip<T>>) => (
   <P.ComboboxChip

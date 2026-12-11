@@ -14,7 +14,7 @@ type MentionListOptions = {
 
 const INPUT_ATTRS = ['aria-autocomplete', 'aria-haspopup', 'aria-controls', 'aria-activedescendant'];
 
-export const mentionList = definePrimitive({
+const mentionList = definePrimitive({
   name: 'mention-list',
   options: { open: 'boolean', options: 'value', onSelect: 'callback', onClose: 'callback' },
   state: (o: MentionListOptions) => ({

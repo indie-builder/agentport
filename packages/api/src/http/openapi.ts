@@ -13,18 +13,8 @@ import { externalWebhookOpenAPI, nativeOpenAPISchemas } from './native-openapi.j
 const { version }: { version: string } = await Bun.file(new URL('../../../../package.json', import.meta.url)).json();
 const DOCS_CSP =
   "default-src 'self'; base-uri 'self'; font-src 'self' https: data:; form-action 'self'; frame-ancestors 'self'; img-src 'self' data:; object-src 'none'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net";
-const docsHtml = (specUrl: string) => `<!doctype html>
-<html>
-  <head>
-    <title>Agentport API Reference</title>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-  </head>
-  <body>
-    <script id="api-reference" data-url="${specUrl}"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
-  </body>
-</html>`;
+const docsHtml = (specUrl: string) =>
+  `<!doctype html><html><head><title>Agentport API Reference</title><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body><script id="api-reference" data-url="${specUrl}"></script><script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script></body></html>`;
 export const V1_DOCS_HTML = docsHtml('/api/v1/openapi.json');
 const BODYLESS = new Set(['204', '205', '304']);
 const EXTERNAL_NATIVE_PATHS = [
@@ -46,7 +36,6 @@ function collectReferencedSchemas(
   const picked: Record<string, OpenAPI.SchemaObject> = {};
   const queue = [...roots];
   const seen = new Set<object>();
-
   const visit = (node: unknown) => {
     if (!node || typeof node !== 'object' || seen.has(node)) return;
     seen.add(node);
@@ -57,45 +46,32 @@ function collectReferencedSchemas(
     for (const [k, v] of Object.entries(node)) {
       if (k === '$ref' && typeof v === 'string' && v.startsWith(prefix)) {
         const name = v.slice(prefix.length);
-        if (!(name in picked) && name in allSchemas) {
-          const schema = allSchemas[name];
-          if (schema) {
-            picked[name] = schema;
-            queue.push(schema);
-          }
+        const schema = allSchemas[name];
+        if (!(name in picked) && schema) {
+          picked[name] = schema;
+          queue.push(schema);
         }
       } else {
         visit(v);
       }
     }
   };
-
   while (queue.length > 0) visit(queue.shift());
   return picked;
 }
 
-function omitBodylessResponseContent(doc: OpenAPI.Document): OpenAPI.Document {
-  for (const item of Object.values(doc.paths ?? {})) {
+function finalizeDoc(doc: OpenAPI.Document): OpenAPI.Document {
+  for (const [path, item] of Object.entries(doc.paths ?? {})) {
+    const isV1 = path.startsWith('/v1/');
     for (const op of Object.values(item ?? {})) {
       if (typeof op !== 'object' || !op || !('responses' in op)) continue;
+      if (isV1 && op.security === undefined) (op as OpenAPI.OperationObject).security = [{ apiToken: [] }];
       for (const [status, res] of Object.entries(op.responses ?? {})) {
         if (BODYLESS.has(status) && typeof res === 'object' && res) delete (res as { content?: unknown }).content;
       }
     }
   }
-  return doc;
-}
-
-function attachApiTokenSecurity(doc: OpenAPI.Document): OpenAPI.Document {
-  for (const [path, item] of Object.entries(doc.paths ?? {})) {
-    if (!path.startsWith('/v1/') || !item) continue;
-    for (const op of Object.values(item)) {
-      if (typeof op === 'object' && op && 'responses' in op && op.security === undefined) {
-        (op as OpenAPI.OperationObject).security = [{ apiToken: [] }];
-      }
-    }
-  }
-  return doc;
+  return { ...doc, webhooks: externalWebhookOpenAPI };
 }
 
 function createOpenApiBuilders() {
@@ -107,11 +83,7 @@ function createOpenApiBuilders() {
       Object.fromEntries(
         Object.entries(ERROR_META).map(([code, { status, retryable, hint }]) => [
           code,
-          z.object({
-            status: z.literal(status),
-            retryable: z.literal(retryable),
-            hint: z.literal(hint),
-          }),
+          z.object({ status: z.literal(status), retryable: z.literal(retryable), hint: z.literal(hint) }),
         ]),
       ),
     ),
@@ -149,14 +121,7 @@ function createOpenApiBuilders() {
         },
         customErrorResponseBodySchema,
       })
-      .then((doc) =>
-        attachApiTokenSecurity(
-          omitBodylessResponseContent({
-            ...doc,
-            webhooks: externalWebhookOpenAPI,
-          }),
-        ),
-      );
+      .then(finalizeDoc);
   };
 
   const buildInternal = (
@@ -172,11 +137,7 @@ function createOpenApiBuilders() {
           schemas: allSchemas,
           securitySchemes: {
             sessionCookie: { type: 'apiKey', in: 'cookie', name: AUTH_COOKIE },
-            shareToken: {
-              type: 'http',
-              scheme: 'bearer',
-              description: '分享链接 token，独立于用户登录会话。',
-            },
+            shareToken: { type: 'http', scheme: 'bearer', description: '分享链接 token，独立于用户登录会话。' },
             apiToken: API_TOKEN_SECURITY_SCHEME,
           },
         },
@@ -186,17 +147,15 @@ function createOpenApiBuilders() {
         },
         customErrorResponseBodySchema,
       })
-      .then((doc) => attachApiTokenSecurity(omitBodylessResponseContent({ ...doc, webhooks: externalWebhookOpenAPI })));
+      .then(finalizeDoc);
 
   return { buildExternal, buildInternal };
 }
 
-export function buildExternalOpenApiDocument(
+export const buildExternalOpenApiDocument = (
   contract: AnyContractRouter,
   paths: OpenAPIGeneratorGenerateOptions['paths'] = {},
-): Promise<OpenAPI.Document> {
-  return createOpenApiBuilders().buildExternal(contract, paths);
-}
+): Promise<OpenAPI.Document> => createOpenApiBuilders().buildExternal(contract, paths);
 
 export function registerOpenApi(
   app: Hono<HttpEnv>,
@@ -204,19 +163,21 @@ export function registerOpenApi(
   paths: OpenAPIGeneratorGenerateOptions['paths'] = {},
 ): void {
   const builders = createOpenApiBuilders();
-  let document: Promise<OpenAPI.Document> | undefined;
-  let externalDocument: Promise<OpenAPI.Document> | undefined;
+  const cached = (load: () => Promise<OpenAPI.Document>) => {
+    let doc: Promise<OpenAPI.Document> | undefined;
+    return () =>
+      (doc ??= load().catch((err) => {
+        doc = undefined;
+        throw err;
+      }));
+  };
+  const getExt = cached(() => builders.buildExternal(contract, paths));
+  const getInt = cached(() => builders.buildInternal(contract, paths));
   app.use('/api/docs/*', access({ kind: 'authenticated' }));
   app.get(
     '/api/v1/openapi.json',
     access({ kind: 'public', reason: 'public external integration OpenAPI contract' }),
-    async (c) => {
-      externalDocument ??= builders.buildExternal(contract, paths).catch((error) => {
-        externalDocument = undefined;
-        throw error;
-      });
-      return c.json(await externalDocument);
-    },
+    async (c) => c.json(await getExt()),
   );
   app.on(
     'GET',
@@ -227,13 +188,9 @@ export function registerOpenApi(
       return c.html(V1_DOCS_HTML);
     },
   );
-  app.on('GET', ['/api/openapi.json', '/api/docs/openapi.json'], access({ kind: 'authenticated' }), async (c) => {
-    document ??= builders.buildInternal(contract, paths).catch((error) => {
-      document = undefined;
-      throw error;
-    });
-    return c.json(await document);
-  });
+  app.on('GET', ['/api/openapi.json', '/api/docs/openapi.json'], access({ kind: 'authenticated' }), async (c) =>
+    c.json(await getInt()),
+  );
   app.on('GET', ['/api/docs', '/api/docs/'], access({ kind: 'authenticated' }), (c) => {
     requestContext(c).responseHeaders.set('content-security-policy', DOCS_CSP);
     return c.html(docsHtml('/api/openapi.json'));

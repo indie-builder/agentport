@@ -1,17 +1,17 @@
 import type { Logger } from '@agentport/core/logger';
 import type { HealthMetrics } from '@agentport/shared';
-import { RedisClient, version } from 'bun';
+import { version } from 'bun';
 import { sql } from 'drizzle-orm';
 import type { Hono } from 'hono';
 
 import { jobCounts } from '../queue/metrics.js';
-import { getKnowledgeQueue, getQueue } from '../queue/producer.js';
+import { createLazyRedis, getKnowledgeQueue, getQueue } from '../queue/producer.js';
 import { type AppContext, type HttpEnv, requestContext } from './context.js';
 import { access } from './middleware.js';
 
 const CHECK_TIMEOUT_MS = 1_500;
 const WAITING_TIMEOUT_MS = 1_000;
-let redisClient: RedisClient | null = null;
+const healthRedis = createLazyRedis({ connectionTimeout: CHECK_TIMEOUT_MS });
 
 async function withTimeout<T>(fn: () => Promise<T>, msg: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -34,17 +34,13 @@ const attempt = <T>(log: Logger, name: string, fn: () => Promise<T>): Promise<T 
   });
 
 async function pingRedis(deps: AppContext): Promise<number> {
-  redisClient ??= new RedisClient(deps.config.REDIS_URL, { connectionTimeout: CHECK_TIMEOUT_MS });
-  const client = redisClient;
+  const client = await healthRedis.get(deps.config.REDIS_URL);
   const started = Date.now();
   try {
     await withTimeout(() => client.ping(), 'redis ping timeout');
     return Date.now() - started;
   } catch (err) {
-    if (redisClient === client) {
-      client.close();
-      redisClient = null;
-    }
+    healthRedis.drop(deps.config.REDIS_URL, client);
     throw err;
   }
 }
@@ -70,19 +66,12 @@ async function collectMetrics(deps: AppContext): Promise<HealthMetrics> {
     },
     queue,
     knowledgeQueue,
-    db: {
-      connected: dbPing !== null,
-      pingMs: dbPing,
-      maxConnections: deps.client.options.max ?? null,
-    },
+    db: { connected: dbPing !== null, pingMs: dbPing, maxConnections: deps.client.options.max ?? null },
     redis,
   };
 }
 
-export function closeHealth(): void {
-  redisClient?.close();
-  redisClient = null;
-}
+export const closeHealth = () => healthRedis.close();
 
 export function registerHealthHttp(app: Hono<HttpEnv>): void {
   app.get('/health/metrics', access({ kind: 'permission', permissionId: 'operations.read' }), async (c) =>
@@ -91,22 +80,15 @@ export function registerHealthHttp(app: Hono<HttpEnv>): void {
   app.get('/health/live', access({ kind: 'public', reason: 'liveness probe' }), (c) => c.json({ status: 'ok' }));
   app.get('/health/ready', access({ kind: 'public', reason: 'readiness probe' }), async (c) => {
     const ctx = requestContext(c);
-    const [db, redis] = await Promise.all([
-      ctx.db.execute(sql`select 1`).then(
+    const probe = (name: string, p: Promise<unknown>) =>
+      p.then(
         () => 'ok' as const,
         (err) => {
-          ctx.log.error({ err }, 'readiness: db check failed');
+          ctx.log.error({ err }, `readiness: ${name} check failed`);
           return 'error' as const;
         },
-      ),
-      pingRedis(ctx).then(
-        () => 'ok' as const,
-        (err) => {
-          ctx.log.error({ err }, 'readiness: redis check failed');
-          return 'error' as const;
-        },
-      ),
-    ]);
+      );
+    const [db, redis] = await Promise.all([probe('db', ctx.db.execute(sql`select 1`)), probe('redis', pingRedis(ctx))]);
     const ok = db === 'ok' && redis === 'ok';
     return c.json({ status: ok ? 'ok' : 'degraded', db, redis }, ok ? 200 : 503);
   });

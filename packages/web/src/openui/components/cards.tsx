@@ -32,17 +32,9 @@ type ItemCtx = {
   renderNode: (v: unknown) => ReactNode;
 };
 
-const INTERACTIVE = new Set([
-  'AreaChart',
-  'BarChart',
-  'Button',
-  'Buttons',
-  'EditableTable',
-  'FollowUpBlock',
-  'Form',
-  'IconButton',
-  'LineChart',
-]);
+const INTERACTIVE = new Set(
+  'AreaChart,BarChart,Button,Buttons,EditableTable,FollowUpBlock,Form,IconButton,LineChart'.split(','),
+);
 const CARD_CHARTS = new Set(['BarChart', 'LineChart', 'AreaChart']);
 const asEl = (n: unknown): ElNode | null =>
   typeof n === 'object' && n !== null && (n as ElNode).type === 'element' ? (n as ElNode) : null;
@@ -52,63 +44,62 @@ function hasInteractiveNode(node: unknown): boolean {
   const el = asEl(node);
   if (!el) return false;
   const name = str(el.typeName);
-  if (INTERACTIVE.has(name)) return true;
-  if (name === 'ListItem') return el.props?.action != null;
-  return name === 'ListBlock' && Array.isArray(el.props?.items) && el.props.items.some(hasInteractiveNode);
+  return (
+    INTERACTIVE.has(name) ||
+    (name === 'ListItem' && el.props?.action != null) ||
+    (name === 'ListBlock' && Array.isArray(el.props?.items) && el.props.items.some(hasInteractiveNode))
+  );
 }
 
 function normalizeBodyNode(node: unknown) {
   const el = asEl(node);
   if (!el) return node;
-  const name = str(el.typeName);
-  const p = el.props ?? {};
+  const [name, p] = [str(el.typeName), el.props ?? {}];
   if (CARD_CHARTS.has(name)) return { ...el, props: { ...p, height: p.height ?? 192 } };
   if (name === 'EntityList') return { ...el, props: { ...p, size: 'small', header: undefined, footer: undefined } };
-  if (name === 'ListBlock') return { ...el, props: { ...p, size: p.size ?? 'small' } };
-  return node;
+  return name === 'ListBlock' ? { ...el, props: { ...p, size: p.size ?? 'small' } } : node;
 }
 
-function CardBlockView({
-  props,
-  renderNode,
-  size,
-  renderItem,
-}: {
-  props: BlockProps;
-  renderNode: (v: unknown) => ReactNode;
-  size?: 'small' | 'medium' | 'overview';
-  renderItem: (ctx: ItemCtx) => ReactNode;
-}) {
-  const trigger = useTriggerAction();
-  const streaming = useIsStreaming();
-  const items = props.items ?? [];
-  if (!items.length) return null;
-  const clickable = props.action != null && !streaming;
-  const activate = (label: string, context: Record<string, unknown>) => {
-    if (clickable)
-      void trigger(label || 'Open', undefined, withItemContext(props.action, context) as Parameters<typeof trigger>[2]);
-  };
-  return (
-    <CardBlockGrid
-      layout={props.layout ?? 'grid'}
-      responsive={props.responsive !== false}
-      gap={props.gap}
-      count={items.length}
-      {...(size ? { size } : {})}
-    >
-      {items.map((item, i) => renderItem({ item, i, clickable, streaming, activate, renderNode }))}
-    </CardBlockGrid>
-  );
-}
-
-const cardBlock =
-  (size: 'small' | 'medium' | 'overview' | undefined, renderItem: (ctx: ItemCtx) => ReactNode) =>
-  ({ props, renderNode }: RenderProps<BlockProps>) => (
-    <CardBlockView props={props} renderNode={renderNode} {...(size ? { size } : {})} renderItem={renderItem} />
-  );
-
-function ContextCardView({ item, i, clickable, streaming, activate, renderNode }: ItemCtx) {
+function useBgImage(src?: string) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const bgSrc = safeUrl(src);
+  const showBg = Boolean(bgSrc && failedSrc !== bgSrc);
+  return {
+    showBg,
+    renderBg: (alt: string | undefined, cls: string) =>
+      showBg && bgSrc ? (
+        <img src={bgSrc} alt={alt ?? ''} loading="lazy" onError={() => setFailedSrc(bgSrc)} className={cls} />
+      ) : null,
+  };
+}
+
+const cardBlock = (
+  size: 'small' | 'medium' | 'overview' | undefined,
+  renderItem: (ctx: ItemCtx) => ReactNode,
+): AnyRenderer =>
+  function CardBlock({ props, renderNode }: RenderProps<BlockProps>) {
+    const trigger = useTriggerAction();
+    const streaming = useIsStreaming();
+    const items = props.items ?? [];
+    if (!items.length) return null;
+    const clickable = props.action != null && !streaming;
+    const activate = (label: string, context: Record<string, unknown>) =>
+      clickable &&
+      void trigger(label || 'Open', undefined, withItemContext(props.action, context) as Parameters<typeof trigger>[2]);
+    return (
+      <CardBlockGrid
+        layout={props.layout ?? 'grid'}
+        responsive={props.responsive !== false}
+        gap={props.gap}
+        count={items.length}
+        {...(size ? { size } : {})}
+      >
+        {items.map((item, i) => renderItem({ item, i, clickable, streaming, activate, renderNode }))}
+      </CardBlockGrid>
+    );
+  };
+
+function ContextCardView(c: ItemCtx) {
   const p = childProps<{
     id?: string;
     title?: unknown;
@@ -116,13 +107,13 @@ function ContextCardView({ item, i, clickable, streaming, activate, renderNode }
     bgColor?: string;
     bgImageSrc?: string;
     bgImageAlt?: string;
-  }>(item);
+  }>(c.item);
   const raw = p?.title;
-  const title = (typeof raw === 'string' ? raw : childProps<{ text?: string }>(raw)?.text) ?? p?.id ?? `Item ${i + 1}`;
-  const bgSrc = safeUrl(p?.bgImageSrc);
-  const showBg = Boolean(bgSrc && failedSrc !== bgSrc);
+  const title =
+    (typeof raw === 'string' ? raw : childProps<{ text?: string }>(raw)?.text) ?? p?.id ?? `Item ${c.i + 1}`;
+  const { showBg, renderBg } = useBgImage(p?.bgImageSrc);
   const ctx = {
-    itemIndex: i,
+    itemIndex: c.i,
     itemId: p?.id,
     itemTitle: title,
     itemBody: p?.body,
@@ -132,28 +123,20 @@ function ContextCardView({ item, i, clickable, streaming, activate, renderNode }
   };
   return (
     <BlockCard
-      clickable={clickable}
-      onActivate={() => activate(title, ctx)}
+      clickable={c.clickable}
+      onActivate={() => c.activate(title, ctx)}
       className={cn('relative overflow-hidden', (p?.bgColor === 'gray' || showBg) && 'bg-sunken')}
     >
-      {showBg && bgSrc ? (
-        <img
-          src={bgSrc}
-          alt={p?.bgImageAlt ?? ''}
-          loading="lazy"
-          onError={() => setFailedSrc(bgSrc)}
-          className="absolute inset-0 h-full w-full object-cover opacity-20"
-        />
-      ) : null}
+      {renderBg(p?.bgImageAlt, 'absolute inset-0 h-full w-full object-cover opacity-20')}
       <div className="relative flex min-w-0 flex-col gap-1">
         {typeof raw === 'string' ? (
           <span className="text-base font-medium break-words text-fg">{raw}</span>
         ) : raw ? (
-          renderNode(raw)
+          c.renderNode(raw)
         ) : null}
         {p?.body ? (
           <div className="min-w-0 text-sm break-words text-muted-foreground">
-            <Markdown text={p.body} streaming={streaming} presentation="inherit" />
+            <Markdown text={p.body} streaming={c.streaming} presentation="inherit" />
           </div>
         ) : null}
       </div>
@@ -161,22 +144,16 @@ function ContextCardView({ item, i, clickable, streaming, activate, renderNode }
   );
 }
 
-function VisualCardView({ item, i, clickable, activate, renderNode }: ItemCtx) {
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const p = childProps<{
-    id?: string;
-    body?: unknown;
-    tag?: unknown;
-    bgImageSrc?: string;
-    bgImageAlt?: string;
-  }>(item);
+function VisualCardView(c: ItemCtx) {
+  const p = childProps<{ id?: string; body?: unknown; tag?: unknown; bgImageSrc?: string; bgImageAlt?: string }>(
+    c.item,
+  );
   const body = childProps<{ value?: string; subtext?: string }>(p?.body);
   const tag = childProps<{ text?: string }>(p?.tag);
-  const label = body?.value ?? tag?.text ?? p?.id ?? `Item ${i + 1}`;
-  const bgSrc = safeUrl(p?.bgImageSrc);
-  const showBg = Boolean(bgSrc && failedSrc !== bgSrc);
+  const label = body?.value ?? tag?.text ?? p?.id ?? `Item ${c.i + 1}`;
+  const { showBg, renderBg } = useBgImage(p?.bgImageSrc);
   const ctx = {
-    itemIndex: i,
+    itemIndex: c.i,
     itemId: p?.id,
     itemBody: body?.value,
     itemBodySubtext: body?.subtext,
@@ -186,28 +163,20 @@ function VisualCardView({ item, i, clickable, activate, renderNode }: ItemCtx) {
   };
   return (
     <BlockCard
-      clickable={clickable}
-      onActivate={() => activate(label, ctx)}
+      clickable={c.clickable}
+      onActivate={() => c.activate(label, ctx)}
       className="relative isolate min-h-40 justify-end overflow-hidden bg-sunken p-0"
     >
-      {showBg && bgSrc ? (
-        <>
-          <img
-            src={bgSrc}
-            alt={p?.bgImageAlt ?? ''}
-            loading="lazy"
-            onError={() => setFailedSrc(bgSrc)}
-            className="absolute inset-0 -z-20 h-full w-full object-cover"
-          />
-          <div
-            aria-hidden="true"
-            data-slot="visual-card-scrim"
-            className="pointer-events-none absolute inset-0 -z-10 bg-linear-to-t from-fg/75 via-fg/35 to-transparent"
-          />
-        </>
+      {renderBg(p?.bgImageAlt, 'absolute inset-0 -z-20 h-full w-full object-cover')}
+      {showBg ? (
+        <div
+          aria-hidden="true"
+          data-slot="visual-card-scrim"
+          className="pointer-events-none absolute inset-0 -z-10 bg-linear-to-t from-fg/75 via-fg/35 to-transparent"
+        />
       ) : null}
       <div className="flex min-w-0 flex-col gap-1.5 p-3">
-        {p?.tag ? <div className="relative">{renderNode(p.tag)}</div> : null}
+        {p?.tag ? <div className="relative">{c.renderNode(p.tag)}</div> : null}
         {p?.body ? (
           <div
             className={cn(
@@ -216,7 +185,7 @@ function VisualCardView({ item, i, clickable, activate, renderNode }: ItemCtx) {
                 'text-primary-foreground [&_.text-fg]:text-primary-foreground [&_.text-muted-foreground]:text-primary-foreground/85',
             )}
           >
-            {renderNode(p.body)}
+            {c.renderNode(p.body)}
           </div>
         ) : null}
       </div>
@@ -228,7 +197,6 @@ export const CARD_RENDERERS: Record<string, AnyRenderer> = {
   SnippetCardBlock: cardBlock(undefined, ({ item, i, clickable, activate, renderNode }) => {
     const p = childProps<{ id?: string; lhs?: unknown; rhs?: unknown }>(item);
     const lhs = childProps<{ title?: string; subtitle?: string }>(p?.lhs);
-    const title = lhs?.title ?? p?.id ?? `Item ${i + 1}`;
     const rhsEl = asEl(p?.rhs);
     const ctx = {
       itemIndex: i,
@@ -238,7 +206,11 @@ export const CARD_RENDERERS: Record<string, AnyRenderer> = {
       itemValue: childProps<{ value?: string }>(p?.rhs)?.value,
     };
     return (
-      <BlockCard key={p?.id ?? i} clickable={clickable} onActivate={() => activate(title, ctx)}>
+      <BlockCard
+        key={p?.id ?? i}
+        clickable={clickable}
+        onActivate={() => activate(lhs?.title ?? p?.id ?? `Item ${i + 1}`, ctx)}
+      >
         <div className="flex min-w-0 items-center justify-between gap-2">
           <div className="min-w-0">{renderNode(p?.lhs)}</div>
           {p?.rhs ? (
@@ -273,7 +245,6 @@ export const CARD_RENDERERS: Record<string, AnyRenderer> = {
   ContextCardBlock: cardBlock(undefined, (ctx) => (
     <ContextCardView key={childProps<{ id?: string }>(ctx.item)?.id ?? ctx.i} {...ctx} />
   )),
-
   VisualCardBlock: cardBlock('medium', (ctx) => (
     <VisualCardView key={childProps<{ id?: string }>(ctx.item)?.id ?? ctx.i} {...ctx} />
   )),
@@ -285,13 +256,9 @@ export const CARD_RENDERERS: Record<string, AnyRenderer> = {
       body?: unknown[];
       footer?: { price?: unknown; button?: unknown };
     }>(item);
-    const hdr = childProps<{
-      title?: string;
-      value?: string;
-      subtitle?: string;
-      subtext?: string;
-      alt?: string;
-    }>(p?.header);
+    const hdr = childProps<{ title?: string; value?: string; subtitle?: string; subtext?: string; alt?: string }>(
+      p?.header,
+    );
     const label = hdr?.title ?? hdr?.value ?? hdr?.alt ?? p?.id ?? `Item ${i + 1}`;
     const bodyItems = Array.isArray(p?.body) ? p.body : [];
     const bodyKeys = uniqueKeys(bodyItems, (n) =>
@@ -319,39 +286,28 @@ export const CARD_RENDERERS: Record<string, AnyRenderer> = {
       itemFooterPrice: childProps<{ value?: string }>(p?.footer?.price)?.value,
       itemFooterButtonLabel: childProps<{ label?: string }>(p?.footer?.button)?.label,
     };
-    if (clickable && hasInteractiveNode(bodyItems)) {
-      return headerNode ? (
-        <BlockCard
-          key={p?.id ?? i}
-          clickable
-          onActivate={() => activate(label, ctx)}
-          footer={
-            <>
-              {bodyNode}
-              {footerNode}
-            </>
-          }
-        >
-          {headerNode}
-        </BlockCard>
-      ) : (
-        <BlockCard key={p?.id ?? i} clickable={false}>
+    const interactiveBody = clickable && hasInteractiveNode(bodyItems);
+    const splitFooter = clickable && Boolean(p?.footer?.button);
+    const footer = interactiveBody ? (
+      headerNode ? (
+        <>
           {bodyNode}
           {footerNode}
-        </BlockCard>
-      );
-    }
-    const split = clickable && Boolean(p?.footer?.button);
+        </>
+      ) : undefined
+    ) : splitFooter ? (
+      footerNode
+    ) : undefined;
     return (
       <BlockCard
         key={p?.id ?? i}
-        clickable={clickable}
+        clickable={interactiveBody ? Boolean(headerNode) : clickable}
         onActivate={() => activate(label, ctx)}
-        {...(split ? { footer: footerNode } : {})}
+        {...(footer !== undefined ? { footer } : {})}
       >
         {headerNode}
-        {bodyNode}
-        {split ? null : footerNode}
+        {interactiveBody && headerNode ? null : bodyNode}
+        {interactiveBody && headerNode ? null : splitFooter ? null : footerNode}
       </BlockCard>
     );
   }),

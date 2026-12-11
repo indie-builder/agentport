@@ -37,16 +37,19 @@ export interface DataColumn<T> {
   locked?: boolean;
 }
 
+export const col = <T,>(
+  id: string,
+  header: string,
+  cell: (row: T) => ReactNode,
+  opts?: Omit<DataColumn<T>, 'id' | 'header' | 'cell'>,
+): DataColumn<T> => ({ id, header, cell, ...opts });
+
 const dataTableRows = definePrimitive({
   name: 'data-table-rows',
   agent: { shown: () => false },
   state: () => ({ focused: null as string | null }),
   api: (ctx) => {
-    const roving = createRovingFocus(ctx, {
-      slot: 'row-trigger',
-      key: 'focused',
-      orientation: () => 'vertical',
-    });
+    const roving = createRovingFocus(ctx, { slot: 'row-trigger', key: 'focused', orientation: () => 'vertical' });
     const recovery = createFocusRecovery<{ value: string; index: number }>({
       fallback: (lost) => (roving.items()[lost.props.index] ?? roving.items().at(-1))?.el,
     });
@@ -58,11 +61,7 @@ const dataTableRows = definePrimitive({
       props: { value: 'string', index: 'number' },
       selects: selects({ focused: ({ key }) => [key, null] }),
       attrs: (s, part) => ({ type: 'button', tabindex: part.api.roving.tabIndex(s, part) }),
-      on: {
-        keydown: (e, { el, api }) => {
-          if (el) api.roving.keydown(e, el);
-        },
-      },
+      on: { keydown: (e, { el, api }) => el && api.roving.keydown(e, el) },
       bind: (el, part) => {
         const u1 = part.api.roving.bind(el, part);
         const u2 = part.api.recovery.bind(el, part);
@@ -95,14 +94,8 @@ function readPrefs(
       if (Array.isArray(prefs.order)) order = asIds(prefs.order);
     }
   }
-  return {
-    visibility: Object.fromEntries(hidden.filter((id) => !locked.has(id)).map((id) => [id, false])),
-    order,
-  };
+  return { visibility: Object.fromEntries(hidden.filter((id) => !locked.has(id)).map((id) => [id, false])), order };
 }
-
-const cmp = (a: string | number, b: string | number) =>
-  typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b));
 
 function compareRows<T>(a: T, b: T, sortValue: (row: T) => string | number | null | undefined, desc: boolean): number {
   const av = sortValue(a);
@@ -110,7 +103,7 @@ function compareRows<T>(a: T, b: T, sortValue: (row: T) => string | number | nul
   if (av == null && bv == null) return 0;
   if (av == null) return 1;
   if (bv == null) return -1;
-  const order = cmp(av, bv);
+  const order = typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av).localeCompare(String(bv));
   return desc ? -order : order;
 }
 
@@ -122,6 +115,13 @@ function reorderColumns(columns: { id: string; locked?: boolean }[], from: numbe
   let i = 0;
   return columns.map((c) => (c.locked ? c.id : (next[i++] ?? c.id)));
 }
+
+const fallbackCell = (row: unknown, id: string): string => {
+  const v = (row as Record<string, unknown>)[id];
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') return String(v);
+  return typeof v === 'object' && v !== null ? (JSON.stringify(v) ?? '') : '';
+};
 
 export function DataTable<T>({
   rows,
@@ -174,15 +174,13 @@ export function DataTable<T>({
     const seen = new Set<string>();
     const out: DataColumn<T>[] = [];
     for (const id of prefs.order) {
-      const col = sourceById.get(id);
-      if (col && !seen.has(id)) {
+      const c = sourceById.get(id);
+      if (c && !seen.has(id)) {
         seen.add(id);
-        out.push(col);
+        out.push(c);
       }
     }
-    for (const col of columns) {
-      if (!seen.has(col.id)) out.push(col);
-    }
+    for (const c of columns) if (!seen.has(c.id)) out.push(c);
     return out;
   }, [columns, prefs.order, sourceById]);
 
@@ -196,7 +194,7 @@ export function DataTable<T>({
       const sv = sourceById.get(s.id)?.sortValue;
       return sv ? [{ sv, desc: s.desc }] : [];
     });
-    if (active.length === 0) return rows;
+    if (!active.length) return rows;
     return [...rows].sort((a, b) => {
       for (const s of active) {
         const diff = compareRows(a, b, s.sv, s.desc);
@@ -244,37 +242,37 @@ export function DataTable<T>({
             className="grid grid-cols-(--table-cols) items-center"
             style={colStyle}
           >
-            {visible.map((col, idx) => {
-              const sort = sorting.find((s) => s.id === col.id);
+            {visible.map((c, idx) => {
+              const sort = sorting.find((s) => s.id === c.id);
               const dir = sort ? (sort.desc ? 'desc' : 'asc') : false;
               return (
                 <TableHead
-                  key={col.id}
+                  key={c.id}
                   role="columnheader"
                   scope="col"
                   aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : undefined}
                   className={cn(
                     'h-auto min-w-0 p-0 text-xs font-normal whitespace-normal text-muted-foreground',
-                    (col.numeric || col.align === 'end') && 'text-right',
+                    (c.numeric || c.align === 'end') && 'text-right',
                     idx === 0 && hasRowInteraction && 'pl-7',
                   )}
                 >
-                  {col.sortValue ? (
+                  {c.sortValue ? (
                     <Button
                       type="button"
                       variant="plain"
                       size="none"
-                      onClick={() => setSorting([{ id: col.id, desc: dir !== 'desc' }])}
-                      aria-label={`${col.header}，按此列排序`}
+                      onClick={() => setSorting([{ id: c.id, desc: dir !== 'desc' }])}
+                      aria-label={`${c.header}，按此列排序`}
                       className="w-full justify-start"
                     >
                       <span
                         className={cn(
                           'inline-flex w-full items-center justify-start gap-1 text-xs font-normal whitespace-normal text-muted-foreground transition-colors group-hover/button:bg-hover group-hover/button:text-foreground',
-                          col.numeric && 'justify-end',
+                          c.numeric && 'justify-end',
                         )}
                       >
-                        {col.header}
+                        {c.header}
                         {dir === 'asc' ? (
                           <ArrowUp className="size-3" aria-hidden="true" />
                         ) : dir === 'desc' ? (
@@ -285,7 +283,7 @@ export function DataTable<T>({
                       </span>
                     </Button>
                   ) : (
-                    col.header
+                    c.header
                   )}
                 </TableHead>
               );
@@ -298,10 +296,8 @@ export function DataTable<T>({
                     !open &&
                     details.reason === 'escape-key' &&
                     pickerRef.current?.querySelector('[data-slot="sortable-list"][data-moving]')
-                  ) {
-                    details.cancel();
-                    return;
-                  }
+                  )
+                    return details.cancel();
                   setPickerOpen(open);
                 }}
               >
@@ -326,20 +322,20 @@ export function DataTable<T>({
                   >
                     {({ order }) =>
                       order.map((id) => {
-                        const col = draggable.find((c) => c.id === id);
-                        if (!col) return null;
-                        const idx = draggable.indexOf(col);
+                        const c = draggable.find((x) => x.id === id);
+                        if (!c) return null;
+                        const idx = draggable.indexOf(c);
                         return (
                           <SortableListItem
-                            key={col.id}
-                            value={col.id}
+                            key={c.id}
+                            value={c.id}
                             density="compact"
                             moving="dim"
                             className="flex items-center"
                           >
                             <SortableListHandle
-                              value={col.id}
-                              aria-label={`拖动调整「${col.header}」顺序`}
+                              value={c.id}
+                              aria-label={`拖动调整「${c.header}」顺序`}
                               className={buttonVariants({
                                 variant: 'ghost',
                                 size: 'icon-sm',
@@ -350,34 +346,31 @@ export function DataTable<T>({
                               <GripVertical aria-hidden="true" />
                             </SortableListHandle>
                             <label className="flex flex-1 cursor-pointer items-center gap-2 rounded-icon px-2 py-1.5 text-xs transition-colors duration-150 ease-out-soft hover:bg-hover">
-                              <Checkbox
-                                checked={!hiddenSet.has(col.id)}
-                                onCheckedChange={() => toggleVisibility(col.id)}
-                              />
-                              {col.header}
+                              <Checkbox checked={!hiddenSet.has(c.id)} onCheckedChange={() => toggleVisibility(c.id)} />
+                              {c.header}
                             </label>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={`上移「${col.header}」`}
-                              data-reorder-control=""
-                              disabled={idx <= 0}
-                              onClick={() => setColumnOrder(reorderColumns(ordered, idx, idx - 1))}
-                            >
-                              <ArrowUp aria-hidden="true" />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={`下移「${col.header}」`}
-                              data-reorder-control=""
-                              disabled={idx >= draggable.length - 1}
-                              onClick={() => setColumnOrder(reorderColumns(ordered, idx, idx + 1))}
-                            >
-                              <ArrowDown aria-hidden="true" />
-                            </Button>
+                            {[
+                              { dir: -1, disabled: idx <= 0, label: `上移「${c.header}」`, Icon: ArrowUp },
+                              {
+                                dir: 1,
+                                disabled: idx >= draggable.length - 1,
+                                label: `下移「${c.header}」`,
+                                Icon: ArrowDown,
+                              },
+                            ].map(({ dir, disabled, label: btnLabel, Icon }) => (
+                              <Button
+                                key={dir}
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={btnLabel}
+                                data-reorder-control=""
+                                disabled={disabled}
+                                onClick={() => setColumnOrder(reorderColumns(ordered, idx, idx + dir))}
+                              >
+                                <Icon aria-hidden="true" />
+                              </Button>
+                            ))}
                           </SortableListItem>
                         );
                       })
@@ -440,14 +433,14 @@ export function DataTable<T>({
                       )}
                       style={colStyle}
                     >
-                      {visible.map((col, idx) => (
+                      {visible.map((c, idx) => (
                         <TableCell
-                          key={col.id}
+                          key={c.id}
                           role="cell"
                           className={cn(
                             'min-w-0 px-0 py-2 whitespace-normal wrap-anywhere [&_.truncate]:overflow-visible [&_.truncate]:whitespace-normal [&_.truncate]:text-clip',
-                            col.numeric && 'text-right font-mono tabular-nums text-muted-foreground',
-                            col.align === 'end' && 'text-right',
+                            c.numeric && 'text-right font-mono tabular-nums text-muted-foreground',
+                            c.align === 'end' && 'text-right',
                           )}
                         >
                           <div className={cn(idx === 0 && interactive && 'flex items-center gap-1')}>
@@ -478,18 +471,7 @@ export function DataTable<T>({
                                 )}
                               </DataTableRowTrigger>
                             )}
-                            <div className="min-w-0">
-                              {col.cell
-                                ? col.cell(row)
-                                : (() => {
-                                    const v = (row as Record<string, unknown>)[col.id];
-                                    if (typeof v === 'string') return v;
-                                    if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint')
-                                      return String(v);
-                                    if (typeof v === 'object' && v !== null) return JSON.stringify(v) ?? '';
-                                    return '';
-                                  })()}
-                            </div>
+                            <div className="min-w-0">{c.cell ? c.cell(row) : fallbackCell(row, c.id)}</div>
                           </div>
                         </TableCell>
                       ))}

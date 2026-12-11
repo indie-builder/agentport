@@ -14,32 +14,47 @@ export interface OpenUiKit<C> {
   action(): AnySchema & { optional(): AnySchema };
   reactive<T extends z.ZodType>(schema: T): AnySchema;
 }
-interface OpenUiDefinedComponent<C, T extends z.core.$ZodObject = z.core.$ZodObject> {
+type OpenUiDefinedComponent<C, T extends z.core.$ZodObject = z.core.$ZodObject> = {
   name: string;
   description: string;
   props: T;
   component: C;
   ref: AnySchema;
-}
+};
 
 const s = z.string(),
   so = s.optional(),
   n = z.number(),
   no = n.optional(),
   b = z.boolean(),
-  bo = b.optional();
-const a = <T extends AnySchema>(item: T) => z.array(item);
-const o = z.object;
-const u = (items: AnySchema[]): AnySchema => {
-  const [first, second, ...rest] = items;
-  if (!first || !second) throw new Error('OpenUI union needs at least two members');
-  return z.union([first, second, ...rest]);
-};
-const en = (vals: string) => z.enum(vals.split('|') as [string, ...string[]]);
-const rules = T('required:bo,email:bo,url:bo,numeric:bo,min:no,max:no,minLength:no,maxLength:no,pattern:so').optional();
-const trend = T('direction:e:up|down,value:n').optional();
+  a = <T extends AnySchema>(item: T) => z.array(item),
+  o = z.object,
+  en = (vals: string) => z.enum(vals.split('|') as [string, ...string[]]),
+  u = (items: AnySchema[]): AnySchema => {
+    const [first, second, ...rest] = items;
+    if (!first || !second) throw new Error('OpenUI union needs at least two members');
+    return z.union([first, second, ...rest]);
+  };
 const entityRow = T('left,right,rightVariant:e=text:text|number');
-const soaOpt = z.union([s, a(s)]).optional();
+const STATIC_TYPES: Record<string, AnySchema> = {
+  s,
+  's?': so,
+  n,
+  'n?': no,
+  b,
+  'b?': b.optional(),
+  'b=0': b.default(false),
+  'b=1': b.default(true),
+  any: z.any(),
+  as: a(s),
+  an: a(n),
+  'an?': a(n).optional(),
+  ann: a(n.nullable()),
+  'soa?': z.union([s, a(s)]).optional(),
+  'gap?': z.union([n, s]).optional(),
+  rules: T('required:bo,email:bo,url:bo,numeric:bo,min:no,max:no,minLength:no,maxLength:no,pattern:so').optional(),
+  trend: T('direction:e:up|down,value:n').optional(),
+};
 
 export function createOpenUiDefinitions<C>(kit: OpenUiKit<C>, renderers: Record<string, C> = {}) {
   const byName = new Map<string, OpenUiDefinedComponent<C>>();
@@ -60,43 +75,37 @@ export function createOpenUiDefinitions<C>(kit: OpenUiKit<C>, renderers: Record<
   };
   const refs = (csv: string) => csv.split('|').map(ref);
   // kit.reactive mutates schema identity; pass fresh instances only.
+  const dyn: Record<string, () => AnySchema> = {
+    act: () => kit.action().optional(),
+    rs: () => kit.reactive(z.string().optional()),
+    rb: () => kit.reactive(z.boolean().optional()),
+    ru: () => kit.reactive(z.unknown().optional()),
+    ran: () => kit.reactive(z.array(z.number()).optional()),
+    rm: () => kit.reactive(z.record(z.string(), z.boolean()).optional()),
+  };
+  const tags: Record<string, (arg: string) => AnySchema> = {
+    e: en,
+    'e?': (x) => en(x).optional(),
+    r: ref,
+    'r?': (x) => z.optional(ref(x)),
+    a: (x) => a(ref(x)),
+    a0: (x) => a(ref(x)).default([]),
+    'a+': (x) => a(ref(x)).min(2),
+    u: (x) => u(refs(x)),
+    'u?': (x) => z.optional(u(refs(x))),
+    us: (x) => z.union([s, ref(x)]),
+  };
   const parseType = (tok: string): AnySchema => {
-    if (tok === 's') return s;
-    if (tok === 's?') return so;
-    if (tok === 'n') return n;
-    if (tok === 'n?') return no;
-    if (tok === 'b') return b;
-    if (tok === 'b?') return bo;
-    if (tok === 'b=0') return b.default(false);
-    if (tok === 'b=1') return b.default(true);
-    if (tok === 'any') return z.any();
-    if (tok === 'as') return a(s);
-    if (tok === 'an') return a(n);
-    if (tok === 'an?') return a(n).optional();
-    if (tok === 'ann') return a(n.nullable());
-    if (tok === 'soa?') return soaOpt;
-    if (tok === 'gap?') return z.union([n, s]).optional();
-    if (tok === 'act') return kit.action().optional();
-    if (tok === 'rules') return rules;
-    if (tok === 'trend') return trend;
-    if (tok === 'rs') return kit.reactive(z.string().optional());
-    if (tok === 'rb') return kit.reactive(z.boolean().optional());
-    if (tok === 'ru') return kit.reactive(z.unknown().optional());
-    if (tok === 'ran') return kit.reactive(z.array(z.number()).optional());
-    if (tok === 'rm') return kit.reactive(z.record(z.string(), z.boolean()).optional());
+    const st = STATIC_TYPES[tok];
+    if (st) return st;
+    const dy = dyn[tok];
+    if (dy) return dy();
     const ci = tok.indexOf(':');
-    const tag = tok.slice(0, ci),
-      arg = tok.slice(ci + 1);
-    if (tag === 'e') return en(arg);
-    if (tag === 'e?') return en(arg).optional();
+    const tag = tok.slice(0, ci);
+    const arg = tok.slice(ci + 1);
+    const fn = tags[tag];
+    if (fn) return fn(arg);
     if (tag.startsWith('e=')) return en(arg).default(tag.slice(2));
-    if (tag === 'r') return ref(arg);
-    if (tag === 'r?') return z.optional(ref(arg));
-    if (tag === 'a') return a(ref(arg));
-    if (tag === 'a0') return a(ref(arg)).default([]);
-    if (tag === 'a+') return a(ref(arg)).min(2);
-    if (tag === 'u') return u(refs(arg));
-    if (tag === 'u?') return z.optional(u(refs(arg)));
     throw new Error(`Unknown OpenUI spec token: ${tok}`);
   };
   const spec = (text: string) =>
@@ -173,18 +182,7 @@ export function createOpenUiDefinitions<C>(kit: OpenUiKit<C>, renderers: Record<
     }),
   );
   load(
-    `Label text:s;Text ${inlineTxt};BoldText ${inlineTxt};IconText icon:r:Icon,iconVariant:e=neutral:neutral|info|success|warning|danger|inverted|filled|soft,iconSize:e=m:xs|s|m|l|xl|sm|md|lg,title:s,subtitle:s?,bold:b=0,layout:e=horizontal:horizontal|vertical;ImageText src:s,alt:s?,title:s,subtitle:s?,bold:b=0,layout:e=horizontal:horizontal|vertical,imageSize:n?;ImageTextLarge src:s,alt:s?,title:s,subtitle:s?,bold:b=0;MetricIndicatorInline value:s,subtext:s?,trend:trend;MetricIndicatorWithStrikethrough value:s,subtext:s?,previousValue:s?,trend:trend;SnippetCardItem id:s?,lhs:u:IconText|ImageText,rhs:u?:Text|BoldText;SnippetCardBlock ${cBlk('SnippetCardItem', 'grid')};OverviewCardItem id:s?,top:u:IconText|ImageText|Text,bottom:r?:MetricIndicatorInline;OverviewCardBlock ${cBlk('OverviewCardItem')}`,
-  );
-  def(
-    'ContextCardItem',
-    o({
-      id: so,
-      title: z.union([s, ref('Tag')]),
-      body: so,
-      bgColor: E('gray').optional(),
-      bgImageSrc: so,
-      bgImageAlt: so,
-    }),
+    `Label text:s;Text ${inlineTxt};BoldText ${inlineTxt};IconText icon:r:Icon,iconVariant:e=neutral:neutral|info|success|warning|danger|inverted|filled|soft,iconSize:e=m:xs|s|m|l|xl|sm|md|lg,title:s,subtitle:s?,bold:b=0,layout:e=horizontal:horizontal|vertical;ImageText src:s,alt:s?,title:s,subtitle:s?,bold:b=0,layout:e=horizontal:horizontal|vertical,imageSize:n?;ImageTextLarge src:s,alt:s?,title:s,subtitle:s?,bold:b=0;MetricIndicatorInline value:s,subtext:s?,trend:trend;MetricIndicatorWithStrikethrough value:s,subtext:s?,previousValue:s?,trend:trend;SnippetCardItem id:s?,lhs:u:IconText|ImageText,rhs:u?:Text|BoldText;SnippetCardBlock ${cBlk('SnippetCardItem', 'grid')};OverviewCardItem id:s?,top:u:IconText|ImageText|Text,bottom:r?:MetricIndicatorInline;OverviewCardBlock ${cBlk('OverviewCardItem')};ContextCardItem id:s?,title:us:Tag,body:s?,bgColor:e?:gray,bgImageSrc:s?,bgImageAlt:s?`,
   );
   def(
     'CompositeCardItem',
@@ -213,14 +211,7 @@ export function createOpenUiDefinitions<C>(kit: OpenUiKit<C>, renderers: Record<
   );
   const Nested = u(nested);
   const blockItem = (name: string, extra: string[]) =>
-    def(
-      name,
-      o({
-        value: s,
-        trigger: s,
-        content: a(extra.length ? u([...nested, ...extra.map(ref)]) : Nested),
-      }),
-    );
+    def(name, o({ value: s, trigger: s, content: a(extra.length ? u([...nested, ...extra.map(ref)]) : Nested) }));
   blockItem('AccordionItem', []);
   load('Accordion items:a:AccordionItem');
   blockItem('TabItem', ['Accordion']);

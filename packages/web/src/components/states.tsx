@@ -1,10 +1,18 @@
 import { CircleAlert, RefreshCw } from 'lucide-react';
 
 import { errorMessage } from '../lib/api.js';
+import { type EmptyFilterChip } from './empty-state.js';
 import { Button } from './ui/button.js';
 import { Skeleton } from './ui/skeleton.js';
 
 export { ActiveFilterChips, type EmptyFilterChip, EmptyState } from './empty-state.js';
+
+export const mkChip = (
+  key: string,
+  label: string,
+  value: string | false | undefined,
+  onRemove: () => void,
+): EmptyFilterChip[] => (value ? [{ key, label, value, onRemove }] : []);
 
 export function LoadingState({ rows = 3, layout = 'rows' }: { rows?: number; layout?: 'rows' | 'cards' | 'list' }) {
   if (layout === 'list') {

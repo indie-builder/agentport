@@ -47,25 +47,23 @@ export const SelectTrigger = ({
   </P.SelectTrigger>
 );
 
-export function SelectItem<T = string>({ className, children, ...props }: ComponentProps<typeof P.SelectItem<T>>) {
-  return (
-    <P.SelectItem
-      className={mergeClassName(
-        "relative flex w-full cursor-default items-center gap-1.5 rounded-md py-1 pe-8 ps-1.5 text-sm outline-hidden select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground not-data-[variant=destructive]:data-highlighted:**:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-35 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
-        className,
-      )}
-      {...props}
-    >
-      {(s) => (
-        <>
-          <span className="flex min-w-0 flex-1 gap-2 whitespace-normal break-words">
-            {typeof children === 'function' ? children(s) : children}
-          </span>
-          <P.SelectItemIndicator className="pointer-events-none absolute end-2 flex size-4 items-center justify-center">
-            <Check aria-hidden="true" className="pointer-events-none" />
-          </P.SelectItemIndicator>
-        </>
-      )}
-    </P.SelectItem>
-  );
-}
+export const SelectItem = <T = string,>({ className, children, ...props }: ComponentProps<typeof P.SelectItem<T>>) => (
+  <P.SelectItem
+    className={mergeClassName(
+      "relative flex w-full cursor-default items-center gap-1.5 rounded-md py-1 pe-8 ps-1.5 text-sm outline-hidden select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground not-data-[variant=destructive]:data-highlighted:**:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-35 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+      className,
+    )}
+    {...props}
+  >
+    {(s) => (
+      <>
+        <span className="flex min-w-0 flex-1 gap-2 whitespace-normal break-words">
+          {typeof children === 'function' ? children(s) : children}
+        </span>
+        <P.SelectItemIndicator className="pointer-events-none absolute end-2 flex size-4 items-center justify-center">
+          <Check aria-hidden="true" className="pointer-events-none" />
+        </P.SelectItemIndicator>
+      </>
+    )}
+  </P.SelectItem>
+);

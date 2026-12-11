@@ -14,6 +14,7 @@ import {
   type RenderProps,
   SafeImage,
   safeUrl,
+  uniqueKeys,
   ValueText,
 } from './shared.js';
 
@@ -51,7 +52,7 @@ const TAG_SIZES = {
 } as const;
 const CITATION_RE = /(?<![[\\\]])\[(\d+)\](?![([:\]])/g;
 
-function replaceCitations(seg: string, sources: readonly CardSource[]): string {
+function replaceCitations(seg: string, sources: readonly CardSource[]) {
   return seg.replace(CITATION_RE, (match, digits: string) => {
     const s = sources[Number(digits) - 1];
     if (!s) return match;
@@ -65,72 +66,53 @@ function replaceCitations(seg: string, sources: readonly CardSource[]): string {
   });
 }
 
-function scanTicks(s: string, i: number) {
-  let e = i;
-  while (s[e] === '`') e++;
-  return e;
-}
-
-function formatTextWithCitations(text: string, sources: readonly CardSource[]): string {
+function formatTextWithCitations(text: string, sources: readonly CardSource[]) {
   if (!sources.length || !text.includes('[')) return text;
   let out = '';
-  let prose = '';
+  let start = 0;
   let i = 0;
-  const flush = () => {
-    if (!prose) return;
-    out += replaceCitations(prose, sources);
-    prose = '';
+  const flush = (end: number) => {
+    if (end > start) out += replaceCitations(text.slice(start, end), sources);
   };
   while (i < text.length) {
     const fence = i === 0 || text[i - 1] === '\n' ? /^ {0,3}(`{3,}|~{3,})/.exec(text.slice(i))?.[1] : undefined;
     if (fence) {
-      flush();
+      flush(i);
       const nl = text.indexOf('\n', i);
       if (nl === -1) return out + text.slice(i);
-      const closeRe = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`);
-      let cur = nl + 1;
-      let end = text.length;
-      while (cur < text.length) {
-        const nxt = text.indexOf('\n', cur);
-        if (closeRe.test(text.slice(cur, nxt === -1 ? text.length : nxt).replace(/\r$/, ''))) {
-          end = nxt === -1 ? text.length : nxt + 1;
-          break;
-        }
-        if (nxt === -1) break;
-        cur = nxt + 1;
-      }
+      const m = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*\\r?$`, 'm').exec(text.slice(nl + 1));
+      const end = m
+        ? nl + 1 + m.index + m[0].length + (text[nl + 1 + m.index + m[0].length] === '\n' ? 1 : 0)
+        : text.length;
       out += text.slice(i, end);
-      i = end;
+      start = i = end;
       continue;
     }
     if (text[i] === '`') {
-      const tickEnd = scanTicks(text, i);
+      let tickEnd = i;
+      while (text[tickEnd] === '`') tickEnd++;
       const len = tickEnd - i;
       let cur = tickEnd;
       let close = -1;
-      while (cur < text.length) {
-        const found = text.indexOf('`', cur);
-        if (found === -1) break;
-        const runEnd = scanTicks(text, found);
-        if (runEnd - found === len) {
+      while ((cur = text.indexOf('`', cur)) !== -1) {
+        let runEnd = cur;
+        while (text[runEnd] === '`') runEnd++;
+        if (runEnd - cur === len) {
           close = runEnd;
           break;
         }
         cur = runEnd;
       }
       if (close !== -1) {
-        flush();
+        flush(i);
         out += text.slice(i, close);
-        i = close;
-      } else {
-        prose += text.slice(i, tickEnd);
-        i = tickEnd;
-      }
+        start = i = close;
+      } else i = tickEnd;
       continue;
     }
-    prose += text[i++];
+    i++;
   }
-  flush();
+  flush(text.length);
   return out;
 }
 
@@ -153,12 +135,7 @@ function TextContent({ props }: RenderProps<{ text: string; size?: string }>) {
 
 function Callout({
   props,
-}: RenderProps<{
-  variant: keyof typeof CALLOUT_TONES;
-  title: string;
-  description: string;
-  visible?: unknown;
-}>) {
+}: RenderProps<{ variant: keyof typeof CALLOUT_TONES; title: string; description: string; visible?: unknown }>) {
   const streaming = useIsStreaming();
   const field = useStateField('visible', props.visible);
   const visible = field.isReactive ? field.value === true || field.value === 'true' : props.visible !== false;
@@ -186,6 +163,7 @@ function ImageGallery({ props }: RenderProps<{ images: Array<{ src: string; alt?
   const [previewIdx, setPreviewIdx] = React.useState<number | null>(null);
   if (!images.length) return null;
   const visible = expanded ? images : images.slice(0, 5);
+  const keys = uniqueKeys(visible, (img) => img.src);
   const activeIdx = previewIdx !== null && previewIdx >= 0 && previewIdx < images.length ? previewIdx : null;
   const active = activeIdx !== null ? images[activeIdx] : undefined;
   const step = (d: number) => activeIdx !== null && setPreviewIdx((activeIdx + d + images.length) % images.length);
@@ -193,8 +171,7 @@ function ImageGallery({ props }: RenderProps<{ images: Array<{ src: string; alt?
     <div className="flex min-w-0 flex-col gap-2">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         {visible.map((img, i) => (
-          // oxlint-disable-next-line react/no-array-index-key -- 图片 URL 可能重复，需要索引消除冲突
-          <figure key={`${img.src}-${i}`} className="min-w-0">
+          <figure key={keys[i]} className="min-w-0">
             <Button
               type="button"
               variant="plain"
@@ -216,12 +193,7 @@ function ImageGallery({ props }: RenderProps<{ images: Array<{ src: string; alt?
           </Button>
         </div>
       ) : null}
-      <Dialog
-        open={activeIdx !== null}
-        onOpenChange={(o) => {
-          if (!o) setPreviewIdx(null);
-        }}
-      >
+      <Dialog open={activeIdx !== null} onOpenChange={(o) => !o && setPreviewIdx(null)}>
         <DialogContent className="sm:max-w-2xl">
           {active && activeIdx !== null ? (
             <>
@@ -255,6 +227,11 @@ function ImageGallery({ props }: RenderProps<{ images: Array<{ src: string; alt?
   );
 }
 
+const imgNode =
+  (variant: 'reserved' | 'block'): AnyRenderer =>
+  ({ props }: RenderProps<{ src?: string; alt?: string }>) =>
+    props.src ? <SafeImage key={props.src} src={props.src} alt={props.alt ?? ''} variant={variant} /> : null;
+
 export const CONTENT_RENDERERS: Record<string, AnyRenderer> = {
   TextContent,
   MarkDownRenderer: ({ props }: RenderProps<{ textMarkdown: string; variant?: keyof typeof MD_VARIANTS }>) => (
@@ -265,11 +242,7 @@ export const CONTENT_RENDERERS: Record<string, AnyRenderer> = {
   Callout,
   TextCallout: ({
     props,
-  }: RenderProps<{
-    variant?: keyof typeof CALLOUT_TONES;
-    title?: string;
-    description?: string;
-  }>) => (
+  }: RenderProps<{ variant?: keyof typeof CALLOUT_TONES; title?: string; description?: string }>) => (
     <div
       className={cn(
         'flex min-w-0 flex-wrap items-baseline gap-2 rounded-card bg-chip px-3 py-2 text-base',
@@ -290,10 +263,8 @@ export const CONTENT_RENDERERS: Record<string, AnyRenderer> = {
       />
     );
   },
-  Image: ({ props }: RenderProps<{ alt: string; src?: string }>) =>
-    props.src ? <SafeImage key={props.src} src={props.src} alt={props.alt ?? ''} variant="reserved" /> : null,
-  ImageBlock: ({ props }: RenderProps<{ src: string; alt?: string }>) =>
-    props.src ? <SafeImage key={props.src} src={props.src} alt={props.alt ?? ''} variant="block" /> : null,
+  Image: imgNode('reserved'),
+  ImageBlock: imgNode('block'),
   ImageGallery,
   ImageText: ({
     props,
@@ -324,13 +295,7 @@ export const CONTENT_RENDERERS: Record<string, AnyRenderer> = {
   },
   ImageTextLarge: ({
     props,
-  }: RenderProps<{
-    src: string;
-    alt?: string;
-    title: string;
-    subtitle?: string;
-    bold: boolean;
-  }>) =>
+  }: RenderProps<{ src: string; alt?: string; title: string; subtitle?: string; bold: boolean }>) =>
     props.src ? (
       <div className="flex min-w-0 flex-col gap-2">
         <SafeImage key={props.src} src={props.src} alt={props.alt ?? props.title ?? ''} variant="reserved" />
@@ -357,12 +322,12 @@ export const CONTENT_RENDERERS: Record<string, AnyRenderer> = {
   TagBlock: ({ props }: RenderProps<{ tags: string[]; size?: keyof typeof TAG_SIZES }>) => {
     const tags = props.tags ?? [];
     if (!tags.length) return null;
+    const keys = uniqueKeys(tags, (t) => t);
     const cls = cn('max-w-full', TAG_SIZES[props.size ?? 'md']);
     return (
       <div className="flex flex-wrap items-center gap-1.5">
         {tags.map((tag, i) => (
-          // oxlint-disable-next-line react/no-array-index-key -- 标签由模型按顺序生成，文本可能重复
-          <StatusBadge key={`${tag}-${i}`} tone="default" className={cls}>
+          <StatusBadge key={keys[i]} tone="default" className={cls}>
             <span className="truncate">{tag}</span>
           </StatusBadge>
         ))}

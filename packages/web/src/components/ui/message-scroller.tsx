@@ -1,5 +1,5 @@
 import {
-  MessageScroller as MessageScrollerPrimitive,
+  MessageScroller as P,
   useMessageScroller as useMessageScrollerPrimitive,
   useMessageScrollerVisibility,
 } from '@shadcn/react/message-scroller';
@@ -12,13 +12,15 @@ import { styled } from '@/components/ui/part-class';
 
 import { cn } from '../../lib/cn.js';
 
-const MessageScrollerProvider = MessageScrollerPrimitive.Provider;
+const MessageScrollerProvider = P.Provider;
 const MessageScroller = styled(
-  MessageScrollerPrimitive.Root,
+  P.Root,
   'group/message-scroller relative flex size-full min-h-0 flex-col overflow-hidden',
-  { 'data-slot': 'message-scroller' },
+  {
+    'data-slot': 'message-scroller',
+  },
 );
-const MessageScrollerItem = styled(MessageScrollerPrimitive.Item, 'min-w-0 shrink-0', {
+const MessageScrollerItem = styled(P.Item, 'min-w-0 shrink-0', {
   'data-slot': 'message-scroller-item',
   scrollAnchor: false,
 });
@@ -27,7 +29,6 @@ function useMessageScroller() {
   const scroller = useMessageScrollerPrimitive();
   const frameRef = useRef<number | null>(null);
   const pendingRef = useRef<Parameters<typeof scroller.scrollToEnd>[0] | undefined>(undefined);
-
   const cancel = useCallback(() => {
     if (frameRef.current !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(frameRef.current);
@@ -35,9 +36,7 @@ function useMessageScroller() {
     }
     pendingRef.current = undefined;
   }, []);
-
   useEffect(() => cancel, [cancel]);
-
   const scrollToEnd = useCallback(
     (options?: Parameters<typeof scroller.scrollToEnd>[0]) => {
       if (typeof requestAnimationFrame !== 'function') return scroller.scrollToEnd(options);
@@ -53,16 +52,10 @@ function useMessageScroller() {
     },
     [scroller],
   );
-
   return useMemo(() => ({ ...scroller, scrollToEnd }), [scroller, scrollToEnd]);
 }
 
-function MessageScrollerViewport({
-  className,
-  onScroll,
-  ref,
-  ...props
-}: React.ComponentProps<typeof MessageScrollerPrimitive.Viewport>) {
+function MessageScrollerViewport({ className, onScroll, ref, ...props }: React.ComponentProps<typeof P.Viewport>) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<number | null>(null);
   const fadeRef = useRef({ top: '', bottom: '' });
@@ -85,20 +78,11 @@ function MessageScrollerViewport({
     if (!el) return;
     const top = el.scrollTop <= 2 ? '0px' : '28px';
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 2 ? '0px' : '28px';
-    if (fadeRef.current.top !== top) {
-      fadeRef.current.top = top;
-      el.style.setProperty('--fade-top', top);
-    }
-    if (fadeRef.current.bottom !== bottom) {
-      fadeRef.current.bottom = bottom;
-      el.style.setProperty('--fade-bottom', bottom);
-    }
+    if (fadeRef.current.top !== top) el.style.setProperty('--fade-top', (fadeRef.current.top = top));
+    if (fadeRef.current.bottom !== bottom) el.style.setProperty('--fade-bottom', (fadeRef.current.bottom = bottom));
   }, []);
   const scheduleFadeSync = useCallback(() => {
-    if (typeof requestAnimationFrame !== 'function') {
-      syncFade();
-      return;
-    }
+    if (typeof requestAnimationFrame !== 'function') return syncFade();
     if (frameRef.current !== null) return;
     frameRef.current = requestAnimationFrame(() => {
       frameRef.current = null;
@@ -126,7 +110,7 @@ function MessageScrollerViewport({
     };
   }, [syncFade, scheduleFadeSync]);
   return (
-    <MessageScrollerPrimitive.Viewport
+    <P.Viewport
       data-slot="message-scroller-viewport"
       ref={setViewportRef}
       onScroll={handleScroll}
@@ -142,25 +126,23 @@ function MessageScrollerViewport({
 const GAP = { default: 'gap-6', sm: 'gap-4' } as const;
 const PAD = { none: '', x: 'px-6', xy: 'px-6 py-4' } as const;
 
-function MessageScrollerContent({
+const MessageScrollerContent = ({
   className,
   gap = 'default',
   padding = 'none',
   ...props
-}: React.ComponentProps<typeof MessageScrollerPrimitive.Content> & {
+}: React.ComponentProps<typeof P.Content> & {
   gap?: keyof typeof GAP | undefined;
   padding?: keyof typeof PAD | undefined;
-}) {
-  return (
-    <MessageScrollerPrimitive.Content
-      data-slot="message-scroller-content"
-      className={cn('flex h-max min-h-full flex-col', GAP[gap], PAD[padding], className)}
-      {...props}
-    />
-  );
-}
+}) => (
+  <P.Content
+    data-slot="message-scroller-content"
+    className={cn('flex h-max min-h-full flex-col', GAP[gap], PAD[padding], className)}
+    {...props}
+  />
+);
 
-function MessageScrollerButton({
+const MessageScrollerButton = ({
   direction = 'end',
   className,
   children,
@@ -168,31 +150,28 @@ function MessageScrollerButton({
   variant = 'secondary',
   size = 'icon-sm',
   ...props
-}: React.ComponentProps<typeof MessageScrollerPrimitive.Button> &
-  Pick<React.ComponentProps<typeof Button>, 'variant' | 'size'>) {
-  return (
-    <MessageScrollerPrimitive.Button
-      data-slot="message-scroller-button"
-      data-direction={direction}
-      data-variant={variant}
-      data-size={size}
-      direction={direction}
-      className={cn(
-        'absolute inset-s-1/2 -translate-x-1/2 border-border bg-background text-foreground hover:bg-hover hover:text-foreground motion-reduce:transition-none data-[active=false]:pointer-events-none data-[active=false]:opacity-0 data-[direction=end]:bottom-4 data-[direction=start]:top-4 rtl:translate-x-1/2 data-[direction=start]:[&_svg]:rotate-180',
-        className,
-      )}
-      render={render ?? <Button variant={variant} size={size} />}
-      {...props}
-    >
-      {children ?? (
-        <>
-          <ArrowDownIcon />
-          <span className="sr-only">{direction === 'end' ? '滚动到底部' : '滚动到顶部'}</span>
-        </>
-      )}
-    </MessageScrollerPrimitive.Button>
-  );
-}
+}: React.ComponentProps<typeof P.Button> & Pick<React.ComponentProps<typeof Button>, 'variant' | 'size'>) => (
+  <P.Button
+    data-slot="message-scroller-button"
+    data-direction={direction}
+    data-variant={variant}
+    data-size={size}
+    direction={direction}
+    className={cn(
+      'absolute inset-s-1/2 -translate-x-1/2 border-border bg-background text-foreground hover:bg-hover hover:text-foreground motion-reduce:transition-none data-[active=false]:pointer-events-none data-[active=false]:opacity-0 data-[direction=end]:bottom-4 data-[direction=start]:top-4 rtl:translate-x-1/2 data-[direction=start]:[&_svg]:rotate-180',
+      className,
+    )}
+    render={render ?? <Button variant={variant} size={size} />}
+    {...props}
+  >
+    {children ?? (
+      <>
+        <ArrowDownIcon />
+        <span className="sr-only">{direction === 'end' ? '滚动到底部' : '滚动到顶部'}</span>
+      </>
+    )}
+  </P.Button>
+);
 
 export {
   MessageScroller,

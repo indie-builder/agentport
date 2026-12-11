@@ -57,9 +57,7 @@ export function toAppError(error: unknown): AppError {
   }
   if (error instanceof ORPCError) {
     if (error.code === 'INTERNAL_SERVER_ERROR' && error.cause instanceof ValidationError)
-      return new AppError('RESPONSE_INVALID', 'response did not match its schema', {
-        cause: error,
-      });
+      return new AppError('RESPONSE_INVALID', 'response did not match its schema', { cause: error });
     if (isErrorCode(error.code)) return new AppError(error.code, error.message, { cause: error });
     const code = errorCodeForStatus(error.status);
     const first = error.cause instanceof ValidationError ? error.cause.issues[0] : undefined;
@@ -77,10 +75,7 @@ export function toAppError(error: unknown): AppError {
     typeof error.code === 'string' &&
     error.code.startsWith('ERR_REDIS_CONNECTION_')
   ) {
-    return new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, {
-      cause: error,
-      retryable: true,
-    });
+    return new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { cause: error, retryable: true });
   }
   return new AppError('INTERNAL_ERROR', 'Internal server error', { cause: error });
 }
@@ -96,12 +91,12 @@ export function errorProblem(requestId: string, error: unknown): Problem {
       : error instanceof ORPCError && error.status === 400 && error.cause instanceof ValidationError
         ? error.cause.issues
         : undefined;
-  const extraFields =
+  const extra =
     e.extra === undefined
       ? undefined
       : Object.fromEntries(Object.entries(e.extra).filter(([k]) => !PROBLEM_CORE_FIELDS.has(k)));
   return {
-    ...extraFields,
+    ...extra,
     code: e.code,
     message: publicErrorMessage(e),
     status: e.status,

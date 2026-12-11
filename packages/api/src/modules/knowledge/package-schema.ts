@@ -8,165 +8,133 @@ export const PKG_FMT = 'pace/knowledge@1';
 export const MAX_ORIG = 32 * 1024 * 1024;
 const MAX_IMG = 16 * 1024 * 1024;
 const MAX_VER_IMG = 64 * 1024 * 1024;
+const bad: typeof Z.invalid = Z.invalid;
+const conf: typeof Z.conflict = Z.conflict;
 
-function bad(m: string, p?: string): never {
-  Z.invalid(m, p);
-}
-function conf(m: string): never {
-  C.fail('CONFLICT', m);
-}
-
-const s = z.string();
-const idS = s.min(1);
-const sha = s.regex(/^[a-f0-9]{64}$/);
-const nn = z.number().int().nonnegative();
-const pi = z.number().int().positive();
-const rec = z.record(s, z.unknown());
+const [s, nn, pi, int] = [z.string(), z.number().int().nonnegative(), z.number().int().positive(), z.number().int()];
+const [idS, optS, sha, rec] = [s.min(1), s.nullable(), s.regex(/^[a-f0-9]{64}$/), z.record(s, z.unknown())];
+const [optId, idMax, dNull] = [
+  idS.nullable(),
+  (n: number) => idS.max(n),
+  <T extends z.ZodType>(t: T) => t.nullable().default(null),
+];
 const blobF = {
   originalPath: s,
-  originalFilename: idS.max(255),
-  mimeType: idS.max(255),
+  originalFilename: idMax(255),
+  mimeType: idMax(255),
   sizeBytes: nn.max(MAX_ORIG),
   blobSha256: sha,
 };
+const baseS = z
+  .object({
+    slug: S.slugSchema,
+    name: idMax(120),
+    description: s.max(500),
+    status: S.knowledgeBaseStatusSchema,
+    settings: S.knowledgeBaseSettingsSchema,
+    embeddingProfileName: idMax(120),
+    rerankProfileName: idMax(120).nullable(),
+    embeddingProfile: z.object({
+      model: idMax(200),
+      embeddingProtocol: S.knowledgeEmbeddingProtocolSchema,
+      imageInputEnabled: z.boolean(),
+    }),
+    asrProfileName: dNull(idMax(120)),
+    asrProfile: dNull(z.object({ protocol: z.literal('openai_transcriptions'), model: idMax(200) })),
+  })
+  .refine((v) => (v.asrProfileName === null) === (v.asrProfile === null), {
+    message: 'ASR profile 名称与协议必须同时存在或同时缺省',
+    path: ['asrProfile'],
+  });
+const imgS = z.object({
+  name: idMax(255),
+  sha256: sha,
+  mimeType: idMax(255),
+  page: int,
+  warnings: z.array(s.max(500)).default([]),
+  path: s,
+});
+const chunkS = S.knowledgeChunkSchema.omit({ documentId: true, versionId: true }).extend({
+  id: idS,
+  ordinal: nn,
+  parentOrdinal: dNull(nn),
+  heading: s.max(300).nullable(),
+  tokenCount: nn,
+});
+const verS = z.object({
+  id: idS,
+  version: pi,
+  origin: S.knowledgeVersionOriginSchema.default('source'),
+  parentVersionId: dNull(idS),
+  metadata: rec.default({}),
+  faq: dNull(S.knowledgeFaqSchema),
+  ...blobF,
+  markdownPath: optS,
+  markdownSha256: sha.nullable(),
+  sourceRevision: optS,
+  parseStatus: S.knowledgeParseStatusSchema,
+  pageMap: z.array(z.object({ page: pi, startOffset: nn, endOffset: nn })),
+  images: z.array(imgS),
+  chunks: z.array(chunkS),
+});
+const docS = z.object({
+  id: idS,
+  folderId: optId,
+  title: idMax(300),
+  sourceType: S.knowledgeSourceTypeSchema,
+  sourceId: dNull(s.max(500)),
+  sourceUrl: optS,
+  sourcePath: optS,
+  mimeType: idMax(255),
+  sizeBytes: nn,
+  status: S.knowledgeDocumentStatusSchema,
+  disabledReason: dNull(S.knowledgeDisabledReasonSchema),
+  contentKind: S.knowledgeContentKindSchema.default('document'),
+  currentVersionId: optId,
+  tags: z.array(idMax(64)),
+  metadata: rec.default({}),
+  lastSyncedAt: dNull(s),
+  versions: z.array(verS).default([]),
+  pending: dNull(z.object(blobF)),
+});
+const wikiVerS = z.object({
+  id: idS,
+  version: pi,
+  markdown: s,
+  sourceChunkIds: z.array(idS),
+  unresolvedSourceChunkIds: z.array(idS).default([]),
+  model: idMax(200),
+  generatedBy: S.knowledgeWikiGeneratedBySchema,
+});
+const wikiS = z.object({
+  id: idS,
+  slug: S.slugSchema,
+  title: idMax(300),
+  parentId: dNull(idS),
+  position: int.default(0),
+  status: S.knowledgeWikiPageStatusSchema,
+  currentVersionId: optId,
+  versions: z.array(wikiVerS),
+  sources: z.array(z.object({ documentId: optId, versionId: optId, chunkId: optId, stale: z.boolean() })),
+});
 
 export const manifestSchema = z.object({
   format: z.literal(PKG_FMT),
   version: z.literal(1),
   exportedAt: s,
-  base: z
-    .object({
-      slug: S.slugSchema,
-      name: idS.max(120),
-      description: s.max(500),
-      status: S.knowledgeBaseStatusSchema,
-      settings: S.knowledgeBaseSettingsSchema,
-      embeddingProfileName: idS.max(120),
-      rerankProfileName: idS.max(120).nullable(),
-      embeddingProfile: z.object({
-        model: idS.max(200),
-        embeddingProtocol: S.knowledgeEmbeddingProtocolSchema,
-        imageInputEnabled: z.boolean(),
-      }),
-      asrProfileName: idS.max(120).nullable().default(null),
-      asrProfile: z
-        .object({ protocol: z.literal('openai_transcriptions'), model: idS.max(200) })
-        .nullable()
-        .default(null),
-    })
-    .refine((v) => (v.asrProfileName === null) === (v.asrProfile === null), {
-      message: 'ASR profile 名称与协议必须同时存在或同时缺省',
-      path: ['asrProfile'],
-    }),
-  folders: z.array(z.object({ id: idS, parentId: idS.nullable(), name: idS.max(120), path: s })).max(2_000),
-  tags: z.array(z.object({ id: idS, name: idS.max(64) })).max(2_000),
-  documents: z
-    .array(
-      z.object({
-        id: idS,
-        folderId: idS.nullable(),
-        title: idS.max(300),
-        sourceType: S.knowledgeSourceTypeSchema,
-        sourceId: s.max(500).nullable().default(null),
-        sourceUrl: s.nullable(),
-        sourcePath: s.nullable(),
-        mimeType: idS.max(255),
-        sizeBytes: nn,
-        status: S.knowledgeDocumentStatusSchema,
-        disabledReason: S.knowledgeDisabledReasonSchema.nullable().default(null),
-        contentKind: S.knowledgeContentKindSchema.default('document'),
-        currentVersionId: idS.nullable(),
-        tags: z.array(idS.max(64)),
-        metadata: rec.default({}),
-        lastSyncedAt: s.nullable().default(null),
-        versions: z
-          .array(
-            z.object({
-              id: idS,
-              version: pi,
-              origin: S.knowledgeVersionOriginSchema.default('source'),
-              parentVersionId: idS.nullable().default(null),
-              metadata: rec.default({}),
-              faq: S.knowledgeFaqSchema.nullable().default(null),
-              ...blobF,
-              markdownPath: s.nullable(),
-              markdownSha256: sha.nullable(),
-              sourceRevision: s.nullable(),
-              parseStatus: S.knowledgeParseStatusSchema,
-              pageMap: z.array(z.object({ page: pi, startOffset: nn, endOffset: nn })),
-              images: z.array(
-                z.object({
-                  name: idS.max(255),
-                  sha256: sha,
-                  mimeType: idS.max(255),
-                  page: z.number().int(),
-                  warnings: z.array(s.max(500)).default([]),
-                  path: s,
-                }),
-              ),
-              chunks: z.array(
-                S.knowledgeChunkSchema.omit({ documentId: true, versionId: true }).extend({
-                  id: idS,
-                  ordinal: nn,
-                  parentOrdinal: nn.nullable().default(null),
-                  heading: s.max(300).nullable(),
-                  tokenCount: nn,
-                }),
-              ),
-            }),
-          )
-          .default([]),
-        pending: z.object(blobF).nullable().default(null),
-      }),
-    )
-    .max(2_000),
-  wikiPages: z
-    .array(
-      z.object({
-        id: idS,
-        slug: S.slugSchema,
-        title: idS.max(300),
-        parentId: idS.nullable().default(null),
-        position: z.number().int().default(0),
-        status: S.knowledgeWikiPageStatusSchema,
-        currentVersionId: idS.nullable(),
-        versions: z.array(
-          z.object({
-            id: idS,
-            version: pi,
-            markdown: s,
-            sourceChunkIds: z.array(idS),
-            unresolvedSourceChunkIds: z.array(idS).default([]),
-            model: idS.max(200),
-            generatedBy: S.knowledgeWikiGeneratedBySchema,
-          }),
-        ),
-        sources: z.array(
-          z.object({
-            documentId: idS.nullable(),
-            versionId: idS.nullable(),
-            chunkId: idS.nullable(),
-            stale: z.boolean(),
-          }),
-        ),
-      }),
-    )
-    .max(1_000),
+  base: baseS,
+  folders: z.array(z.object({ id: idS, parentId: optId, name: idMax(120), path: s })).max(2_000),
+  tags: z.array(z.object({ id: idS, name: idMax(64) })).max(2_000),
+  documents: z.array(docS).max(2_000),
+  wikiPages: z.array(wikiS).max(1_000),
   files: z.array(z.object({ path: s, sha256: sha, size: nn })).default([]),
 });
-
 export type Manifest = z.infer<typeof manifestSchema>;
 
 export const assertEntry = (p: string) => {
   Z.assertPackagePath(p);
   if (p.endsWith('/')) bad(Z.PACKAGE_PATH_SEGMENT_MESSAGE, p);
 };
-const imgProb = (n: string) =>
-  n === '.' || n === '..' || n.includes('/') || n.includes('\\')
-    ? '图片名不能包含路径分隔符'
-    : Z.hasControlChar(n)
-      ? '图片名不能包含控制字符'
-      : null;
 const uniq = <T>(set: Set<T>, val: T, msg: string, p?: string) => {
   if (set.has(val)) bad(msg, p);
   set.add(val);
@@ -188,8 +156,9 @@ export async function checkImages<T extends { name: string; sha256: string }>(
   let total = 0;
   for (const img of imgs) {
     const p = opts.pathOf ? opts.pathOf(img) : `${opts.expectedDir}/images/${img.name}`;
-    const prob = imgProb(img.name);
-    if (prob) opts.fail(`${opts.prefix}图片「${img.name}」${prob}`, p);
+    if (img.name === '.' || img.name === '..' || /[\\/]/.test(img.name))
+      opts.fail(`${opts.prefix}图片「${img.name}」图片名不能包含路径分隔符`, p);
+    if (Z.hasControlChar(img.name)) opts.fail(`${opts.prefix}图片「${img.name}」图片名不能包含控制字符`, p);
     if (byName.has(img.name)) opts.fail(`${opts.prefix}图片「${img.name}」重复`, p);
     byName.set(img.name, img);
     if (opts.pathOf) {
@@ -200,8 +169,8 @@ export async function checkImages<T extends { name: string; sha256: string }>(
     const data = await opts.getData(img);
     if (!data) opts.fail(`${opts.prefix}缺少图片「${img.name}」${opts.verSuf ?? ''}`, p);
     if (data.length > MAX_IMG) opts.fail(`图片「${img.name}」超过 ${MAX_IMG} 字节`, p);
-    total += data.length;
-    if (total > MAX_VER_IMG) opts.fail(`${opts.prefix}图片总大小超过 ${MAX_VER_IMG} 字节${opts.verSuf ?? ''}`, p);
+    if ((total += data.length) > MAX_VER_IMG)
+      opts.fail(`${opts.prefix}图片总大小超过 ${MAX_VER_IMG} 字节${opts.verSuf ?? ''}`, p);
     if (C.sha256Hex(data) !== img.sha256) opts.fail(`图片「${img.name}」内容与清单 sha256 不符`, p);
     opts.onValid?.(img, data, p);
   }
@@ -224,6 +193,7 @@ export async function validateAudio(m: Manifest, contents: Map<string, Uint8Arra
     }
     if (audio && audio.mimeType !== mime) err(`「${path}」实际音频格式与 MIME ${mime} 不一致`, path);
   };
+  const bomUtf8 = new TextDecoder('utf-8', { ignoreBOM: true });
   for (const doc of m.documents) {
     for (const v of doc.versions) {
       const orig = contents.get(v.originalPath);
@@ -235,11 +205,11 @@ export async function validateAudio(m: Manifest, contents: Map<string, Uint8Arra
         err(`版本「${v.id}」的 metadata.audio 不合法：${p.error.issues[0]?.message ?? ''}`, v.originalPath);
       if (!p.data.segments.length) continue;
       const mdB = v.markdownPath === null ? undefined : contents.get(v.markdownPath);
-      const md = mdB ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(mdB) : null;
-      if (md === null) err(`版本「${v.id}」有时码段但缺少解析正文`, v.originalPath);
+      if (!mdB) err(`版本「${v.id}」有时码段但缺少解析正文`, v.originalPath);
+      const mdLen = bomUtf8.decode(mdB).length;
       let prev = 0;
       for (const seg of p.data.segments) {
-        if (seg.endOffset > md.length) err(`版本「${v.id}」的音频段偏移超出解析正文长度 ${md.length}`, v.originalPath);
+        if (seg.endOffset > mdLen) err(`版本「${v.id}」的音频段偏移超出解析正文长度 ${mdLen}`, v.originalPath);
         if (seg.startOffset < prev) err(`版本「${v.id}」的音频段偏移未按顺序或互相重叠`, v.originalPath);
         prev = seg.endOffset;
       }
@@ -251,8 +221,7 @@ export async function validateAudio(m: Manifest, contents: Map<string, Uint8Arra
 }
 
 export function folderPath(f: Manifest['folders'][number], byId: Map<string, Manifest['folders'][number]>) {
-  const segs: string[] = [];
-  const seen = new Set<string>();
+  const [segs, seen] = [[] as string[], new Set<string>()];
   for (
     let cur: Manifest['folders'][number] | undefined = f;
     cur;
@@ -305,8 +274,7 @@ export async function validateRefs(m: Manifest, contents: Map<string, Uint8Array
       if (C.sha256Hex(orig) !== pend.blobSha256) bad(`${dp}的待处理原件与 sha256 不符`, pend.originalPath);
     } else if (doc.pending) bad(`${dp}同时包含版本与待处理原件`);
 
-    const nums = new Set<number>();
-    const dVerIds = new Set(doc.versions.map((v) => v.id));
+    const [nums, dVerIds] = [new Set<number>(), new Set(doc.versions.map((v) => v.id))];
     for (const v of doc.versions) {
       const vp = `版本「${v.id}」`;
       uniq(verIds, v.id, `${vp}ID 重复`);

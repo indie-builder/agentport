@@ -9,9 +9,11 @@ import type { HttpEnv } from './context.js';
 
 const MAX_CACHE_ENTRIES = 2048;
 const RESERVED_PREFIX_RE = /^\/(?:api|mcp|health)(?:\/|$)/;
-const CC_IMMUTABLE = 'public, max-age=31536000, immutable';
-const CC_NO_CACHE = 'no-cache';
-const CC_SHORT = 'public, max-age=3600';
+const CC = {
+  immutable: 'public, max-age=31536000, immutable',
+  noCache: 'no-cache',
+  short: 'public, max-age=3600',
+};
 
 type EncodedVariant = { filePath: string; size: number; etag: string };
 type FileMeta = {
@@ -19,23 +21,13 @@ type FileMeta = {
   size: number;
   contentType: string;
   etag: string;
-  br?: EncodedVariant | undefined;
-  gz?: EncodedVariant | undefined;
+  br?: EncodedVariant;
+  gz?: EncodedVariant;
 };
 
-function extractRawPathname(rawUrl: string): string {
-  const pathStart = rawUrl.startsWith('/') ? 0 : rawUrl.indexOf('/', rawUrl.indexOf('://') + 3);
-  if (pathStart < 0) return '/';
-  let end = rawUrl.length;
-  const q = rawUrl.indexOf('?', pathStart);
-  if (q >= 0 && q < end) end = q;
-  const h = rawUrl.indexOf('#', pathStart);
-  if (h >= 0 && h < end) end = h;
-  return rawUrl.slice(pathStart, end) || '/';
-}
-
 function resolveSafeRelPath(rawUrl: string): string | null {
-  const rawPath = extractRawPathname(rawUrl);
+  const start = rawUrl.startsWith('/') ? 0 : rawUrl.indexOf('/', rawUrl.indexOf('://') + 3);
+  const rawPath = start < 0 ? '/' : rawUrl.slice(start).split(/[?#]/, 1)[0] || '/';
   if (rawPath.includes('\0') || /%00/i.test(rawPath)) return null;
   let decoded: string;
   try {
@@ -48,66 +40,41 @@ function resolveSafeRelPath(rawUrl: string): string | null {
   if (segments.some((seg) => seg.startsWith('.'))) return null;
   const parts = segments.filter(Boolean);
   const normalized = `/${parts.join('/')}`;
-  if (RESERVED_PREFIX_RE.test(normalized)) return null;
-  const lower = normalized.toLowerCase();
-  if (lower.endsWith('.br') || lower.endsWith('.gz')) return null;
+  if (RESERVED_PREFIX_RE.test(normalized) || /\.(?:br|gz)$/i.test(normalized)) return null;
   return parts.join('/');
 }
 
-function negotiateEncoding(acceptEncoding: string | undefined, hasBr: boolean, hasGz: boolean): 'br' | 'gzip' | null {
-  if (!acceptEncoding || (!hasBr && !hasGz)) return null;
-  if (!acceptEncoding.includes(';') && !acceptEncoding.includes('*')) {
-    let hasGzip = false;
-    for (const part of acceptEncoding.split(',')) {
-      const enc = part.trim().toLowerCase();
-      if (enc === 'br' && hasBr) return 'br';
-      if (enc === 'gzip' && hasGz) hasGzip = true;
-    }
-    return hasGzip ? 'gzip' : null;
-  }
-  const accepts = parseAccept(acceptEncoding);
-  let brQ: number | undefined;
-  let gzQ: number | undefined;
-  let starQ: number | undefined;
-  for (const a of accepts) {
-    const t = a.type.toLowerCase();
-    if (t === 'br') brQ ??= a.q;
-    else if (t === 'gzip') gzQ ??= a.q;
-    else if (t === '*') starQ ??= a.q;
-  }
-  const effBr = hasBr ? (brQ ?? starQ ?? 0) : 0;
-  const effGz = hasGz ? (gzQ ?? starQ ?? 0) : 0;
-  if (effBr <= 0 && effGz <= 0) return null;
-  return effBr >= effGz ? 'br' : 'gzip';
+function negotiateEncoding(accept: string | undefined, hasBr: boolean, hasGz: boolean): 'br' | 'gzip' | null {
+  if (!accept || (!hasBr && !hasGz)) return null;
+  const q: Record<string, number | undefined> = {};
+  for (const a of parseAccept(accept)) q[a.type.toLowerCase()] ??= a.q;
+  const br = hasBr ? (q.br ?? q['*'] ?? 0) : 0;
+  const gz = hasGz ? (q.gzip ?? q['*'] ?? 0) : 0;
+  return br <= 0 && gz <= 0 ? null : br >= gz ? 'br' : 'gzip';
 }
 
-function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
-  if (!header) return false;
-  const trimmed = header.trim();
-  if (trimmed === '*') return true;
-  for (const rawPart of trimmed.split(',')) {
-    const part = rawPart.trim();
-    if (part === '*') return true;
-    const candidate = part.startsWith('W/') ? part.slice(2) : part;
-    if (candidate === etag) return true;
-  }
-  return false;
-}
+const matchesIfNoneMatch = (header: string | undefined, etag: string) =>
+  !!header &&
+  header.split(',').some((p) => {
+    const t = p.trim();
+    return t === '*' || (t.startsWith('W/') ? t.slice(2) : t) === etag;
+  });
 
 async function loadFileMeta(filePath: string): Promise<FileMeta | null> {
   const st = await stat(filePath).catch(() => null);
   if (!st?.isFile()) return null;
-  const brPath = `${filePath}.br`;
-  const gzPath = `${filePath}.gz`;
-  const [brSt, gzSt] = await Promise.all([stat(brPath).catch(() => null), stat(gzPath).catch(() => null)]);
+  const [brSt, gzSt] = await Promise.all([
+    stat(`${filePath}.br`).catch(() => null),
+    stat(`${filePath}.gz`).catch(() => null),
+  ]);
   const tagBase = `${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}`;
   return {
     filePath,
     size: st.size,
     contentType: getMimeType(filePath) ?? 'application/octet-stream',
     etag: `"${tagBase}"`,
-    ...(brSt?.isFile() ? { br: { filePath: brPath, size: brSt.size, etag: `"${tagBase}-br"` } } : {}),
-    ...(gzSt?.isFile() ? { gz: { filePath: gzPath, size: gzSt.size, etag: `"${tagBase}-gz"` } } : {}),
+    ...(brSt?.isFile() ? { br: { filePath: `${filePath}.br`, size: brSt.size, etag: `"${tagBase}-br"` } } : {}),
+    ...(gzSt?.isFile() ? { gz: { filePath: `${filePath}.gz`, size: gzSt.size, etag: `"${tagBase}-gz"` } } : {}),
   };
 }
 
@@ -139,16 +106,15 @@ export function mountWebDist(app: Hono<HttpEnv>, webDist: string): void {
     if (relPath === null) return c.notFound();
 
     let servedRelPath = relPath || 'index.html';
-    let meta: FileMeta | null = null;
+    let meta: FileMeta | null;
     if (relPath === '') {
       meta = await getMeta('index.html', indexPath);
     } else {
       const resolved = resolve(root, relPath);
       if (!resolved.startsWith(rootPrefix)) return c.notFound();
-      const isAsset = relPath === 'assets' || relPath.startsWith('assets/');
       meta = await getMeta(relPath, resolved);
       if (!meta) {
-        if (isAsset) return c.notFound();
+        if (relPath === 'assets' || relPath.startsWith('assets/')) return c.notFound();
         meta = await getMeta('index.html', indexPath);
         servedRelPath = 'index.html';
       }
@@ -156,30 +122,25 @@ export function mountWebDist(app: Hono<HttpEnv>, webDist: string): void {
     if (!meta) return c.notFound();
 
     const cacheControl =
-      servedRelPath === 'index.html' ? CC_NO_CACHE : servedRelPath.startsWith('assets/') ? CC_IMMUTABLE : CC_SHORT;
-    const encoding = negotiateEncoding(c.req.header('accept-encoding'), meta.br !== undefined, meta.gz !== undefined);
+      servedRelPath === 'index.html' ? CC.noCache : servedRelPath.startsWith('assets/') ? CC.immutable : CC.short;
+    const encoding = negotiateEncoding(c.req.header('accept-encoding'), !!meta.br, !!meta.gz);
     const variant = encoding === 'br' ? meta.br : encoding === 'gzip' ? meta.gz : undefined;
-    const target = variant ?? { filePath: meta.filePath, size: meta.size, etag: meta.etag };
+    const target = variant ?? meta;
 
     if (matchesIfNoneMatch(c.req.header('if-none-match'), target.etag)) {
       return new Response(null, {
         status: 304,
-        headers: {
-          'cache-control': cacheControl,
-          etag: target.etag,
-          vary: 'Accept-Encoding',
-        },
+        headers: { 'cache-control': cacheControl, etag: target.etag, vary: 'Accept-Encoding' },
       });
     }
-
     const headers: Record<string, string> = {
       'content-type': meta.contentType,
       'content-length': String(target.size),
       'cache-control': cacheControl,
       etag: target.etag,
       vary: 'Accept-Encoding',
+      ...(encoding && variant ? { 'content-encoding': encoding } : {}),
     };
-    if (encoding && variant) headers['content-encoding'] = encoding;
     return new Response(c.req.method === 'HEAD' ? null : Bun.file(target.filePath), { status: 200, headers });
   });
 }

@@ -8,118 +8,86 @@ export { ApiError, describeError, errorMessage } from './orpc.js';
 type O<T extends (...a: never[]) => unknown> = Awaited<ReturnType<T>>;
 type I<T extends (...a: never[]) => unknown> = Parameters<T>[0];
 type AG = C['agents'];
-type CH = C['channels'];
 type EV = C['eval'];
 type KB = C['knowledge']['bases'];
-type KD = C['knowledge']['documents'];
 type KW = C['knowledge']['wiki'];
 
 export type AgentFiles = S.WorkspaceFiles;
-export type AgentListParams = I<AG['list']>['query'];
 export type AgentSummary = O<AG['list']>['items'][number];
-export type AgentWriteResult = O<AG['update']>;
-export type AgentMemberList = O<AG['members']>;
 export type AgentVersionSummary = O<AG['versions']>[number];
 export type AuditEntry = O<C['audit']['list']>['items'][number];
 export type AuditStatus = AuditEntry['status'];
 export type AuditQuery = Omit<I<C['audit']['list']>['query'], 'limit'> & { limit?: number };
-export type CreateAccountInput = Omit<I<C['auth']['accounts']['create']>['body'], 'restore'> & {
-  restore: boolean;
-};
-export type ChannelApproval = O<CH['approve']>;
-export type ChannelRunQuestions = O<CH['runQuestions']>;
-export type ChannelRunOutputContent = O<CH['runOutputContent']>;
+export type ChannelApproval = O<C['channels']['approve']>;
 export type ChatAccepted = Extract<O<C['chat']['startRun']>, { status: 202 }>['body'];
-export type ConversationDetail = S.ConversationDetail;
-export type ConversationSearchOptions = Omit<I<C['chat']['searchConversations']>['query'], 'limit'> & {
-  limit?: number;
-};
-export type OutputShareList = O<C['outputShares']['list']>;
 export type EvalTarget = NonNullable<I<EV['runs']['create']>['body']['target']>;
 export type EvalCase = O<EV['cases']['list']>['items'][number];
 export type EvalSampleCandidate = O<EV['cases']['sampleCandidates']>[number];
 export type EvalResult = O<EV['runs']['detail']>['results'][number];
-export type HealthLive = { status: string };
 export type HealthReady = { status: 'ok' | 'degraded'; db: 'ok' | 'error'; redis: 'ok' | 'error' };
-export type HealthProbe<T> = {
-  reachable: boolean;
-  httpStatus: number | null;
-  body: T | null;
-  error: string | null;
-};
+export type HealthProbe<T> = { reachable: boolean; httpStatus: number | null; body: T | null; error: string | null };
 export type KnowledgeFolder = O<KB['folders']>[number];
 export type KnowledgeTag = O<KB['tags']>[number];
 export type KnowledgeContentKind = S.KnowledgeTarget['kind'];
 export type KnowledgeVersionOrigin = S.KnowledgeDocumentVersion['origin'];
-export type KnowledgeSearchOptions = Partial<Omit<S.KnowledgeSearchQuery, 'q'>> & Pick<S.KnowledgeSearchQuery, 'q'>;
 export type KnowledgeFaqDetail = O<C['knowledge']['faqs']['get']>;
 export type KnowledgeFaqSummary = O<KB['faqs']>['items'][number];
 export type KnowledgeBatchResult = O<KB['batch']>['results'][number];
 export type KnowledgeFaqBatchResult = O<KB['faqBatch']>['body'];
 export type KnowledgeBatchInput = I<KB['batch']>['body'];
-export type KnowledgeManualDraft = O<KD['manual']>;
+export type KnowledgeManualDraft = O<C['knowledge']['documents']['manual']>;
 export type KnowledgeSearchResponse = S.KnowledgeSearchResult;
 export type KnowledgeSource = O<KB['sources']>['items'][number];
 export type KnowledgeWikiVersion = O<KW['versions']>['items'][number];
 export type KnowledgeWikiPageDetail = O<KW['get']>;
 export type KnowledgeModelProfile = O<C['knowledge']['modelProfiles']['create']>;
-export type RunList = O<C['runs']['list']>;
 export type ApprovalRequest = O<C['runs']['approvals']>['items'][number];
-export type RunQuery = Omit<I<C['runs']['list']>['query'], 'limit'> & { limit?: number };
-export type SecurityEventQuery = Omit<I<C['security']['events']['list']>['query'], 'limit'> & {
-  limit?: number;
-};
-type AgentImportResult = {
-  agent: S.Agent;
-  createdServers: string[];
-  reusedServers: string[];
-  createdSkills: string[];
-  createdSubAgents: string[];
-  warnings: string[];
-};
+type ImportRes = { agent: S.Agent } & Record<
+  'createdServers' | 'reusedServers' | 'createdSkills' | 'createdSubAgents' | 'warnings',
+  string[]
+>;
+type ResKind = 'json' | 'blob' | 'text';
 
-const clientOptions = (signal?: AbortSignal): { signal?: AbortSignal } => (signal ? { signal } : {});
+const enc = encodeURIComponent;
+const sig = (signal?: AbortSignal): { signal?: AbortSignal } => (signal ? { signal } : {});
+const qs = (obj: Record<string, string | undefined>) => {
+  const p = new URLSearchParams(Object.entries(obj).filter((e): e is [string, string] => Boolean(e[1])));
+  return p.size ? `?${p.toString()}` : '';
+};
+const parseRes = <T>(r: Response, k?: ResKind) =>
+  (k === 'text' ? r.text() : k === 'blob' ? r.blob() : r.json()) as Promise<T>;
 
 export async function nativeRequest<T>(
   path: string,
   {
-    method = 'GET',
     body,
+    method = 'GET',
     signal,
-    responseType = 'json',
+    responseType,
     onResponse,
   }: {
     method?: string;
     body?: unknown;
     signal?: AbortSignal | undefined;
-    responseType?: 'json' | 'blob' | 'text';
+    responseType?: ResKind;
     onResponse?: (r: Response) => void;
   } = {},
 ): Promise<T> {
-  const res = await authenticatedFetch(`/api${path}`, {
-    method,
-    ...(signal ? { signal } : {}),
-    ...(body === undefined
-      ? {}
-      : {
-          headers: {
-            'content-type': body instanceof Blob ? body.type || 'application/zip' : 'application/json',
-          },
-          body: body instanceof Blob ? body : JSON.stringify(body),
-        }),
-  });
+  const init: RequestInit = { method, ...sig(signal) };
+  if (body instanceof Blob) Object.assign(init, { headers: { 'content-type': body.type || 'application/zip' }, body });
+  else if (body !== undefined)
+    Object.assign(init, { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const res = await authenticatedFetch(`/api${path}`, init);
   if (!res.ok) throw await responseApiError(res);
   if (res.status === 204) return undefined as T;
   onResponse?.(res);
-  return (
-    responseType === 'text' ? await res.text() : responseType === 'blob' ? await res.blob() : await res.json()
-  ) as T;
+  return parseRes<T>(res, responseType);
 }
 
 async function shareReq<T>(id: string, token: string, suffix: string, kind: 'json' | 'blob'): Promise<T> {
   let res: Response;
   try {
-    res = await fetchResponse(`/api/public/output-shares/${encodeURIComponent(id)}${suffix}`, {
+    res = await fetchResponse(`/api/public/output-shares/${enc(id)}${suffix}`, {
       headers: { authorization: `Bearer ${token}` },
       credentials: 'omit',
       cache: 'no-store',
@@ -129,18 +97,13 @@ async function shareReq<T>(id: string, token: string, suffix: string, kind: 'jso
     throw new ApiError(0, '连不上分享服务，请检查网络后重试。');
   }
   if (!res.ok) throw await responseApiError(res);
-  return (kind === 'blob' ? await res.blob() : await res.json()) as T;
+  return parseRes<T>(res, kind);
 }
 
 async function probeHealth<T>(path: string): Promise<HealthProbe<T>> {
   try {
     const r = await fetch(path, { credentials: 'include' });
-    return {
-      reachable: true,
-      httpStatus: r.status,
-      body: (await r.json().catch(() => null)) as T | null,
-      error: null,
-    };
+    return { reachable: true, httpStatus: r.status, body: (await r.json().catch(() => null)) as T | null, error: null };
   } catch {
     return {
       reachable: false,
@@ -151,15 +114,8 @@ async function probeHealth<T>(path: string): Promise<HealthProbe<T>> {
   }
 }
 
-const qs = (obj: Record<string, string | undefined>) => {
-  const p = new URLSearchParams();
-  for (const [k, v] of Object.entries(obj)) if (v) p.set(k, v);
-  return p.size ? `?${p.toString()}` : '';
-};
-const enc = encodeURIComponent;
-
 export const api = {
-  agent: (id: string, signal?: AbortSignal) => rpc.agents.get({ params: { id } }, clientOptions(signal)),
+  agent: (id: string, s?: AbortSignal) => rpc.agents.get({ params: { id } }, sig(s)),
   subAgentFileUrl: (a: string, c: string) => `/api/agents/${a}/subagents/${c}/file`,
   exportAgent: (id: string, signal?: AbortSignal, onWarnings?: (w: string[]) => void) =>
     nativeRequest<Blob>(`/agents/${id}/export`, {
@@ -176,19 +132,14 @@ export const api = {
         }
       },
     }),
-  importAgent: (file: Blob, signal?: AbortSignal, envId?: string) =>
-    nativeRequest<AgentImportResult>(`/agents/import${envId ? `?runtimeEnvironmentId=${enc(envId)}` : ''}`, {
-      method: 'POST',
-      body: file,
-      signal,
-    }),
+  importAgent: (body: Blob, signal?: AbortSignal, envId?: string) =>
+    nativeRequest<ImportRes>(`/agents/import${qs({ runtimeEnvironmentId: envId })}`, { method: 'POST', body, signal }),
   importAgentFile: (agentMd: string) => rpc.agents.importFile({ body: { agentMd } }),
-  exportAudit: (q: AuditQuery = {}) =>
+  exportAudit: ({ action, status, target, actor, actorKind, since }: AuditQuery = {}) =>
     nativeRequest<{ format: string; exportedAt: string; items: AuditEntry[] }>(
-      `/audit/export${qs({ action: q.action, status: q.status, target: q.target, actor: q.actor, actorKind: q.actorKind, since: q.since })}`,
+      `/audit/export${qs({ action, status, target, actor, actorKind, since })}`,
     ),
   verifyAudit: (query: { afterSeq?: number; limit?: number } = {}) => rpc.audit.verify({ query }),
-  me: () => rpc.auth.me(),
   login: (username: string, password: string) => rpc.auth.login({ body: { username, password } }),
   channelRunOutputDownloadUrl: (id: string, r: string, p: string) =>
     `/api/channels/${id}/runs/${enc(r)}/outputs/download?path=${enc(p)}`,
@@ -197,8 +148,8 @@ export const api = {
   conversation: (
     id: string,
     query: Omit<I<C['chat']['conversation']>['query'], 'limit'> & { limit?: number } = {},
-    signal?: AbortSignal,
-  ) => rpc.chat.conversation({ params: { id }, query }, clientOptions(signal)),
+    s?: AbortSignal,
+  ) => rpc.chat.conversation({ params: { id }, query }, sig(s)),
   outputDownloadUrl: (c: string, r: string, p: string) =>
     `/api/conversations/${c}/outputs/${enc(r)}/download?path=${enc(p)}`,
   publicOutputShare: (id: string, t: string) => shareReq<S.PublicOutputShare>(id, t, '', 'json'),
@@ -230,7 +181,7 @@ export const api = {
     const p = await probeHealth<S.HealthMetrics>('/health/metrics');
     return p.reachable && p.httpStatus === 200 ? p.body : null;
   },
-  healthLive: () => probeHealth<HealthLive>('/health/live'),
+  healthLive: () => probeHealth<{ status: string }>('/health/live'),
   healthReady: () => probeHealth<HealthReady>('/health/ready'),
   knowledgeOriginalUrl: (v: string) => `/api/knowledge/versions/${v}/content`,
   knowledgeVersionImageUrl: (v: string, n: string) => `/api/knowledge/versions/${enc(v)}/images/${enc(n)}`,
@@ -238,9 +189,7 @@ export const api = {
   personalMemoryDownloadUrl: '/api/me/memory/download',
   personalExportRuns: (query: S.PersonalRunExportQuery) => rpc.personal.exportRuns({ query }),
   exportRuns: (q: { agentId?: string; status?: S.RunStatus; trigger?: S.RunTrigger; since?: string }) =>
-    nativeRequest<{ format: string; exportedAt: string; items: S.RunListItem[] }>(
-      `/runs/export${qs({ agentId: q.agentId, status: q.status, trigger: q.trigger, since: q.since })}`,
-    ),
+    nativeRequest<{ format: string; exportedAt: string; items: S.RunListItem[] }>(`/runs/export${qs(q)}`),
   exportRun: (id: string) => nativeRequest<Record<string, unknown>>(`/runs/${id}/export`),
   server: (id: string) => rpc.servers.get({ params: { id } }),
 };

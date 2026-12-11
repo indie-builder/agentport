@@ -64,9 +64,7 @@ export const agentInputSchema = T(
   },
 );
 export type AgentInput = Inf<typeof agentInputSchema>;
-export type AgentPatch = Omit<Partial<AgentInput>, 'effort'> & {
-  effort?: AgentInput['effort'] | null;
-};
+export type AgentPatch = Omit<Partial<AgentInput>, 'effort'> & { effort?: AgentInput['effort'] | null };
 export const agentSchema = agentInputSchema
   .extend({ role: s.default('通用助手') })
   .and(
@@ -78,7 +76,6 @@ export type Agent = Inf<typeof agentSchema>;
 export const agentBudgetStatusSchema = T(
   'monthlyBudgetUsd:nn,budgetAlertRatio:n,periodStart,spentUsd:n,ratio:nn,state:e:unlimited|ok|alert|exceeded',
 );
-export type AgentBudgetStatus = Inf<typeof agentBudgetStatusSchema>;
 export const agentSummarySchema = T(
   'id,name,description,enabled:b,isDefault:b,createdBy,ownerBusinessId,role:so,slug:so,parentId:sno,createdAt:so,serverIds:sao,skillIds:sao,model:so,maxBudgetUsd:no,timeoutMs:io,tags:sa0,archivedAt:sno,deletedAt:sno,isFavorite:b0,lastUsedAt:sno,uiFormat:e?:markdown|openui,visibility:e=private:private|organization',
 );
@@ -90,10 +87,7 @@ export const agentOptionsSchema = obj({
   runtimeEnvironments: arr(T('id,name,hasOnlineVersion:b')),
 });
 export type AgentOptions = Inf<typeof agentOptionsSchema>;
-export const agentDuplicateInputSchema = obj({
-  slug: slugSchema,
-  name: tr.pipe(displayNameSchema),
-});
+export const agentDuplicateInputSchema = obj({ slug: slugSchema, name: tr.pipe(displayNameSchema) });
 export type AgentDuplicateInput = Inf<typeof agentDuplicateInputSchema>;
 
 const safeRelPath = ne
@@ -132,14 +126,11 @@ export const agentHooksConfigSchema = z
   .nullable()
   .default(null)
   .refine((c) => c === null || Z.utf8Bytes(JSON.stringify(c)) <= 65_536, 'hooks 配置不能超过 65536 字节');
-export const agentHookFileInputSchema = TS('content:d:200000,executable:b0', {
-  path: agentHookFilePathSchema,
-});
+export const agentHookFileInputSchema = TS('content:d:200000,executable:b0', { path: agentHookFilePathSchema });
 export const agentHookFileSchema = agentHookFileInputSchema.and(agentOwnedTs);
 export type AgentHookFile = Inf<typeof agentHookFileSchema>;
 export const agentHooksSettingsInputSchema = TS('enabled:b', { config: agentHooksConfigSchema });
 export const agentHooksSchema = T('enabled:b,config:rn', { files: arr(agentHookFileSchema) });
-export type AgentHooks = Inf<typeof agentHooksSchema>;
 
 export function findSkillResourcePathConflict(
   paths: readonly string[],
@@ -162,12 +153,10 @@ export const skillFileSchema = skillFileInputSchema.and(T('id,createdAt'));
 export type SkillFile = Inf<typeof skillFileSchema>;
 export const ruleInputSchema = T('content:d:100000,globs:d:1000', { slug: slugSchema });
 export const ruleSchema = ruleInputSchema.and(agentOwnedTs);
-export type Rule = Inf<typeof ruleSchema>;
 export const outputStyleInputSchema = T('description:d:500,keepCodingInstructions:b0,body:d:50000', {
   slug: slugSchema,
 });
 export const outputStyleSchema = outputStyleInputSchema.and(T('id,createdAt,updatedAt,agentId,isSelected:b'));
-export type OutputStyle = Inf<typeof outputStyleSchema>;
 
 export const marketViewSchema = E('all-time,trending,hot');
 export type MarketView = Inf<typeof marketViewSchema>;
@@ -197,9 +186,7 @@ export const pluginFilePathSchema = ne
     (p) => p.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..'),
     '插件路径不能包含空段、. 或 ..',
   );
-export const pluginFileInputSchema = T('content:d:200000,executable:b0', {
-  path: pluginFilePathSchema,
-});
+export const pluginFileInputSchema = T('content:d:200000,executable:b0', { path: pluginFilePathSchema });
 export type PluginFileInput = Inf<typeof pluginFileInputSchema>;
 const capSchema = T('skills:sa0,agents:sa0,hasHooks:b0,mcpServers:sa0');
 export const pluginInputSchema = T('name:ne:128,description:d:500,version:d:64', {
@@ -219,13 +206,11 @@ export const NATIVE_PLUGIN_TIMEOUT_MS = 120_000;
 export const NATIVE_PLUGIN_WAIT_TIMEOUT_MS = NATIVE_PLUGIN_TIMEOUT_MS + 30_000;
 const githubRepoRe = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const CTRL_POINTS = new Set([0x7f, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]);
-const hasWsOrCtrl = (v: string) => {
-  for (const ch of v) {
+const hasWsOrCtrl = (v: string) =>
+  Array.from(v).some((ch) => {
     const c = ch.codePointAt(0) ?? 0;
-    if (c <= 0x20 || (c >= 0x2000 && c <= 0x200a) || CTRL_POINTS.has(c)) return true;
-  }
-  return false;
-};
+    return c <= 0x20 || (c >= 0x2000 && c <= 0x200a) || CTRL_POINTS.has(c);
+  });
 const nativeMarketplaceSchema = ne
   .max(500)
   .refine((v) => !hasWsOrCtrl(v), '市场来源不能包含空白或控制字符')
@@ -242,7 +227,6 @@ const nativeIdSchema = s
   .max(200)
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*@[A-Za-z0-9][A-Za-z0-9._-]*$/, '插件标识必须形如 name@marketplace');
 export const nativeInstalledPluginSchema = T('version:d:64', { pluginId: nativeIdSchema });
-export type NativeInstalledPlugin = Inf<typeof nativeInstalledPluginSchema>;
 export const nativePluginActionSchema = du('action', [
   T('action:l:list'),
   T('action:l:install', { marketplace: nativeMarketplaceSchema, plugin: nativeNameSchema }),
@@ -285,13 +269,10 @@ export const nativePluginOutputSchema = z.union([
     plugin: nativeInstalledPluginSchema,
     files: arr(pluginFileInputSchema)
       .max(AGENT_PACKAGE_MAX_ENTRIES, `插件文件数超过 ${AGENT_PACKAGE_MAX_ENTRIES} 个`)
-      .superRefine((files, ctx) => {
-        if (files.reduce((sum, f) => sum + Z.utf8Bytes(f.content), 0) > AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES)
-          ctx.addIssue({
-            code: 'custom',
-            message: `插件文件总大小超过 ${AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES} 字节`,
-          });
-      }),
+      .refine(
+        (files) => files.reduce((sum, f) => sum + Z.utf8Bytes(f.content), 0) <= AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES,
+        `插件文件总大小超过 ${AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES} 字节`,
+      ),
   }),
   T('ok:lb:false,error:ne'),
 ]);
@@ -302,14 +283,11 @@ export const nativePluginInstallInputSchema = obj({
   slug: slugSchema.optional(),
 });
 export type NativePluginInstallInput = Inf<typeof nativePluginInstallInputSchema>;
-export const nativePluginImportInputSchema = obj({
-  pluginId: nativeIdSchema,
-  slug: slugSchema.optional(),
-});
+export const nativePluginImportInputSchema = obj({ pluginId: nativeIdSchema, slug: slugSchema.optional() });
 export type NativePluginImportInput = Inf<typeof nativePluginImportInputSchema>;
 
 export const serverKindSchema = E('stdio,http,generated,knowledge,data_domain');
-export type ServerKind = Inf<typeof serverKindSchema>;
+type ServerKind = Inf<typeof serverKindSchema>;
 export const MCP_APPROVAL_WAIT_MS = 355_000;
 export const MCP_APPROVAL_HOOK_TIMEOUT_SECONDS = 360;
 export const mcpEndpointPath = (serverId: string): string => `/mcp/${serverId}`;
@@ -363,11 +341,7 @@ export function previewMcpEntry(
     };
   const url =
     server.kind === 'data_domain' || server.kind === 'knowledge' ? '' : server.kind === 'generated' ? c.baseUrl : c.url;
-  return {
-    type: 'http',
-    url: typeof url === 'string' && url ? maskUrlCredentials(url) : '',
-    headers: values,
-  };
+  return { type: 'http', url: typeof url === 'string' && url ? maskUrlCredentials(url) : '', headers: values };
 }
 export const knowledgeTokenEnv = (serverName: string): string =>
   `KNOWLEDGE_${serverName.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_TOKEN`;
@@ -411,9 +385,7 @@ export const mcpJsonEntrySchema = z.preprocess(
     }),
   ]),
 );
-export const stdioServerSchema = T('description:d:500,kind:l:stdio,command:ne,args:sa0,env:sr0', {
-  name: slugSchema,
-});
+export const stdioServerSchema = T('description:d:500,kind:l:stdio,command:ne,args:sa0,env:sr0', { name: slugSchema });
 export const httpServerSchema = T('description:d:500,kind:l:http,headers:sr0', {
   name: slugSchema,
   url: httpUrlSchema,
@@ -432,29 +404,16 @@ export const serverSchema = du('kind', [
   stdioServerSchema.extend(serverIdFields),
   httpServerSchema.extend({ ...serverIdFields, url: maskedHttpUrl }),
   generatedServerSchema.extend({ ...serverIdFields, baseUrl: maskedHttpUrl }),
-  T('kind:l:knowledge,description:s0', {
-    name: slugSchema,
-    config: T('knowledgeBaseId'),
-    ...serverIdFields,
-  }),
-  T('kind:l:data_domain,description:s0', {
-    name: slugSchema,
-    config: T('dataDomainId'),
-    ...serverIdFields,
-  }),
+  T('kind:l:knowledge,description:s0', { name: slugSchema, config: T('knowledgeBaseId'), ...serverIdFields }),
+  T('kind:l:data_domain,description:s0', { name: slugSchema, config: T('dataDomainId'), ...serverIdFields }),
 ]);
 export type Server = Inf<typeof serverSchema>;
 
 export const apiToolParamsInSchema = E('query,body');
-export type ApiToolParamsIn = Inf<typeof apiToolParamsInSchema>;
 export const apiToolApprovalModeSchema = E('allow,ask,deny');
-export type ApiToolApprovalMode = Inf<typeof apiToolApprovalModeSchema>;
 export const apiToolInputSchema = T(
   'description:d:1000,method:e=GET:GET|POST|PUT|PATCH|DELETE,pathTemplate:ne,outputSchema:rno,paramsIn:e=query:query|body,approvalMode:e=allow:allow|ask|deny',
-  {
-    name: slugSchema,
-    inputSchema: rec().default({ type: 'object', properties: {} }),
-  },
+  { name: slugSchema, inputSchema: rec().default({ type: 'object', properties: {} }) },
 );
 export type ApiToolInput = Inf<typeof apiToolInputSchema>;
 export const apiToolSchema = apiToolInputSchema.and(T('id,serverId,enabled:b,createdAt'));
@@ -549,9 +508,6 @@ export const agentPackageSidecarSchema = TS('version:ln:1', {
   servers: arr(packageServerSchema).max(AGENT_PACKAGE_LIMITS.servers).default([]),
   subAgents: arr(packageSubAgentSchema).max(AGENT_PACKAGE_LIMITS.subAgents).default([]),
 });
-export type AgentPackageSidecar = Inf<typeof agentPackageSidecarSchema>;
-export type PackageServer = Inf<typeof packageServerSchema>;
-export type PackageSubAgent = Inf<typeof packageSubAgentSchema>;
 
 export const providerErrorKindSchema = E('network,timeout,rate_limit,auth,upstream,content_blocked');
 export type ProviderErrorKind = Inf<typeof providerErrorKindSchema>;
@@ -580,11 +536,8 @@ export const modelProviderCreateSchema = T(
     models: arr(ne).min(1).max(50),
   },
 );
-export type ModelProviderCreate = Inf<typeof modelProviderCreateSchema>;
 export const modelProviderUpdateSchema = patchOf(modelProviderCreateSchema);
-export type ModelProviderUpdate = Inf<typeof modelProviderUpdateSchema>;
 export const modelProviderTestResultSchema = T('ok:b,message,models:sa,latencyMs:nin');
-export type ModelProviderTestResult = Inf<typeof modelProviderTestResultSchema>;
 
 export const RUNTIME_ENVIRONMENT_BUILDS_QUEUE = 'runtime-environment-builds';
 export const RUNTIME_ENVIRONMENT_BUILD_CONCURRENCY = 1;
@@ -615,10 +568,7 @@ export const runtimeBuildEnqueueOptions = (versionId: string) => ({
   attempts: 1,
   ...DEFAULT_JOB_RETENTION,
 });
-export type RuntimeEnvironmentBuildJob = {
-  versionId: string;
-  autoPublishIfOnlineVersionId?: string;
-};
+export type RuntimeEnvironmentBuildJob = { versionId: string; autoPublishIfOnlineVersionId?: string };
 export const runtimeEnvironmentOnlineVersionInputSchema = T('versionId:ne');
 const connectorCatalogItemSchema = T(
   'slug,name,description,kind:e:http|stdio,url:so,command:so,args:sao,envKeys:sao,sourceUrl,reviewedAt',

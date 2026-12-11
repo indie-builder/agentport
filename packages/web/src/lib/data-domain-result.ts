@@ -26,24 +26,23 @@ const numVal = (v: unknown): number | null => {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   if (typeof v !== 'string') return null;
   const s = v.trim();
-  if (!NUMERIC_STR.test(s)) return null;
-  const n = Number(s);
+  const n = NUMERIC_STR.test(s) ? Number(s) : Number.NaN;
   return Number.isFinite(n) ? n : null;
 };
 const isIdCol = (n: string) => {
   const s = n.trim().toLowerCase();
   return s === 'id' || s.endsWith('_id');
 };
+const nonEmptyStr = (v: unknown) => (typeof v === 'string' && v.trim() ? v : undefined);
 
 function parseToolJson(name: string, result: string | undefined): Record<string, unknown> | null {
   if (result === undefined || !RUN_SQL_TOOL.test(name)) return null;
-  let raw: unknown;
   try {
-    raw = JSON.parse(result);
+    const raw: unknown = JSON.parse(result);
+    return isRecord(raw) ? raw : null;
   } catch {
     return null;
   }
-  return isRecord(raw) ? raw : null;
 }
 
 export function dataDomainResultFromTool(name: string, result: string | undefined): DataDomainQueryResult | null {
@@ -62,13 +61,13 @@ export function dataDomainResultFromTool(name: string, result: string | undefine
     !rows.every((r) => Array.isArray(r) && r.length === columns.length)
   )
     return null;
-  const sqlText = typeof sql === 'string' && sql.trim() ? sql : undefined;
+  const sqlText = nonEmptyStr(sql);
   return {
     columns: columns as string[],
     rows: rows as unknown[][],
     rowCount,
     truncated,
-    ...(sqlText !== undefined ? { sql: sqlText } : {}),
+    ...(sqlText ? { sql: sqlText } : {}),
   };
 }
 
@@ -77,37 +76,42 @@ export function dataDomainPendingApprovalFromTool(
   result: string | undefined,
 ): DataDomainPendingApproval | null {
   const raw = parseToolJson(name, result);
-  if (!raw || raw.status !== 'pending_approval') return null;
-  if (typeof raw.approvalId !== 'string' || !raw.approvalId || typeof raw.message !== 'string') return null;
-  const dataDomainId = typeof raw.dataDomainId === 'string' && raw.dataDomainId.trim() ? raw.dataDomainId : undefined;
-  const sql = typeof raw.sql === 'string' && raw.sql.trim() ? raw.sql : undefined;
+  if (
+    !raw ||
+    raw.status !== 'pending_approval' ||
+    typeof raw.approvalId !== 'string' ||
+    !raw.approvalId ||
+    typeof raw.message !== 'string'
+  )
+    return null;
+  const dataDomainId = nonEmptyStr(raw.dataDomainId);
+  const sql = nonEmptyStr(raw.sql);
   return {
     approvalId: raw.approvalId,
     message: raw.message,
-    ...(dataDomainId !== undefined ? { dataDomainId } : {}),
-    ...(sql !== undefined ? { sql } : {}),
+    ...(dataDomainId ? { dataDomainId } : {}),
+    ...(sql ? { sql } : {}),
   };
 }
 
+export const formatCell = (v: unknown): string =>
+  v == null
+    ? '—'
+    : typeof v === 'string'
+      ? v
+      : typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint'
+        ? String(v)
+        : typeof v === 'object'
+          ? (JSON.stringify(v) ?? '')
+          : '';
+
 const csvCell = (v: unknown): string => {
-  const text =
-    v == null
-      ? ''
-      : typeof v === 'string'
-        ? v
-        : typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint'
-          ? String(v)
-          : typeof v === 'object'
-            ? (JSON.stringify(v) ?? '')
-            : '';
+  const text = v == null ? '' : formatCell(v);
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 };
 
-export function formatDataDomainCsv(columns: string[], rows: unknown[][]): string {
-  const header = columns.map(csvCell).join(',');
-  const body = rows.map((r) => columns.map((_, i) => csvCell(r[i])).join(','));
-  return [header, ...body].join('\r\n');
-}
+export const formatDataDomainCsv = (columns: string[], rows: unknown[][]): string =>
+  [columns.map(csvCell).join(','), ...rows.map((r) => columns.map((_, i) => csvCell(r[i])).join(','))].join('\r\n');
 
 export const inferColumnTypes = (columns: string[], rows: unknown[][]): ('number' | 'text')[] =>
   columns.map((name, i) => {
@@ -125,30 +129,17 @@ export function chartPlan(columns: string[], rows: unknown[][]) {
   const types = inferColumnTypes(columns, rows);
   const dimensions = columns.flatMap((name, index) => (types[index] === 'text' ? [{ index, name }] : []));
   const measures = columns.flatMap((name, index) => (types[index] === 'number' ? [{ index, name }] : []));
-  return {
-    dimensions,
-    measures,
-    canChart: rows.length > 0 && dimensions.length > 0 && measures.length > 0,
-  };
+  return { dimensions, measures, canChart: rows.length > 0 && dimensions.length > 0 && measures.length > 0 };
 }
 
 function dateValue(text: string): number | null {
   const t = TIME_LIKE.exec(text);
   if (t) return Number(t[1]) * 3600 + Number(t[2]) * 60 + Number(t[3] ?? 0);
   const m = DATE_LIKE.exec(text);
-  if (!m) return null;
-  if (m[4] && Number(m[4]) > new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate()) return null;
+  if (!m || (m[4] && Number(m[4]) > new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate())) return null;
   const ts = Date.parse(text);
   return Number.isFinite(ts) ? ts : null;
 }
-
-export const formatCell = (v: unknown): string => {
-  if (v == null) return '—';
-  if (typeof v === 'string') return v;
-  if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') return String(v);
-  if (typeof v === 'object') return JSON.stringify(v) ?? '';
-  return '';
-};
 
 export function suggestChartType(columns: string[], rows: unknown[][], dimIdx: number, measIdx: number): ChartType {
   const types = inferColumnTypes(columns, rows);
@@ -172,20 +163,20 @@ export function suggestChartType(columns: string[], rows: unknown[][], dimIdx: n
   return asc || desc ? 'line' : 'bar';
 }
 
-const aggVal = (vals: number[], agg: Exclude<ChartAggregation, 'none'>): number | null => {
-  if (agg === 'count') return vals.length;
-  if (!vals.length) return null;
-  if (agg === 'sum') return vals.reduce((a, b) => a + b, 0);
-  if (agg === 'avg') return vals.reduce((a, b) => a + b, 0) / vals.length;
-  return agg === 'min' ? Math.min(...vals) : Math.max(...vals);
-};
+const aggVal = (vals: number[], agg: Exclude<ChartAggregation, 'none'>): number | null =>
+  agg === 'count'
+    ? vals.length
+    : !vals.length
+      ? null
+      : agg === 'sum'
+        ? vals.reduce((a, b) => a + b, 0)
+        : agg === 'avg'
+          ? vals.reduce((a, b) => a + b, 0) / vals.length
+          : agg === 'min'
+            ? Math.min(...vals)
+            : Math.max(...vals);
 
-export function aggregateChartData(
-  rows: unknown[][],
-  dimIdx: number,
-  measIdx: number,
-  agg: ChartAggregation,
-): { label: string; value: number | null }[] {
+export function aggregateChartData(rows: unknown[][], dimIdx: number, measIdx: number, agg: ChartAggregation) {
   if (agg === 'none') return rows.map((r) => ({ label: formatCell(r[dimIdx]), value: numVal(r[measIdx]) }));
   const groups = new Map<string, { label: string; values: number[] }>();
   for (const r of rows) {
