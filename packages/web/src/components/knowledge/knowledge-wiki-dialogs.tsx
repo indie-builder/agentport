@@ -1,3 +1,4 @@
+import { slugSchema } from '@agentport/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { createRovingFocus, definePrimitive, selects, spatialMove } from '@ui-sdk/core';
 import { createParts } from '@ui-sdk/react/primitive';
@@ -8,6 +9,7 @@ import { z } from 'zod';
 
 import { errorMessage, type KnowledgeWikiGraph as WikiGraph, type KnowledgeWikiPageDetail } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
+import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
 import {
   knowledgeKeys,
   useCreateKnowledgeWikiPage,
@@ -16,20 +18,14 @@ import {
 } from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { ConfirmDialog } from '../confirm-dialog.js';
-import { FormDialog, FormField, SelectField } from '../form-dialog.js';
+import { DialogShell } from '../dialog-shell.js';
+import { FormDialog, FormField, SelectField, TextareaField } from '../form-dialog.js';
 import { SearchInput } from '../search-input.js';
-import { EmptyState, LoadingState } from '../states.js';
+import { EmptyState, LoadingState, mkChip } from '../states.js';
 import { Button } from '../ui/button.js';
+import { Dialog } from '../ui/dialog.js';
 import { FieldError, FieldGroup } from '../ui/field.js';
-import { Textarea } from '../ui/textarea.js';
-import {
-  DialogActions,
-  ErrorText,
-  LField,
-  LineDiffColumns,
-  ModalDialog,
-  NumericStepField,
-} from './knowledge-shared.js';
+import { LineDiffColumns, NumericStepField } from './knowledge-common.js';
 
 export type WikiPageSummary = Omit<KnowledgeWikiPageDetail, 'versions' | 'nextCursor'>;
 
@@ -37,9 +33,9 @@ export function wikiTreePages(pages: WikiPageSummary[]) {
   const byParent = new Map<string | null, WikiPageSummary[]>();
   for (const p of pages) {
     const pid = p.parentId ?? null;
-    const list = byParent.get(pid) ?? [];
-    list.push(p);
-    byParent.set(pid, list);
+    const list = byParent.get(pid);
+    if (list) list.push(p);
+    else byParent.set(pid, [p]);
   }
   for (const list of byParent.values())
     list.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.title.localeCompare(b.title));
@@ -64,7 +60,7 @@ const posSchema = z
 const wikiOrganizeSchema = z.object({ parentId: z.string(), position: posSchema });
 const wikiCreateSchema = z.object({
   title: z.string().trim().min(1, '请填写标题'),
-  slug: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/, '仅允许小写字母、数字、- 和 _'),
+  slug: slugSchema,
   parentId: z.string(),
   position: posSchema,
 });
@@ -77,42 +73,35 @@ const parentOpts = (pages: WikiPageSummary[], exclude?: Set<string>) => [
   })),
 ];
 
-function PositionField<T extends FieldValues>({
-  control,
-  name,
-  id,
-  disabled,
-}: {
+const PositionField = <T extends FieldValues>(p: {
   control: Control<T>;
   name: FieldPath<T>;
   id: string;
   disabled: boolean;
-}) {
-  return (
-    <Controller
-      control={control}
-      name={name}
-      render={({ field, fieldState }) => {
-        const s = String(field.value ?? '');
-        const n = s.trim() ? Number(s) : Number.NaN;
-        return (
-          <NumericStepField
-            id={id}
-            label="排序"
-            value={Number.isFinite(n) ? n : null}
-            disabled={disabled}
-            invalid={Boolean(fieldState.error)}
-            error={fieldState.error?.message}
-            inputRef={field.ref}
-            onBlur={field.onBlur}
-            inputMode="numeric"
-            onChange={(next) => field.onChange(next === null ? '' : String(next))}
-          />
-        );
-      }}
-    />
-  );
-}
+}) => (
+  <Controller
+    control={p.control}
+    name={p.name}
+    render={({ field, fieldState }) => {
+      const s = String(field.value ?? '');
+      const n = s.trim() ? Number(s) : Number.NaN;
+      return (
+        <NumericStepField
+          id={p.id}
+          label="排序"
+          value={Number.isFinite(n) ? n : null}
+          disabled={p.disabled}
+          invalid={Boolean(fieldState.error)}
+          error={fieldState.error?.message}
+          inputRef={field.ref}
+          onBlur={field.onBlur}
+          inputMode="numeric"
+          onChange={(next) => field.onChange(next === null ? '' : String(next))}
+        />
+      );
+    }}
+  />
+);
 
 export function WikiOrganizeDialog({
   baseId,
@@ -143,11 +132,7 @@ export function WikiOrganizeDialog({
       onSubmit={async (v) => {
         await save.mutateAsync({
           pageId: page.id,
-          patch: {
-            parentId: v.parentId === 'null' ? null : v.parentId,
-            position: Number(v.position),
-            expectedVersion,
-          },
+          patch: { parentId: v.parentId === 'null' ? null : v.parentId, position: Number(v.position), expectedVersion },
         });
         toastSuccess('Wiki 目录已更新');
       }}
@@ -232,40 +217,46 @@ export function WikiDiffDialog({
   onClose: () => void;
 }) {
   const diff = useKnowledgeWikiDiff(pageId, fromVersionId, toVersionId);
+  const dialog = useDialogClose(onClose);
   return (
-    <ModalDialog title="版本贡献差异" className="max-w-215 sm:max-w-215" onClose={onClose}>
-      {diff.isPending && <LoadingState rows={3} />}
-      {diff.isError && <ErrorText size="xs">差异没有加载出来。</ErrorText>}
-      {diff.data && (
-        <div className="flex min-w-0 flex-col gap-4">
-          <LineDiffColumns addedLines={diff.data.addedLines} removedLines={diff.data.removedLines} />
-          <div className="flex flex-wrap gap-4 text-2xs">
-            {(
-              [
-                ['新增来源', diff.data.addedSourceChunkIds],
-                ['移除来源', diff.data.removedSourceChunkIds],
-              ] as const
-            ).map(([k, ids]) => (
-              <div key={k} className="flex flex-col gap-1">
-                <span className="font-medium text-fg">{k}</span>
-                <span className="text-muted-foreground">{ids.length ? ids.join(', ') : '无'}</span>
-              </div>
-            ))}
+    <Dialog
+      open={dialog.open}
+      onOpenChangeComplete={dialog.onOpenChangeComplete}
+      onOpenChange={guardedOpenChange(false, dialog.close)}
+    >
+      <DialogShell title="版本贡献差异" className="max-w-215 sm:max-w-215">
+        {diff.isPending && <LoadingState rows={3} />}
+        {diff.isError && (
+          <p role="alert" className="text-xs text-danger">
+            差异没有加载出来。
+          </p>
+        )}
+        {diff.data && (
+          <div className="flex min-w-0 flex-col gap-4">
+            <LineDiffColumns addedLines={diff.data.addedLines} removedLines={diff.data.removedLines} />
+            <div className="flex flex-wrap gap-4 text-2xs">
+              {(
+                [
+                  ['新增来源', diff.data.addedSourceChunkIds],
+                  ['移除来源', diff.data.removedSourceChunkIds],
+                ] as const
+              ).map(([k, ids]) => (
+                <div key={k} className="flex flex-col gap-1">
+                  <span className="font-medium text-fg">{k}</span>
+                  <span className="text-muted-foreground">{ids.length ? ids.join(', ') : '无'}</span>
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
-      )}
-    </ModalDialog>
+        )}
+      </DialogShell>
+    </Dialog>
   );
 }
 
-export function WikiMarkdownDialog({
-  baseId,
-  pageId,
-  expectedVersion,
-  markdown,
-  onClose,
-  onReload,
-}: {
+const wikiMarkdownSchema = z.object({ markdown: z.string().trim().min(1) });
+
+export function WikiMarkdownDialog(p: {
   baseId: string;
   pageId: string;
   expectedVersion: string | null;
@@ -273,102 +264,93 @@ export function WikiMarkdownDialog({
   onClose: () => void;
   onReload: () => Promise<void>;
 }) {
-  const save = useSaveKnowledgeWikiPage(baseId);
+  const save = useSaveKnowledgeWikiPage(p.baseId);
   const client = useQueryClient();
-  const [value, setValue] = useState(markdown);
-  const [error, setError] = useState<string | null>(null);
+  const [hasErr, setHasErr] = useState(false);
   const [confirmReload, setConfirmReload] = useState(false);
   const [reloadErr, setReloadErr] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
-  const pending = save.isPending || reloading;
+
   return (
-    <ModalDialog
-      title="编辑 Wiki 正文"
-      pending={pending}
-      dirty={value !== markdown}
-      draft="Wiki 正文草稿会丢失。"
-      onClose={onClose}
-    >
-      {({ close, finish }) => (
-        <>
-          <form
-            className="flex flex-col gap-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              setError(null);
-              save.mutate(
-                { pageId, patch: { markdown: value, expectedVersion } },
-                {
-                  onSuccess: () => {
-                    void client.invalidateQueries({ queryKey: knowledgeKeys.wikiLinks(pageId) });
-                    toastSuccess('Wiki 草稿已保存，发布后才会上线');
-                    finish();
-                  },
-                  onError: (r) => setError(errorMessage(r)),
-                },
-              );
-            }}
-          >
-            <LField id="knowledge-wiki-markdown" label="Markdown" err={error}>
-              <Textarea
-                id="knowledge-wiki-markdown"
-                value={value}
-                rows={14}
-                disabled={pending}
-                aria-invalid={error !== null}
-                onChange={(e) => setValue(e.target.value)}
-                className="font-mono"
-              />
-            </LField>
-            <DialogActions
-              onCancel={close}
-              pending={pending}
-              disabled={!value.trim() || value === markdown}
-              submitLabel={pending ? '保存中…' : '保存草稿'}
-              extra={
-                error ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={pending}
-                    onClick={() => {
-                      setConfirmReload(true);
-                      setReloadErr(null);
-                    }}
-                  >
-                    重新加载
-                  </Button>
-                ) : undefined
-              }
+    <>
+      <FormDialog
+        title="编辑 Wiki 正文"
+        onClose={p.onClose}
+        schema={wikiMarkdownSchema}
+        draft="Wiki 正文草稿会丢失。"
+        submitLabel="保存草稿"
+        pending={reloading}
+        defaultValues={{ markdown: p.markdown }}
+        onSubmit={async (v) => {
+          setHasErr(false);
+          try {
+            await save.mutateAsync({
+              pageId: p.pageId,
+              patch: { markdown: v.markdown, expectedVersion: p.expectedVersion },
+            });
+            void client.invalidateQueries({ queryKey: knowledgeKeys.wikiLinks(p.pageId) });
+            toastSuccess('Wiki 草稿已保存，发布后才会上线');
+          } catch (err) {
+            setHasErr(true);
+            throw err;
+          }
+        }}
+      >
+        {(form, { pending }) => (
+          <>
+            <TextareaField
+              control={form.control}
+              name="markdown"
+              label="Markdown"
+              rows={14}
+              mono
+              required
+              disabled={pending}
             />
-          </form>
-          <ConfirmDialog
-            open={confirmReload}
-            title="重新加载 Wiki 正文"
-            description="当前草稿会被放弃，编辑器改为显示最新已发布版本。"
-            confirmLabel="重新加载"
-            confirmDisabled={pending}
-            onClose={() => {
-              setConfirmReload(false);
-              setReloadErr(null);
-            }}
-            onConfirm={async () => {
-              setReloadErr(null);
-              setReloading(true);
-              try {
-                await onReload();
-                finish(onClose);
-              } finally {
-                setReloading(false);
-              }
-            }}
-            onError={(err) => setReloadErr(errorMessage(err))}
-          >
-            {reloadErr && <FieldError>{reloadErr}</FieldError>}
-          </ConfirmDialog>
-        </>
-      )}
-    </ModalDialog>
+            {hasErr && (
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={pending}
+                  onClick={() => {
+                    setConfirmReload(true);
+                    setReloadErr(null);
+                  }}
+                >
+                  重新加载
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </FormDialog>
+      <ConfirmDialog
+        open={confirmReload}
+        title="重新加载 Wiki 正文"
+        description="当前草稿会被放弃，编辑器改为显示最新已发布版本。"
+        confirmLabel="重新加载"
+        confirmDisabled={reloading}
+        onClose={() => {
+          setConfirmReload(false);
+          setReloadErr(null);
+        }}
+        onConfirm={async () => {
+          setReloadErr(null);
+          setReloading(true);
+          try {
+            await p.onReload();
+            p.onClose();
+          } finally {
+            setReloading(false);
+          }
+        }}
+        onError={(err) => setReloadErr(errorMessage(err))}
+      >
+        {reloadErr && <FieldError>{reloadErr}</FieldError>}
+      </ConfirmDialog>
+    </>
   );
 }
 
@@ -416,10 +398,7 @@ const wikiGraphPrim = definePrimitive({
     }),
   }),
 });
-const { Root: WikiGraphRoot, Node: WikiGraphNode } = createParts(wikiGraphPrim, {
-  root: 'svg',
-  node: 'g',
-});
+const { Root: WikiGraphRoot, Node: WikiGraphNode } = createParts(wikiGraphPrim, { root: 'svg', node: 'g' });
 
 function graphLayout(count: number) {
   const nodeRadius = count <= 24 ? 5 : count <= 90 ? 4 : 3;
@@ -466,11 +445,10 @@ export function KnowledgeWikiGraph({
     () => (q ? graph.nodes.filter((n) => n.title.toLowerCase().includes(q)) : graph.nodes),
     [graph.nodes, q],
   );
-  const visibleIds = useMemo(() => new Set(visibleNodes.map((n) => n.id)), [visibleNodes]);
-  const visibleEdges = useMemo(
-    () => graph.edges.filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to)),
-    [graph.edges, visibleIds],
-  );
+  const visibleEdges = useMemo(() => {
+    const ids = new Set(visibleNodes.map((n) => n.id));
+    return graph.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+  }, [graph.edges, visibleNodes]);
   const { positions, nodeRadius } = useMemo(() => {
     const { slots, nodeRadius: r } = graphLayout(visibleNodes.length);
     const map = new Map<string, Pos>();
@@ -506,20 +484,22 @@ export function KnowledgeWikiGraph({
           icon={<Network aria-hidden="true" />}
           title="图谱暂无节点"
           description="创建 Wiki 页面并建立引用后，页面关系会展示在这里。"
-          action={
-            onCreatePage ? (
-              <Button variant="outline" size="sm" onClick={onCreatePage}>
-                新建页面
-              </Button>
-            ) : undefined
-          }
+          {...(onCreatePage
+            ? {
+                action: (
+                  <Button variant="outline" size="sm" onClick={onCreatePage}>
+                    新建页面
+                  </Button>
+                ),
+              }
+            : {})}
         />
       ) : !visibleNodes.length ? (
         <EmptyState
           variant="filter"
           scale="inline"
           title="没有匹配的页面"
-          activeFilters={[{ key: 'q', label: '关键词', value: filter.trim(), onRemove: () => setFilter('') }]}
+          activeFilters={mkChip('q', '关键词', filter.trim(), () => setFilter(''))}
           action={
             <Button variant="outline" size="sm" onClick={() => setFilter('')}>
               清除筛选

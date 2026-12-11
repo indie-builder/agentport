@@ -5,21 +5,17 @@ import {
   CircleAlert,
   CircleStop,
   Download,
-  FileArchive,
   FileOutput,
   FileText,
   ShieldAlert,
   SquareArrowOutUpRight,
 } from 'lucide-react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
 
-import { CodeBlock } from '../../components/code-block.js';
+import { StaleNote } from '../../components/chat/chat-thread/parts.js';
+import { OutputPreviewBody } from '../../components/chat/conversation-outputs.js';
 import { CopyButton } from '../../components/copy-button.js';
 import { DetailInspector, InspectorSection } from '../../components/detail-inspector.js';
-import { Markdown } from '../../components/markdown.js';
-import { BlobImage } from '../../components/media/blob-image.js';
-import { BlobPdf } from '../../components/media/blob-pdf.js';
-import { PageNote } from '../../components/page.js';
 import { RecordRows } from '../../components/record-rows.js';
 import { RunFeedbackPanel } from '../../components/run/run-feedback.js';
 import { RunQuestionCard } from '../../components/run/run-question.js';
@@ -30,166 +26,108 @@ import * as Acc from '../../components/ui/accordion.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import { defined } from '../../components/ui/part-class.js';
 import { can } from '../../lib/access.js';
-import { api, type ChannelApproval, errorMessage } from '../../lib/api.js';
+import { api, type ChannelApproval } from '../../lib/api.js';
 import * as F from '../../lib/format.js';
 import { outputPreviewKind } from '../../lib/output-preview.js';
 import * as Q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 
 const DL_CLS = buttonVariants({ variant: 'outline', size: 'sm' });
-const MEDIA_CLS = 'w-full rounded-card border border-line';
 const MONO_XS = 'shrink-0 font-mono text-2xs tabular-nums text-muted-foreground';
-const FILE_ROW = 'flex min-w-0 flex-wrap items-center gap-2 border-b border-line py-2 last:border-b-0';
-const ERR_BOX = 'flex items-start gap-3 border-y border-line bg-danger-soft px-4 py-3';
-const PRE_CLS = 'mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-xs leading-5 text-muted-foreground';
-const STEP_HDR = 'flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1';
-const CARD_CLS = 'cds-card-surface flex min-w-0 flex-wrap items-center gap-2 rounded-card bg-surface px-3 py-2 text-sm';
-const ARGS_DL = 'grid min-w-0 basis-full grid-cols-[96px_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2 text-sm';
 const Q_NOTE = '由运行发起者或频道管理员回答。';
-
 const fmtArg = (v: unknown) =>
   typeof v === 'string' ? (v === '' ? '""' : v) : v === null || typeof v !== 'object' ? String(v) : JSON.stringify(v);
-
-export const StaleNote = (p: { title?: string; error?: unknown; onRetry: () => void }) => (
-  <PageNote
-    tone="danger"
-    title={p.title ?? '刷新失败，内容仍是上次结果'}
-    description={p.error ? errorMessage(p.error) : undefined}
-    action={
-      <Button variant="outline" size="sm" onClick={p.onRetry}>
-        重试
-      </Button>
-    }
-  />
-);
-
-const dlLink = (cid: string, rid: string, path: string, label: string, ariaLabel?: string) => (
-  <a
-    href={api.channelRunOutputDownloadUrl(cid, rid, path)}
-    download={path.split('/').at(-1) ?? path}
-    aria-label={ariaLabel}
-    className={DL_CLS}
-  >
-    <Download data-icon="inline-start" aria-hidden="true" />
-    {label}
-  </a>
-);
-
-const idle = (icon: ReactNode, title: string, description?: string, action?: ReactNode) => (
-  <EmptyState variant="idle" scale="panel" icon={icon} title={title} {...defined({ description, action })} />
-);
-
+const idle = (icon: ReactNode, title: string) => <EmptyState variant="idle" scale="panel" icon={icon} title={title} />;
 const errState = (q: { error: unknown; refetch: () => Promise<unknown> }, title?: string) => (
   <ErrorState error={q.error} onRetry={() => void q.refetch()} {...defined({ title })} />
 );
 
-export function ChannelRunControls(p: {
+function ActiveRunActions(p: {
   cid: string;
   rid: string;
   active: boolean;
   canAnswer: boolean;
-  canHandoff: boolean;
   approvals: readonly ChannelApproval[];
-  ops: {
-    stop: Pick<ReturnType<typeof Q.useStopChannelRun>, 'isPending' | 'variables' | 'mutate'>;
-    approve: Pick<ReturnType<typeof Q.useApproveChannelApproval>, 'isPending' | 'variables' | 'mutate'>;
-    deny: Pick<ReturnType<typeof Q.useDenyChannelApproval>, 'isPending' | 'variables' | 'mutate'>;
-  };
-  onOpen: (rid: string) => void;
-  onHandoff: () => void;
 }) {
-  const { stop, approve, deny } = p.ops;
+  const stop = Q.useStopChannelRun(p.cid);
+  const approve = Q.useApproveChannelApproval(p.cid);
+  const deny = Q.useDenyChannelApproval(p.cid);
   const stopping = stop.isPending && stop.variables === p.rid;
   return (
-    <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" aria-label={`查看运行 ${F.shortId(p.rid)}`} onClick={() => p.onOpen(p.rid)}>
-          <SquareArrowOutUpRight aria-hidden="true" />
-          查看运行
+    <>
+      {p.active && p.canAnswer && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={stopping}
+          aria-busy={stopping}
+          onClick={() => stop.mutate(p.rid, { onError: toastError })}
+        >
+          <CircleStop aria-hidden="true" /> 停止
         </Button>
-        {p.canHandoff && (
-          <Button variant="outline" size="sm" onClick={p.onHandoff}>
-            <ArrowRightLeft aria-hidden="true" />
-            交接
-          </Button>
-        )}
-        {p.active && p.canAnswer && (
+      )}
+      {p.approvals.map((a) => {
+        const [denying, approving] = [
+          deny.isPending && deny.variables === a.id,
+          approve.isPending && approve.variables === a.id,
+        ];
+        const args = a.argumentsSummary ? Object.entries(a.argumentsSummary) : [];
+        const tgt = `${a.serverName ?? a.serverId} / ${a.toolName}`;
+        const btn = (verb: '拒绝' | '批准', m: typeof approve, busy: boolean, variant?: 'destructive') => (
           <Button
-            variant="outline"
             size="sm"
-            disabled={stopping}
-            aria-busy={stopping}
-            onClick={() => stop.mutate(p.rid, { onError: toastError })}
+            variant={variant}
+            disabled={denying || approving}
+            aria-busy={busy}
+            data-agent-confirm={`${verb} ${tgt} 的工具调用`}
+            onClick={() => m.mutate(a.id, { onSuccess: () => toastSuccess(`已${verb}`), onError: toastError })}
           >
-            <CircleStop aria-hidden="true" />
-            停止
+            {verb}
           </Button>
-        )}
-        {p.approvals
-          .filter((a) => a.runId === p.rid)
-          .map((a) => {
-            const denying = deny.isPending && deny.variables === a.id;
-            const approving = approve.isPending && approve.variables === a.id;
-            const busy = denying || approving;
-            const args = a.argumentsSummary ? Object.entries(a.argumentsSummary) : [];
-            const tgt = `${a.serverName ?? a.serverId} / ${a.toolName}`;
-            const act = (m: typeof approve, msg: string) => () =>
-              m.mutate(a.id, { onSuccess: () => toastSuccess(msg), onError: toastError });
-            return (
-              <div key={a.id} data-hover="shadow" className={CARD_CLS}>
-                <ShieldAlert className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
-                {p.active && a.approvedAt === null && (
-                  <span className="shrink-0 rounded-full bg-warning-soft px-2 py-0.5 text-xs font-medium text-warning">
-                    等待授权
-                  </span>
-                )}
-                <span className="min-w-0 break-words text-fg">
-                  需要批准：{a.serverName ?? a.serverId} · {a.toolName}
-                </span>
-                {p.canAnswer && a.approvedAt === null && (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      disabled={busy}
-                      aria-busy={denying}
-                      data-agent-confirm={`拒绝 ${tgt} 的工具调用`}
-                      onClick={act(deny, '已拒绝')}
-                    >
-                      拒绝
-                    </Button>
-                    <Button
-                      size="sm"
-                      disabled={busy}
-                      aria-busy={approving}
-                      data-agent-confirm={`批准 ${tgt} 的工具调用`}
-                      onClick={act(approve, '已批准')}
-                    >
-                      批准
-                    </Button>
-                  </>
-                )}
-                {args.length > 0 && (
-                  <>
-                    <p className="w-full text-xs text-muted-foreground">本轮调用参数；批准后该工具的全部调用均放行</p>
-                    <dl aria-label="工具调用参数" className={ARGS_DL}>
-                      {args.map(([k, v]) => (
-                        <div key={k} className="contents">
-                          <dt className="min-w-0 break-words text-muted-foreground">{k}</dt>
-                          <dd className="min-w-0 break-words font-mono text-xs text-fg [overflow-wrap:anywhere]">
-                            {fmtArg(v)}
-                          </dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </>
-                )}
-              </div>
-            );
-          })}
-      </div>
-      {p.active && <ActiveRunQuestions cid={p.cid} rid={p.rid} canAnswer={p.canAnswer} />}
-    </div>
+        );
+        return (
+          <div
+            key={a.id}
+            data-hover="shadow"
+            className="cds-card-surface flex min-w-0 flex-wrap items-center gap-2 rounded-card bg-surface px-3 py-2 text-sm"
+          >
+            <ShieldAlert className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
+            {p.active && a.approvedAt === null && (
+              <span className="shrink-0 rounded-full bg-warning-soft px-2 py-0.5 text-xs font-medium text-warning">
+                等待授权
+              </span>
+            )}
+            <span className="min-w-0 break-words text-fg">
+              需要批准：{a.serverName ?? a.serverId} · {a.toolName}
+            </span>
+            {p.canAnswer && a.approvedAt === null && (
+              <>
+                {btn('拒绝', deny, denying, 'destructive')}
+                {btn('批准', approve, approving)}
+              </>
+            )}
+            {args.length > 0 && (
+              <>
+                <p className="w-full text-xs text-muted-foreground">本轮调用参数；批准后该工具的全部调用均放行</p>
+                <dl
+                  aria-label="工具调用参数"
+                  className="grid min-w-0 basis-full grid-cols-[96px_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2 text-sm"
+                >
+                  {args.map(([k, v]) => (
+                    <div key={k} className="contents">
+                      <dt className="min-w-0 break-words text-muted-foreground">{k}</dt>
+                      <dd className="min-w-0 break-words font-mono text-xs text-fg [overflow-wrap:anywhere]">
+                        {fmtArg(v)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
+            )}
+          </div>
+        );
+      })}
+    </>
   );
 }
 
@@ -212,22 +150,68 @@ function ActiveRunQuestions(p: { cid: string; rid: string; canAnswer: boolean })
   );
 }
 
+export function ChannelRunControls(p: {
+  cid: string;
+  rid: string;
+  active: boolean;
+  canAnswer: boolean;
+  canHandoff: boolean;
+  approvals: readonly ChannelApproval[];
+  onOpen: (rid: string, trigger: HTMLElement) => void;
+  onHandoff: () => void;
+}) {
+  const runApprovals = p.approvals.filter((a) => a.runId === p.rid);
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          aria-label={`查看运行 ${F.shortId(p.rid)}`}
+          onClick={(e) => p.onOpen(p.rid, e.currentTarget)}
+        >
+          <SquareArrowOutUpRight aria-hidden="true" /> 查看运行
+        </Button>
+        {p.canHandoff && (
+          <Button variant="outline" size="sm" onClick={p.onHandoff}>
+            <ArrowRightLeft aria-hidden="true" /> 交接
+          </Button>
+        )}
+        {(p.active || runApprovals.length > 0) && (
+          <ActiveRunActions
+            cid={p.cid}
+            rid={p.rid}
+            active={p.active}
+            canAnswer={p.canAnswer}
+            approvals={runApprovals}
+          />
+        )}
+      </div>
+      {p.active && <ActiveRunQuestions cid={p.cid} rid={p.rid} canAnswer={p.canAnswer} />}
+    </div>
+  );
+}
+
 export function ChannelRunSheet(p: {
   channelId: string;
   runId: string | null;
   canAnswer: boolean;
   canWrite: boolean;
+  triggerRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
 }) {
   return (
     <DetailInspector
       item={p.runId}
       onClose={p.onClose}
+      triggerRef={p.triggerRef}
       size="lg"
       title="运行详情"
       description={(id) => <span className="font-mono">运行 {F.shortId(id)}</span>}
     >
-      {(id) => <RunSheetBody key={id} {...p} runId={id} />}
+      {(id) => (
+        <RunSheetBody key={id} channelId={p.channelId} runId={id} canAnswer={p.canAnswer} canWrite={p.canWrite} />
+      )}
     </DetailInspector>
   );
 }
@@ -257,31 +241,30 @@ function RunSheetBody(p: { channelId: string; runId: string; canAnswer: boolean;
   const live = active && p.canAnswer;
   const selFile = sel ? files.find((f) => f.path === sel) : undefined;
   const seen = new Map<string, number>();
-  const rows = [
-    { label: '状态', value: <RunStatusBadge status={run.status} /> },
-    {
-      label: '耗时 / 轮次',
-      value: `${F.formatDuration(run.latencyMs)} · ${run.turns ?? '—'} 轮`,
-      mono: true,
-    },
-    {
-      label: '成本 / Tokens',
-      value: `${F.formatCost(run.costUsd)} · ${F.formatTokens(run.inputTokens)} / ${F.formatTokens(run.outputTokens)}`,
-      mono: true,
-    },
-  ];
   const msgId = steps.flatMap((s) => (s.kind === 'assistant' ? [s.messageId ?? null] : [])).at(-1) ?? null;
 
   return (
     <>
       {detail.isError && <StaleNote onRetry={() => void detail.refetch()} />}
-      <RecordRows rows={rows} />
+      <RecordRows
+        rows={[
+          { label: '状态', value: <RunStatusBadge status={run.status} /> },
+          { label: '耗时 / 轮次', value: `${F.formatDuration(run.latencyMs)} · ${run.turns ?? '—'} 轮`, mono: true },
+          {
+            label: '成本 / Tokens',
+            value: `${F.formatCost(run.costUsd)} · ${F.formatTokens(run.inputTokens)} / ${F.formatTokens(run.outputTokens)}`,
+            mono: true,
+          },
+        ]}
+      />
       {(run.status === 'failed' || run.status === 'timeout') && run.error && (
-        <div role="alert" className={ERR_BOX}>
+        <div role="alert" className="flex items-start gap-3 border-y border-line bg-danger-soft px-4 py-3">
           <CircleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <div className="text-sm font-medium text-fg">运行{F.runStatusLabel[run.status]}</div>
-            <pre className={PRE_CLS}>{run.error}</pre>
+            <pre className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-xs leading-5 text-muted-foreground">
+              {run.error}
+            </pre>
           </div>
           <CopyButton value={run.error} label="复制错误" />
         </div>
@@ -300,8 +283,7 @@ function RunSheetBody(p: { channelId: string; runId: string; canAnswer: boolean;
         ) : (
           <Acc.Accordion aria-label="执行步骤">
             {steps.map((s, i) => {
-              const id = s.kind === 'tool' ? (s.toolUseId ?? s.name ?? 'tool') : (s.messageId ?? s.kind);
-              const base = `${s.at}:${s.kind}:${id}`;
+              const base = `${s.at}:${s.kind}:${s.kind === 'tool' ? (s.toolUseId ?? s.name ?? 'tool') : (s.messageId ?? s.kind)}`;
               const n = (seen.get(base) ?? 0) + 1;
               seen.set(base, n);
               const key = n === 1 ? base : `${base}-${n}`;
@@ -309,7 +291,7 @@ function RunSheetBody(p: { channelId: string; runId: string; canAnswer: boolean;
               return (
                 <Acc.AccordionItem key={key} value={key}>
                   <Acc.AccordionTrigger gap="sm" className="min-w-0">
-                    <span className={STEP_HDR}>
+                    <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1">
                       <span className={`w-5 text-right ${MONO_XS}`}>{i + 1}</span>
                       <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg">{stepName(s)}</span>
                       <span className={MONO_XS} title={`事件时间：${at}`}>
@@ -338,7 +320,10 @@ function RunSheetBody(p: { channelId: string; runId: string; canAnswer: boolean;
           <>
             <ul className="flex min-w-0 flex-col">
               {files.map((f) => (
-                <li key={f.path} className={FILE_ROW}>
+                <li
+                  key={f.path}
+                  className="flex min-w-0 flex-wrap items-center gap-2 border-b border-line py-2 last:border-b-0"
+                >
                   <Button
                     variant="ghost"
                     size="sm"
@@ -353,7 +338,14 @@ function RunSheetBody(p: { channelId: string; runId: string; canAnswer: boolean;
                     </span>
                   </Button>
                   <span className={MONO_XS}>{F.formatBytes(f.size)}</span>
-                  {dlLink(cid, rid, f.path, '下载', `下载 ${f.path}`)}
+                  <a
+                    href={api.channelRunOutputDownloadUrl(cid, rid, f.path)}
+                    download={f.path.split('/').at(-1) ?? f.path}
+                    aria-label={`下载 ${f.path}`}
+                    className={DL_CLS}
+                  >
+                    <Download data-icon="inline-start" aria-hidden="true" /> 下载
+                  </a>
                 </li>
               ))}
             </ul>
@@ -368,7 +360,7 @@ function RunSheetBody(p: { channelId: string; runId: string; canAnswer: boolean;
                 {outs.isFetchingNextPage ? '正在加载…' : '加载更多成果'}
               </Button>
             )}
-            {selFile && <OutputPreview cid={cid} rid={rid} file={selFile} />}
+            {selFile && <ChannelOutputPreview cid={cid} rid={rid} file={selFile} />}
           </>
         )}
       </InspectorSection>
@@ -388,36 +380,20 @@ function RunSheetBody(p: { channelId: string; runId: string; canAnswer: boolean;
   );
 }
 
-function OutputPreview(p: { cid: string; rid: string; file: { path: string; mediaType: string } }) {
+function ChannelOutputPreview(p: { cid: string; rid: string; file: { path: string; mediaType: string } }) {
   const { path, mediaType } = p.file;
   const kind = outputPreviewKind(mediaType);
   const isBlob = kind === 'image' || kind === 'pdf';
-  const textQ = Q.useChannelRunOutputContent(p.cid, p.rid, kind === 'markdown' || kind === 'text' ? path : null);
-  const blobQ = Q.useChannelRunOutputBlob(p.cid, p.rid, isBlob ? path : null, isBlob);
-  if (kind === 'binary') {
-    return idle(
-      <FileArchive className="size-5" aria-hidden="true" />,
-      '此格式不支持在线预览',
-      '可下载原件到本地查看。',
-      dlLink(p.cid, p.rid, path, '下载原件'),
-    );
-  }
-  const q = isBlob ? blobQ : textQ;
-  if (q.isError) return errState(q, '这个文件无法在面板内预览');
-  if (q.isPending) return <LoadingState rows={3} />;
-  if (isBlob) {
-    if (!blobQ.data) return null;
-    return kind === 'image' ? (
-      <BlobImage blob={blobQ.data} alt={path} className={`max-h-[50vh] object-contain ${MEDIA_CLS}`} />
-    ) : (
-      <BlobPdf blob={blobQ.data} title={path} className={`h-[50vh] ${MEDIA_CLS}`} />
-    );
-  }
-  if (!textQ.data) return null;
-  const isJson = mediaType === 'application/json' || /\.json$/i.test(path);
-  return kind === 'markdown' ? (
-    <Markdown text={textQ.data.content} staticContent />
-  ) : (
-    <CodeBlock code={textQ.data.content} maxHeight="50vh" copyable={false} json={isJson} />
+  const content = Q.useChannelRunOutputContent(p.cid, p.rid, kind === 'markdown' || kind === 'text' ? path : null);
+  const blob = Q.useChannelRunOutputBlob(p.cid, p.rid, isBlob ? path : null, isBlob);
+  return (
+    <OutputPreviewBody
+      path={path}
+      kind={kind}
+      mediaType={mediaType}
+      downloadHref={api.channelRunOutputDownloadUrl(p.cid, p.rid, path)}
+      blob={blob}
+      content={content}
+    />
   );
 }

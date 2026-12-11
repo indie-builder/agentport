@@ -1,13 +1,40 @@
 import type { Logger } from '@agentport/core/logger';
-import { type ChatEvent, SSE_HEARTBEAT_MS, STREAM_INTERRUPTED_MESSAGE } from '@agentport/shared';
-import type { SSEStreamingApi } from 'hono/streaming';
+import type { repo } from '@agentport/db';
+import {
+  type ChatEvent,
+  isTerminalRunStatus,
+  SSE_HEARTBEAT_MS,
+  STREAM_INTERRUPTED_MESSAGE,
+  wireFailureKind,
+} from '@agentport/shared';
+import { type SSEStreamingApi, streamSSE } from 'hono/streaming';
 
+import type { HttpContext, NativeHttpDependencies } from '../../http/context.js';
+import { beginSse } from '../../http/sse.js';
 import { type RunSubscription, subscribeRun } from '../../queue/producer.js';
-import { terminalRunEvent, writeChatEvent } from './events.js';
 
 const RECHECK_MS = 2000;
-type TRun = Parameters<typeof terminalRunEvent>[0];
+type TRun = Pick<
+  NonNullable<Awaited<ReturnType<typeof repo.chat.getRun>>>,
+  'status' | 'costUsd' | 'turns' | 'error' | 'errorKind'
+>;
 type LoadRes<T extends TRun> = { kind: 'run'; run: T } | { kind: 'unavailable'; reason: 'missing' | 'forbidden' };
+export const sseUnavail = (reason: 'missing' | 'forbidden') => ({ kind: 'unavailable' as const, reason });
+
+export function terminalRunEvent(r: TRun): ChatEvent | null {
+  if (!isTerminalRunStatus(r.status)) return null;
+  return {
+    type: 'run_finished',
+    status: r.status,
+    ...(r.costUsd !== null && { costUsd: Number(r.costUsd) }),
+    ...(r.turns !== null && { turns: r.turns }),
+    ...(r.error !== null && { error: r.error }),
+    ...(r.errorKind !== null && { failureKind: wireFailureKind(r.errorKind) }),
+  };
+}
+const writeChatEvent = (s: SSEStreamingApi, e: ChatEvent, id?: string) =>
+  s.writeSSE({ data: JSON.stringify(e), ...(id ? { id } : {}) });
+
 export interface RelayRunEventsOptions<TR extends TRun> {
   stream: SSEStreamingApi;
   signal: AbortSignal;
@@ -22,6 +49,17 @@ export interface RelayRunEventsOptions<TR extends TRun> {
     guard?: () => Promise<'ok' | 'forbidden' | 'error'>;
     prefix: string;
   };
+}
+export function streamRunSse<TR extends TRun>(
+  c: HttpContext,
+  deps: NativeHttpDependencies,
+  runId: string,
+  initialRun: TR,
+  domain: RelayRunEventsOptions<TR>['domain'],
+) {
+  beginSse(c, deps.timeout);
+  const [signal, log, lastEventId] = [c.req.raw.signal, c.get('context').log, c.req.header('last-event-id')];
+  return streamSSE(c, (stream) => relayRunEvents({ signal, runId, initialRun, log, domain, lastEventId, stream }));
 }
 export async function openSse(stream: SSEStreamingApi, signal: AbortSignal, heartbeatMs = SSE_HEARTBEAT_MS) {
   await stream.write('retry: 3000\n\n');
@@ -50,39 +88,29 @@ export async function openSse(stream: SSEStreamingApi, signal: AbortSignal, hear
     },
   };
   stream.onAbort(s.cleanup);
-  if (signal.aborted) {
-    s.cleanup();
-    return s;
-  }
+  if (signal.aborted) return (s.cleanup(), s);
   signal.addEventListener('abort', s.cleanup, { once: true });
-  let heartbeatInFlight = false;
+  let inFlight = false;
   if (heartbeatMs > 0) {
     s.heartbeatTimer = setInterval(() => {
-      if (s.closed || heartbeatInFlight) return;
-      if (stream.aborted || stream.closed) {
-        s.cleanup();
-        return;
-      }
-      heartbeatInFlight = true;
+      if (s.closed || inFlight) return;
+      if (stream.aborted || stream.closed) return s.cleanup();
+      inFlight = true;
       void Promise.resolve(stream.write(': keep-alive\n\n'))
         .catch(() => s.cleanup())
-        .finally(() => {
-          heartbeatInFlight = false;
-        });
+        .finally(() => (inFlight = false));
     }, heartbeatMs);
   }
   return s;
 }
-export async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<TR>): Promise<void> {
+async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<TR>): Promise<void> {
   const { stream, signal, runId, initialRun, domain: d, log, lastEventId, heartbeatMs } = o;
   const s = await openSse(stream, signal, heartbeatMs);
   let finishing = false;
   const writeSafe = async (...events: Array<ChatEvent | [ChatEvent, string | undefined]>) => {
     try {
-      for (const item of events) {
-        if (Array.isArray(item)) await writeChatEvent(stream, item[0], item[1]);
-        else await writeChatEvent(stream, item);
-      }
+      for (const item of events)
+        await (Array.isArray(item) ? writeChatEvent(stream, item[0], item[1]) : writeChatEvent(stream, item));
       return true;
     } catch (err) {
       log.error({ err, runId }, `${d.prefix} write failed`);
@@ -94,10 +122,10 @@ export async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<T
     await fn();
     s.finish();
   };
-  const unavail = (r: 'missing' | 'forbidden') => {
-    const warn = (err: unknown) => log.warn({ err, runId }, `${d.prefix} unavailable write failed`);
-    return writeChatEvent(stream, { type: 'run_unavailable', message: d.unavailableMsg(r) }).catch(warn);
-  };
+  const unavail = (r: 'missing' | 'forbidden') =>
+    writeChatEvent(stream, { type: 'run_unavailable', message: d.unavailableMsg(r) }).catch((err) =>
+      log.warn({ err, runId }, `${d.prefix} unavailable write failed`),
+    );
   const emitTerm = (ev: ChatEvent) =>
     stopWith(() => writeSafe({ type: 'replay_truncated', reason: 'terminal_missing' }, ev));
   const sched = () => {
@@ -106,10 +134,7 @@ export async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<T
   const recheck = async () => {
     s.timer = undefined;
     const cur = await d.load().catch(() => null);
-    if (!cur) {
-      log.warn({ runId }, `${d.prefix} recheck failed`);
-      return sched();
-    }
+    if (!cur) return (log.warn({ runId }, `${d.prefix} recheck failed`), sched());
     if (s.closed || finishing) return;
     if (cur.kind === 'unavailable') return stopWith(() => unavail(cur.reason));
     const missed = terminalRunEvent(cur.run);
@@ -120,10 +145,8 @@ export async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<T
     if (s.closed || finishing) return;
     if (d.guard) {
       const v = await d.guard().catch(() => 'error' as const);
-      if (v === 'error') {
-        log.error({ runId }, `${d.prefix} membership check failed`);
-        return stopWith(() => writeSafe(errEv));
-      }
+      if (v === 'error')
+        return (log.error({ runId }, `${d.prefix} membership check failed`), stopWith(() => writeSafe(errEv)));
       if (s.closed || finishing) return;
       if (v === 'forbidden') return stopWith(() => unavail('forbidden'));
     }

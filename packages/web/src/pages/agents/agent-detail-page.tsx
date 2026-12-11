@@ -1,38 +1,23 @@
 import type { PermissionId } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { Archive, ArchiveRestore, ArrowLeft, Bot, EllipsisVertical, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, Bot, Trash2 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import { AgentAvatar } from '../../components/agent/agent-avatar.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { DialogShell } from '../../components/dialog-shell.js';
 import { Page, PageBody, PageHeader, PageTopbar } from '../../components/page.js';
-import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
+import * as St from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import { Dialog } from '../../components/ui/dialog.js';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '../../components/ui/dropdown-menu.js';
 import { can, hasAnyGrant } from '../../lib/access.js';
-import {
-  meQuery,
-  useAgentAccess,
-  useAgentDetail,
-  useAgentSummary,
-  useArchiveAgent,
-  useDeleteAgent,
-  useRestoreAgent,
-  useUpdateAgent,
-} from '../../lib/queries.js';
+import * as Q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { AgentEditor } from './agent-editor.js';
 import { AgentMembersDialog, TransferAgentDialog } from './agent-member-dialogs.js';
+import { ActionMenu } from './create-agent-dialog.js';
 import { activeAgentTab } from './shared.js';
 
 const Shell = ({ title = '专家', children }: { title?: string; children: ReactNode }) => (
@@ -47,16 +32,16 @@ const Shell = ({ title = '专家', children }: { title?: string; children: React
 export function AgentDetailPage() {
   const { agentId } = useParams({ from: '/_shell/agents/$agentId' });
   const navigate = useNavigate();
-  const me = useQuery(meQuery);
-  const summary = useAgentSummary(agentId);
-  const access = useAgentAccess(agentId);
+  const me = useQuery(Q.meQuery);
+  const summary = Q.useAgentSummary(agentId);
+  const access = Q.useAgentAccess(agentId);
   const permissions = access.data?.permissionIds ?? [];
   const canReadConfig = !summary.data?.isDefault && hasAnyGrant(permissions, 'agents.config.read');
-  const detail = useAgentDetail(agentId, canReadConfig);
-  const remove = useDeleteAgent();
-  const archive = useArchiveAgent();
-  const restore = useRestoreAgent();
-  const toggleEnable = useUpdateAgent();
+  const detail = Q.useAgentDetail(agentId, canReadConfig);
+  const remove = Q.useDeleteAgent();
+  const archive = Q.useArchiveAgent();
+  const restore = Q.useRestoreAgent();
+  const toggleEnable = Q.useUpdateAgent();
   const location = useLocation();
   const search = useSearch({ from: '/_shell/agents/$agentId' });
   const [editorPending, setEditorPending] = useState(false);
@@ -76,24 +61,20 @@ export function AgentDetailPage() {
     void navigate({ href: backTo });
   }, [remove.isSuccess, navigate, backTo]);
 
-  if (remove.isSuccess)
+  const loading =
+    remove.isSuccess ||
+    ((!current || access.isPending) && (summary.isPending || access.isPending || (canReadConfig && detail.isPending)));
+  if (loading)
     return (
       <Shell>
-        <LoadingState rows={6} />
+        <St.LoadingState rows={6} />
       </Shell>
     );
-  if (!current || access.isPending) {
-    if (summary.isPending || access.isPending || (canReadConfig && detail.isPending)) {
-      return (
-        <Shell>
-          <LoadingState rows={6} />
-        </Shell>
-      );
-    }
+  if (!current) {
     if (summary.isError || access.isError || (canReadConfig && detail.isError)) {
       return (
         <Shell>
-          <ErrorState
+          <St.ErrorState
             error={summary.error ?? access.error ?? detail.error}
             onRetry={() => {
               void summary.refetch();
@@ -106,7 +87,7 @@ export function AgentDetailPage() {
     }
     return (
       <Shell>
-        <EmptyState
+        <St.EmptyState
           variant="permission"
           scale="page"
           icon={<Bot className="size-5" aria-hidden="true" />}
@@ -146,6 +127,10 @@ export function AgentDetailPage() {
     summary.data?.archivedAt ?? summary.data?.deletedAt ?? full?.archivedAt ?? full?.deletedAt,
   );
   const deleteInHeader = canDelete && !(full && canReadConfig && activeAgentTab(search.tab, permissions) === 'config');
+  const refetchSummary = () => {
+    void summary.refetch();
+    void access.refetch();
+  };
   const roleBadge = (
     <StatusBadge className="h-auto max-w-full">
       <span className="whitespace-normal break-words">{current.role?.trim() || '通用助手'}</span>
@@ -183,8 +168,7 @@ export function AgentDetailPage() {
                       {
                         onSuccess: () => {
                           toastSuccess(current.enabled ? '专家已停用' : '专家已启用');
-                          void summary.refetch();
-                          void access.refetch();
+                          refetchSummary();
                         },
                         onError: toastError,
                       },
@@ -208,74 +192,62 @@ export function AgentDetailPage() {
                   开始对话
                 </Button>
               )}
-              {(canViewRuns || allow('agents.members.manage') || allow('agents.transfer') || canDelete) && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button variant="ghost" size="icon" aria-label="专家管理操作" disabled={pending}>
-                        <EllipsisVertical />
-                      </Button>
-                    }
-                  />
-                  <DropdownMenuContent align="end" className="w-44">
-                    <DropdownMenuGroup>
-                      {canViewRuns && (
-                        <DropdownMenuItem inset={canDelete} render={<Link to="/runs" search={{ agent: agentId }} />}>
-                          查看运行
-                        </DropdownMenuItem>
-                      )}
-                      {allow('agents.members.manage') && (
-                        <DropdownMenuItem inset={canDelete} onSelect={() => setModal('members')}>
-                          管理成员
-                        </DropdownMenuItem>
-                      )}
-                      {allow('agents.transfer') && (
-                        <DropdownMenuItem inset={canDelete} onSelect={() => setModal('transfer')}>
-                          转交负责人
-                        </DropdownMenuItem>
-                      )}
-                      {canDelete && !isArchived && (
-                        <DropdownMenuItem
-                          data-agent-confirm={`归档专家「${current.name}」`}
-                          onSelect={() =>
-                            archive.mutate(agentId, {
-                              onSuccess: () => {
-                                toastSuccess('已归档专家');
-                                backToList();
-                              },
-                              onError: toastError,
-                            })
-                          }
-                        >
-                          <Archive className="size-4" /> 归档专家
-                        </DropdownMenuItem>
-                      )}
-                      {canDelete && isArchived && (
-                        <DropdownMenuItem
-                          data-agent-confirm={`恢复专家「${current.name}」`}
-                          onSelect={() =>
-                            restore.mutate(agentId, {
-                              onSuccess: () => {
-                                toastSuccess('已恢复专家');
-                                void summary.refetch();
-                                void access.refetch();
-                              },
-                              onError: toastError,
-                            })
-                          }
-                        >
-                          <ArchiveRestore className="size-4" /> 恢复专家
-                        </DropdownMenuItem>
-                      )}
-                      {deleteInHeader && (
-                        <DropdownMenuItem variant="destructive" onSelect={() => setModal('delete')}>
-                          <Trash2 className="size-4" /> 删除专家
-                        </DropdownMenuItem>
-                      )}
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
+              <ActionMenu
+                ariaLabel="专家管理操作"
+                disabled={pending}
+                contentClassName="w-44"
+                items={[
+                  canViewRuns && {
+                    label: '查看运行',
+                    inset: canDelete,
+                    render: <Link to="/runs" search={{ agent: agentId }} />,
+                  },
+                  allow('agents.members.manage') && {
+                    label: '管理成员',
+                    inset: canDelete,
+                    onSelect: () => setModal('members'),
+                  },
+                  allow('agents.transfer') && {
+                    label: '转交负责人',
+                    inset: canDelete,
+                    onSelect: () => setModal('transfer'),
+                  },
+                  canDelete &&
+                    !isArchived && {
+                      label: '归档专家',
+                      icon: Archive,
+                      confirm: `归档专家「${current.name}」`,
+                      onSelect: () =>
+                        archive.mutate(agentId, {
+                          onSuccess: () => {
+                            toastSuccess('已归档专家');
+                            backToList();
+                          },
+                          onError: toastError,
+                        }),
+                    },
+                  canDelete &&
+                    isArchived && {
+                      label: '恢复专家',
+                      icon: ArchiveRestore,
+                      confirm: `恢复专家「${current.name}」`,
+                      onSelect: () =>
+                        restore.mutate(agentId, {
+                          onSuccess: () => {
+                            toastSuccess('已恢复专家');
+                            refetchSummary();
+                          },
+                          onError: toastError,
+                        }),
+                    },
+                  deleteInHeader && {
+                    label: '删除专家',
+                    icon: Trash2,
+                    danger: true,
+                    onSelect: () => setModal('delete'),
+                  },
+                ]}
+              />
             </>
           }
         />

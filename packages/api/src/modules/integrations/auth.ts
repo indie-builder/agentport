@@ -3,7 +3,6 @@ import { fail, notFound } from '@agentport/core';
 import { idSuffix, repo } from '@agentport/db';
 import type * as S from '@agentport/shared';
 
-import { authorize, authorizeObject } from '../../http/access.js';
 import {
   authApiToken,
   type AuthenticatedApiToken,
@@ -27,7 +26,6 @@ export async function authorizeExternalRun(
   ensureTokenAgentAllowed(tok, run.agentId);
   return run;
 }
-
 export interface SubmitExternalRunInput {
   principal: Extract<S.Principal, { kind: 'user' }>;
   sourceKind: S.IntegrationSourceKind;
@@ -43,74 +41,50 @@ export interface SubmitExternalRunInput {
   action: string;
   auditInput: Record<string, unknown>;
 }
-
 export async function submitExternalRun(ctx: Ctx, input: SubmitExternalRunInput) {
   const { sourceKind, sourceId, idempotencyKey } = input;
   const { agentId, message, conversationId, metadata } = input.run;
   const normalizedMeta = metadata ?? {};
-  const authz = (perm: S.PermissionId, res?: S.AccessResource, m?: string) =>
-    m === undefined ? authorize(ctx, perm, res) : authorizeObject(ctx, perm, res ?? {}, m);
-  const hash = C.sha256Hex(
-    C.canonicalJson({
-      agentId,
-      message,
-      conversationId: conversationId ?? null,
-      metadata: normalizedMeta,
-    }),
-  );
   if (idempotencyKey !== undefined) ctx.responseHeaders.set('idempotency-key', idempotencyKey);
-  const ext =
-    idempotencyKey === undefined
-      ? undefined
-      : {
-          sourceKind,
-          sourceId,
-          idempotencyKey,
-          requestHash: hash,
-          expiresAt: new Date(Date.now() + 86_400_000),
-        };
-  const { db, client, config, log, requestId } = ctx;
-  const inMsg = { agentId, message, ...(conversationId !== undefined && { conversationId }) };
-  const deps = { db, client, config, log, requestId, authorize: authz };
+  const requestHash = C.sha256Hex(
+    C.canonicalJson({ agentId, message, conversationId: conversationId ?? null, metadata: normalizedMeta }),
+  );
+  const ext = idempotencyKey
+    ? { sourceKind, sourceId, idempotencyKey, requestHash, expiresAt: new Date(Date.now() + 86_400_000) }
+    : undefined;
   let res: Awaited<ReturnType<typeof startRun>>;
   try {
-    res = await startRun(input.principal, inMsg, deps, {
-      trigger: 'event',
+    const body = { agentId, message, ...(conversationId !== undefined && { conversationId }) };
+    const opts = {
+      trigger: 'event' as const,
       auditInput: input.auditInput,
       ...(input.maxConcurrentRuns !== undefined && { maxConcurrentRuns: input.maxConcurrentRuns }),
-      ...(ext !== undefined && { externalRequest: ext }),
-      ...(metadata !== undefined && { metadata }),
-    });
+      ...(ext && { externalRequest: ext }),
+      ...(metadata && { metadata }),
+    };
+    res = await startRun(input.principal, body, ctx, opts);
   } catch (err) {
-    if (C.isAppError(err) && err.code === 'RATE_LIMITED' && !ctx.responseHeaders.has('retry-after')) {
+    if (C.isAppError(err) && err.code === 'RATE_LIMITED' && !ctx.responseHeaders.has('retry-after'))
       ctx.responseHeaders.set('retry-after', '5');
-    }
     throw err;
   }
   if (!res) fail('INTERNAL_ERROR', '运行创建失败');
-  const replayed = 'replayed' in res && res.replayed === true;
-  let status: S.RunStatus = 'queued';
-  let resultMetadata: Record<string, string> = normalizedMeta;
-  if (replayed) {
+  let [status, resultMetadata]: [S.RunStatus, Record<string, string>] = ['queued', normalizedMeta];
+  if ('replayed' in res && res.replayed === true) {
     ctx.responseHeaders.set('idempotency-replayed', 'true');
-    const run = (await repo.chat.getRun(db, res.runId)) ?? fail('INTERNAL_ERROR', C.ORIGINAL_RUN_UNAVAILABLE_MESSAGE);
-    status = run.status;
-    resultMetadata = run.metadata;
+    const run =
+      (await repo.chat.getRun(ctx.db, res.runId)) ?? fail('INTERNAL_ERROR', C.ORIGINAL_RUN_UNAVAILABLE_MESSAGE);
+    [status, resultMetadata] = [run.status, run.metadata];
   }
-  const dedupeKey = `aud_extsub_${idSuffix(res.runId)}`;
-  await repo.audit.writeAudit(db, log, {
+  const aud = {
     actor: input.principal.businessId,
     action: input.action,
     target: res.runId,
     input: input.auditInput,
-    status: 'ok',
-    requestId,
-    dedupeKey,
-  });
-  return {
-    runId: res.runId,
-    conversationId: res.conversationId,
-    status,
-    metadata: resultMetadata,
+    status: 'ok' as const,
+    requestId: ctx.requestId,
+    dedupeKey: `aud_extsub_${idSuffix(res.runId)}`,
   };
+  await repo.audit.writeAudit(ctx.db, ctx.log, aud);
+  return { runId: res.runId, conversationId: res.conversationId, status, metadata: resultMetadata };
 }

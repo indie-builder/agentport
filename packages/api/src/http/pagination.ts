@@ -1,8 +1,6 @@
 import { fail, INVALID_CURSOR_MESSAGE } from '@agentport/core';
 import type { CursorPage } from '@agentport/db';
 
-import { type IsoDates, isoDates } from '../lib/iso.js';
-
 export function invalidCursor(): never {
   return fail('INVALID_INPUT', INVALID_CURSOR_MESSAGE, { path: '/cursor' });
 }
@@ -12,9 +10,6 @@ export function mapPage<T, R>(page: CursorPage<T> | null, map: (item: T) => R): 
   const p = requireCursorPage(page);
   return { items: p.items.map(map), nextCursor: p.nextCursor };
 }
-
-export const isoPage = <T extends object>(page: CursorPage<T> | null): CursorPage<IsoDates<T>> =>
-  mapPage(page, (item) => isoDates(item));
 
 export type PageQuery = { cursor?: string | undefined; limit?: number | undefined };
 export const cursorOption = (cursor: string | undefined): { cursor?: string } =>

@@ -1,69 +1,54 @@
 import * as S from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
-import { EllipsisVertical, Pencil, Trash2 } from 'lucide-react';
+import { Pencil, Trash2 } from 'lucide-react';
 import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
-import {
-  type Control,
-  Controller,
-  type FieldPath,
-  type FieldValues,
-  type UseFormReturn,
-  useWatch,
-} from 'react-hook-form';
+import { type UseFormReturn, useWatch } from 'react-hook-form';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { type DataColumn, DataTable } from '../../components/data-table.js';
 import * as FD from '../../components/form-dialog.js';
+import {
+  type RowActionItem,
+  RowActionsMenu,
+  RowActionTrigger,
+  useRowActionsMenu,
+} from '../../components/row-actions-menu.js';
 import * as St from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
 import * as Cmb from '../../components/ui/combobox.js';
-import * as DM from '../../components/ui/dropdown-menu.js';
 import { Field, FieldDescription, FieldError, FieldLabel } from '../../components/ui/field.js';
 import * as Num from '../../components/ui/number-input.js';
 import { defined } from '../../components/ui/part-class.js';
 import { Progress, ProgressIndicator, ProgressTrack } from '../../components/ui/progress.js';
 import * as Sel from '../../components/ui/select.js';
 import { errorMessage } from '../../lib/api.js';
+import { focusOf, useTriggerFocus } from '../../lib/dialog-guard.js';
 import * as F from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 
-const SCOPE_LABEL: Record<S.BudgetScopeKind, string> = {
-  user: '用户',
-  department: '部门',
-  agent: '专家',
-  knowledge_base: '知识库',
-  data_domain: '数据域',
-};
-const SCOPE_OPTS = Object.entries(SCOPE_LABEL).map(([value, label]) => ({ value, label }));
-const METRIC_LABEL: Record<S.BudgetMetric, string> = {
-  cost_usd_month: '月度成本',
-  documents: '文档数',
-  queries_month: '月度查询',
-};
-const METRIC_BY_SCOPE: Record<S.BudgetScopeKind, S.BudgetMetric> = {
-  user: 'cost_usd_month',
-  department: 'cost_usd_month',
-  agent: 'cost_usd_month',
-  knowledge_base: 'documents',
-  data_domain: 'queries_month',
-};
-const METRIC_HINT: Record<S.BudgetMetric, string> = {
-  cost_usd_month: '按 UTC 自然月已结算成本统计，不预占在途成本。',
-  documents: '按该知识库当前文档数统计。',
-  queries_month: '按数据域当月查询日志条数统计。',
-};
+const SCOPE = {
+  user: ['用户', 'cost_usd_month'],
+  department: ['部门', 'cost_usd_month'],
+  agent: ['专家', 'cost_usd_month'],
+  knowledge_base: ['知识库', 'documents'],
+  data_domain: ['数据域', 'queries_month'],
+} as const satisfies Record<S.BudgetScopeKind, readonly [string, S.BudgetMetric]>;
+const SCOPE_OPTS = Object.entries(SCOPE).map(([value, [label]]) => ({ value, label }));
+const METRIC = {
+  cost_usd_month: ['月度成本', '按 UTC 自然月已结算成本统计，不预占在途成本。'],
+  documents: ['文档数', '按该知识库当前文档数统计。'],
+  queries_month: ['月度查询', '按数据域当月查询日志条数统计。'],
+} as const satisfies Record<S.BudgetMetric, readonly [string, string]>;
 
 const acctLabel = (a: Pick<S.GovernanceIdentity, 'name' | 'businessId' | 'accountActive'>) =>
   `${a.name}（${a.businessId}）${a.accountActive ? '' : ' · 非活跃'}`;
 const fmtMetric = (m: S.BudgetMetric, v: number) =>
-  m === 'cost_usd_month' ? F.formatCost(v) : m === 'documents' ? `${v} 篇` : `${v} 次`;
-export const liveFocus = (ref?: RefObject<HTMLElement | null>) =>
-  ref ? () => (ref.current?.isConnected ? ref.current : null) : undefined;
+  m === 'cost_usd_month' ? F.formatCost(v) : `${v} ${m === 'documents' ? '篇' : '次'}`;
 
 type ColSpec<T> = [
   string,
@@ -85,62 +70,97 @@ export const mkCols = <T,>(specs: (ColSpec<T> | false)[]): DataColumn<T>[] =>
       ...(f.includes('L') && { locked: true }),
       ...(f.includes('N') && { numeric: true }),
       ...(f.includes('E') && { align: 'end' as const }),
-      ...(sort && {
-        sortValue: typeof sort === 'function' ? sort : (r: T) => r[sort] as string | number | null,
-      }),
+      ...(sort && { sortValue: typeof sort === 'function' ? sort : (r: T) => r[sort] as string | number | null }),
     }));
 
-export function RowMenu({
-  triggerRef,
-  items,
-  onDelete,
-}: {
-  triggerRef: RefObject<HTMLElement | null>;
-  items: { icon: ReactNode; label: string; onClick: () => void }[];
-  onDelete: () => void;
-}) {
-  const cap = (e: { currentTarget: HTMLElement }) => {
-    triggerRef.current = e.currentTarget;
+export const dateCell = (iso: string) => (
+  <span className="block truncate font-mono text-xs tabular-nums text-muted-foreground">{F.formatDateTime(iso)}</span>
+);
+
+export function GovList<T extends { id: string }>(p: {
+  query: ComponentProps<typeof CursorListFooter>['query'] & {
+    isPending: boolean;
+    isError: boolean;
+    error: unknown;
+    data: T[] | undefined;
+    refetch: () => Promise<unknown>;
   };
+  columns: DataColumn<T>[];
+  rowLabel: (r: T) => string;
+  meta: [string, string, string, string, string];
+  create?: [string, () => void] | undefined;
+  rowActions?:
+    ((r: T, trigger: HTMLElement | null) => readonly (RowActionItem | null | false | undefined)[]) | undefined;
+  onRowClick?: ((r: T, trigger: HTMLElement) => void) | undefined;
+  confirm?:
+    { title: string; description: string; onClose: () => void; onConfirm: () => Promise<unknown> } | null | undefined;
+  children?: ((rowFocus: ReturnType<typeof useTriggerFocus>) => ReactNode) | undefined;
+}) {
+  const [tableLabel, storageKey, unitLabel, emptyTitle, emptyDesc] = p.meta;
+  const menu = useRowActionsMenu<T>();
+  const rowFocus = useTriggerFocus();
+  const rows = p.query.data ?? [];
+  const columns = p.rowActions
+    ? [
+        ...p.columns,
+        ...mkCols<T>([
+          [
+            'actions',
+            '操作',
+            (r) => <RowActionTrigger menu={menu} row={r} label="更多操作" onTrigger={rowFocus.capture} />,
+            '48',
+            'LE',
+          ],
+        ]),
+      ]
+    : p.columns;
   return (
-    <DM.DropdownMenu>
-      <DM.DropdownMenuTrigger
-        render={
-          <Button variant="ghost" size="icon-sm" aria-label="更多操作" onFocus={cap} onPointerDown={cap} onClick={cap}>
-            <EllipsisVertical aria-hidden="true" />
-          </Button>
-        }
-      />
-      <DM.DropdownMenuContent align="end">
-        {items.map((item) => (
-          <DM.DropdownMenuItem key={item.label} onClick={item.onClick}>
-            {item.icon} {item.label}
-          </DM.DropdownMenuItem>
-        ))}
-        <DM.DropdownMenuSeparator />
-        <DM.DropdownMenuItem variant="destructive" onClick={onDelete}>
-          <Trash2 aria-hidden="true" /> 删除
-        </DM.DropdownMenuItem>
-      </DM.DropdownMenuContent>
-    </DM.DropdownMenu>
+    <div className="flex min-w-0 flex-col gap-4">
+      {p.query.isPending && <St.LoadingState rows={4} />}
+      {p.query.isError && <St.ErrorState error={p.query.error} onRetry={() => void p.query.refetch()} />}
+      {p.query.data && rows.length === 0 && (
+        <St.EmptyState
+          variant="stage"
+          scale="section"
+          specimen="governance"
+          title={emptyTitle}
+          description={emptyDesc}
+          action={
+            p.create && (
+              <Button variant="outline" size="sm" onClick={p.create[1]}>
+                {p.create[0]}
+              </Button>
+            )
+          }
+        />
+      )}
+      {rows.length > 0 && (
+        <DataTable
+          rows={rows}
+          columns={columns}
+          rowKey={(r) => r.id}
+          rowLabel={p.rowLabel}
+          label={tableLabel}
+          storageKey={storageKey}
+          {...defined({ onRowClick: p.onRowClick })}
+        />
+      )}
+      <CursorListFooter className="pt-2" query={p.query} label={unitLabel} />
+      {p.rowActions && <RowActionsMenu menu={menu} items={(r) => p.rowActions?.(r, rowFocus.ref.current) ?? []} />}
+      {p.confirm && <ConfirmDialog open {...p.confirm} finalFocus={rowFocus.finalFocus} />}
+      {p.children?.(rowFocus)}
+    </div>
   );
 }
 
-export function NumberControl<T extends FieldValues, N extends FieldPath<T>>({
-  control,
-  name,
-  id,
-  step = 1,
-  inputMode = 'numeric',
-  disabled,
-  ariaLabel,
-  invalid,
-  describedBy,
-  stepper,
-  className,
-}: {
-  control: Control<T>;
-  name: N;
+export function NumInput(p: {
+  field: {
+    name: string;
+    value: number;
+    onChange: (v: number) => void;
+    onBlur: () => void;
+    ref: ComponentProps<typeof Num.NumberInputControl>['ref'];
+  };
   id?: string | undefined;
   step?: number | undefined;
   inputMode?: 'numeric' | 'decimal' | undefined;
@@ -152,55 +172,29 @@ export function NumberControl<T extends FieldValues, N extends FieldPath<T>>({
   className?: string | undefined;
 }) {
   return (
-    <Controller
-      control={control}
-      name={name}
-      render={({ field }) => (
-        <Num.NumberInput
-          name={field.name}
-          value={Number.isFinite(field.value) ? field.value : null}
-          onValueChange={(next, d) => {
-            if (d?.reason === 'input-commit') {
-              d.cancel();
-              return;
-            }
-            field.onChange(next ?? Number.NaN);
-          }}
-          step={step}
-          {...defined({ disabled, className })}
-        >
-          <Num.NumberInputGroup>
-            {stepper && <Num.NumberInputDecrement />}
-            <Num.NumberInputControl
-              ref={field.ref}
-              inputMode={inputMode}
-              onBlur={field.onBlur}
-              aria-invalid={invalid}
-              {...defined({ id, 'aria-label': ariaLabel, 'aria-describedby': describedBy })}
-            />
-            {stepper && <Num.NumberInputIncrement />}
-          </Num.NumberInputGroup>
-        </Num.NumberInput>
-      )}
-    />
+    <Num.NumberInput
+      name={p.field.name}
+      value={Number.isFinite(p.field.value) ? p.field.value : null}
+      onValueChange={(next, d) => (d?.reason === 'input-commit' ? d.cancel() : p.field.onChange(next ?? Number.NaN))}
+      step={p.step ?? 1}
+      {...defined({ disabled: p.disabled, className: p.className })}
+    >
+      <Num.NumberInputGroup>
+        {p.stepper && <Num.NumberInputDecrement />}
+        <Num.NumberInputControl
+          ref={p.field.ref}
+          inputMode={p.inputMode ?? 'numeric'}
+          onBlur={p.field.onBlur}
+          aria-invalid={p.invalid}
+          {...defined({ id: p.id, 'aria-label': p.ariaLabel, 'aria-describedby': p.describedBy })}
+        />
+        {p.stepper && <Num.NumberInputIncrement />}
+      </Num.NumberInputGroup>
+    </Num.NumberInput>
   );
 }
 
-export function AccountCombobox({
-  id,
-  value,
-  onChange,
-  label,
-  valueLabel,
-  placeholder = '搜索姓名或业务 ID…',
-  disabled = false,
-  activeOnly = false,
-  excludeBusinessIds = [],
-  inputRef,
-  onBlur,
-  invalid = false,
-  describedBy,
-}: {
+export function AccountCombobox(p: {
   id?: string | undefined;
   value: string;
   onChange: (businessId: string, account: S.GovernanceIdentity | null) => void;
@@ -216,23 +210,22 @@ export function AccountCombobox({
   describedBy?: string | undefined;
 }) {
   const [open, setOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [q, setQ] = useState('');
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
-  const settled = useDebouncedValue(searchQuery.trim(), 300);
-  const accounts = Q.useGovernanceIdentities(settled, !disabled);
+  const accounts = Q.useGovernanceIdentities(useDebouncedValue(q.trim(), 300), !p.disabled);
   const cache = useRef(new Map<string, { label: string; account?: S.GovernanceIdentity }>());
   for (const a of accounts.data ?? []) cache.current.set(a.businessId, { label: acctLabel(a), account: a });
-  if (value && valueLabel && !cache.current.has(value)) cache.current.set(value, { label: valueLabel });
+  if (p.value && p.valueLabel && !cache.current.has(p.value)) cache.current.set(p.value, { label: p.valueLabel });
 
-  const resolved = value ? (cache.current.get(value)?.label ?? valueLabel ?? value) : '';
+  const resolved = p.value ? (cache.current.get(p.value)?.label ?? p.valueLabel ?? p.value) : '';
   const [inputQuery, setInputQuery] = useState(resolved);
   useEffect(() => {
     if (!open) setInputQuery(resolved);
   }, [open, resolved]);
 
-  const excluded = new Set(excludeBusinessIds);
-  const items = (accounts.data ?? []).filter((a) => !excluded.has(a.businessId) && (!activeOnly || a.accountActive));
-  const status = disabled
+  const excluded = new Set(p.excludeBusinessIds);
+  const items = (accounts.data ?? []).filter((a) => !excluded.has(a.businessId) && (!p.activeOnly || a.accountActive));
+  const status = p.disabled
     ? 'idle'
     : accounts.isError
       ? 'error'
@@ -243,40 +236,38 @@ export function AccountCombobox({
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <Cmb.Combobox
-        value={value || null}
+        value={p.value || null}
         open={open}
         query={inputQuery}
-        disabled={disabled}
+        disabled={Boolean(p.disabled)}
         filter={false}
         status={status}
-        itemToLabel={(k) => cache.current.get(k)?.label ?? (k === value && valueLabel ? valueLabel : k)}
+        itemToLabel={(k) => cache.current.get(k)?.label ?? (k === p.value && p.valueLabel ? p.valueLabel : k)}
         onQueryChange={(next, d) => {
           setInputQuery(next);
-          if (!d.composing && (d.reason === 'input-change' || d.reason === 'clear-press')) setSearchQuery(next);
+          if (!d.composing && (d.reason === 'input-change' || d.reason === 'clear-press')) setQ(next);
         }}
         onOpenChange={(next) => {
           setOpen(next);
-          if (!next) setSearchQuery('');
+          if (!next) setQ('');
         }}
         onValueChange={(next) => {
-          const nextId = next ?? '';
-          const hit = items.find((a) => a.businessId === nextId) ?? cache.current.get(nextId)?.account ?? null;
+          const id = next ?? '';
+          const hit = items.find((a) => a.businessId === id) ?? cache.current.get(id)?.account ?? null;
           if (hit) cache.current.set(hit.businessId, { label: acctLabel(hit), account: hit });
-          onChange(nextId, hit);
+          p.onChange(id, hit);
         }}
-        onLoadMore={() => {
-          if (accounts.hasNextPage && !accounts.isFetchingNextPage) void accounts.fetchNextPage();
-        }}
+        onLoadMore={() => accounts.hasNextPage && !accounts.isFetchingNextPage && void accounts.fetchNextPage()}
       >
         <div ref={setAnchor} className="relative flex min-w-0 items-center">
           <Cmb.ComboboxInput
-            {...defined({ id, ref: inputRef, onBlur, 'aria-describedby': describedBy })}
-            aria-label={label}
-            aria-invalid={invalid}
-            placeholder={placeholder}
+            {...defined({ id: p.id, ref: p.inputRef, onBlur: p.onBlur, 'aria-describedby': p.describedBy })}
+            aria-label={p.label}
+            aria-invalid={Boolean(p.invalid)}
+            placeholder={p.placeholder ?? '搜索姓名或业务 ID…'}
             withTrigger
           />
-          <Cmb.ComboboxTrigger variant="ghost" aria-label={`展开${label}列表`} className="absolute right-1.5" />
+          <Cmb.ComboboxTrigger variant="ghost" aria-label={`展开${p.label}列表`} className="absolute right-1.5" />
         </div>
         <Cmb.ComboboxContent anchor={anchor}>
           <Cmb.ComboboxEmpty>
@@ -326,35 +317,22 @@ function BudgetFields({
     }
   }, [scopeKind, form]);
 
-  const metric = METRIC_BY_SCOPE[scopeKind];
+  const metric = SCOPE[scopeKind][1];
   const editable = !budget;
   const depts = Q.useDepartments(editable && scopeKind === 'department');
   const agents = useQuery({ ...Q.agentsQuery, enabled: editable && scopeKind === 'agent' });
   const kbs = Q.useGovernanceResources('knowledge_base', '', editable && scopeKind === 'knowledge_base');
   const domains = Q.useGovernanceResources('data_domain', '', editable && scopeKind === 'data_domain');
-  const sources = {
-    department: {
-      q: depts,
-      opts: (depts.data ?? []).map((x) => ({ value: x.id, label: x.name })),
-      paged: depts,
-    },
-    agent: {
-      q: agents,
-      opts: (agents.data?.items ?? []).map((x) => ({ value: x.id, label: x.name })),
-      paged: null,
-    },
-    knowledge_base: {
-      q: kbs,
-      opts: (kbs.data ?? []).map((x) => ({ value: x.id, label: x.name })),
-      paged: kbs,
-    },
-    data_domain: {
-      q: domains,
-      opts: (domains.data ?? []).map((x) => ({ value: x.id, label: x.name })),
-      paged: domains,
-    },
-  } as const;
-  const src = scopeKind === 'user' ? null : sources[scopeKind];
+  const toItems = (xs?: { id: string; name: string }[]) => (xs ?? []).map((x) => ({ value: x.id, label: x.name }));
+  const src =
+    scopeKind === 'user'
+      ? null
+      : {
+          department: { q: depts, opts: toItems(depts.data), paged: depts },
+          agent: { q: agents, opts: toItems(agents.data?.items), paged: null },
+          knowledge_base: { q: kbs, opts: toItems(kbs.data), paged: kbs },
+          data_domain: { q: domains, opts: toItems(domains.data), paged: domains },
+        }[scopeKind];
   const opts =
     src && budget && scopeId === budget.scopeId && !src.opts.some((o) => o.value === scopeId)
       ? [{ value: budget.scopeId, label: budget.scopeName }, ...src.opts]
@@ -362,16 +340,17 @@ function BudgetFields({
   const locked = pending || Boolean(budget);
   const loading = editable && Boolean(src?.q.isPending);
   const f = { control: form.control, disabled: pending };
+  const isCost = metric === 'cost_usd_month';
 
   return (
     <>
       <FD.SelectField control={form.control} name="scopeKind" label="范围类型" options={SCOPE_OPTS} disabled={locked} />
       <FD.FormField control={form.control} name="scopeId" label="范围" required disabled={locked}>
-        {(field, { id, invalid, describedBy }) => (
+        {(field, meta) => (
           <>
             {scopeKind === 'user' ? (
               <AccountCombobox
-                id={id}
+                {...meta}
                 label="用户"
                 value={field.value}
                 {...defined({ valueLabel: budget?.scopeName })}
@@ -379,8 +358,6 @@ function BudgetFields({
                 disabled={locked}
                 inputRef={field.ref}
                 onBlur={field.onBlur}
-                invalid={invalid}
-                describedBy={describedBy}
               />
             ) : (
               <Sel.Select
@@ -390,12 +367,12 @@ function BudgetFields({
                 disabled={locked}
               >
                 <Sel.SelectTrigger
-                  id={id}
+                  id={meta.id}
                   className="w-full min-w-0"
                   ref={field.ref}
                   onBlur={field.onBlur}
-                  aria-invalid={invalid}
-                  aria-describedby={describedBy}
+                  aria-invalid={meta.invalid}
+                  aria-describedby={meta.describedBy}
                 >
                   <Sel.SelectValue placeholder={loading ? '加载中…' : '选择范围'} />
                 </Sel.SelectTrigger>
@@ -423,35 +400,24 @@ function BudgetFields({
       </FD.FormField>
       <Field data-disabled>
         <FieldLabel>指标</FieldLabel>
-        <p className="text-sm text-fg">{METRIC_LABEL[metric]}</p>
-        <FieldDescription>{METRIC_HINT[metric]}</FieldDescription>
+        <p className="text-sm text-fg">{METRIC[metric][0]}</p>
+        <FieldDescription>{METRIC[metric][1]}</FieldDescription>
       </Field>
       <FD.FormField {...f} name="limitValue" label="上限" required>
-        {(_, { id, invalid, describedBy }) => (
-          <NumberControl
-            {...f}
-            name="limitValue"
-            id={id}
-            step={metric === 'cost_usd_month' ? 0.01 : 1}
-            inputMode={metric === 'cost_usd_month' ? 'decimal' : 'numeric'}
-            invalid={invalid}
-            describedBy={describedBy}
+        {(field, meta) => (
+          <NumInput
+            field={field}
+            {...meta}
+            disabled={pending}
+            step={isCost ? 0.01 : 1}
+            inputMode={isCost ? 'decimal' : 'numeric'}
             stepper
           />
         )}
       </FD.FormField>
       <FD.FormField {...f} name="alertRatio" label="提醒阈值" description="达到上限的该比例时提醒，例如 0.8 表示 80%。">
-        {(_, { id, invalid, describedBy }) => (
-          <NumberControl
-            {...f}
-            name="alertRatio"
-            id={id}
-            step={0.01}
-            inputMode="decimal"
-            invalid={invalid}
-            describedBy={describedBy}
-            stepper
-          />
+        {(field, meta) => (
+          <NumInput field={field} {...meta} disabled={pending} step={0.01} inputMode="decimal" stepper />
         )}
       </FD.FormField>
       <FD.SwitchField {...f} name="enabled" label="启用" />
@@ -475,8 +441,6 @@ export function BudgetsSection({
   const remove = Q.useDeleteBudget();
   const [editing, setEditing] = useState<S.BudgetStatus | null>(null);
   const [deleting, setDeleting] = useState<S.BudgetStatus | null>(null);
-  const menuRef = useRef<HTMLElement | null>(null);
-  const rows = q.data ?? [];
 
   const columns = mkCols<S.BudgetStatus>([
     [
@@ -487,7 +451,7 @@ export function BudgetsSection({
           <span className="block truncate font-medium text-fg" title={b.scopeName}>
             {b.scopeName}
           </span>
-          <span className="block truncate text-xs text-muted-foreground">{SCOPE_LABEL[b.scopeKind]}</span>
+          <span className="block truncate text-xs text-muted-foreground">{SCOPE[b.scopeKind][0]}</span>
         </div>
       ),
       '180/1.5',
@@ -497,10 +461,10 @@ export function BudgetsSection({
     [
       'metric',
       '指标',
-      (b) => <span className="block truncate">{METRIC_LABEL[b.metric]}</span>,
+      (b) => <span className="block truncate">{METRIC[b.metric][0]}</span>,
       '104',
       '',
-      (b) => METRIC_LABEL[b.metric],
+      (b) => METRIC[b.metric][0],
     ],
     [
       'usage',
@@ -543,113 +507,70 @@ export function BudgetsSection({
       '',
       (b) => (b.enabled ? 1 : 0),
     ],
-    [
-      'updatedAt',
-      '更新时间',
-      (b) => (
-        <span className="block truncate font-mono text-xs tabular-nums text-muted-foreground">
-          {F.formatDateTime(b.updatedAt)}
-        </span>
-      ),
-      '128',
-      '',
-      'updatedAt',
-    ],
-    canManage && [
-      'actions',
-      '操作',
-      (b) => (
-        <RowMenu
-          triggerRef={menuRef}
-          items={[{ icon: <Pencil aria-hidden="true" />, label: '编辑', onClick: () => setEditing(b) }]}
-          onDelete={() => setDeleting(b)}
-        />
-      ),
-      '48',
-      'LE',
-    ],
+    ['updatedAt', '更新时间', (b) => dateCell(b.updatedAt), '128', '', 'updatedAt'],
   ]);
 
   const modal = editing ?? (creating ? undefined : null);
   return (
-    <div className="flex min-w-0 flex-col gap-4">
-      {q.isPending && <St.LoadingState rows={4} />}
-      {q.isError && <St.ErrorState error={q.error} onRetry={() => void q.refetch()} />}
-      {q.data && rows.length === 0 && (
-        <St.EmptyState
-          variant="stage"
-          scale="section"
-          specimen="governance"
-          title="设置成本预算与提醒"
-          description="为个人、部门、专家或知识库配置上限，接近阈值时自动通知。"
-          action={
-            canManage ? (
-              <Button variant="outline" size="sm" onClick={() => onCreatingChange(true)}>
-                新建预算
-              </Button>
-            ) : undefined
-          }
-        />
-      )}
-      {rows.length > 0 && (
-        <DataTable
-          rows={rows}
-          columns={columns}
-          rowKey={(b) => b.id}
-          rowLabel={(b) => b.scopeName}
-          label="预算列表"
-          storageKey="pace.governance.budgets-columns"
-        />
-      )}
-      <CursorListFooter className="pt-2" query={q} label="预算" />
-      {modal !== null && (
-        <FD.FormDialog
-          title={modal ? '编辑预算' : '新建预算'}
-          description="上限达到提醒阈值后发送预算提醒。"
-          submitLabel={modal ? '保存更改' : '创建预算'}
-          pendingLabel="正在保存…"
-          draft="填写的内容会丢失。"
-          schema={budgetSchema}
-          defaultValues={
-            modal
-              ? {
-                  scopeKind: modal.scopeKind,
-                  scopeId: modal.scopeId,
-                  limitValue: modal.limitValue,
-                  alertRatio: modal.alertRatio,
-                  enabled: modal.enabled,
-                }
-              : {
-                  scopeKind: 'user' as S.BudgetScopeKind,
-                  scopeId: '',
-                  limitValue: 0,
-                  alertRatio: 0.8,
-                  enabled: true,
-                }
-          }
-          onClose={() => (modal ? setEditing(null) : onCreatingChange(false))}
-          {...defined({ finalFocus: liveFocus(modal ? menuRef : createButtonRef) })}
-          onSubmit={async (values) => {
-            await upsert.mutateAsync({ ...values, metric: METRIC_BY_SCOPE[values.scopeKind] });
-            toastSuccess(modal ? '预算已更新' : '预算已创建');
-          }}
-        >
-          {(form, { pending }) => <BudgetFields form={form} budget={modal} pending={pending} />}
-        </FD.FormDialog>
-      )}
-      {deleting && (
-        <ConfirmDialog
-          open
-          title="删除预算"
-          description={`删除后「${deleting.scopeName}」不再按此上限提醒。`}
-          {...defined({ finalFocus: liveFocus(menuRef) })}
-          onClose={() => setDeleting(null)}
-          onConfirm={async () => {
+    <GovList
+      query={q}
+      columns={columns}
+      rowLabel={(b) => b.scopeName}
+      meta={[
+        '预算列表',
+        'pace.governance.budgets-columns',
+        '预算',
+        '设置成本预算与提醒',
+        '为个人、部门、专家或知识库配置上限，接近阈值时自动通知。',
+      ]}
+      create={canManage ? ['新建预算', () => onCreatingChange(true)] : undefined}
+      rowActions={
+        canManage
+          ? (b) => [
+              { label: '编辑', icon: Pencil, onSelect: () => setEditing(b) },
+              { label: '删除', icon: Trash2, danger: true, separatorBefore: true, onSelect: () => setDeleting(b) },
+            ]
+          : undefined
+      }
+      confirm={
+        deleting && {
+          title: '删除预算',
+          description: `删除后「${deleting.scopeName}」不再按此上限提醒。`,
+          onClose: () => setDeleting(null),
+          onConfirm: async () => {
             await remove.mutateAsync(deleting.id);
             toastSuccess('预算已删除');
-          }}
-        />
-      )}
-    </div>
+          },
+        }
+      }
+    >
+      {(rowFocus) =>
+        modal !== null && (
+          <FD.FormDialog
+            title={modal ? '编辑预算' : '新建预算'}
+            description="上限达到提醒阈值后发送预算提醒。"
+            submitLabel={modal ? '保存更改' : '创建预算'}
+            pendingLabel="正在保存…"
+            draft="填写的内容会丢失。"
+            schema={budgetSchema}
+            defaultValues={{
+              scopeKind: modal?.scopeKind ?? 'user',
+              scopeId: modal?.scopeId ?? '',
+              limitValue: modal?.limitValue ?? 0,
+              alertRatio: modal?.alertRatio ?? 0.8,
+              enabled: modal?.enabled ?? true,
+            }}
+            onClose={() => (modal ? setEditing(null) : onCreatingChange(false))}
+            finalFocus={modal ? rowFocus.finalFocus : focusOf(createButtonRef)}
+            onSubmit={async (values) => {
+              await upsert.mutateAsync({ ...values, metric: SCOPE[values.scopeKind][1] });
+              toastSuccess(modal ? '预算已更新' : '预算已创建');
+            }}
+          >
+            {(form, { pending }) => <BudgetFields form={form} budget={modal} pending={pending} />}
+          </FD.FormDialog>
+        )
+      }
+    </GovList>
   );
 }

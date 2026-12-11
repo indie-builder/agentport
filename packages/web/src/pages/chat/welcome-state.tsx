@@ -19,22 +19,20 @@ import { Badge } from '../../components/ui/badge.js';
 
 export type WelcomeSuggestion = readonly [label: string, icon: LucideIcon, prompt: string];
 
-const DEFAULT_SUGGESTIONS: readonly WelcomeSuggestion[] = [
-  ['梳理思路', Msg, '帮我梳理一个想法，先通过提问了解我的目标，再整理出重点。'],
-  ['制定计划', Check, '帮我把一个目标拆成可执行的步骤，先询问我需要完成什么。'],
-  ['整理内容', Pencil, '帮我整理一段内容，先询问我需要整理的材料和期望的输出。'],
-  ['分析问题', Wrench, '帮我分析一个问题，先了解背景、现象和已有尝试。'],
-];
-
-const FALLBACK_SUGGESTIONS: readonly WelcomeSuggestion[] = [
+const FALLBACK: readonly WelcomeSuggestion[] = [
   ['交代新任务', Msg, '我有一个新任务交给你，先问清楚目标、输入材料和交付要求再动手。'],
   ['分析问题', Search, '帮我排查一个遇到的问题，先了解背景、现象和约束条件。'],
   ['产出方案', Layers, '帮我起草一份可行方案，先确认目标场景、边界和重点关注项。'],
   ['整理材料', Doc, '帮我把零散材料整理成清晰结论，先询问我有哪些内容和期望格式。'],
 ];
 
-const ROLE_SUGGESTIONS: Record<(typeof AGENT_ROLES)[number], readonly WelcomeSuggestion[]> = {
-  通用助手: DEFAULT_SUGGESTIONS,
+const BY_ROLE: Record<(typeof AGENT_ROLES)[number], readonly WelcomeSuggestion[]> = {
+  通用助手: [
+    ['梳理思路', Msg, '帮我梳理一个想法，先通过提问了解我的目标，再整理出重点。'],
+    ['制定计划', Check, '帮我把一个目标拆成可执行的步骤，先询问我需要完成什么。'],
+    ['整理内容', Pencil, '帮我整理一段内容，先询问我需要整理的材料和期望的输出。'],
+    ['分析问题', Wrench, '帮我分析一个问题，先了解背景、现象和已有尝试。'],
+  ],
   前端工程师: [
     ['搭建页面', Layers, '帮我搭建一个前端页面或交互组件，先确认场景、布局结构和交互要求。'],
     ['排查界面', Bug, '帮我排查前端渲染、状态或样式问题，先了解报错信息、复现步骤和预期表现。'],
@@ -110,20 +108,17 @@ const ROLE_SUGGESTIONS: Record<(typeof AGENT_ROLES)[number], readonly WelcomeSug
 };
 
 export function welcomeSuggestionsFor(agent: AgentSummary | null): readonly WelcomeSuggestion[] {
-  if (!agent || agent.isDefault) return DEFAULT_SUGGESTIONS;
+  if (!agent || agent.isDefault) return BY_ROLE.通用助手;
   const role = agent.role?.trim();
-  return role && Object.hasOwn(ROLE_SUGGESTIONS, role)
-    ? ROLE_SUGGESTIONS[role as (typeof AGENT_ROLES)[number]]
-    : FALLBACK_SUGGESTIONS;
+  return role && Object.hasOwn(BY_ROLE, role) ? BY_ROLE[role as (typeof AGENT_ROLES)[number]] : FALLBACK;
 }
 
 export function WelcomeState({ agent }: { agent: AgentSummary | null }) {
-  const isDefault = !agent || agent.isDefault;
   const role = agent?.role?.trim();
   return (
     <div className="flex w-full flex-col gap-6 py-10 sm:py-12">
       <div className="flex flex-wrap items-center gap-4 sm:gap-5">
-        {isDefault ? (
+        {!agent || agent.isDefault ? (
           <>
             <img
               src="/brand/pace-chat-woodworker.svg"

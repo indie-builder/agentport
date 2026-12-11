@@ -1,15 +1,17 @@
-import type { AgentSummary, OpenUiAction, OutputRef } from '@agentport/shared';
+import { type AgentSummary, conversationRenameSchema, type OpenUiAction, type OutputRef } from '@agentport/shared';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import * as RS from '@ui-sdk/react/resizable';
 import { Bot } from 'lucide-react';
-import { type ComponentProps, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentProps, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { Composer } from '../../components/chat/chat-thread/composer.js';
-import { MessagePane } from '../../components/chat/chat-thread/message-pane.js';
+import { type ChatPaneFeatures, MessagePane } from '../../components/chat/chat-thread/message-pane.js';
 import { RunFooter, RunReconciliation, runStatusText } from '../../components/chat/chat-thread/parts.js';
 import { ConversationOutputs, type OutputSelection } from '../../components/chat/conversation-outputs.js';
 import { ConversationSearch } from '../../components/chat/conversation-search.js';
+import { ConfirmDialog } from '../../components/confirm-dialog.js';
+import { FormDialog, FormField } from '../../components/form-dialog.js';
 import { Page, PageHeader, PageNote } from '../../components/page.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
@@ -19,6 +21,7 @@ import { api, type ApprovalRequest } from '../../lib/api.js';
 import { mergeOlderHistory, titleFromDetail } from '../../lib/chat-state.js';
 import { isActivePhase, useChatStore } from '../../lib/chat-store.js';
 import { cn } from '../../lib/cn.js';
+import { focusOf } from '../../lib/dialog-guard.js';
 import { useFormBlocker } from '../../lib/form.js';
 import * as Q from '../../lib/queries.js';
 import { readStorage, writeStorage } from '../../lib/storage.js';
@@ -29,8 +32,6 @@ import {
   type AgentSelectCtx,
   buildHistoryMetrics,
   buildOutputMaps,
-  ChatDeleteDialogs,
-  ChatRenameDialog,
   ChatTopBar,
   type HistoryEntry,
   HistorySidebar,
@@ -41,31 +42,50 @@ import { WelcomeState, welcomeSuggestionsFor } from './welcome-state.js';
 const EMPTY_AGENTS: AgentSummary[] = [];
 const GENERAL_AGENT = '__general__';
 const HISTORY_WIDTH_KEY = 'agentport:chat-history-width';
+const OPEN_UI_HANDLERS = {
+  onToolCall: (i: {
+    conversationId: string;
+    toolName: string;
+    args: Record<string, unknown>;
+    messageId: string;
+    blockKey: string;
+  }) =>
+    api.callOpenUiTool(i.conversationId, i.toolName, {
+      args: i.args,
+      messageId: i.messageId,
+      blockKey: i.blockKey,
+    }),
+  onSaveState: saveOpenUiBlockState,
+  onApprove: (i: { conversationId: string; approvalId: string }) =>
+    api.approveOpenUiTool(i.conversationId, i.approvalId),
+};
+
+const ChatShell = ({ children }: { children: ReactNode }) => (
+  <Page className="mx-auto h-full min-h-0 w-full max-w-220 overflow-y-auto p-6">
+    <PageHeader title="对话" className="sr-only" />
+    {children}
+  </Page>
+);
 
 const ChatThread = memo(function ChatThread(p: Omit<ComponentProps<typeof MessagePane>, 'items'>) {
-  const items = useChatStore((s) => s.items);
-  return <MessagePane {...p} items={items} />;
+  return <MessagePane {...p} items={useChatStore((s) => s.items)} />;
 });
 
-function ChatRunStatus() {
-  const text = useChatStore((s) => (s.phase.kind !== 'idle' ? runStatusText(s.phase, s.items) : ''));
-  return (
-    <div aria-live="polite" role="status" className="sr-only">
-      {text}
-    </div>
-  );
-}
+const ChatRunStatus = () => (
+  <div aria-live="polite" role="status" className="sr-only">
+    {useChatStore((s) => (s.phase.kind !== 'idle' ? runStatusText(s.phase, s.items) : ''))}
+  </div>
+);
 
 function ChatRunFooter({ onRetry }: { onRetry: () => void }) {
   const { phase, items } = useChatStore(useShallow((s) => ({ phase: s.phase, items: s.items })));
-  if (phase.kind === 'idle') return null;
-  return <RunFooter phase={phase} items={items} onRetry={onRetry} />;
+  return phase.kind === 'idle' ? null : <RunFooter phase={phase} items={items} onRetry={onRetry} />;
 }
 
-function storedHistorySize(): RS.ResizableSize {
+const storedHistorySize = (): RS.ResizableSize => {
   const n = Number(readStorage(HISTORY_WIDTH_KEY));
   return Number.isFinite(n) && n > 0 && n <= 100 ? `${n}%` : '240px';
-}
+};
 
 export function ChatPage() {
   const search = useSearch({ from: '/_shell/chat' });
@@ -74,17 +94,15 @@ export function ChatPage() {
   const conversationId = search.conversation ?? null;
   const detail = Q.useConversation(conversationId);
   const serverAgentId = detail.data?.conversation.agentId ?? null;
-  const activeAgentId = serverAgentId ?? search.agent ?? null;
 
   useEffect(() => {
-    if (!serverAgentId || serverAgentId === search.agent) return;
-    void navigate({ to: '/chat', search: (p) => ({ ...p, agent: serverAgentId }), replace: true });
+    if (serverAgentId && serverAgentId !== search.agent)
+      void navigate({ to: '/chat', search: (p) => ({ ...p, agent: serverAgentId }), replace: true });
   }, [serverAgentId, search.agent, navigate]);
 
   if (!conversationId && search.agent && agents.isSuccess && !agents.data.some((a) => a.id === search.agent)) {
     return (
-      <Page className="mx-auto h-full min-h-0 w-full max-w-220 overflow-y-auto p-6">
-        <PageHeader title="对话" className="sr-only" />
+      <ChatShell>
         <EmptyState
           variant="permission"
           scale="page"
@@ -98,19 +116,16 @@ export function ChatPage() {
             </Link>
           }
         />
-      </Page>
+      </ChatShell>
     );
   }
 
   return (
     <ChatWorkspace
-      agents={agents.data ?? EMPTY_AGENTS}
-      agentsReady={agents.isSuccess}
-      agentId={activeAgentId}
+      agentsQuery={agents}
+      agentId={serverAgentId ?? search.agent ?? null}
       conversationId={conversationId}
       detail={detail}
-      agentsError={agents.isError ? agents.error : null}
-      onRetryAgents={() => void agents.refetch()}
       output={
         search.outputRun && search.outputPath
           ? { runId: search.outputRun, path: search.outputPath, mode: search.outputMode ?? 'read' }
@@ -121,29 +136,25 @@ export function ChatPage() {
 }
 
 function ChatWorkspace(p: {
-  agents: AgentSummary[];
-  agentsReady: boolean;
+  agentsQuery: ReturnType<typeof Q.useAgents>;
   agentId: string | null;
   conversationId: string | null;
   detail: ReturnType<typeof Q.useConversation>;
-  agentsError: unknown;
-  onRetryAgents: () => void;
   output: OutputSelection | null;
 }) {
-  const { agents, agentId, conversationId, detail, output } = p;
+  const { agentsQuery, agentId, conversationId, detail, output } = p;
+  const agents = agentsQuery.data ?? EMPTY_AGENTS;
   const navigate = useNavigate();
   const agentsTruncated = Q.useAgentsTruncated().data ?? false;
-  const agent = useMemo(() => agents.find((a) => a.id === agentId) ?? null, [agents, agentId]);
+  const agent = agents.find((a) => a.id === agentId) ?? null;
   const historyAgentId = agentId ?? (conversationId === null ? (agents.find((a) => a.isDefault)?.id ?? null) : null);
-  const agentOptions = useMemo(() => {
-    const specialized = agents
-      .filter((a) => a.enabled && !a.isDefault)
-      .map((a) => ({ value: a.id, label: a.name, agent: a }));
-    return specialized.length > 0 || (agent !== null && !agent.isDefault)
+  const specialized = agents
+    .filter((a) => a.enabled && !a.isDefault)
+    .map((a) => ({ value: a.id, label: a.name, agent: a }));
+  const agentOptions =
+    specialized.length > 0 || (agent !== null && !agent.isDefault)
       ? [{ value: GENERAL_AGENT, label: '通用助手' }, ...specialized]
       : [];
-  }, [agents, agent]);
-  const pickerAgentId = agent && !agent.isDefault ? agent.id : GENERAL_AGENT;
 
   const { hasItems, phase, lastRun, lastRunId, historyOpen, setInput, setHistoryOpen } = useChatStore(
     useShallow((s) => ({
@@ -164,11 +175,7 @@ function ChatWorkspace(p: {
   const workspaceFeedbackRef = useRef(false);
   const approvalInFlight = useRef(false);
   const [renaming, setRenaming] = useState<{ entry: HistoryEntry; trigger: HTMLElement } | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<{
-    id: string;
-    title: string;
-    trigger: HTMLElement;
-  } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string; trigger: HTMLElement } | null>(null);
   const [deletedId, setDeletedId] = useState<string | null>(null);
   const [searchState, setSearchState] = useState<{ trigger: HTMLElement; inSheet: boolean } | null>(null);
   const desktop = useMediaQuery(MEDIA_LG);
@@ -178,20 +185,13 @@ function ChatWorkspace(p: {
   const outputs = Q.useConversationOutputs(conversationId);
   const runApprovals = Q.useRunApprovals(runId || lastRunId, runId !== null);
   const runQuestions = Q.useRunQuestions(runId || lastRunId, runId !== null);
-  const questionsByToolUseId = useMemo(
-    () => new Map((runQuestions.data?.items ?? []).map((q) => [q.toolUseId, q])),
-    [runQuestions.data],
-  );
   const [historyPanels] = useState(RS.createResizableController);
   const [historyCollapsed, setHistoryCollapsed] = useState(true);
-  const [initialHistorySize] = useState(storedHistorySize);
-  const lastHistorySize = useRef<RS.ResizableSize>(initialHistorySize);
+  const lastHistorySize = useRef<RS.ResizableSize>(useState(storedHistorySize)[0]);
   const [workspaceOpen, setWorkspaceOpen] = useState(output !== null);
 
   useEffect(() => {
-    if (desktop && !historyCollapsed) {
-      queueMicrotask(() => historyPanels.resize('history', lastHistorySize.current));
-    }
+    if (desktop && !historyCollapsed) queueMicrotask(() => historyPanels.resize('history', lastHistorySize.current));
   }, [desktop, historyCollapsed, historyPanels]);
 
   const onConversationChange = useCallback(
@@ -200,11 +200,7 @@ function ChatWorkspace(p: {
         to: '/chat',
         search: (prev) => ({
           ...(id !== null && id === prev.conversation
-            ? {
-                outputRun: prev.outputRun,
-                outputPath: prev.outputPath,
-                outputMode: prev.outputMode,
-              }
+            ? { outputRun: prev.outputRun, outputPath: prev.outputPath, outputMode: prev.outputMode }
             : {}),
           ...(agentId && agents.some((a) => a.id === agentId && !a.isDefault) ? { agent: agentId } : {}),
           ...(id ? { conversation: id } : {}),
@@ -213,20 +209,12 @@ function ChatWorkspace(p: {
       }),
     [navigate, agentId, agents],
   );
-  const onSelectOutput = useCallback(
-    (s: OutputSelection) =>
-      void navigate({
-        to: '/chat',
-        search: (prev) => ({
-          ...prev,
-          outputRun: s.runId,
-          outputPath: s.path,
-          outputMode: s.mode,
-        }),
-        replace: true,
-      }),
-    [navigate],
-  );
+  const onSelectOutput = (s: OutputSelection) =>
+    void navigate({
+      to: '/chat',
+      search: (prev) => ({ ...prev, outputRun: s.runId, outputPath: s.path, outputMode: s.mode }),
+      replace: true,
+    });
 
   const stream = useChatStream({
     agentId,
@@ -235,19 +223,6 @@ function ChatWorkspace(p: {
   });
   const sendRef = useRef(stream.send);
   sendRef.current = stream.send;
-
-  useEffect(() => {
-    const s = useChatStore.getState();
-    if (s.pendingAttachments.length > 0) s.setPendingAttachments([]);
-    return () => {
-      const cur = useChatStore.getState();
-      cur.resetConversation(null);
-      cur.setHistoryOpen(false);
-    };
-  }, []);
-  useEffect(() => {
-    if (!running && !hasItems) composerRef.current?.focus();
-  }, [running, hasItems]);
   const {
     resetWorkspace,
     historyPrefix,
@@ -256,10 +231,20 @@ function ChatWorkspace(p: {
     regenerate: streamRegenerate,
     retryStream,
   } = stream;
+
   useEffect(() => {
-    if (useChatStore.getState().conversationId !== conversationId) {
-      resetWorkspace(conversationId);
-    }
+    const s = useChatStore.getState();
+    if (s.pendingAttachments.length > 0) s.setPendingAttachments([]);
+    return () => {
+      useChatStore.getState().resetConversation(null);
+      useChatStore.getState().setHistoryOpen(false);
+    };
+  }, []);
+  useEffect(() => {
+    if (!running && !hasItems) composerRef.current?.focus();
+  }, [running, hasItems]);
+  useEffect(() => {
+    if (useChatStore.getState().conversationId !== conversationId) resetWorkspace(conversationId);
   }, [conversationId, resetWorkspace]);
   useEffect(() => {
     if (!detail.data || running || !historyPrefix) return;
@@ -277,13 +262,10 @@ function ChatWorkspace(p: {
   const deleteMut = Q.useDeleteConversation();
   const deleteBlocker = useFormBlocker(false, deleteMut.isPending);
 
-  const openConversation = useCallback(
-    (id: string) => {
-      if (id !== conversationId) onConversationChange(id);
-      setHistoryOpen(false);
-    },
-    [conversationId, onConversationChange, setHistoryOpen],
-  );
+  const openConversation = (id: string) => {
+    if (id !== conversationId) onConversationChange(id);
+    setHistoryOpen(false);
+  };
   const newConversation = useCallback(
     (carryDraft = false) => {
       resetWorkspace(null, carryDraft);
@@ -300,176 +282,107 @@ function ChatWorkspace(p: {
     newConversation(true);
   }, [deletedId, deleteMut.isPending, deleteBlocker, newConversation]);
 
-  const approveMutate = approveMut.mutate;
-  const denyMutate = denyMut.mutate;
-  const decideApproval = useCallback(
-    (kind: 'approve' | 'deny', item: ApprovalRequest) => {
-      const activeRunId = runId || lastRunId;
-      if (!activeRunId || approvalInFlight.current) return;
-      approvalInFlight.current = true;
-      (kind === 'approve' ? approveMutate : denyMutate)(
-        { runId: activeRunId, approvalId: item.id },
-        {
-          onSettled: () => {
-            approvalInFlight.current = false;
-          },
-          onSuccess: (d) =>
-            toastSuccess(
-              kind === 'approve'
-                ? d.waiting
-                  ? `已批准 ${item.toolName}；仍在等待的调用可继续，无需重发消息`
-                  : '已批准工具。'
-                : d.waiting
-                  ? `已拒绝 ${item.toolName}；等待中的调用会立即收到拒绝`
-                  : '已拒绝工具；本次调用不会执行。',
-            ),
-          onError: toastError,
-        },
-      );
-    },
-    [runId, lastRunId, approveMutate, denyMutate],
-  );
+  const decideApproval = (kind: 'approve' | 'deny', item: ApprovalRequest) => {
+    const activeRunId = runId || lastRunId;
+    if (!activeRunId || approvalInFlight.current) return;
+    approvalInFlight.current = true;
+    (kind === 'approve' ? approveMut : denyMut).mutate(
+      { runId: activeRunId, approvalId: item.id },
+      {
+        onSettled: () => (approvalInFlight.current = false),
+        onSuccess: (d) =>
+          toastSuccess(
+            kind === 'approve'
+              ? d.waiting
+                ? `已批准 ${item.toolName}；仍在等待的调用可继续，无需重发消息`
+                : '已批准工具。'
+              : d.waiting
+                ? `已拒绝 ${item.toolName}；等待中的调用会立即收到拒绝`
+                : '已拒绝工具；本次调用不会执行。',
+          ),
+        onError: toastError,
+      },
+    );
+  };
 
-  const branchMutate = branchMut.mutate;
-  const branch = useCallback(
-    (id: string, fromMessageId?: string) => {
-      const owns = captureRequest();
-      branchMutate(
-        { id, ...defined({ fromMessageId }) },
-        {
-          onSuccess: (c) => owns() && openConversation(c.id),
-          onError: (e) => owns() && toastError(e),
-        },
-      );
-    },
-    [captureRequest, branchMutate, openConversation],
-  );
-  const switchAgent = useCallback(
-    (id: string | null) => {
-      const nextId = id === GENERAL_AGENT ? null : id;
-      if (nextId === agentId) return;
-      resetWorkspace(null, true);
-      void navigate({ to: '/chat', search: nextId === null ? {} : { agent: nextId } });
-    },
-    [agentId, resetWorkspace, navigate],
-  );
-  const { hasNextPage, isFetching, fetchNextPage } = detail;
-  const loadOlder = useCallback(() => {
-    if (!hasNextPage || isFetching || running) return;
-    void fetchNextPage().then((r) => r.isFetchNextPageError && toastError(r.error));
-  }, [hasNextPage, isFetching, fetchNextPage, running]);
-
+  const branch = (id: string, fromMessageId?: string) => {
+    const owns = captureRequest();
+    branchMut.mutate(
+      { id, ...defined({ fromMessageId }) },
+      { onSuccess: (c) => owns() && openConversation(c.id), onError: (e) => owns() && toastError(e) },
+    );
+  };
+  const switchAgent = (id: string | null) => {
+    const nextId = id === GENERAL_AGENT ? null : id;
+    if (nextId === agentId) return;
+    resetWorkspace(null, true);
+    void navigate({ to: '/chat', search: nextId === null ? {} : { agent: nextId } });
+  };
+  const loadOlder = () => {
+    if (detail.hasNextPage && !detail.isFetching && !running)
+      void detail.fetchNextPage().then((r) => r.isFetchNextPageError && toastError(r.error));
+  };
   const openUiAction = useCallback((action: OpenUiAction) => {
-    if (useChatStore.getState().phase.kind !== 'idle') {
-      return void toast.info('当前回复正在生成，请完成后再操作');
-    }
+    if (useChatStore.getState().phase.kind !== 'idle') return void toast.info('当前回复正在生成，请完成后再操作');
     void sendRef.current(action.message, action);
   }, []);
   const openUiSnapshot = useMemo(
-    () => ({
-      ...defined({ conversationId: conversationId ?? undefined }),
-      onToolCall: (i: {
-        conversationId: string;
-        toolName: string;
-        args: Record<string, unknown>;
-        messageId: string;
-        blockKey: string;
-      }) =>
-        api.callOpenUiTool(i.conversationId, i.toolName, {
-          args: i.args,
-          messageId: i.messageId,
-          blockKey: i.blockKey,
-        }),
-      onSaveState: saveOpenUiBlockState,
-      onApprove: (i: { conversationId: string; approvalId: string }) =>
-        api.approveOpenUiTool(i.conversationId, i.approvalId),
-    }),
+    () => ({ ...defined({ conversationId: conversationId ?? undefined }), ...OPEN_UI_HANDLERS }),
     [conversationId],
   );
 
-  const history = useMemo(
-    () =>
-      (conversations.data ?? []).map((c) => ({
-        id: c.id,
-        title: c.title || '未命名会话',
-        updatedAt: c.updatedAt || c.createdAt,
-      })),
-    [conversations.data],
-  );
-  const pendingApprovals = useMemo(
-    () => (runApprovals.data?.items ?? []).filter((a) => a.approvedAt === null && a.deniedAt === null),
-    [runApprovals.data],
-  );
-  const approvalsProp = useMemo(
-    () => ({
+  const { mutate: cancelRun } = cancelMut;
+  const handleCancel = useCallback(() => runId && cancelRun(runId, { onError: toastError }), [runId, cancelRun]);
+
+  const chatFeatures: ChatPaneFeatures = {
+    approvals: {
       pending: approveMut.isPending ? (approveMut.variables?.approvalId ?? null) : null,
       denying: denyMut.isPending ? (denyMut.variables?.approvalId ?? null) : null,
-      onApprove: (item: ApprovalRequest) => decideApproval('approve', item),
-      onDeny: (item: ApprovalRequest) => decideApproval('deny', item),
-    }),
-    [approveMut.isPending, approveMut.variables, denyMut.isPending, denyMut.variables, decideApproval],
-  );
-  const historyMetrics = useMemo(() => buildHistoryMetrics(detail.data), [detail.data]);
-  const outputMaps = useMemo(() => buildOutputMaps(outputs.data?.items), [outputs.data]);
-  const refetchDetail = detail.refetch;
-  const retryDetail = useCallback(() => void refetchDetail(), [refetchDetail]);
-  const fetchMoreOutputs = outputs.fetchNextPage;
-  const runOutputs = useMemo(
-    () => ({
-      ...outputMaps,
+      onApprove: (item) => decideApproval('approve', item),
+      onDeny: (item) => decideApproval('deny', item),
+    },
+    approvalItems: (runApprovals.data?.items ?? []).filter((a) => a.approvedAt === null && a.deniedAt === null),
+    questionsByToolUseId: new Map((runQuestions.data?.items ?? []).map((q) => [q.toolUseId, q])),
+    liveRunId: runId,
+    lastRun,
+    historyMetrics: buildHistoryMetrics(detail.data),
+    runFooter: phase.kind !== 'idle' ? <ChatRunFooter onRetry={retryStream} /> : null,
+    currentRunId: runId ?? lastRunId,
+    runOutputs: {
+      ...buildOutputMaps(outputs.data?.items),
       hasNextPage: outputs.hasNextPage,
       loadingMore: outputs.isFetchingNextPage,
-      onLoadMore: () => void fetchMoreOutputs(),
-    }),
-    [outputMaps, outputs.hasNextPage, outputs.isFetchingNextPage, fetchMoreOutputs],
-  );
-  const handleSelectOutput = useCallback(
-    (s: OutputSelection) => {
-      setWorkspaceOpen(true);
-      onSelectOutput(s);
+      onLoadMore: () => void outputs.fetchNextPage(),
     },
-    [onSelectOutput],
-  );
-  const handleBranchMessage = useCallback(
-    (msgId: string) => {
-      if (conversationId) branch(conversationId, msgId);
-    },
-    [conversationId, branch],
-  );
-  const handleRegenerate = useCallback(() => void streamRegenerate(), [streamRegenerate]);
-  const runFooter = useMemo(
-    () => (phase.kind !== 'idle' ? <ChatRunFooter onRetry={retryStream} /> : null),
-    [phase.kind, retryStream],
-  );
-  const cancelRun = cancelMut.mutate;
-  const handleCancel = useCallback(() => {
-    if (runId) cancelRun(runId, { onError: toastError });
-  }, [runId, cancelRun]);
+    onSelectOutput: (s) => (setWorkspaceOpen(true), onSelectOutput(s)),
+    onBranchMessage: (msgId) => conversationId && branch(conversationId, msgId),
+    branchingMessageId: branchMut.isPending ? (branchMut.variables?.fromMessageId ?? null) : null,
+    onRegenerate: () => void streamRegenerate(),
+    regenerating: stream.regenerating,
+    openUi: agent?.uiFormat === 'openui',
+    onAction: openUiAction,
+    openUiSnapshot,
+  };
 
   const hydrated = stream.hydratedRef.current === conversationId;
-  const agentUnavailable = Boolean(conversationId && agentId && !agent && p.agentsReady);
+  const agentUnavailable = Boolean(conversationId && agentId && !agent && agentsQuery.isSuccess);
   const showWelcome = !hasItems && !running && !detail.isError && (conversationId === null || hydrated);
   const canShowWelcome = showWelcome && (agentId === null || agent !== null);
-  const welcomeNode = useMemo(() => (canShowWelcome ? <WelcomeState agent={agent} /> : null), [canShowWelcome, agent]);
-  const agentCtx = useMemo<AgentSelectCtx>(
-    () => ({
-      agent,
-      agentId: pickerAgentId,
-      options: agentOptions,
-      truncated: agentsTruncated,
-      onSwitch: switchAgent,
-    }),
-    [agent, pickerAgentId, agentOptions, agentsTruncated, switchAgent],
-  );
+  const agentCtx: AgentSelectCtx = {
+    agent,
+    agentId: agent && !agent.isDefault ? agent.id : GENERAL_AGENT,
+    options: agentOptions,
+    truncated: agentsTruncated,
+    onSwitch: switchAgent,
+  };
   const title = conversationId && detail.data ? titleFromDetail(detail.data) : '未命名会话';
 
   if (conversationId && !hasItems && !running && (detail.isError || detail.isPending)) {
     return (
-      <Page className="mx-auto h-full min-h-0 w-full max-w-220 overflow-y-auto p-6">
-        <PageHeader title="对话" className="sr-only" />
+      <ChatShell>
         {detail.isError ? (
           <div className="flex flex-col gap-3">
-            <ErrorState error={detail.error} onRetry={retryDetail} />
+            <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />
             <Button variant="outline" size="sm" className="self-start" onClick={() => onConversationChange(null)}>
               开始新对话
             </Button>
@@ -477,31 +390,36 @@ function ChatWorkspace(p: {
         ) : (
           <LoadingState rows={4} />
         )}
-      </Page>
+      </ChatShell>
     );
   }
 
   const renderHistory = (inSheet: boolean) => (
     <HistorySidebar
       agentCtx={agentCtx}
-      history={history}
+      conversations={conversations}
       pending={
         (historyAgentId !== null && conversations.isPending) ||
         (conversationId !== null && historyAgentId === null && detail.isPending)
       }
-      error={conversations.isError ? conversations.error : null}
-      onRetry={() => void conversations.refetch()}
       conversationId={conversationId}
       branching={branchMut.isPending ? (branchMut.variables?.id ?? null) : null}
       onOpen={openConversation}
       onBranch={branch}
       onOpenSearch={(trigger) => setSearchState({ trigger, inSheet })}
       onRename={(entry, trigger) => setRenaming({ entry, trigger })}
-      hasNextPage={conversations.hasNextPage}
-      loadingMore={conversations.isFetchingNextPage}
-      onLoadMore={() => void conversations.fetchNextPage()}
       onNew={() => newConversation()}
       {...(inSheet ? { onClose: () => setHistoryOpen(false) } : {})}
+    />
+  );
+
+  const outputsView = (inline: boolean, onFeedback: (ref: OutputRef) => void) => (
+    <ConversationOutputs
+      inline={inline}
+      conversationId={conversationId}
+      selection={output}
+      onSelect={onSelectOutput}
+      onFeedback={onFeedback}
     />
   );
 
@@ -509,7 +427,7 @@ function ChatWorkspace(p: {
     <ConversationSearch
       open
       onOpenChange={(open) => !open && setSearchState(null)}
-      finalFocus={() => (searchState.trigger.isConnected ? searchState.trigger : null)}
+      finalFocus={focusOf(searchState.trigger)}
       onSelect={(item) => {
         setSearchState(null);
         setHistoryOpen(false);
@@ -518,31 +436,23 @@ function ChatWorkspace(p: {
     />
   );
   const renameDialog = renaming && (
-    <ChatRenameDialog
-      entry={renaming.entry}
-      trigger={renaming.trigger}
-      pending={renameMut.isPending}
+    <FormDialog
       onClose={() => setRenaming(null)}
-      onRename={(id, nextTitle) => renameMut.mutateAsync({ id, title: nextTitle })}
-    />
+      title="重命名会话"
+      schema={conversationRenameSchema}
+      defaultValues={{ title: renaming.entry.title }}
+      draft="这次修改的标题会丢失。"
+      pending={renameMut.isPending}
+      finalFocus={focusOf(renaming.trigger)}
+      onSubmit={async ({ title: nextTitle }) => {
+        await renameMut.mutateAsync({ id: renaming.entry.id, title: nextTitle });
+      }}
+    >
+      {(form, { pending }) => (
+        <FormField control={form.control} name="title" label="标题" required disabled={pending} />
+      )}
+    </FormDialog>
   );
-  const deleteDialogs = (
-    <ChatDeleteDialogs
-      target={deleteTarget}
-      conversationId={conversationId}
-      pending={deleteMut.isPending}
-      blocker={deleteBlocker}
-      composerRef={composerRef}
-      onClose={() => setDeleteTarget(null)}
-      onDelete={(id) => deleteMut.mutateAsync(id)}
-      onDeletedCurrent={setDeletedId}
-    />
-  );
-
-  const attachOutputRef = (ref: OutputRef) => {
-    useChatStore.getState().setOutputRef(ref);
-    composerRef.current?.focus();
-  };
 
   const column = (
     <Page className="h-full min-h-0 flex-1 gap-0 overflow-hidden bg-surface">
@@ -577,37 +487,25 @@ function ChatWorkspace(p: {
         <ChatThread
           loading={conversationId !== null && !running && !hasItems && !hydrated}
           error={detail.isError ? detail.error : null}
-          onRetry={retryDetail}
+          onRetry={() => void detail.refetch()}
           hasOlder={Boolean(stream.historyPrefix?.conversationId === conversationId && detail.hasNextPage)}
           loadingOlder={detail.isFetchingNextPage}
           onLoadOlder={loadOlder}
           olderDisabled={detail.isFetching || running}
-          approvals={approvalsProp}
-          approvalItems={pendingApprovals}
-          questionsByToolUseId={questionsByToolUseId}
-          liveRunId={runId}
-          lastRun={lastRun}
-          historyMetrics={historyMetrics}
-          runFooter={runFooter}
-          currentRunId={runId ?? lastRunId}
-          runOutputs={runOutputs}
-          onSelectOutput={handleSelectOutput}
-          onBranchMessage={handleBranchMessage}
-          branchingMessageId={branchMut.isPending ? (branchMut.variables?.fromMessageId ?? null) : null}
-          onRegenerate={handleRegenerate}
-          regenerating={stream.regenerating}
           running={running}
-          openUi={agent?.uiFormat === 'openui'}
           streaming={running && phase.kind !== 'detached'}
-          onAction={openUiAction}
-          openUiSnapshot={openUiSnapshot}
-          welcome={welcomeNode}
+          chat={chatFeatures}
+          welcome={canShowWelcome ? <WelcomeState agent={agent} /> : null}
         />
         <ChatRunStatus />
         {isActivePhase(phase) && <RunReconciliation phase={phase} reconcileRun={stream.reconcileRun} />}
-        {p.agentsError ? (
-          <ErrorState error={p.agentsError} onRetry={p.onRetryAgents} title="专家列表刷新失败，保留当前会话" />
-        ) : null}
+        {agentsQuery.isError && (
+          <ErrorState
+            error={agentsQuery.error}
+            onRetry={() => void agentsQuery.refetch()}
+            title="专家列表刷新失败，保留当前会话"
+          />
+        )}
         {runApprovals.isError && <ErrorState error={runApprovals.error} onRetry={() => void runApprovals.refetch()} />}
         {runQuestions.isError && (
           <ErrorState
@@ -616,7 +514,7 @@ function ChatWorkspace(p: {
             onRetry={() => void runQuestions.refetch()}
           />
         )}
-        {showWelcome && (agentId === null || agent !== null) && (
+        {canShowWelcome && (
           <div className="mx-auto flex w-full max-w-220 shrink-0 flex-wrap gap-2 px-6 pb-2">
             {welcomeSuggestionsFor(agent).map(([label, Icon, prompt]) => (
               <Button
@@ -624,13 +522,9 @@ function ChatWorkspace(p: {
                 variant="outline"
                 size="sm"
                 type="button"
-                onClick={() => {
-                  setInput(prompt);
-                  composerRef.current?.focus();
-                }}
+                onClick={() => (setInput(prompt), composerRef.current?.focus())}
               >
-                <Icon data-icon="inline-start" />
-                {label}
+                <Icon data-icon="inline-start" /> {label}
               </Button>
             ))}
           </div>
@@ -645,10 +539,7 @@ function ChatWorkspace(p: {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => {
-                    resetWorkspace(null);
-                    void navigate({ to: '/chat', search: {}, replace: true });
-                  }}
+                  onClick={() => (resetWorkspace(null), void navigate({ to: '/chat', search: {}, replace: true }))}
                 >
                   开始新对话
                 </Button>
@@ -696,90 +587,102 @@ function ChatWorkspace(p: {
           className="w-100! max-w-full! gap-0 p-0"
         >
           <SheetTitle className="sr-only">会话成果</SheetTitle>
-          <ConversationOutputs
-            conversationId={conversationId}
-            selection={output}
-            onSelect={onSelectOutput}
-            onFeedback={(ref) => {
-              useChatStore.getState().setOutputRef(ref);
-              workspaceFeedbackRef.current = true;
-              setWorkspaceOpen(false);
-            }}
-          />
+          {outputsView(false, (ref) => {
+            useChatStore.getState().setOutputRef(ref);
+            workspaceFeedbackRef.current = true;
+            setWorkspaceOpen(false);
+          })}
         </SheetContent>
       </Sheet>
       {desktop ? (
-        <div className="flex min-h-0 w-full">
-          <RS.Resizable
-            orientation="horizontal"
-            controller={historyPanels}
-            className="min-h-0 w-full"
-            onLayoutCommit={(next, details) => {
-              if ((details.reason === 'drag' || details.reason === 'step-key') && next[0]) {
-                writeStorage(HISTORY_WIDTH_KEY, String(next[0]));
-              }
-            }}
-            onLayoutChange={(next) => {
-              if (next[0]) lastHistorySize.current = `${next[0]}%`;
-              setHistoryCollapsed(next[0] === 0);
-            }}
+        <RS.Resizable
+          orientation="horizontal"
+          controller={historyPanels}
+          className="min-h-0 w-full"
+          onLayoutCommit={(next, details) => {
+            if ((details.reason === 'drag' || details.reason === 'step-key') && next[0])
+              writeStorage(HISTORY_WIDTH_KEY, String(next[0]));
+          }}
+          onLayoutChange={(next) => {
+            if (next[0]) lastHistorySize.current = `${next[0]}%`;
+            setHistoryCollapsed(next[0] === 0);
+          }}
+        >
+          <RS.ResizablePanel
+            id="history"
+            defaultSize={historyCollapsed ? 0 : lastHistorySize.current}
+            minSize="200px"
+            maxSize="360px"
+            collapsible
           >
-            <RS.ResizablePanel
-              id="history"
-              defaultSize={historyCollapsed ? 0 : lastHistorySize.current}
-              minSize="200px"
-              maxSize="360px"
-              collapsible
-            >
-              {!historyCollapsed && (
-                <aside
-                  id="chat-history"
-                  className="flex h-full min-w-0 flex-col gap-3 overflow-hidden bg-surface"
-                  aria-label="会话历史"
+            {!historyCollapsed && (
+              <aside
+                id="chat-history"
+                className="flex h-full min-w-0 flex-col gap-3 overflow-hidden bg-surface"
+                aria-label="会话历史"
+              >
+                {renderHistory(false)}
+              </aside>
+            )}
+          </RS.ResizablePanel>
+          <RS.ResizableHandle
+            disabled={historyCollapsed}
+            className={historyCollapsed ? 'hidden' : 'w-px border-r'}
+            aria-label="调整会话列表宽度"
+          />
+          <RS.ResizablePanel id="chat" minSize={wide && workspaceOpen ? '800px' : '400px'}>
+            <div className="flex h-full min-h-0">
+              <div className="relative min-w-0 flex-1">{column}</div>
+              {wide && (
+                <div
+                  inert={!workspaceOpen}
+                  aria-hidden={!workspaceOpen}
+                  className={cn(
+                    'h-full shrink-0 overflow-hidden transition-[width] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+                    workspaceOpen ? 'w-[400px]' : 'w-0',
+                  )}
                 >
-                  {renderHistory(false)}
-                </aside>
+                  {outputsView(true, (ref) => {
+                    useChatStore.getState().setOutputRef(ref);
+                    composerRef.current?.focus();
+                  })}
+                </div>
               )}
-            </RS.ResizablePanel>
-            <RS.ResizableHandle
-              disabled={historyCollapsed}
-              className={historyCollapsed ? 'hidden' : 'w-px border-r'}
-              aria-label="调整会话列表宽度"
-            />
-            <RS.ResizablePanel id="chat" minSize={wide && workspaceOpen ? '800px' : '400px'}>
-              <div className="flex h-full min-h-0">
-                <div className="relative min-w-0 flex-1">{column}</div>
-                {wide && (
-                  <div
-                    inert={!workspaceOpen}
-                    aria-hidden={!workspaceOpen}
-                    className={cn(
-                      'h-full shrink-0 overflow-hidden transition-[width] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-                      workspaceOpen ? 'w-[400px]' : 'w-0',
-                    )}
-                  >
-                    <ConversationOutputs
-                      inline
-                      conversationId={conversationId}
-                      selection={output}
-                      onSelect={onSelectOutput}
-                      onFeedback={attachOutputRef}
-                    />
-                  </div>
-                )}
-              </div>
-            </RS.ResizablePanel>
-          </RS.Resizable>
-          {renameDialog}
-          {deleteDialogs}
-        </div>
+            </div>
+          </RS.ResizablePanel>
+        </RS.Resizable>
       ) : (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {column}
-          {!historyOpen && renameDialog}
-          {deleteDialogs}
-        </div>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">{column}</div>
       )}
+      {(desktop || !historyOpen) && renameDialog}
+      {deleteTarget && (
+        <ConfirmDialog
+          open
+          onClose={() => setDeleteTarget(null)}
+          title="删除会话？"
+          description={`「${deleteTarget.title}」及其消息、运行记录会被永久删除，无法恢复。`}
+          confirmLabel="删除会话"
+          onConfirm={async () => {
+            await deleteMut.mutateAsync(deleteTarget.id);
+            if (deleteTarget.id === conversationId) setDeletedId(deleteTarget.id);
+            toastSuccess('会话已删除');
+          }}
+          finalFocus={() =>
+            deleteTarget.trigger.isConnected && !deleteTarget.trigger.matches(':disabled')
+              ? deleteTarget.trigger
+              : composerRef.current
+          }
+        />
+      )}
+      <ConfirmDialog
+        open={deleteBlocker.status === 'blocked'}
+        onClose={() => deleteBlocker.reset?.()}
+        title="会话正在删除"
+        description="正在删除会话，请等待请求完成。"
+        confirmLabel="放弃并离开"
+        confirmDisabled={deleteMut.isPending}
+        onConfirm={async () => deleteBlocker.proceed()}
+      />
       {searchState && !searchState.inSheet && searchDialog}
     </div>
   );

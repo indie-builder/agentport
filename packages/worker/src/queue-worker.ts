@@ -3,6 +3,8 @@ import { SUPERVISOR_CANCEL_GRACE_MS } from '@agentport/shared';
 import { createBunRedisClient, type Job, type Processor, Queue, Worker } from 'bullmq';
 import { RedisClient } from 'bun';
 
+import { startIntervalTicker } from './interval-ticker.js';
+
 export function createBullConnection(redisUrl: string) {
   const tracked = new Set<RedisClient>();
   const track = (c: RedisClient): RedisClient => {
@@ -34,11 +36,12 @@ export function openQueue<T = unknown>(
     connection: conn.connection,
     ...(opts?.prefix === undefined ? {} : { prefix: opts.prefix }),
   });
-  const logger = opts?.logger;
-  const onError =
+  const log = opts?.logger;
+  queue.on(
+    'error',
     opts?.onError ??
-    (logger ? (err: Error) => logEvent(logger, 'queue error', { queue: name }, 'error', { err }) : () => undefined);
-  queue.on('error', onError);
+      (log ? (err: Error) => logEvent(log, 'queue error', { queue: name }, 'error', { err }) : () => undefined),
+  );
   return {
     queue,
     connection: conn.connection,
@@ -64,7 +67,7 @@ export async function withQueue<T, R>(
   }
 }
 
-export function startRedisWorker<Data>(opts: {
+export function startRedisWorker<Data>(o: {
   queue: string;
   redisUrl: string;
   logger: Logger;
@@ -78,28 +81,49 @@ export function startRedisWorker<Data>(opts: {
 }) {
   const closing = new AbortController();
   const onAbort = () => closing.abort();
-  opts.externalSignal?.addEventListener('abort', onAbort, { once: true });
-  if (opts.externalSignal?.aborted) closing.abort();
-  const conn = createBullConnection(opts.redisUrl);
-  const worker = new Worker<Data>(opts.queue, opts.processor(closing.signal), {
+  o.externalSignal?.addEventListener('abort', onAbort, { once: true });
+  if (o.externalSignal?.aborted) closing.abort();
+  const conn = createBullConnection(o.redisUrl);
+  const worker = new Worker<Data>(o.queue, o.processor(closing.signal), {
     connection: conn.connection,
-    ...(opts.prefix === undefined ? {} : { prefix: opts.prefix }),
-    concurrency: opts.concurrency ?? 1,
+    ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
+    concurrency: o.concurrency ?? 1,
   });
-  worker.on('error', (err) => logEvent(opts.logger, 'queue error', { queue: opts.queue }, 'error', { err }));
+  worker.on('error', (err) => logEvent(o.logger, 'queue error', { queue: o.queue }, 'error', { err }));
   worker.on('failed', (job, err) => {
-    if (opts.onFailed) return void opts.onFailed(job, err);
-    const meta = { jobId: job?.id, ...(opts.includeErrorInFailedLog ? { err } : {}) };
-    opts.logger.warn(meta, opts.failureMessage ?? `${opts.queue} job failed`);
+    if (o.onFailed) return void o.onFailed(job, err);
+    o.logger.warn(
+      { jobId: job?.id, ...(o.includeErrorInFailedLog ? { err } : {}) },
+      o.failureMessage ?? `${o.queue} job failed`,
+    );
   });
   return {
     waitUntilReady: () => worker.waitUntilReady(),
     close: async () => {
       closing.abort();
-      opts.externalSignal?.removeEventListener('abort', onAbort);
+      o.externalSignal?.removeEventListener('abort', onAbort);
       await worker.close().catch(() => undefined);
       await conn.close();
     },
+  };
+}
+
+export function startQueueReconciler<T = unknown>(o: {
+  redisUrl: string;
+  queue: string;
+  intervalMs: number;
+  logger: Logger;
+  label: string;
+  tick: (queue: Queue<T>) => Promise<void>;
+}) {
+  const qh = openQueue<T>(o.redisUrl, o.queue, { onError: () => o.logger.warn(`${o.label} queue connection failed`) });
+  const stop = startIntervalTicker(
+    () => o.tick(qh.queue).catch((err: unknown) => o.logger.error({ err }, `${o.label} reconcile failed`)),
+    o.intervalMs,
+  );
+  return async () => {
+    await stop();
+    await qh.close();
   };
 }
 
@@ -117,7 +141,7 @@ export async function waitClose(promise: Promise<unknown>, ms: number): Promise<
 
 export type ShutdownStep = [label: string, close: () => Promise<unknown>];
 
-export async function runShutdown(opts: {
+export async function runShutdown(o: {
   abort: () => void;
   logError: (label: string, err: unknown) => void;
   workers: ShutdownStep[];
@@ -134,17 +158,17 @@ export async function runShutdown(opts: {
       return true;
     } catch (err) {
       failed = true;
-      opts.logError(label, err);
+      o.logError(label, err);
       return false;
     }
   };
-  opts.abort();
-  const [runs, others] = [Promise.all(opts.workers.map(run)), Promise.all(opts.steps.map(run))];
-  const runsOk = await waitClose(runs, opts.runsTimeoutMs ?? WORKER_RUNS_CLOSE_TIMEOUT_MS);
-  const provOk = await run(opts.provider);
+  o.abort();
+  const [runs, others] = [Promise.all(o.workers.map(run)), Promise.all(o.steps.map(run))];
+  const runsOk = await waitClose(runs, o.runsTimeoutMs ?? WORKER_RUNS_CLOSE_TIMEOUT_MS);
+  const provOk = await run(o.provider);
   const othersOk = await waitClose(others, 5_000);
   let finalOk = true;
-  for (const s of opts.finalSteps) finalOk = (await waitClose(run(s), 5_000)) && finalOk;
-  if (runsOk && provOk && othersOk && finalOk) await waitClose(run(opts.database), 2_000);
+  for (const s of o.finalSteps) finalOk = (await waitClose(run(s), 5_000)) && finalOk;
+  if (runsOk && provOk && othersOk && finalOk) await waitClose(run(o.database), 2_000);
   return failed ? 1 : 0;
 }

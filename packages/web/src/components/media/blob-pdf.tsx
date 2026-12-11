@@ -40,16 +40,11 @@ export function BlobPdf(p: { blob: Blob; title: string; className?: string; page
   }, [p.blob, ok]);
 
   const cur = st?.blob === p.blob ? st : null;
-  if (!ok)
+  const err = !ok ? 'unsupported' : cur?.status === 'invalid' || cur?.status === 'readerror' ? cur.status : null;
+  if (err)
     return (
       <p role="alert" className={NOTICE_CLS}>
-        {MSG.unsupported}
-      </p>
-    );
-  if (cur?.status === 'invalid' || cur?.status === 'readerror')
-    return (
-      <p role="alert" className={NOTICE_CLS}>
-        {MSG[cur.status]}
+        {MSG[err]}
       </p>
     );
   if (cur?.status !== 'ready')

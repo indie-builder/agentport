@@ -3,16 +3,13 @@ import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 
-import { startIntervalTicker } from '../interval-ticker.js';
 import { queueState } from '../queue-state.js';
-import { openQueue, withQueue } from '../queue-worker.js';
+import { startQueueReconciler, withQueue } from '../queue-worker.js';
 import { resolveLocalImageId } from '../sandbox/docker.js';
 import type { RuntimeEnvironmentResolver } from '../sandbox/sessions.js';
 import { RUNTIME_ENVIRONMENT_BUILD_JOB, RUNTIME_ENVIRONMENT_BUILD_TIMEOUT_MS } from './build.js';
 
-const DEFAULT_RETRY_MS = 60_000;
-const RECONCILE_MS = 5 * 60_000;
-const BUILDING_GRACE_MS = 5 * 60_000;
+const [DEFAULT_RETRY_MS, RECONCILE_MS, BUILDING_GRACE_MS] = [60_000, 5 * 60_000, 5 * 60_000];
 const QUEUED_STALE_MS = 2 * RUNTIME_ENVIRONMENT_BUILD_TIMEOUT_MS;
 const BUILD_LOST_ERROR = 'runtime environment build worker lost track of this build';
 
@@ -39,19 +36,14 @@ export async function ensureDefaultEnvironmentWithRetry(deps: {
   logger: Logger;
 }): Promise<() => Promise<void>> {
   const ensureOnce = async () => {
-    if ((await repo.platform.getDefaultRuntimeEnvironment(deps.db)) !== null) {
-      await repo.agents.publishDefaultAgentIfNeeded(deps.db);
-      return;
+    if ((await repo.platform.getDefaultRuntimeEnvironment(deps.db)) === null) {
+      await deps.ensureImage(deps.sandboxImage, deps.signal);
+      const imageId = await resolveLocalImageId(deps.sandboxImage);
+      if (imageId === null) throw new Error(`sandbox image ${deps.sandboxImage} is not present locally after pull`);
+      await repo.platform.ensureDefaultRuntimeEnvironment(deps.db, { imageTag: deps.sandboxImage, imageId });
+      deps.logger.info({ image: deps.sandboxImage, imageId }, 'default runtime environment registered');
     }
-    await deps.ensureImage(deps.sandboxImage, deps.signal);
-    const imageId = await resolveLocalImageId(deps.sandboxImage);
-    if (imageId === null) throw new Error(`sandbox image ${deps.sandboxImage} is not present locally after pull`);
-    await repo.platform.ensureDefaultRuntimeEnvironment(deps.db, {
-      imageTag: deps.sandboxImage,
-      imageId,
-    });
     await repo.agents.publishDefaultAgentIfNeeded(deps.db);
-    deps.logger.info({ image: deps.sandboxImage, imageId }, 'default runtime environment registered');
   };
 
   try {
@@ -64,9 +56,7 @@ export async function ensureDefaultEnvironmentWithRetry(deps: {
     );
   }
 
-  let timer: NodeJS.Timeout | undefined;
-  let running = Promise.resolve();
-  let stopped = false;
+  let [timer, running, stopped] = [undefined as NodeJS.Timeout | undefined, Promise.resolve(), false];
   const attempt = () => {
     if (stopped || deps.signal.aborted) return;
     running = ensureOnce().catch((err: unknown) => {
@@ -117,15 +107,17 @@ export async function syncStaleRuntimeEnvironments(deps: {
               { versionId: ver.id, autoPublishIfOnlineVersionId: env.onlineVersionId },
               S.runtimeBuildEnqueueOptions(ver.id),
             );
-            const meta = {
-              environmentId: env.environmentId,
-              environmentName: env.environmentName,
-              versionId: ver.id,
-              previousOnlineVersionId: env.onlineVersionId,
-              previousBaseImageId: env.onlineBaseImageId,
-              currentBaseImageId: baseId,
-            };
-            deps.logger.info(meta, 'queued stale runtime environment rebuild');
+            deps.logger.info(
+              {
+                environmentId: env.environmentId,
+                environmentName: env.environmentName,
+                versionId: ver.id,
+                previousOnlineVersionId: env.onlineVersionId,
+                previousBaseImageId: env.onlineBaseImageId,
+                currentBaseImageId: baseId,
+              },
+              'queued stale runtime environment rebuild',
+            );
           } catch (err) {
             await repo.platform
               .failRuntimeEnvironmentBuild(deps.db, ver.id, BUILD_ENQUEUE_FAILED_MESSAGE)
@@ -144,48 +136,42 @@ export async function syncStaleRuntimeEnvironments(deps: {
   );
 }
 
-export function startRuntimeEnvironmentBuildReconciler(input: { db: Database; logger: Logger; redisUrl: string }) {
-  const qh = openQueue<{ versionId: string }>(input.redisUrl, S.RUNTIME_ENVIRONMENT_BUILDS_QUEUE, {
-    onError: () => input.logger.warn('runtime environment build queue connection failed'),
-  });
-  const tick = async () => {
-    const now = Date.now();
-    for (const row of await repo.platform.listPendingRuntimeEnvironmentBuilds(input.db)) {
-      if (row.status === 'building' && now - (row.startedAt ?? row.createdAt).getTime() < BUILDING_GRACE_MS) continue;
-      const state = await queueState(qh.queue, row.id).catch(() => undefined);
-      if (state === undefined) continue;
-      if (row.status === 'building') {
-        const timedOut =
-          row.startedAt !== null && now - row.startedAt.getTime() > 2 * RUNTIME_ENVIRONMENT_BUILD_TIMEOUT_MS;
-        if (!timedOut && state === 'active') continue;
-        const error = timedOut ? BUILD_TIMEOUT_MESSAGE : BUILD_LOST_ERROR;
-        await repo.platform.failRuntimeEnvironmentBuild(input.db, row.id, error);
-        input.logger.warn({ versionId: row.id, error }, 'runtime environment build reconciled as failed');
-        continue;
-      }
-      if (state === 'active') continue;
-      if (state !== null && S.isActiveJobState(state)) {
-        if (now - row.createdAt.getTime() > QUEUED_STALE_MS) {
-          await repo.platform.failRuntimeEnvironmentBuild(input.db, row.id, '构建排队超时');
-          input.logger.warn({ versionId: row.id }, 'stale queued runtime environment build reconciled as failed');
+export const startRuntimeEnvironmentBuildReconciler = (input: { db: Database; logger: Logger; redisUrl: string }) =>
+  startQueueReconciler<{ versionId: string }>({
+    redisUrl: input.redisUrl,
+    queue: S.RUNTIME_ENVIRONMENT_BUILDS_QUEUE,
+    intervalMs: RECONCILE_MS,
+    logger: input.logger,
+    label: 'runtime environment build',
+    tick: async (queue) => {
+      const now = Date.now();
+      for (const row of await repo.platform.listPendingRuntimeEnvironmentBuilds(input.db)) {
+        if (row.status === 'building' && now - (row.startedAt ?? row.createdAt).getTime() < BUILDING_GRACE_MS) continue;
+        const state = await queueState(queue, row.id).catch(() => undefined);
+        if (state === undefined) continue;
+        if (row.status === 'building') {
+          const timedOut = row.startedAt !== null && now - row.startedAt.getTime() > QUEUED_STALE_MS;
+          if (!timedOut && state === 'active') continue;
+          const error = timedOut ? BUILD_TIMEOUT_MESSAGE : BUILD_LOST_ERROR;
+          await repo.platform.failRuntimeEnvironmentBuild(input.db, row.id, error);
+          input.logger.warn({ versionId: row.id, error }, 'runtime environment build reconciled as failed');
+          continue;
         }
-        continue;
+        if (state === 'active') continue;
+        if (state !== null && S.isActiveJobState(state)) {
+          if (now - row.createdAt.getTime() > QUEUED_STALE_MS) {
+            await repo.platform.failRuntimeEnvironmentBuild(input.db, row.id, '构建排队超时');
+            input.logger.warn({ versionId: row.id }, 'stale queued runtime environment build reconciled as failed');
+          }
+          continue;
+        }
+        try {
+          if (state !== null) await queue.remove(row.id).catch(() => undefined);
+          await queue.add(RUNTIME_ENVIRONMENT_BUILD_JOB, { versionId: row.id }, S.runtimeBuildEnqueueOptions(row.id));
+          input.logger.warn({ versionId: row.id }, 'runtime environment build re-enqueued');
+        } catch (err) {
+          input.logger.warn({ err, versionId: row.id }, 'runtime environment build re-enqueue failed');
+        }
       }
-      try {
-        if (state !== null) await qh.queue.remove(row.id).catch(() => undefined);
-        await qh.queue.add(RUNTIME_ENVIRONMENT_BUILD_JOB, { versionId: row.id }, S.runtimeBuildEnqueueOptions(row.id));
-        input.logger.warn({ versionId: row.id }, 'runtime environment build re-enqueued');
-      } catch (err) {
-        input.logger.warn({ err, versionId: row.id }, 'runtime environment build re-enqueue failed');
-      }
-    }
-  };
-  const stopTicker = startIntervalTicker(
-    () => tick().catch((err: unknown) => input.logger.error({ err }, 'runtime environment build reconcile failed')),
-    RECONCILE_MS,
-  );
-  return async () => {
-    await stopTicker();
-    await qh.close();
-  };
-}
+    },
+  });

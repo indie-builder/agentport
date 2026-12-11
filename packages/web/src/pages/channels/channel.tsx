@@ -13,6 +13,7 @@ import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useMe
 import { AgentAvatar } from '../../components/agent/agent-avatar.js';
 import { Composer } from '../../components/chat/chat-thread/composer.js';
 import { MessagePane } from '../../components/chat/chat-thread/message-pane.js';
+import { StaleNote } from '../../components/chat/chat-thread/parts.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { Page, PageBody, PageHeader, PageTopbar } from '../../components/page.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
@@ -23,35 +24,22 @@ import { authenticated, can } from '../../lib/access.js';
 import { readFileBase64 } from '../../lib/browser-files.js';
 import * as CS from '../../lib/channel-state.js';
 import type { ChatItem } from '../../lib/chat-state.js';
-import { type RunMetrics, useChatStore } from '../../lib/chat-store.js';
+import { useChatStore } from '../../lib/chat-store.js';
 import { cn } from '../../lib/cn.js';
+import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import { shortId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastError } from '../../lib/toast.js';
 import { useChannelStream } from '../../lib/use-channel-stream.js';
-import { ChannelRunControls, ChannelRunSheet, StaleNote } from './channel-run-sheet.js';
+import { ChannelRunControls, ChannelRunSheet } from './channel-run-sheet.js';
 import { ChannelHandoffDialog, ChannelSettingsButton, ROLE_LABEL } from './channel-settings.js';
 
 type MentionTarget = { agentId: string; name: string };
-
 const EMPTY_APPROVALS: never[] = [];
-
-const PANE_BASE = {
-  approvalItems: [] as never[],
-  liveRunId: null,
-  lastRun: null,
-  historyMetrics: new Map() as ReadonlyMap<string, RunMetrics>,
-  currentRunId: null,
-  branchingMessageId: null,
-  openUi: false,
-  scrollPreviousItemPeek: 0,
-};
-const COMPOSER_BASE = { agent: null, welcome: false };
 const BACK_CLS =
   'inline-flex size-7 shrink-0 items-center justify-center rounded-icon text-muted-foreground transition-colors duration-150 ease-out-soft hover:bg-hover hover:text-fg lg:hidden';
 const NAV_ITEM =
   'flex h-8 min-w-0 items-center gap-2 rounded-item px-2.5 text-sm transition-colors duration-150 ease-out-soft';
-const PILL_CLS = 'flex min-w-0 items-center gap-1.5 rounded-pill bg-sunken px-2 py-1 text-xs text-muted-foreground';
 const HDR_ROW = 'flex min-w-0 items-center gap-2 text-xs text-muted-foreground';
 
 const mLabel = (m: ChannelMember) => m.name ?? shortId(m.businessId);
@@ -77,25 +65,29 @@ const AvatarDot = (p: { text: string; title?: string; cls?: string }) => (
   </span>
 );
 
-function makeOptimistic(cid: string, bizId: string | null, id: string, body: string, files: File[]): ChannelMessage {
-  return {
-    id: `local-${id}`,
-    channelId: cid,
-    seq: Number.MAX_SAFE_INTEGER,
-    kind: 'human',
-    authorBusinessId: bizId,
-    agentId: null,
-    runId: null,
-    body,
-    clientMessageId: id,
-    sourceMessageId: null,
-    createdAt: new Date().toISOString(),
-    attachments: files.flatMap((f) => {
-      const mimeType = attachmentMimeForFilename(f.name);
-      return mimeType ? [{ id: '', sha256: '', filename: f.name, mimeType, size: f.size }] : [];
-    }),
-  };
-}
+const makeOptimistic = (
+  cid: string,
+  bizId: string | null,
+  id: string,
+  body: string,
+  files: File[],
+): ChannelMessage => ({
+  id: `local-${id}`,
+  channelId: cid,
+  seq: Number.MAX_SAFE_INTEGER,
+  kind: 'human',
+  authorBusinessId: bizId,
+  agentId: null,
+  runId: null,
+  body,
+  clientMessageId: id,
+  sourceMessageId: null,
+  createdAt: new Date().toISOString(),
+  attachments: files.flatMap((f) => {
+    const mimeType = attachmentMimeForFilename(f.name);
+    return mimeType ? [{ id: '', sha256: '', filename: f.name, mimeType, size: f.size }] : [];
+  }),
+});
 
 export function ChannelPage({ channelId }: { channelId: string }) {
   const d = Q.useChannel(channelId);
@@ -127,27 +119,6 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
   const agents = Q.useAgents();
   const stream = useChannelStream(ch.id);
   const approvals = Q.useChannelApprovals(ch.id);
-  const stopMut = Q.useStopChannelRun(ch.id);
-  const approveMut = Q.useApproveChannelApproval(ch.id);
-  const denyMut = Q.useDenyChannelApproval(ch.id);
-  const ops = useMemo(
-    () => ({
-      stop: { isPending: stopMut.isPending, variables: stopMut.variables, mutate: stopMut.mutate },
-      approve: { isPending: approveMut.isPending, variables: approveMut.variables, mutate: approveMut.mutate },
-      deny: { isPending: denyMut.isPending, variables: denyMut.variables, mutate: denyMut.mutate },
-    }),
-    [
-      stopMut.isPending,
-      stopMut.variables,
-      stopMut.mutate,
-      approveMut.isPending,
-      approveMut.variables,
-      approveMut.mutate,
-      denyMut.isPending,
-      denyMut.variables,
-      denyMut.mutate,
-    ],
-  );
   const { mutate: markRead } = Q.useMarkChannelRead(ch.id);
   const olderMut = Q.useLoadOlderChannelMessages(ch.id);
   const postMsg = Q.usePostChannelMessage(ch.id);
@@ -164,6 +135,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
   const inputRef = useRef('');
   const pendingSend = useRef<{ id: string; key: string } | null>(null);
   const sendingRef = useRef(false);
+  const { ref: runSheetTriggerRef, capture: captureRunTrigger } = useTriggerFocus();
   const [input, setInput] = useState('');
   const [caret, setCaret] = useState(0);
   const [mentions, setMentions] = useState<MentionTarget[]>([]);
@@ -181,13 +153,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
       ch.agentBindings.flatMap((b) => {
         const a = agById.get(b.agentId);
         return b.status === 'active' && a?.enabled !== false
-          ? [
-              {
-                agentId: b.agentId,
-                name: a?.name ?? shortId(b.agentId),
-                autoWakeOnAll: b.autoWakeOnAll,
-              },
-            ]
+          ? [{ agentId: b.agentId, name: a?.name ?? shortId(b.agentId), autoWakeOnAll: b.autoWakeOnAll }]
           : [];
       }),
     [ch.agentBindings, agById],
@@ -204,11 +170,6 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
   for (const r of stream.activeRuns) runInfo.set(r.runId, { agentId: r.agentId, initiatedBy: r.initiatedBy });
   for (const s of Object.values(stream.streams))
     if (!runInfo.has(s.runId)) runInfo.set(s.runId, { agentId: s.agentId, initiatedBy: s.initiatedBy });
-  const runInfoRef = useRef(runInfo);
-  runInfoRef.current = runInfo;
-  const canAnswerFor = (rid: string) =>
-    ch.archivedAt === null &&
-    (role === 'owner' || role === 'admin' || (role === 'member' && runInfo.get(rid)?.initiatedBy === bizId));
   const activeAg = new Set(stream.activeRuns.map((r) => r.agentId));
   const pendingApprovals = approvals.data ?? EMPTY_APPROVALS;
   const waitAg = new Set(
@@ -226,62 +187,16 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
     () => CS.appendStreamsToTimeline(historyTimeline, stream.streams),
     [historyTimeline, stream.streams],
   );
-  const metaRef = useRef({ history: historyTimeline.meta, stream: timeline.streamMeta });
-  metaRef.current = { history: historyTimeline.meta, stream: timeline.streamMeta };
   const hasRunning = stream.activeRuns.length > 0 || Object.values(stream.streams).some((s) => s.status === 'running');
   useEffect(() => {
     lastReadRef.current = Math.max(lastReadRef.current, self?.lastReadSeq ?? 0);
   }, [self?.lastReadSeq]);
-
-  const readCtx = useRef({
-    items: timeline.items,
-    messages: stream.messages,
-    seq: self?.lastReadSeq ?? 0,
-  });
-  readCtx.current = {
-    items: timeline.items,
-    messages: stream.messages,
-    seq: self?.lastReadSeq ?? 0,
-  };
-  const markVisibleRead = useCallback(
-    (ids: string[]) => {
-      const c = readCtx.current;
-      const seqById = new Map(c.messages.filter((m) => !m.id.startsWith('local-')).map((m) => [m.id, m.seq]));
-      const seq = CS.visibleReadSeq(c.items, ids, seqById);
-      const known = Math.max(lastReadRef.current, c.seq);
-      if (seq <= known) return;
-      lastReadRef.current = seq;
-      markRead(seq, {
-        onError: () => {
-          lastReadRef.current = known;
-        },
-      });
-    },
-    [markRead],
-  );
-
-  const messagesRef = useRef(stream.messages);
-  messagesRef.current = stream.messages;
-  const loadOlderMutate = olderMut.mutateAsync;
-  const loadOlderPending = olderMut.isPending;
-  const loadOlder = useCallback(async () => {
-    const first = !loadOlderPending && messagesRef.current.find((m) => !m.id.startsWith('local-'));
-    if (!first) return;
-    try {
-      if ((await loadOlderMutate(first.seq)).length < Q.CHANNEL_MESSAGES_PAGE_SIZE) setOlderExhausted(true);
-    } catch (e) {
-      toastError(e);
-    }
-  }, [loadOlderPending, loadOlderMutate]);
-
   useEffect(() => {
-    if (useChatStore.getState().pendingAttachments.length > 0) {
-      useChatStore.getState().setPendingAttachments([]);
-    }
+    const clear = () =>
+      useChatStore.getState().pendingAttachments.length > 0 && useChatStore.getState().setPendingAttachments([]);
+    clear();
     return () => {
-      if (useChatStore.getState().pendingAttachments.length > 0) {
-        useChatStore.getState().setPendingAttachments([]);
-      }
+      clear();
     };
   }, [ch.id]);
 
@@ -337,32 +252,16 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
       !canPost ||
       postMsg.isPending ||
       sendingRef.current ||
-      (!input.trim() && useChatStore.getState().pendingAttachments.length === 0)
+      (!input.trim() && !useChatStore.getState().pendingAttachments.length)
     )
       return;
     if (!notifyAll) return sendMessage(false);
-    if (notifyOver) {
-      toastError(new Error(`一次最多唤醒 ${CHANNEL_MAX_WAKE_AGENTS} 个智能体，请减少 @ 或关闭通知全部。`));
-      return;
-    }
+    if (notifyOver)
+      return toastError(new Error(`一次最多唤醒 ${CHANNEL_MAX_WAKE_AGENTS} 个智能体，请减少 @ 或关闭通知全部。`));
     setConfirmNotify(true);
   };
-  const sendRef = useRef(send);
-  sendRef.current = send;
-  const sendComposer = useCallback(() => sendRef.current(), []);
 
   const mentionOpts = mention ? bound.filter((a) => a.name.toLowerCase().includes(mention.query.toLowerCase())) : [];
-  const mentionsRef = useRef(mentions);
-  mentionsRef.current = mentions;
-  const changeInput = useCallback((next: string, pos: number | null) => {
-    const at = pos ?? next.length;
-    inputRef.current = next;
-    setInput(next);
-    setCaret(at);
-    setMention(CS.mentionQueryAt(next, at));
-    const kept = CS.pruneMentions(next, mentionsRef.current);
-    if (kept.length !== mentionsRef.current.length) setMentions((prev) => prev.filter((m) => kept.includes(m.agentId)));
-  }, []);
   const mentionMenu = useMentionList(
     {
       open: mention !== null && mentionOpts.length > 0,
@@ -387,10 +286,64 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
     },
     textareaRef,
   );
-  const mentionApiRef = useRef(mentionMenu.api);
-  mentionApiRef.current = mentionMenu.api;
+
+  const live = {
+    runInfo,
+    historyMeta: historyTimeline.meta,
+    streamMeta: timeline.streamMeta,
+    items: timeline.items,
+    messages: stream.messages,
+    seq: self?.lastReadSeq ?? 0,
+    send,
+    mentions,
+    mentionApi: mentionMenu.api,
+  };
+  const liveRef = useRef(live);
+  liveRef.current = live;
+
+  const canAnswerFor = useCallback(
+    (rid: string) =>
+      ch.archivedAt === null &&
+      (role === 'owner' ||
+        role === 'admin' ||
+        (role === 'member' && liveRef.current.runInfo.get(rid)?.initiatedBy === bizId)),
+    [ch.archivedAt, role, bizId],
+  );
+  const markVisibleRead = useCallback(
+    (ids: string[]) => {
+      const c = liveRef.current;
+      const seqById = new Map(c.messages.filter((m) => !m.id.startsWith('local-')).map((m) => [m.id, m.seq]));
+      const seq = CS.visibleReadSeq(c.items, ids, seqById);
+      const known = Math.max(lastReadRef.current, c.seq);
+      if (seq <= known) return;
+      lastReadRef.current = seq;
+      markRead(seq, { onError: () => (lastReadRef.current = known) });
+    },
+    [markRead],
+  );
+  const { mutateAsync: loadOlderMutate, isPending: loadOlderPending } = olderMut;
+  const loadOlder = useCallback(async () => {
+    const first = !loadOlderPending && liveRef.current.messages.find((m) => !m.id.startsWith('local-'));
+    if (!first) return;
+    try {
+      if ((await loadOlderMutate(first.seq)).length < Q.CHANNEL_MESSAGES_PAGE_SIZE) setOlderExhausted(true);
+    } catch (e) {
+      toastError(e);
+    }
+  }, [loadOlderPending, loadOlderMutate]);
+  const sendComposer = useCallback(() => liveRef.current.send(), []);
+  const changeInput = useCallback((next: string, pos: number | null) => {
+    const at = pos ?? next.length;
+    inputRef.current = next;
+    setInput(next);
+    setCaret(at);
+    setMention(CS.mentionQueryAt(next, at));
+    const kept = CS.pruneMentions(next, liveRef.current.mentions);
+    if (kept.length !== liveRef.current.mentions.length)
+      setMentions((prev) => prev.filter((m) => kept.includes(m.agentId)));
+  }, []);
   const handleComposerKeyDown = useCallback(
-    (e: ReactKeyboardEvent<HTMLTextAreaElement>) => mentionApiRef.current.keydown(e.nativeEvent),
+    (e: ReactKeyboardEvent<HTMLTextAreaElement>) => liveRef.current.mentionApi.keydown(e.nativeEvent),
     [],
   );
 
@@ -412,7 +365,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
           </div>
         );
       }
-      const id = (metaRef.current.stream.get(item) ?? metaRef.current.history.get(item))?.headerAgentId;
+      const id = (liveRef.current.streamMeta.get(item) ?? liveRef.current.historyMeta.get(item))?.headerAgentId;
       if (!id) return null;
       const a = agById.get(id);
       return (
@@ -425,37 +378,35 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
     [memById, agById],
   );
 
+  const openRunSheet = useCallback(
+    (rid: string, el: HTMLElement) => (captureRunTrigger(el), setRunSheetId(rid)),
+    [captureRunTrigger],
+  );
   const renderFooter = useCallback(
     (item: ChatItem) => {
-      const e = metaRef.current.stream.get(item) ?? metaRef.current.history.get(item);
+      const e = liveRef.current.streamMeta.get(item) ?? liveRef.current.historyMeta.get(item);
       const rid = e?.detailRunId ?? e?.control?.runId;
       if (!e || !rid) return null;
       const active = e.control?.active ?? false;
       const src = e.headerAgentId;
-      const canAnswer =
-        ch.archivedAt === null &&
-        (role === 'owner' ||
-          role === 'admin' ||
-          (role === 'member' && runInfoRef.current.get(rid)?.initiatedBy === bizId));
       return (
         <ChannelRunControls
           cid={ch.id}
           rid={rid}
           active={active}
-          canAnswer={canAnswer}
+          canAnswer={canAnswerFor(rid)}
           canHandoff={Boolean(canPost && !active && src && bound.some((a) => a.agentId !== src))}
           approvals={e.control ? pendingApprovals : EMPTY_APPROVALS}
-          ops={ops}
-          onOpen={setRunSheetId}
+          onOpen={openRunSheet}
           onHandoff={() => src && setHandoff({ runId: rid, sourceAgentId: src })}
         />
       );
     },
-    [ch.id, ch.archivedAt, role, bizId, canPost, bound, pendingApprovals, ops],
+    [ch.id, canAnswerFor, canPost, bound, pendingApprovals, openRunSheet],
   );
 
   const mq = stream.messagesQuery;
-  const refetchMessages = mq.refetch;
+  const { refetch: refetchMessages } = mq;
   const retryMessages = useCallback(() => void refetchMessages(), [refetchMessages]);
   const persistedCount = stream.messages.filter((m) => !m.id.startsWith('local-')).length;
   const welcome = useMemo(
@@ -480,6 +431,12 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
     : notifyOver
       ? `将唤醒 ${notifyTargets.length} 个，超过单次上限 ${CHANNEL_MAX_WAKE_AGENTS} 个`
       : `将唤醒 ${notifyTargets.length} 个智能体`;
+  const boundRows = ch.agentBindings.map((b) => ({
+    b,
+    a: agById.get(b.agentId),
+    name: agById.get(b.agentId)?.name ?? shortId(b.agentId),
+    st: bindSt(b.status, activeAg.has(b.agentId), waitAg.has(b.agentId)),
+  }));
 
   return (
     <div className="flex h-full min-h-0">
@@ -511,21 +468,19 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
                 <span className="ml-2 text-xs text-muted-foreground">+{ch.members.length - 5}</span>
               )}
             </div>
-            {ch.agentBindings.length === 0 ? (
+            {boundRows.length === 0 ? (
               <span className="text-xs text-muted-foreground">尚未绑定智能体</span>
             ) : (
-              ch.agentBindings.map((b) => {
-                const a = agById.get(b.agentId);
-                const st = bindSt(b.status, activeAg.has(b.agentId), waitAg.has(b.agentId));
-                return (
-                  <span key={b.agentId} className={PILL_CLS}>
-                    <AgentAvatar agent={a ?? { name: shortId(b.agentId), description: '' }} className="size-4" />
-                    <span className="max-w-28 truncate text-fg">{a?.name ?? shortId(b.agentId)}</span>
-                    <span className={cn('size-1.5 rounded-full', st.dot)} aria-hidden="true" />
-                    {st.label}
-                  </span>
-                );
-              })
+              boundRows.map(({ b, a, name, st }) => (
+                <span
+                  key={b.agentId}
+                  className="flex min-w-0 items-center gap-1.5 rounded-pill bg-sunken px-2 py-1 text-xs text-muted-foreground"
+                >
+                  <AgentAvatar agent={a ?? { name, description: '' }} className="size-4" />
+                  <span className="max-w-28 truncate text-fg">{name}</span>
+                  <span className={cn('size-1.5 rounded-full', st.dot)} aria-hidden="true" /> {st.label}
+                </span>
+              ))
             )}
             <span className="text-xs text-muted-foreground">频道内不会写入专家记忆。</span>
           </div>
@@ -551,7 +506,6 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
         ) : null}
 
         <MessagePane
-          {...PANE_BASE}
           items={timeline.items}
           loading={mq.isPending}
           error={mq.isError ? mq.error : null}
@@ -563,6 +517,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
           welcome={welcome}
           running={hasRunning}
           streaming={hasRunning}
+          scrollPreviousItemPeek={0}
           renderItemHeader={renderHeader}
           renderItemFooter={renderFooter}
           onVisibleMessageIdsChange={markVisibleRead}
@@ -585,8 +540,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
               disabled={wakeOver}
               onClick={() => setNotifyAll((v) => !v)}
             >
-              <Megaphone aria-hidden="true" />
-              通知全部（{autoWake.length}）
+              <Megaphone aria-hidden="true" /> 通知全部（{autoWake.length}）
             </Button>
             {(wakeOver || notifyAll) && (
               <span className={cn('text-xs', wakeOver || notifyOver ? 'text-warning' : 'text-muted-foreground')}>
@@ -597,7 +551,6 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
         )}
 
         <Composer
-          {...COMPOSER_BASE}
           locked={postMsg.isPending}
           send={sendComposer}
           textareaRef={textareaRef}
@@ -642,18 +595,14 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
             智能体 <span className="font-normal text-muted-foreground">{ch.agentBindings.length}</span>
           </h2>
           <ul className="flex flex-col gap-1.5">
-            {ch.agentBindings.map((b) => {
-              const st = bindSt(b.status, activeAg.has(b.agentId), waitAg.has(b.agentId));
-              return (
-                <li key={b.agentId} className="flex min-w-0 items-center gap-2 text-sm">
-                  <span className="min-w-0 truncate text-fg">{agById.get(b.agentId)?.name ?? shortId(b.agentId)}</span>
-                  <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-                    <span className={cn('size-1.5 rounded-full', st.dot)} aria-hidden="true" />
-                    {st.label}
-                  </span>
-                </li>
-              );
-            })}
+            {boundRows.map(({ b, name, st }) => (
+              <li key={b.agentId} className="flex min-w-0 items-center gap-2 text-sm">
+                <span className="min-w-0 truncate text-fg">{name}</span>
+                <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                  <span className={cn('size-1.5 rounded-full', st.dot)} aria-hidden="true" /> {st.label}
+                </span>
+              </li>
+            ))}
           </ul>
           <p className="text-xs text-muted-foreground">频道内不会写入专家记忆。</p>
         </section>
@@ -664,6 +613,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
         runId={runSheetId}
         canAnswer={runSheetId !== null && canAnswerFor(runSheetId)}
         canWrite={role !== 'viewer'}
+        triggerRef={runSheetTriggerRef}
         onClose={() => setRunSheetId(null)}
       />
       {handoff && (

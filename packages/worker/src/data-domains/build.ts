@@ -7,37 +7,15 @@ import { z } from 'zod';
 import { startIntervalTicker } from '../interval-ticker.js';
 import { startRedisWorker } from '../queue-worker.js';
 
-const BUILD_TIMEOUT_MS = 5 * 60_000;
-const STALE_BUILDING_MS = 15 * 60_000;
-const RECONCILE_MS = 5 * 60_000;
-
+const [BUILD_TIMEOUT_MS, STALE_BUILDING_MS, RECONCILE_MS] = [5 * 60_000, 15 * 60_000, 5 * 60_000];
+const logFields = { log: z.string().default(''), logTruncated: z.boolean().default(false) };
 const buildResSchema = z.discriminatedUnion('ok', [
-  z.object({
-    ok: z.literal(true),
-    mdlManifest: z.string().min(1),
-    log: z.string().default(''),
-    logTruncated: z.boolean().default(false),
-  }),
-  z.object({
-    ok: z.literal(false),
-    log: z.string().default(''),
-    logTruncated: z.boolean().default(false),
-    error: z.string().default('构建失败'),
-  }),
+  z.object({ ok: z.literal(true), mdlManifest: z.string().min(1), ...logFields }),
+  z.object({ ok: z.literal(false), error: z.string().default('构建失败'), ...logFields }),
 ]);
 
-export type WrenBuildResult =
-  | { ok: true; mdlManifest: string; log: string; logTruncated: boolean }
-  | { ok: false; error: string; log: string; logTruncated: boolean };
-
-function parseJsonSafe(raw: string): unknown {
-  if (!raw) return undefined;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
-}
+export type WrenBuildResult = z.infer<typeof buildResSchema>;
+const emptyFail = (error: string): WrenBuildResult => ({ ok: false, error, log: '', logTruncated: false });
 
 export async function requestWrenBuild(input: {
   wrenRuntimeUrl: string;
@@ -46,9 +24,7 @@ export async function requestWrenBuild(input: {
   signal: AbortSignal;
   timeoutMs?: number;
 }): Promise<WrenBuildResult> {
-  if (!input.wrenRuntimeUrl) {
-    return { ok: false, error: 'wren runtime 未配置（WREN_RUNTIME_URL）', log: '', logTruncated: false };
-  }
+  if (!input.wrenRuntimeUrl) return emptyFail('wren runtime 未配置（WREN_RUNTIME_URL）');
   const timeout = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -56,67 +32,30 @@ export async function requestWrenBuild(input: {
     timeout.abort();
   }, input.timeoutMs ?? BUILD_TIMEOUT_MS);
 
-  let resStatus = 0;
-  let resOk = false;
-  let rawText = '';
+  let [resStatus, resOk, rawText] = [0, false, ''];
   try {
     const res = await fetch(`${input.wrenRuntimeUrl.replace(/\/+$/, '')}/build`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        projectFiles: input.projectFiles,
-        datasource: input.datasource,
-      }),
+      body: JSON.stringify({ projectFiles: input.projectFiles, datasource: input.datasource }),
       signal: AbortSignal.any([timeout.signal, input.signal]),
     });
-    resStatus = res.status;
-    resOk = res.ok;
-    rawText = await res.text();
+    [resStatus, resOk, rawText] = [res.status, res.ok, await res.text()];
   } catch {
-    return {
-      ok: false,
-      error: timedOut ? BUILD_TIMEOUT_MESSAGE : input.signal.aborted ? BUILD_ABORTED_MESSAGE : 'wren runtime 请求失败',
-      log: '',
-      logTruncated: false,
-    };
+    return emptyFail(
+      timedOut ? BUILD_TIMEOUT_MESSAGE : input.signal.aborted ? BUILD_ABORTED_MESSAGE : 'wren runtime 请求失败',
+    );
   } finally {
     clearTimeout(timer);
   }
 
-  const body = parseJsonSafe(rawText);
-  if (!resOk) {
-    const errParsed = buildResSchema.safeParse(body);
-    if (errParsed.success && !errParsed.data.ok) {
-      return {
-        ok: false,
-        error: errParsed.data.error,
-        log: errParsed.data.log,
-        logTruncated: errParsed.data.logTruncated,
-      };
-    }
-    return { ok: false, error: `wren runtime 返回 HTTP ${resStatus}`, log: '', logTruncated: false };
-  }
-
-  const parsed = buildResSchema.safeParse(body);
-  if (!parsed.success) return { ok: false, error: 'wren runtime 响应异常', log: '', logTruncated: false };
-  if (!parsed.data.ok) {
-    return { ok: false, error: parsed.data.error, log: parsed.data.log, logTruncated: parsed.data.logTruncated };
-  }
-  return {
-    ok: true,
-    mdlManifest: parsed.data.mdlManifest,
-    log: parsed.data.log,
-    logTruncated: parsed.data.logTruncated,
-  };
+  const parsed = rawText ? S.parseJsonAs(rawText, buildResSchema) : null;
+  if (!resOk) return parsed && !parsed.ok ? parsed : emptyFail(`wren runtime 返回 HTTP ${resStatus}`);
+  return parsed ?? emptyFail('wren runtime 响应异常');
 }
 
 async function runDataDomainBuild(
-  deps: {
-    db: Database;
-    logger: Logger;
-    wrenRuntimeUrl: string;
-    signal: AbortSignal;
-  },
+  deps: { db: Database; logger: Logger; wrenRuntimeUrl: string; signal: AbortSignal },
   { dataDomainId, versionId }: S.DataDomainBuildJob,
 ) {
   const ver = await repo.platform.getDataDomainVersion(deps.db, versionId);
@@ -158,8 +97,7 @@ async function runDataDomainBuild(
     return failBuild(BUILD_LOG_WRITE_FAILED_MESSAGE);
   }
   try {
-    const completed = await repo.platform.completeDataDomainVersionBuild(deps.db, versionId, built.mdlManifest);
-    if (!completed) {
+    if (!(await repo.platform.completeDataDomainVersionBuild(deps.db, versionId, built.mdlManifest))) {
       deps.logger.warn(
         { dataDomainId, versionId },
         'data domain build completion skipped because version is no longer building',

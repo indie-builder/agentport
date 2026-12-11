@@ -9,11 +9,9 @@ type OutIn = Record<'agentId' | 'runId', string | null> & {
   args: Record<string, unknown>;
 };
 
-export async function checkOutboundToolArgs(inp: OutIn) {
-  const { db, agentId, runId, sourceId, args } = inp;
-  const all = await sec.listEnabledContentPolicies(db, agentId);
-  const policies = all.filter((p) => p.direction === 'outbound');
-  if (policies.length === 0) return { blocked: false, args };
+export async function checkOutboundToolArgs({ db, agentId, runId, sourceId, args }: OutIn) {
+  const policies = (await sec.listEnabledContentPolicies(db, agentId)).filter((p) => p.direction === 'outbound');
+  if (!policies.length) return { blocked: false, args };
   const decs: Dec[] = [];
   const scan = (text: string, esc = false) => {
     const d = C.evaluateContentPolicy({ text, policies, agentId, direction: 'outbound' });
@@ -22,26 +20,19 @@ export async function checkOutboundToolArgs(inp: OutIn) {
     decs.push(d);
     return d;
   };
-  const rwObj = (o: Record<string, unknown>): Record<string, unknown> => {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(o)) {
-      scan(k, true);
-      out[k] = rw(v);
-    }
-    return out;
-  };
+  const rwObj = (o: Record<string, unknown>): Record<string, unknown> =>
+    Object.fromEntries(Object.entries(o).map(([k, v]) => (scan(k, true), [k, rw(v)])));
   const rw = (v: unknown): unknown => {
     if (typeof v === 'string') return scan(v)?.text ?? v;
-    if (typeof v === 'number') {
-      scan(String(v), true);
-      return v;
-    }
+    if (typeof v === 'number') return (scan(String(v), true), v);
     if (Array.isArray(v)) return v.map(rw);
     return v !== null && typeof v === 'object' ? rwObj(v as Record<string, unknown>) : v;
   };
   const scanned = rwObj(args);
-  const pick = (b: Dec | null, c: Dec) => (!b || C.ACTION_RANK[c.action] > C.ACTION_RANK[b.action] ? c : b);
-  const top = decs.reduce<Dec | null>(pick, null);
+  const top = decs.reduce<Dec | null>(
+    (b, c) => (!b || C.ACTION_RANK[c.action] > C.ACTION_RANK[b.action] ? c : b),
+    null,
+  );
   if (!top?.policy) return { blocked: false, args };
   const action = top.action === 'redact' ? ('redact' as const) : ('block' as const);
   const blocked = action === 'block';
@@ -49,24 +40,16 @@ export async function checkOutboundToolArgs(inp: OutIn) {
   const actor = agentId ?? 'system';
   const b1 = { policyId, policyName, runId };
   const b2 = { ...b1, policyVersion, direction: 'outbound' as const, action, sourceId };
-  const b3 = {
-    sourceKind: 'model_request' as const,
-    actor: agentId,
-    matchDigest: top.matchDigest ?? '',
-  };
-  const snippet = '[REDACTED]';
+  const b3 = { sourceKind: 'model_request' as const, actor: agentId, matchDigest: top.matchDigest ?? '' };
   await db.transaction(async (tx) => {
-    const ev = await sec.createPolicyEvent(tx, { ...b2, ...b3, snippet });
+    const ev = await sec.createPolicyEvent(tx, { ...b2, ...b3, snippet: '[REDACTED]' });
     if (blocked) {
-      const subjectKind = agentId === null ? ('user' as const) : ('agent' as const);
-      const v1 = { ...b1, eventId: ev.id, subjectKind, subjectId: actor };
-      await sec.createViolationCase(tx, { ...v1, severity: 'high', summary: snippet });
+      const v1 = { ...b1, eventId: ev.id, subjectKind: agentId === null ? ('user' as const) : ('agent' as const) };
+      await sec.createViolationCase(tx, { ...v1, subjectId: actor, severity: 'high', summary: '[REDACTED]' });
     }
     const actorKind = agentId === null ? ('service' as const) : ('agent' as const);
-    const audAct = blocked ? 'policy.blocked' : 'policy.redacted';
-    const a1 = { actor, actorKind, action: audAct, target: ev.id, status: 'ok' as const };
-    const input = { policyId, direction: 'outbound', sourceId };
-    await repo.audit.writeAuditInTx(tx, { ...a1, input });
+    const a1 = { actor, actorKind, action: blocked ? 'policy.blocked' : 'policy.redacted', target: ev.id };
+    await repo.audit.writeAuditInTx(tx, { ...a1, status: 'ok', input: { policyId, direction: 'outbound', sourceId } });
   });
   return { blocked, args: blocked ? args : scanned };
 }

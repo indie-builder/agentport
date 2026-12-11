@@ -1,15 +1,10 @@
 import { appendStreamEvent, isRetryableFailure, RunFailure } from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
+import type { Database } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { RedisClient } from 'bun';
 
-import {
-  createInstructionRuntime,
-  createQuestionRuntime,
-  createStreamBlockIds,
-  type InstructionCallbacks,
-  type QuestionCallbacks,
-} from './runner-runtimes.js';
+import { createInstructionRuntime, createQuestionRuntime, createStreamBlockIds } from './runner-runtimes.js';
 import { SandboxCleanupError } from './sandbox/docker.js';
 import type {
   SandboxExecution,
@@ -17,19 +12,6 @@ import type {
   SessionSandboxLease,
   SessionSandboxSpec,
 } from './sandbox/sessions.js';
-
-interface SandboxRunInput {
-  runId: string;
-  timeoutMs: number;
-  task: S.SandboxTaskInput;
-  lease: SessionSandboxLease;
-  env: Record<string, string>;
-  signal?: AbortSignal;
-  cancel?: RunCancelHandle;
-  logger: Logger;
-  questions?: QuestionCallbacks;
-  instructions?: InstructionCallbacks;
-}
 
 export interface SandboxRunOutcome {
   status: S.TerminalRunStatus;
@@ -46,114 +28,130 @@ export interface SandboxRunOutcome {
   cleanupError?: string;
   events: S.ChatEvent[];
 }
+export interface RunCancelHandle {
+  readonly ready: Promise<void>;
+  readonly isCancelled: boolean;
+  onCancel(fn: () => void): () => void;
+  close(): void;
+}
 
 export const isRetryable = (o: SandboxRunOutcome) =>
   o.settlement.state === 'stopped' && !o.cleanupError && Boolean(o.failure && isRetryableFailure(o.failure));
+export const defined = <T extends Record<string, unknown>>(obj: T) =>
+  Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as {
+    [K in keyof T]?: Exclude<T[K], undefined>;
+  };
 
-const OVERFLOW_MSG = '完整输出超过保存上限，已保存部分结果';
-const STDERR_KEEP = 16 * 1024;
-const ACQUIRE_MS = 30_000;
-const PERSISTABLE = new Set(['assistant_text', 'tool_start', 'tool_input', 'tool_result', 'session_forked']);
+export async function releaseLeaseNoReuse(
+  lease: SessionSandboxLease,
+  target: SandboxRunOutcome,
+  logger: Logger,
+  logErr: boolean,
+  runId?: string,
+) {
+  try {
+    await lease.release({ reuse: false });
+    target.settlement = { state: 'stopped', code: null, signal: null };
+  } catch (err) {
+    target.cleanupError = S.errorText(err);
+    target.settlement = { state: 'unconfirmed', error: target.cleanupError };
+    if (logErr) {
+      if (runId) logger.warn({ err, runId, sandbox: lease.sandboxId }, 'sandbox cleanup failed');
+      else logger.error({ err }, 'sandbox cleanup failed');
+    }
+    if (runId && target.failure) target.failure = new RunFailure(target.failure.reason, target.failure.message, err);
+  }
+}
+
+const [OVERFLOW_MSG, STDERR_KEEP, ACQUIRE_MS] = ['完整输出超过保存上限，已保存部分结果', 16 * 1024, 30_000];
+const PERSISTABLE = new Set('assistant_text tool_start tool_input tool_result session_forked'.split(' '));
+const ALWAYS_REFRESH = new Set(
+  'run_started run_finished replay_truncated run_unavailable error run_warning'.split(' '),
+);
 const infraErr = (e: unknown) => new RunFailure('infra', S.errorText(e));
+const unconfirmed = (e: unknown): S.ExecutionSettlement => ({ state: 'unconfirmed', error: S.errorText(e) });
 
 let redisUrl = 'redis://localhost:6379';
-let serviceLogger: Logger | undefined;
-let publisher: RedisClient | undefined;
-let cancelSub: RedisClient | undefined;
-const cancelHandlers = new Map<string, Set<(msg: string, ch: string) => void>>();
+let [serviceLogger, publisher, cancelSub]: [Logger?, RedisClient?, RedisClient?] = [];
+const [cancelHandlers, runStreamCounts] = [
+  new Map<string, Set<(msg: string, ch: string) => void>>(),
+  new Map<string, number>(),
+];
 
 export function configureRunnerClient(url: string, logger?: Logger) {
   redisUrl = url;
   if (logger) serviceLogger = logger;
 }
-
-const getPub = (logger: Logger) => {
-  if (!publisher) {
-    publisher = new RedisClient(redisUrl);
-    publisher.onclose = (err) => (serviceLogger ?? logger).warn({ err }, 'redis error');
-  }
-  return publisher;
+const openRedis = (logger: Logger) => {
+  const c = new RedisClient(redisUrl);
+  c.onclose = (err) => (serviceLogger ?? logger).warn({ err }, 'redis error');
+  return c;
 };
+const getPub = (logger: Logger) => (publisher ??= openRedis(logger));
 
 function getCancelSub(logger: Logger) {
   if (cancelSub) return cancelSub;
-  const sub = new RedisClient(redisUrl);
-  cancelSub = sub;
-  sub.onclose = (err) => (serviceLogger ?? logger).warn({ err }, 'redis error');
+  const sub = (cancelSub = openRedis(logger));
   let connected = false;
   sub.onconnect = () => {
-    if (!connected) {
-      connected = true;
-      return;
-    }
+    if (!connected) return void (connected = true);
+    const onErr = (err: unknown) => (serviceLogger ?? logger).warn({ err }, 'cancel resubscribe failed');
     for (const [ch, set] of cancelHandlers) {
       for (const fn of set) {
-        void sub
-          .subscribe(ch, fn)
-          .then(async () => {
-            if (await getPub(logger).exists(ch)) fn(S.RUN_CANCEL_PAYLOAD, ch);
-          })
-          .catch((err) => (serviceLogger ?? logger).warn({ err }, 'cancel resubscribe failed'));
+        const check = async () => {
+          if (await getPub(logger).exists(ch)) fn(S.RUN_CANCEL_PAYLOAD, ch);
+        };
+        void sub.subscribe(ch, fn).then(check).catch(onErr);
       }
     }
   };
   return sub;
 }
 
-const RUN_STREAM_TTL_INTERVAL = 64;
-const RUN_STREAM_COUNT_MAX = 4096;
-const ALWAYS_REFRESH_EVENTS = new Set<S.ChatEvent['type']>([
-  'run_started',
-  'run_finished',
-  'replay_truncated',
-  'run_unavailable',
-  'error',
-  'run_warning',
-]);
-const runStreamCounts = new Map<string, number>();
-
-function shouldRefreshRunStreamTtl(runId: string, event: S.ChatEvent): boolean {
+function shouldRefreshTtl(runId: string, event: S.ChatEvent): boolean {
   const count = runStreamCounts.get(runId) ?? 0;
-  if (event.type === 'run_finished') {
-    runStreamCounts.delete(runId);
-    return true;
-  }
-  if (!runStreamCounts.has(runId) && runStreamCounts.size >= RUN_STREAM_COUNT_MAX) {
+  if (event.type === 'run_finished') return runStreamCounts.delete(runId) || true;
+  if (!runStreamCounts.has(runId) && runStreamCounts.size >= 4096) {
     const oldest = runStreamCounts.keys().next().value;
     if (oldest !== undefined) runStreamCounts.delete(oldest);
   }
   runStreamCounts.set(runId, count + 1);
-  return count === 0 || count % RUN_STREAM_TTL_INTERVAL === 0 || ALWAYS_REFRESH_EVENTS.has(event.type);
+  return count === 0 || count % 64 === 0 || ALWAYS_REFRESH.has(event.type);
+}
+
+async function raceTimeout<T>(branches: readonly Promise<T>[], ms: number, onTimeout: () => T, unref = false) {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const to = new Promise<T>((r) => {
+      timer = setTimeout(() => r(onTimeout()), ms);
+      if (unref) timer.unref();
+    });
+    return await Promise.race([...branches, to]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export const publishRun = (runId: string, event: S.ChatEvent, logger: Logger, opts?: { refreshTtl?: boolean }) =>
   appendStreamEvent(getPub(logger), S.runStreamKey(runId), event, {
-    refreshTtl: opts?.refreshTtl ?? shouldRefreshRunStreamTtl(runId, event),
+    refreshTtl: opts?.refreshTtl ?? shouldRefreshTtl(runId, event),
   });
 export const clearRunCancel = async (runId: string, logger: Logger) => {
   await getPub(logger).send('DEL', [S.runCancelKey(runId)]);
 };
-
 export async function publishChannelEventSafely(
-  channelId: string,
+  chId: string,
   event: S.ChannelEvent,
   logger: Logger,
-  context: Record<string, unknown> = {},
+  ctx: Record<string, unknown> = {},
 ) {
-  let timer: NodeJS.Timeout | undefined;
   try {
-    const timeout = new Promise<never>((_, rej) => {
-      timer = setTimeout(() => rej(new Error('channel event publish timed out')), 2_000);
-      timer.unref();
-    });
-    await Promise.race([appendStreamEvent(getPub(logger), S.channelStreamKey(channelId), event), timeout]);
+    const pub = appendStreamEvent(getPub(logger), S.channelStreamKey(chId), event).then(() => false);
+    if (await raceTimeout([pub], 2_000, () => true, true)) throw new Error('channel event publish timed out');
   } catch (err) {
-    logger.warn({ err, channelId, ...context }, 'channel event publish failed');
-  } finally {
-    if (timer) clearTimeout(timer);
+    logger.warn({ err, channelId: chId, ...ctx }, 'channel event publish failed');
   }
 }
-
 export async function closeRunnerClient() {
   const clients = [publisher, cancelSub];
   publisher = cancelSub = undefined;
@@ -166,461 +164,292 @@ export async function closeRunnerClient() {
   }
 }
 
-export interface RunCancelHandle {
-  readonly ready: Promise<void>;
-  readonly isCancelled: boolean;
-  onCancel(fn: () => void): () => void;
-  close(): void;
-}
-
 export function openRunCancel(runId: string, logger: Logger, signal?: AbortSignal): RunCancelHandle {
-  const [redis, ch, listeners] = [getCancelSub(logger), S.runCancelKey(runId), new Set<() => void>()];
-  let [cancelled, closed] = [Boolean(signal?.aborted), false];
+  const [redis, ch, ac] = [getCancelSub(logger), S.runCancelKey(runId), new AbortController()];
+  let closed = false;
   const trigger = () => {
-    if (cancelled || closed) return;
-    cancelled = true;
-    const cbs = Array.from(listeners);
-    listeners.clear();
-    for (const fn of cbs) fn();
+    if (!closed) ac.abort();
   };
+  if (signal?.aborted) ac.abort();
+  else signal?.addEventListener('abort', trigger, { once: true });
   const subFn = (_m: string, got: string) => {
     if (got === ch) trigger();
   };
-  const set = cancelHandlers.get(ch) ?? new Set();
-  set.add(subFn);
-  cancelHandlers.set(ch, set);
-  signal?.addEventListener('abort', trigger, { once: true });
-
+  cancelHandlers.set(ch, (cancelHandlers.get(ch) ?? new Set()).add(subFn));
   const ready = (async () => {
     await redis.subscribe(ch, subFn);
     if (!closed && (await getPub(logger).exists(ch))) trigger();
   })();
   ready.catch(() => undefined);
-
   return {
     ready,
     get isCancelled() {
-      return cancelled || Boolean(signal?.aborted);
+      return ac.signal.aborted || Boolean(signal?.aborted);
     },
-    onCancel(fn: () => void) {
-      if (cancelled || signal?.aborted) {
-        cancelled = true;
+    onCancel(fn) {
+      if (ac.signal.aborted || signal?.aborted) {
+        trigger();
         fn();
         return () => undefined;
       }
-      listeners.add(fn);
-      return () => void listeners.delete(fn);
+      ac.signal.addEventListener('abort', fn, { once: true });
+      return () => ac.signal.removeEventListener('abort', fn);
     },
     close() {
       if (closed) return;
       closed = true;
-      listeners.clear();
       const s = cancelHandlers.get(ch);
       s?.delete(subFn);
       if (s?.size === 0) cancelHandlers.delete(ch);
       signal?.removeEventListener('abort', trigger);
+      const unsub = () => redis.unsubscribe(ch, subFn);
       void Promise.resolve()
-        .then(() => redis.unsubscribe(ch, subFn))
+        .then(unsub)
         .catch((err) => logger.warn({ err, runId }, 'cancel unsubscribe failed'));
-    },
-  };
-}
-
-function createLatch<T = void>() {
-  const { promise, resolve } = Promise.withResolvers<T>();
-  let isDone = false;
-  return {
-    promise,
-    get isDone() {
-      return isDone;
-    },
-    resolve(value: T) {
-      if (isDone) return;
-      isDone = true;
-      resolve(value);
-    },
-  };
-}
-
-async function raceWithTimeout<T>(branches: readonly Promise<T>[], ms: number, onTimeout: () => T): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      ...branches,
-      new Promise<T>((resolve) => {
-        timer = setTimeout(() => resolve(onTimeout()), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function watchRunCancel(
-  runId: string,
-  logger: Logger,
-  signal?: AbortSignal,
-  external?: RunCancelHandle,
-  onTrigger?: () => void,
-) {
-  const cancelled = createLatch();
-  const trigger = () => {
-    cancelled.resolve();
-    onTrigger?.();
-  };
-  const handle = external ?? openRunCancel(runId, logger, signal);
-  const unsub = handle.onCancel(trigger);
-  if (external && signal) {
-    signal.addEventListener('abort', trigger, { once: true });
-    if (signal.aborted) trigger();
-  }
-  return {
-    handle,
-    cancelled: cancelled.promise,
-    isCancelled: () => cancelled.isDone || Boolean(signal?.aborted) || handle.isCancelled,
-    close: () => {
-      unsub();
-      if (external && signal) signal.removeEventListener('abort', trigger);
-      if (!external) handle.close();
     },
   };
 }
 
 export async function acquireSessionSandbox(
   runId: string,
-  manager: Pick<SessionSandboxes, 'acquire'>,
+  mgr: Pick<SessionSandboxes, 'acquire'>,
   spec: SessionSandboxSpec,
-  signal: AbortSignal,
-  logger: Logger,
-  externalCancel?: RunCancelHandle,
-): Promise<SessionSandboxLease> {
-  const msgOf = (t: boolean) =>
-    t ? `sandbox acquire timed out after ${ACQUIRE_MS}ms` : 'cancelled during sandbox acquire';
+  cancel: RunCancelHandle,
+) {
+  const failAcq = (t: boolean, cause?: unknown) =>
+    new RunFailure(
+      t ? 'infra' : 'cancelled',
+      t ? `sandbox acquire timed out after ${ACQUIRE_MS}ms` : 'cancelled during sandbox acquire',
+      cause,
+    );
   const aborter = new AbortController();
-  const watch = watchRunCancel(runId, logger, signal, externalCancel, () => aborter.abort());
+  let timedOut = false;
+  const unsub = cancel.onCancel(() => aborter.abort());
+  const timer = setTimeout(() => {
+    timedOut = true;
+    aborter.abort();
+  }, ACQUIRE_MS);
+  const aborted = new Promise<void>((r) =>
+    aborter.signal.aborted ? r() : aborter.signal.addEventListener('abort', () => r(), { once: true }),
+  );
   try {
-    const deadline = Date.now() + ACQUIRE_MS;
-    if (watch.isCancelled()) throw new RunFailure('cancelled', msgOf(false));
-    const prep = await raceWithTimeout(
-      [
-        watch.handle.ready.then(
-          () => (watch.isCancelled() ? ('cancelled' as const) : ('prepared' as const)),
-          (e) => {
-            throw infraErr(e);
-          },
-        ),
-        watch.cancelled.then(() => 'cancelled' as const),
-      ],
-      ACQUIRE_MS,
-      () => 'timeout' as const,
-    );
-    if (prep !== 'prepared') {
-      const isT = prep === 'timeout';
-      throw new RunFailure(isT ? 'infra' : 'cancelled', msgOf(isT));
-    }
-    let timedOut = false;
-    const timer = setTimeout(
-      () => {
-        timedOut = true;
-        aborter.abort();
-      },
-      Math.max(0, deadline - Date.now()),
-    );
-    try {
-      let lease: SessionSandboxLease;
-      try {
-        lease = await manager.acquire(spec, aborter.signal, runId);
-      } catch (err) {
-        const c = watch.isCancelled();
-        if (err instanceof RunFailure && !timedOut && !c) throw err;
-        throw new RunFailure(
-          !timedOut && c ? 'cancelled' : 'infra',
-          timedOut || c ? msgOf(timedOut) : S.errorText(err),
-          err,
-        );
-      }
-      if (!timedOut && !watch.isCancelled()) return lease;
-      const [reason, m] = [timedOut ? ('infra' as const) : ('cancelled' as const), msgOf(timedOut)];
-      await lease.release({ reuse: false }).catch((ce) => {
-        const cause = ce instanceof SandboxCleanupError ? ce : new SandboxCleanupError(lease.sandboxId, m, ce);
-        throw new RunFailure(reason, m, cause);
-      });
-      throw new RunFailure(reason, m);
-    } finally {
-      clearTimeout(timer);
-    }
+    if (cancel.isCancelled) throw failAcq(false);
+    await Promise.race([cancel.ready.catch((e) => Promise.reject(infraErr(e))), aborted]);
+    if (timedOut || cancel.isCancelled) throw failAcq(timedOut);
+    const lease = await mgr.acquire(spec, aborter.signal, runId).catch((err: unknown) => {
+      const c = cancel.isCancelled;
+      if (err instanceof RunFailure && !timedOut && !c) throw err;
+      throw timedOut || c ? failAcq(timedOut, err) : new RunFailure('infra', S.errorText(err), err);
+    });
+    if (!timedOut && !cancel.isCancelled) return lease;
+    const f = failAcq(timedOut);
+    await lease.release({ reuse: false }).catch((ce) => {
+      const cause = ce instanceof SandboxCleanupError ? ce : new SandboxCleanupError(lease.sandboxId, f.message, ce);
+      throw new RunFailure(f.reason, f.message, cause);
+    });
+    throw f;
   } catch (e) {
     throw e instanceof RunFailure ? e : new RunFailure('infra', S.errorText(e), e);
   } finally {
-    watch.close();
+    clearTimeout(timer);
+    unsub();
   }
 }
 
-async function runSandboxBody(
-  input: SandboxRunInput,
-  st: { events: S.ChatEvent[]; qRt?: ReturnType<typeof createQuestionRuntime>; pOver: boolean },
-): Promise<SandboxRunOutcome> {
-  const { logger, runId, lease } = input;
+export async function runInSandbox(input: {
+  db: Database;
+  run: { id: string; initiatedBy: string | null; channelId: string | null };
+  timeoutMs: number;
+  task: S.SandboxTaskInput;
+  lease: SessionSandboxLease;
+  env: Record<string, string>;
+  cancel: RunCancelHandle;
+  logger: Logger;
+}): Promise<SandboxRunOutcome> {
+  const { db, run, logger, lease, cancel, timeoutMs } = input;
+  const runId = run.id;
+  const events: S.ChatEvent[] = [];
   let reported: Partial<Extract<S.ChatEvent, { type: 'run_finished' }>> = {};
   const stderr = { text: '', dropped: 0 };
-  const b = { tEvents: 0, tBytes: 0, tOver: false, pBytes: 0 };
+  const [pB, tB] = [
+    { n: 0, b: 0, over: false },
+    { n: 0, b: 0, over: false },
+  ];
   const assignId = createStreamBlockIds();
-
   const publish = (e: S.ChatEvent) =>
     void publishRun(runId, e, logger).catch((err) => logger.warn({ err, runId }, 'publish failed'));
   const excerpt = (max: number) => {
     const body = S.redactSecrets(stderr.text.slice(-max).trim());
     return !body ? '' : stderr.dropped > 0 || stderr.text.length > max ? `[…stderr truncated]\n${body}` : body;
   };
-  const acceptPersisted = (e: S.ChatEvent) => {
-    if (st.pOver) return;
-    const bytes = Buffer.byteLength(JSON.stringify(e));
-    if (st.events.length >= S.RUN_PERSISTED_MAX_EVENTS || b.pBytes + bytes > S.RUN_PERSISTED_MAX_BYTES) {
-      st.pOver = true;
-      logger.warn(
-        { runId, events: st.events.length, persistedBytes: b.pBytes },
-        'sandbox persisted event stream overflowed',
-      );
-      st.events.push({ type: 'error', message: OVERFLOW_MSG });
+  const accept = (persist: boolean, e: S.ChatEvent) => {
+    const st = persist ? pB : tB;
+    if (st.over) return;
+    const [maxE, maxB] = persist
+      ? [S.RUN_PERSISTED_MAX_EVENTS, S.RUN_PERSISTED_MAX_BYTES]
+      : [S.RUN_TRANSIENT_MAX_EVENTS, S.RUN_TRANSIENT_MAX_BYTES];
+    const sz = Buffer.byteLength(JSON.stringify(e));
+    if (st.n >= maxE || st.b + sz > maxB) {
+      st.over = true;
+      const msg = persist ? 'sandbox persisted event stream overflowed' : 'sandbox event stream overflowed';
+      logger.warn({ runId, events: st.n, [persist ? 'persistedBytes' : 'eventBytes']: st.b }, msg);
+      if (persist) events.push({ type: 'error', message: OVERFLOW_MSG });
       return publish({ type: 'replay_truncated', reason: 'budget' });
     }
-    b.pBytes += bytes;
-    st.events.push(e);
+    st.n += 1;
+    st.b += sz;
+    if (persist) events.push(e);
     publish(e);
   };
+  const qFailed = Promise.withResolvers<string>();
+  const qRt = createQuestionRuntime(
+    db,
+    run,
+    logger,
+    (e) => accept(true, e),
+    (m) => qFailed.resolve(m),
+  );
+  const iRt = createInstructionRuntime(db, runId, run.channelId !== null, logger);
+  const mkOut = (
+    status: S.TerminalRunStatus,
+    settlement: S.ExecutionSettlement,
+    error?: string,
+    failure?: RunFailure,
+  ): SandboxRunOutcome => {
+    const { costUsd, turns, sessionId, inputTokens, outputTokens } = reported;
+    const opt = defined({ costUsd, turns, sessionId, inputTokens, outputTokens, error, failure });
+    return { sandboxId: lease.sandboxId, settlement, events, status, ...opt };
+  };
+  const onEvent = (parsed: S.ChatEvent) => {
+    if (Buffer.byteLength(JSON.stringify(parsed)) > S.SUPERVISOR_INPUT_MAX_BYTES)
+      return logger.warn({ runId }, 'sandbox event line exceeded the 8MiB cap, dropped');
+    const event = assignId(parsed);
+    if (qRt.handle(event)) return;
+    const pub = S.redactChatEvent(event);
+    if (pub.type === 'run_finished') {
+      iRt.stop();
+      reported = pub;
+      return;
+    }
+    accept(PERSISTABLE.has(pub.type), pub);
+  };
+  const onStderr = (t: string) => {
+    stderr.text += t;
+    const ex = stderr.text.length - STDERR_KEEP;
+    if (ex > 0) {
+      stderr.dropped += ex;
+      stderr.text = stderr.text.slice(ex);
+    }
+    logger.debug({ runId, sandbox: lease.sandboxId }, S.redactSecrets(t));
+  };
+  let unsubCancel = () => {};
+  const cancelled = new Promise<'cancelled'>((r) => {
+    unsubCancel = cancel.onCancel(() => r('cancelled'));
+  });
 
-  const qFailed = createLatch<string>();
-  const qRt = createQuestionRuntime(runId, input.questions, logger, acceptPersisted, (m) => qFailed.resolve(m));
-  st.qRt = qRt;
-  const iRt = createInstructionRuntime(runId, input.instructions, logger);
-  let watch: ReturnType<typeof watchRunCancel> | undefined;
-
-  try {
-    const onEvent = (parsed: S.ChatEvent) => {
-      if (Buffer.byteLength(JSON.stringify(parsed)) > S.SUPERVISOR_INPUT_MAX_BYTES) {
-        return logger.warn({ runId }, 'sandbox event line exceeded the 8MiB cap, dropped');
-      }
-      const event = assignId(parsed);
-      if (qRt.handle(event)) return;
-      const pub = S.redactChatEvent(event);
-      if (pub.type === 'run_finished') {
-        iRt.stop();
-        reported = pub;
-        return;
-      }
-      if (PERSISTABLE.has(pub.type)) return acceptPersisted(pub);
-      if (b.tOver) return;
-      const bytes = Buffer.byteLength(JSON.stringify(pub));
-      if (b.tEvents >= S.RUN_TRANSIENT_MAX_EVENTS || b.tBytes + bytes > S.RUN_TRANSIENT_MAX_BYTES) {
-        b.tOver = true;
-        logger.warn({ runId, events: b.tEvents, eventBytes: b.tBytes }, 'sandbox event stream overflowed');
-        return publish({ type: 'replay_truncated', reason: 'budget' });
-      }
-      b.tEvents += 1;
-      b.tBytes += bytes;
-      publish(pub);
-    };
-    const onStderr = (t: string) => {
-      stderr.text += t;
-      const ex = stderr.text.length - STDERR_KEEP;
-      if (ex > 0) {
-        stderr.dropped += ex;
-        stderr.text = stderr.text.slice(ex);
-      }
-      logger.debug({ runId, sandbox: lease.sandboxId }, S.redactSecrets(t));
-    };
-    const budget = () => ({
-      ...(reported.costUsd === undefined ? {} : { costUsd: reported.costUsd }),
-      ...(reported.turns === undefined ? {} : { turns: reported.turns }),
-      ...(reported.sessionId === undefined ? {} : { sessionId: reported.sessionId }),
-      ...(reported.inputTokens === undefined ? {} : { inputTokens: reported.inputTokens }),
-      ...(reported.outputTokens === undefined ? {} : { outputTokens: reported.outputTokens }),
-    });
-
-    watch = watchRunCancel(runId, logger, input.signal, input.cancel);
-    const { handle } = watch;
-    let execution: SandboxExecution | undefined;
-    let startRequested = false;
-    qRt.attach((cmd) => execution?.send(cmd), new Date(Date.now() + input.timeoutMs));
-
-    const startLease = () => {
-      startRequested = true;
-      return lease.start({ runId, task: input.task, env: input.env, onEvent, onStderr });
-    };
-    let starting:
-      { kind: 'started'; execution: SandboxExecution } | { kind: 'cancelled' } | { kind: 'startup_timeout' };
-    if (watch.isCancelled()) {
-      starting = { kind: 'cancelled' };
-    } else {
-      let startSettled = false;
+  const execute = async (): Promise<SandboxRunOutcome> => {
+    try {
+      let [exec, startRequested, startSettled]: [SandboxExecution | undefined, boolean, boolean] = [
+        undefined,
+        false,
+        false,
+      ];
+      qRt.attach((cmd) => exec?.send(cmd), new Date(Date.now() + timeoutMs));
+      const startRunner = async (): Promise<SandboxExecution | 'cancelled'> => {
+        await cancel.ready;
+        if (startSettled || cancel.isCancelled) return 'cancelled';
+        startRequested = true;
+        return lease.start({ runId, task: input.task, env: input.env, onEvent, onStderr });
+      };
+      type StartRace = SandboxExecution | 'cancelled' | 'timeout';
+      let started: StartRace;
       try {
-        starting = await raceWithTimeout(
-          [
-            (async () => {
-              await handle.ready;
-              if (startSettled || watch.isCancelled()) return { kind: 'cancelled' as const };
-              return { kind: 'started' as const, execution: await startLease() };
-            })(),
-            watch.cancelled.then(() => ({ kind: 'cancelled' as const })),
-          ],
-          ACQUIRE_MS,
-          () => ({ kind: 'startup_timeout' as const }),
-        );
+        started = cancel.isCancelled
+          ? 'cancelled'
+          : await raceTimeout<StartRace>([startRunner(), cancelled], ACQUIRE_MS, () => 'timeout');
       } catch (err) {
-        const failure = infraErr(err);
-        return {
-          ...budget(),
-          status: 'failed',
-          sandboxId: lease.sandboxId,
-          settlement: { state: 'unconfirmed', error: failure.message },
-          error: failure.message,
-          failure,
-          events: st.events,
-        };
+        const f = infraErr(err);
+        return mkOut('failed', { state: 'unconfirmed', error: f.message }, f.message, f);
       } finally {
         startSettled = true;
       }
-    }
-    if (starting.kind !== 'started') {
-      const isC = starting.kind === 'cancelled';
-      const error = isC ? 'cancelled before runner start ACK' : 'runner start ACK timed out';
-      const settlement: S.ExecutionSettlement = startRequested
-        ? { state: 'unconfirmed', error }
-        : { state: 'stopped', code: 0, signal: null };
-      return {
-        ...budget(),
-        status: isC ? 'cancelled' : 'failed',
-        sandboxId: lease.sandboxId,
-        settlement,
-        events: st.events,
-        failure: new RunFailure(isC ? 'cancelled' : 'infra', error),
-        ...(isC ? {} : { error }),
-      };
-    }
-
-    const active = starting.execution;
-    execution = active;
-    qRt.attach((cmd) => execution?.send(cmd), new Date(Date.now() + input.timeoutMs));
-    iRt.attach((cmd) => execution?.send(cmd) ?? false);
-
-    const waitDone = () =>
-      active.done.catch((e): S.ExecutionSettlement => ({ state: 'unconfirmed', error: S.errorText(e) }));
-    const res = await raceWithTimeout<
-      | { kind: 'done'; settlement: S.ExecutionSettlement }
-      | { kind: 'cancelled' }
-      | { kind: 'timeout' }
-      | { kind: 'question_failed'; message: string }
-    >(
-      [
-        waitDone().then((settlement) => ({ kind: 'done', settlement })),
-        watch.cancelled.then(() => ({ kind: 'cancelled' })),
-        qFailed.promise.then((message) => ({ kind: 'question_failed', message })),
-      ],
-      input.timeoutMs,
-      () => ({ kind: 'timeout' }),
-    );
-    const cancelRun = async (): Promise<S.ExecutionSettlement> => {
-      try {
-        const c = await active.cancel();
-        return c.state !== 'stopped' ? c : await active.done;
-      } catch (e) {
-        return { state: 'unconfirmed', error: S.errorText(e) };
-      }
-    };
-    const settlement = res.kind === 'done' ? res.settlement : await cancelRun();
-    const base = { sandboxId: lease.sandboxId, settlement, events: st.events, ...budget() };
-    const failWith = (
-      status: S.TerminalRunStatus,
-      reason: RunFailure['reason'],
-      error?: string,
-    ): SandboxRunOutcome => ({
-      ...base,
-      status,
-      ...(error === undefined ? {} : { error }),
-      failure: new RunFailure(reason, error ?? status),
-    });
-
-    if (res.kind === 'cancelled') return failWith('cancelled', 'cancelled');
-    if (res.kind === 'timeout') return failWith('timeout', 'timeout', `sandbox timed out after ${input.timeoutMs}ms`);
-    if (res.kind === 'question_failed') return failWith('failed', 'infra', `问题状态读取失败：${res.message}`);
-    if (settlement.state === 'stopped' && (settlement.code !== 0 || settlement.signal !== null)) {
-      const m = `sandbox runner exited abnormally (code ${settlement.code}, signal ${settlement.signal})`;
-      return failWith('failed', 'sandbox', m);
-    }
-    if (reported.status === undefined) {
-      const d =
-        settlement.state === 'unconfirmed'
-          ? settlement.error
-          : `sandbox exited without run_finished (code ${settlement.code})`;
-      const s = excerpt(2_000);
-      return failWith('failed', 'sandbox', s ? `${d}: ${s}` : d);
-    }
-    if (reported.status !== 'succeeded') {
-      const s = excerpt(STDERR_KEEP);
-      if (s)
-        logger.warn(
-          { runId, sandbox: lease.sandboxId, status: reported.status, stderr: s },
-          'sandbox stderr on failed run',
+      if (typeof started === 'string') {
+        const isC = started === 'cancelled';
+        const err = isC ? 'cancelled before runner start ACK' : 'runner start ACK timed out';
+        const s: S.ExecutionSettlement = startRequested
+          ? { state: 'unconfirmed', error: err }
+          : { state: 'stopped', code: 0, signal: null };
+        return mkOut(
+          isC ? 'cancelled' : 'failed',
+          s,
+          isC ? undefined : err,
+          new RunFailure(isC ? 'cancelled' : 'infra', err),
         );
+      }
+      const active = (exec = started);
+      qRt.attach((cmd) => exec?.send(cmd), new Date(Date.now() + timeoutMs));
+      iRt.attach((cmd) => exec?.send(cmd) ?? false);
+      type RunRace = S.ExecutionSettlement | 'cancelled' | 'timeout' | { qErr: string };
+      const res = await raceTimeout<RunRace>(
+        [active.done.catch(unconfirmed), cancelled, qFailed.promise.then((qErr) => ({ qErr }))],
+        timeoutMs,
+        () => 'timeout',
+      );
+      const cancelExec = async (): Promise<S.ExecutionSettlement> => {
+        try {
+          const c = await active.cancel();
+          return c.state !== 'stopped' ? c : await active.done;
+        } catch (e) {
+          return unconfirmed(e);
+        }
+      };
+      const settlement = typeof res === 'object' && 'state' in res ? res : await cancelExec();
+      const fail = (status: S.TerminalRunStatus, reason: RunFailure['reason'], error?: string) =>
+        mkOut(status, settlement, error, new RunFailure(reason, error ?? status));
+      if (res === 'cancelled') return fail('cancelled', 'cancelled');
+      if (res === 'timeout') return fail('timeout', 'timeout', `sandbox timed out after ${timeoutMs}ms`);
+      if (typeof res === 'object' && 'qErr' in res) return fail('failed', 'infra', `问题状态读取失败：${res.qErr}`);
+      if (settlement.state === 'stopped' && (settlement.code !== 0 || settlement.signal !== null))
+        return fail(
+          'failed',
+          'sandbox',
+          `sandbox runner exited abnormally (code ${settlement.code}, signal ${settlement.signal})`,
+        );
+      const rs = reported.status;
+      if (rs === undefined) {
+        const d =
+          settlement.state === 'unconfirmed'
+            ? settlement.error
+            : `sandbox exited without run_finished (code ${settlement.code})`;
+        const s = excerpt(2_000);
+        return fail('failed', 'sandbox', s ? `${d}: ${s}` : d);
+      }
+      if (rs !== 'succeeded') {
+        const s = excerpt(STDERR_KEEP);
+        if (s) logger.warn({ runId, sandbox: lease.sandboxId, status: rs, stderr: s }, 'sandbox stderr on failed run');
+      }
+      const pFail = pB.over && rs === 'succeeded' ? new RunFailure('agent', OVERFLOW_MSG) : undefined;
+      const failure =
+        pFail ??
+        (rs !== 'succeeded'
+          ? new RunFailure(reported.failureKind ?? 'agent', reported.error ?? 'agent failed')
+          : undefined);
+      return mkOut(pFail ? 'failed' : rs, settlement, pFail ? pFail.message : reported.error, failure);
+    } finally {
+      unsubCancel();
+      iRt.stop();
     }
-    const pFail = st.pOver && reported.status === 'succeeded' ? new RunFailure('agent', OVERFLOW_MSG) : undefined;
-    const failure =
-      pFail ??
-      (reported.status !== 'succeeded'
-        ? new RunFailure(reported.failureKind ?? 'agent', reported.error ?? 'agent failed')
-        : undefined);
-    const error = pFail ? pFail.message : reported.error;
-    return {
-      ...base,
-      status: pFail ? 'failed' : reported.status,
-      ...(error === undefined ? {} : { error }),
-      ...(failure === undefined ? {} : { failure }),
-    };
-  } finally {
-    watch?.close();
-    iRt.stop();
-  }
-}
-
-export async function runInSandbox(input: SandboxRunInput): Promise<SandboxRunOutcome> {
-  const st: { events: S.ChatEvent[]; qRt?: ReturnType<typeof createQuestionRuntime>; pOver: boolean } = {
-    events: [],
-    pOver: false,
   };
-  let out = await runSandboxBody(input, st);
-  if (st.qRt) {
-    await st.qRt.settle(out.status === 'succeeded' ? 'finished' : out.status);
-    if (out.status === 'succeeded' && st.pOver) {
-      out = {
-        ...out,
-        status: 'failed',
-        error: OVERFLOW_MSG,
-        failure: new RunFailure('agent', OVERFLOW_MSG),
-      };
-    }
-    const qErr = st.qRt.error();
-    if (qErr) out = { ...out, error: `${out.error ?? out.status}；问题记录失败：${qErr}` };
-  }
+
+  let out = await execute();
+  await qRt.settle(out.status === 'succeeded' ? 'finished' : out.status);
+  if (out.status === 'succeeded' && pB.over)
+    out = { ...out, status: 'failed', error: OVERFLOW_MSG, failure: new RunFailure('agent', OVERFLOW_MSG) };
+  const qErr = qRt.error();
+  if (qErr) out = { ...out, error: `${out.error ?? out.status}；问题记录失败：${qErr}` };
   if (out.status === 'failed' || out.status === 'timeout' || out.settlement.state !== 'stopped') {
-    try {
-      await input.lease.release({ reuse: false });
-      out = {
-        ...out,
-        leaseReleased: true,
-        settlement: { state: 'stopped', code: null, signal: null },
-      };
-    } catch (err) {
-      const error = S.errorText(err);
-      input.logger.warn({ err, runId: input.runId, sandbox: input.lease.sandboxId }, 'sandbox cleanup failed');
-      const failure = out.failure ? new RunFailure(out.failure.reason, out.failure.message, err) : undefined;
-      out = {
-        ...out,
-        leaseReleased: true,
-        settlement: { state: 'unconfirmed', error },
-        cleanupError: error,
-        ...(failure ? { failure } : {}),
-      };
-    }
+    out.leaseReleased = true;
+    await releaseLeaseNoReuse(lease, out, logger, true, runId);
   }
   return out;
 }

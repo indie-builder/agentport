@@ -1,15 +1,15 @@
-import { auditStatusSchema, utcWindowStart } from '@agentport/shared';
+import { utcWindowStart } from '@agentport/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Download, EllipsisVertical, RefreshCw, ScrollText, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 
 import { CopyButton } from '../components/copy-button.js';
-import { CrudCollection } from '../components/crud-collection.js';
+import { col, CrudCollection, mkChip, toOpts } from '../components/crud-collection.js';
 import type { DataColumn } from '../components/data-table.js';
 import { useInspector } from '../components/detail-inspector.js';
 import { FilterSelect } from '../components/filter-select.js';
 import { SearchInput } from '../components/search-input.js';
-import { type EmptyFilterChip, ErrorState } from '../components/states.js';
+import { ErrorState } from '../components/states.js';
 import { StatusBadge } from '../components/status-badge.js';
 import { Button } from '../components/ui/button.js';
 import * as DM from '../components/ui/dropdown-menu.js';
@@ -22,23 +22,9 @@ import { toastError, toastPromise } from '../lib/toast.js';
 import { useDebouncedValue } from '../lib/use-debounced-value.js';
 
 const KINDS = { user: '用户', service: '服务', anonymous: '匿名', agent: '智能体' } as const;
-const STATUS_OPTS = [
-  { value: 'all', label: '全部状态' },
-  ...auditStatusSchema.options.map((v) => ({ value: v, label: fmt.auditStatusLabel[v] })),
-];
-const KIND_OPTS = [
-  { value: 'all', label: '全部主体类型' },
-  ...(['user', 'service', 'anonymous', 'agent'] as const).map((v) => ({
-    value: v,
-    label: KINDS[v],
-  })),
-];
-const DETAIL_MAP: Record<string, string> = {
-  toolName: '工具',
-  toolId: '工具 ID',
-  from: '变更前',
-  to: '变更后',
-};
+const STATUS_OPTS = toOpts(fmt.auditStatusLabel, '全部状态');
+const KIND_OPTS = toOpts(KINDS, '全部主体类型');
+const DETAIL_MAP: Record<string, string> = { toolName: '工具', toolId: '工具 ID', from: '变更前', to: '变更后' };
 const DETAIL_KEYS = Object.keys(DETAIL_MAP);
 
 const mono = (v: string | null | undefined, cls = 'text-muted-foreground') =>
@@ -61,24 +47,20 @@ const copy = (v: string | null | undefined, label: string) =>
   );
 
 const COLS: DataColumn<AuditEntry>[] = [
-  {
-    id: 'createdAt',
-    header: '时间',
-    locked: true,
-    width: '132px',
-    sortValue: (r) => r.createdAt,
-    cell: (r) => (
+  col(
+    'createdAt',
+    '时间',
+    (r) => (
       <span className="font-mono tabular-nums text-muted-foreground" title={r.createdAt}>
         {fmt.formatDateTime(r.createdAt)}
       </span>
     ),
-  },
-  {
-    id: 'actor',
-    header: '操作者',
-    locked: true,
-    width: 'minmax(140px,1fr)',
-    cell: (r) => (
+    { locked: true, width: '132px', sortValue: (r) => r.createdAt },
+  ),
+  col(
+    'actor',
+    '操作者',
+    (r) => (
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="min-w-0 max-w-40 truncate font-mono text-fg" title={r.actor}>
           {r.actor}
@@ -86,44 +68,28 @@ const COLS: DataColumn<AuditEntry>[] = [
         <StatusBadge className="shrink-0">{KINDS[r.actorKind]}</StatusBadge>
       </div>
     ),
-  },
-  {
-    id: 'action',
-    header: '动作',
-    locked: true,
-    width: 'minmax(160px,1.2fr)',
-    cell: (r) => mono(r.action, 'text-fg'),
-  },
-  { id: 'target', header: '目标', width: 'minmax(120px,180px)', cell: (r) => mono(r.target) },
-  {
-    id: 'status',
-    header: '状态',
-    width: '88px',
-    cell: (r) => <StatusBadge tone={fmt.auditStatusVariant[r.status]}>{fmt.auditStatusLabel[r.status]}</StatusBadge>,
-  },
-  {
-    id: 'durationMs',
-    header: '耗时',
+    { locked: true, width: 'minmax(140px,1fr)' },
+  ),
+  col('action', '动作', (r) => mono(r.action, 'text-fg'), { locked: true, width: 'minmax(160px,1.2fr)' }),
+  col('target', '目标', (r) => mono(r.target), { width: 'minmax(120px,180px)' }),
+  col(
+    'status',
+    '状态',
+    (r) => <StatusBadge tone={fmt.auditStatusVariant[r.status]}>{fmt.auditStatusLabel[r.status]}</StatusBadge>,
+    { width: '88px' },
+  ),
+  col('durationMs', '耗时', (r) => fmt.formatDuration(r.durationMs), {
     numeric: true,
     width: '76px',
     sortValue: (r) => r.durationMs,
-    cell: (r) => fmt.formatDuration(r.durationMs),
-  },
-  {
-    id: 'requestId',
-    header: '请求 ID',
-    width: 'minmax(140px,1fr)',
-    hiddenByDefault: true,
-    cell: (r) => mono(r.requestId),
-  },
+  }),
+  col('requestId', '请求 ID', (r) => mono(r.requestId), { width: 'minmax(140px,1fr)', hiddenByDefault: true }),
 ];
 
 export function AuditPage() {
   const navigate = useNavigate();
   const s = useSearch({ from: '/_shell/audit' });
-  const action = s.action ?? '';
-  const target = s.target ?? '';
-  const actor = s.actor ?? '';
+  const [action, target, actor] = [s.action ?? '', s.target ?? '', s.actor ?? ''];
   const status: AuditStatus | 'all' = s.status ?? 'all';
   const actorKind: AuditEntry['actorKind'] | 'all' = s.actorKind ?? 'all';
   const range = s.range ?? 'all';
@@ -150,17 +116,19 @@ export function AuditPage() {
     void navigate({ to: '/audit', search: { ...s, ...p }, replace });
   const clear = () => void navigate({ to: '/audit', search: {}, replace: true });
 
-  const chipSpecs: Array<[keyof typeof s, string, string | false]> = [
-    ['action', '动作前缀', action.trim() || false],
-    ['target', '目标', target.trim() || false],
-    ['actor', '操作者', actor.trim() || false],
-    ['actorKind', '主体类型', actorKind !== 'all' && KINDS[actorKind]],
-    ['status', '状态', status !== 'all' && fmt.auditStatusLabel[status]],
-    ['range', '时间范围', range !== 'all' && (fmt.timeRangeOptions.find((o) => o.value === range)?.label ?? range)],
+  const chips = [
+    ...mkChip('action', '动作前缀', action.trim(), () => patch({ action: undefined })),
+    ...mkChip('target', '目标', target.trim(), () => patch({ target: undefined })),
+    ...mkChip('actor', '操作者', actor.trim(), () => patch({ actor: undefined })),
+    ...mkChip('actorKind', '主体类型', actorKind !== 'all' && KINDS[actorKind], () => patch({ actorKind: undefined })),
+    ...mkChip('status', '状态', status !== 'all' && fmt.auditStatusLabel[status], () => patch({ status: undefined })),
+    ...mkChip(
+      'range',
+      '时间范围',
+      range !== 'all' && (fmt.timeRangeOptions.find((o) => o.value === range)?.label ?? range),
+      () => patch({ range: undefined }),
+    ),
   ];
-  const chips: EmptyFilterChip[] = chipSpecs.flatMap(([key, label, value]) =>
-    value ? [{ key, label, value, onRemove: () => patch({ [key]: undefined }) }] : [],
-  );
 
   const runExport = async (kind: 'json' | 'csv') => {
     setBusy(kind);
@@ -200,10 +168,7 @@ export function AuditPage() {
           let afterSeq: number | undefined;
           let n = 0;
           for (let i = 0; i < 200; i += 1) {
-            const r = await api.verifyAudit({
-              limit: 5000,
-              ...(afterSeq === undefined ? {} : { afterSeq }),
-            });
+            const r = await api.verifyAudit({ limit: 5000, ...(afterSeq === undefined ? {} : { afterSeq }) });
             n += r.checked;
             if (!r.ok) throw new Error(`审计链校验失败：seq ${r.brokenSeq ?? '未知'} 处断链（已校验 ${n} 条）`);
             if (r.complete || r.nextAfterSeq === null) return n;
@@ -241,30 +206,6 @@ export function AuditPage() {
       disabled: busy === 'csv' || pending,
       label: busy === 'csv' ? '导出中…' : pending ? '等待筛选…' : '导出 CSV',
       run: () => runExport('csv'),
-    },
-  ];
-  const textFilters = [
-    ['target', '按目标精确筛选', '目标，如 agent:123', target],
-    ['actor', '按操作者过滤', '操作者，如 alice', actor],
-  ] as const;
-  const selectFilters = [
-    {
-      value: actorKind,
-      options: KIND_OPTS,
-      label: '按主体类型过滤',
-      set: (v: string) => patch({ actorKind: v === 'all' ? undefined : (v as AuditEntry['actorKind']) }, false),
-    },
-    {
-      value: status,
-      options: STATUS_OPTS,
-      label: '按状态过滤',
-      set: (v: string) => patch({ status: v === 'all' ? undefined : (v as AuditStatus) }, false),
-    },
-    {
-      value: range,
-      options: fmt.timeRangeOptions,
-      label: '按时间范围过滤',
-      set: (v: string) => patch({ range: v === 'all' ? undefined : (v as '7' | '30' | '90') }, false),
     },
   ];
 
@@ -315,7 +256,12 @@ export function AuditPage() {
       activeFilterCount={chips.length - (action.trim() ? 1 : 0)}
       menuFilters={
         <>
-          {textFilters.map(([k, label, placeholder, value]) => (
+          {(
+            [
+              ['target', '按目标精确筛选', '目标，如 agent:123', target],
+              ['actor', '按操作者过滤', '操作者，如 alice', actor],
+            ] as const
+          ).map(([k, label, placeholder, value]) => (
             <SearchInput
               key={k}
               label={label}
@@ -325,16 +271,27 @@ export function AuditPage() {
               className="w-full"
             />
           ))}
-          {selectFilters.map((f) => (
-            <FilterSelect
-              key={f.label}
-              value={f.value}
-              onValueChange={f.set}
-              options={f.options}
-              label={f.label}
-              className="w-full"
-            />
-          ))}
+          <FilterSelect
+            value={actorKind}
+            options={KIND_OPTS}
+            label="按主体类型过滤"
+            className="w-full"
+            onValueChange={(v) => patch({ actorKind: v === 'all' ? undefined : (v as AuditEntry['actorKind']) }, false)}
+          />
+          <FilterSelect
+            value={status}
+            options={STATUS_OPTS}
+            label="按状态过滤"
+            className="w-full"
+            onValueChange={(v) => patch({ status: v === 'all' ? undefined : (v as AuditStatus) }, false)}
+          />
+          <FilterSelect
+            value={range}
+            options={fmt.timeRangeOptions}
+            label="按时间范围过滤"
+            className="w-full"
+            onValueChange={(v) => patch({ range: v === 'all' ? undefined : (v as '7' | '30' | '90') }, false)}
+          />
         </>
       }
       filterChips={chips}
@@ -402,11 +359,7 @@ export function AuditPage() {
               ? [
                   {
                     title: '变更明细',
-                    rows: entries.map(([k, v]) => ({
-                      label: DETAIL_MAP[k] ?? k,
-                      value: v ?? '—',
-                      mono: true,
-                    })),
+                    rows: entries.map(([k, v]) => ({ label: DETAIL_MAP[k] ?? k, value: v ?? '—', mono: true })),
                   },
                 ]
               : []),

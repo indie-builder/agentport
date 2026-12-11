@@ -2,6 +2,7 @@ import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-route
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { ChevronDown, Download, GitCompare, Play, Plus, Shuffle } from 'lucide-react';
 import { lazy, type RefObject, Suspense, useState } from 'react';
+import type { z } from 'zod';
 
 import { CodeBlock } from '../../components/code-block.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
@@ -19,21 +20,13 @@ import { toCsv } from '../../lib/csv.js';
 import { evalStatusLabel, evalStatusVariant, formatDateTime, formatRelative, shortId } from '../../lib/format.js';
 import { type useEvalCases, useEvalRun, type useEvalRuns } from '../../lib/queries.js';
 import { toastError } from '../../lib/toast.js';
+import type { evalSearchSchema } from '../../routes/-search.js';
 
 export type EvalTab = 'runs' | 'cases' | 'compare';
 export type EvalDiffFilter = 'changed' | 'regressed' | 'all';
 export type EvalCaseFilter = 'all' | 'llm' | 'contains' | 'tools';
 export type EvalSearchPatch = {
-  agent?: string | undefined;
-  tab?: EvalTab | undefined;
-  run?: string | undefined;
-  failedOnly?: string | undefined;
-  caseId?: string | undefined;
-  base?: string | undefined;
-  head?: string | undefined;
-  diff?: EvalDiffFilter | undefined;
-  q?: string | undefined;
-  filter?: EvalCaseFilter | undefined;
+  [K in keyof z.infer<typeof evalSearchSchema>]?: z.infer<typeof evalSearchSchema>[K] | undefined;
 };
 
 export type EvalCtx = {
@@ -56,6 +49,10 @@ export type EvalCtx = {
   onEditCase: (tc: EvalCase, el: HTMLElement) => void;
   onDeleteCase: (tc: EvalCase, el: HTMLElement) => void;
 };
+
+export const passBadge = (passed: boolean) => (
+  <StatusBadge tone={passed ? 'success' : 'danger'}>{passed ? '通过' : '未通过'}</StatusBadge>
+);
 
 export const LabeledText = ({
   label,
@@ -100,7 +97,7 @@ function EvalResultRow({ result: r, backTo }: { result: EvalResult; backTo: stri
           aria-hidden="true"
           className={cn('shrink-0 text-muted-foreground transition-transform duration-150', !open && '-rotate-90')}
         />
-        <StatusBadge tone={r.passed ? 'success' : 'danger'}>{r.passed ? '通过' : '未通过'}</StatusBadge>
+        {passBadge(r.passed)}
         <span className="min-w-0 flex-1 text-sm font-medium text-fg [overflow-wrap:anywhere]">{r.name}</span>
         {!open && !r.passed && r.judgeReason && (
           <span className="max-w-xs truncate text-xs text-danger">{r.judgeReason}</span>
@@ -217,29 +214,28 @@ function EvalRunResults({ id, onClear }: { id: string; onClear?: () => void }) {
               {onlyFailed ? '显示全部' : `只看未通过（${failedCount}）`}
             </Button>
           )}
-          {results.length > 0 && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={exporting === 'csv'}
-              aria-busy={exporting === 'csv'}
-              onClick={() => void exportAs('csv')}
-            >
-              <Download data-icon="inline-start" aria-hidden="true" />
-              {exporting === 'csv' ? '导出中…' : '导出 CSV'}
-            </Button>
+          {(
+            [
+              ['csv', '导出 CSV', results.length > 0, false, undefined],
+              ['json', '导出结果', true, running, running ? '运行结束后可导出' : undefined],
+            ] as const
+          ).map(
+            ([fmt, label, show, dis, title]) =>
+              show && (
+                <Button
+                  key={fmt}
+                  variant="outline"
+                  size="sm"
+                  disabled={dis || exporting === fmt}
+                  aria-busy={exporting === fmt}
+                  title={title}
+                  onClick={() => void exportAs(fmt)}
+                >
+                  <Download data-icon="inline-start" aria-hidden="true" />
+                  {exporting === fmt ? '导出中…' : label}
+                </Button>
+              ),
           )}
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={running || exporting === 'json'}
-            aria-busy={exporting === 'json'}
-            title={running ? '运行结束后可导出' : undefined}
-            onClick={() => void exportAs('json')}
-          >
-            <Download data-icon="inline-start" aria-hidden="true" />
-            {exporting === 'json' ? '导出中…' : '导出结果'}
-          </Button>
         </div>
       </div>
 
@@ -369,18 +365,14 @@ export function EvalRunsTab({ ctx, selectedRunId }: { ctx: EvalCtx; selectedRunI
   const terminal = runItems.filter((r) => r.status !== 'running');
   const [latest, prev] = terminal;
   const pct = (r?: EvalRun) => (r && r.total > 0 ? Math.round((r.passed / r.total) * 100) : null);
-  const lr = pct(latest);
-  const pr = pct(prev);
+  const [lr, pr] = [pct(latest), pct(prev)];
   const delta = lr !== null && pr !== null ? lr - pr : null;
   const failed = latest ? Math.max(0, latest.total - latest.passed) : null;
   const llmCount = caseItems.filter((i) => i.judgeMode === 'llm').length;
   const points = terminal
     .filter((r) => r.total > 0)
     .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .map((r) => ({
-      label: formatDateTime(r.createdAt),
-      ratePct: Math.round((r.passed / r.total) * 100),
-    }));
+    .map((r) => ({ label: formatDateTime(r.createdAt), ratePct: Math.round((r.passed / r.total) * 100) }));
   const activeId = selectedRunId ?? runItems[0]?.id ?? null;
 
   const stats = [

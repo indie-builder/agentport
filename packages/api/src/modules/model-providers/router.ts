@@ -4,8 +4,6 @@ import { assertServerEndpoint } from '@agentport/core/net-guard';
 import { repo } from '@agentport/db';
 import {
   HTTP_URL_ONLY_MESSAGE,
-  type ModelProvider,
-  type ModelProviderUsage,
   PROVIDER_NETWORK_MESSAGE,
   PROVIDER_TIMEOUT_MESSAGE,
   providerErrorKindForStatus,
@@ -14,48 +12,33 @@ import {
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
-import { omitIso, toIso } from '../../lib/iso.js';
 
 const os = routerFor(modelProvidersContract);
 const mp = repo.platform;
 const audit = domainAudit('model_provider');
 const NOT_FOUND = '模型供应商不存在';
-const ZERO: repo.platform.ProviderUsage = {
-  requests: 0,
-  costUsd: 0,
-  inputTokens: 0,
-  outputTokens: 0,
-};
+const ZERO: repo.platform.ProviderUsage = { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0 };
 type Row = repo.platform.ModelProviderRow & { usage: repo.platform.ProviderUsage };
 
-function toUsage(r: Row): ModelProviderUsage {
-  const budgetUsd = r.monthlyBudgetUsd === null ? null : Number(r.monthlyBudgetUsd);
-  return {
-    providerId: r.id,
-    ...r.usage,
-    budgetUsd,
-    budgetRatio: budgetUsd !== null && budgetUsd > 0 ? r.usage.costUsd / budgetUsd : null,
-  };
-}
-
-function toApi(r: Row): ModelProvider {
+function toApi({ credentialEncrypted, ...r }: Row) {
   const state =
     r.lastErrorAt !== null && (r.lastSuccessAt === null || r.lastErrorAt > r.lastSuccessAt)
-      ? 'unhealthy'
+      ? ('unhealthy' as const)
       : r.lastSuccessAt !== null
-        ? 'healthy'
-        : 'unknown';
-  return omitIso(r, ['credentialEncrypted'], {
+        ? ('healthy' as const)
+        : ('unknown' as const);
+  return {
+    ...r,
     monthlyBudgetUsd: r.monthlyBudgetUsd === null ? null : Number(r.monthlyBudgetUsd),
     alertRatio: Number(r.alertRatio),
-    hasCredential: r.credentialEncrypted.length > 0,
+    hasCredential: credentialEncrypted.length > 0,
     health: {
       state,
-      checkedAt: toIso(r.lastErrorAt ?? r.lastSuccessAt),
+      checkedAt: r.lastErrorAt ?? r.lastSuccessAt,
       latencyMs: null,
       message: state === 'unhealthy' ? r.lastError : null,
     },
-  });
+  };
 }
 
 async function assertBaseUrl(c: RequestContext, baseUrl: string) {
@@ -88,39 +71,55 @@ function modelsFrom(payload: unknown): string[] {
 
 export const modelProvidersRouter = os.router({
   list: os.list.handler(async ({ context: c }) => (await mp.listModelProviders(c.db)).map(toApi)),
-  usage: os.usage.handler(async ({ context: c }) => (await mp.listModelProviders(c.db)).map(toUsage)),
-  create: os.create.handler(async ({ input: { body }, context: c }) => {
-    const { credential, ...fields } = body;
-    await assertBaseUrl(c, fields.baseUrl);
-    const row = await mp.createModelProvider(c.db, {
-      ...fields,
-      credentialEncrypted: await encryptSecrets({ credential }, c.config.APP_SECRET_KEY),
-    });
-    await audit(c, 'created', row.id, fields);
-    return toApi({ ...row, usage: ZERO });
-  }),
-  update: os.update.handler(async ({ input: { params, body }, context: c }) => {
-    await needProvider(c, params.id);
-    const { credential, ...p } = body;
-    if (p.baseUrl !== undefined) await assertBaseUrl(c, p.baseUrl);
-    const row = await mp.updateModelProvider(c.db, params.id, {
-      ...(p.name !== undefined && { name: p.name }),
-      ...(p.protocol !== undefined && { protocol: p.protocol }),
-      ...(p.baseUrl !== undefined && { baseUrl: p.baseUrl }),
-      ...(p.models !== undefined && { models: p.models }),
-      ...(p.priority !== undefined && { priority: p.priority }),
-      ...(p.enabled !== undefined && { enabled: p.enabled }),
-      ...(p.monthlyBudgetUsd !== undefined && { monthlyBudgetUsd: p.monthlyBudgetUsd }),
-      ...(p.alertRatio !== undefined && { alertRatio: p.alertRatio }),
-      ...(credential !== undefined && {
+  usage: os.usage.handler(async ({ context: c }) =>
+    (await mp.listModelProviders(c.db)).map((r) => {
+      const budgetUsd = r.monthlyBudgetUsd === null ? null : Number(r.monthlyBudgetUsd);
+      return {
+        providerId: r.id,
+        ...r.usage,
+        budgetUsd,
+        budgetRatio: budgetUsd !== null && budgetUsd > 0 ? r.usage.costUsd / budgetUsd : null,
+      };
+    }),
+  ),
+  create: os.create.handler(
+    async ({
+      input: {
+        body: { credential, ...fields },
+      },
+      context: c,
+    }) => {
+      await assertBaseUrl(c, fields.baseUrl);
+      const row = await mp.createModelProvider(c.db, {
+        ...fields,
         credentialEncrypted: await encryptSecrets({ credential }, c.config.APP_SECRET_KEY),
-      }),
-    });
-    if (!row) fail('NOT_FOUND', NOT_FOUND);
-    await audit(c, 'updated', row.id, p);
-    const withUsage = (await mp.listModelProviders(c.db)).find((x) => x.id === row.id);
-    return toApi(withUsage ?? { ...row, usage: ZERO });
-  }),
+      });
+      await audit(c, 'created', row.id, fields);
+      return toApi({ ...row, usage: ZERO });
+    },
+  ),
+  update: os.update.handler(
+    async ({
+      input: {
+        params,
+        body: { credential, ...p },
+      },
+      context: c,
+    }) => {
+      await needProvider(c, params.id);
+      if (p.baseUrl !== undefined) await assertBaseUrl(c, p.baseUrl);
+      const patch = Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined));
+      const row =
+        (await mp.updateModelProvider(c.db, params.id, {
+          ...patch,
+          ...(credential !== undefined && {
+            credentialEncrypted: await encryptSecrets({ credential }, c.config.APP_SECRET_KEY),
+          }),
+        })) ?? fail('NOT_FOUND', NOT_FOUND);
+      await audit(c, 'updated', row.id, p);
+      return toApi((await mp.listModelProviders(c.db)).find((x) => x.id === row.id) ?? { ...row, usage: ZERO });
+    },
+  ),
   remove: os.remove.handler(async ({ input: { params }, context: c }) => {
     const res = await mp.deleteModelProvider(c.db, params.id);
     if (res === 'not_found') fail('NOT_FOUND', NOT_FOUND);
@@ -158,17 +157,12 @@ export const modelProvidersRouter = os.router({
         redirect: 'manual',
       });
       const payload: unknown = await res.json().catch(() => null);
-      if (!res.ok) {
+      if (!res.ok)
         return finish(
-          {
-            statusCode: res.status,
-            errorKind: providerErrorKindForStatus(res.status),
-            error: `HTTP ${res.status}`,
-          },
+          { statusCode: res.status, errorKind: providerErrorKindForStatus(res.status), error: `HTTP ${res.status}` },
           { ok: false, statusCode: res.status },
           { ok: false, message: `上游返回 HTTP ${res.status}`, models: [] },
         );
-      }
       return finish(
         { statusCode: res.status },
         { ok: true, statusCode: res.status },

@@ -8,29 +8,14 @@ import {
 } from '@agentport/shared';
 import { LRUCache } from 'lru-cache';
 
-const UA = 'agentport-market/1.0';
-const CAP = 20 * 1024 * 1024;
-const BAD_SNAPSHOT = '技能快照格式不正确，请稍后重试';
+const [UA, CAP, BAD_SNAPSHOT] = ['agentport-market/1.0', 20 * 1024 * 1024, '技能快照格式不正确，请稍后重试'];
 const PATHS: Record<MarketView, string> = { 'all-time': '/', trending: '/trending', hot: '/hot' };
-const ENT: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  nbsp: '\u00a0',
-};
+const ENT: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
 const lru = <K extends string>(max: number, ttl: number) =>
   new LRUCache<K, MarketSkill[]>({ max, ttl, ttlResolution: 0, perf: { now: () => Date.now() } });
-const lbCache = lru<MarketView>(10, 600_000);
-const searchCache = lru<string>(200, 300_000);
-
+const [lbCache, searchCache] = [lru<MarketView>(10, 600_000), lru<string>(200, 300_000)];
 const readText = (res: Response, msg: string) =>
-  readCappedText(res, CAP, 'market', {
-    onExceeded: () => fail('INVALID_INPUT', msg),
-    checkContentLength: false,
-  });
-
+  readCappedText(res, CAP, 'market', { onExceeded: () => fail('INVALID_INPUT', msg), checkContentLength: false });
 const decode = (s: string) =>
   s.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (raw, b: string) => {
     if (b[0] !== '#') return ENT[b.toLowerCase()] ?? raw;
@@ -62,10 +47,7 @@ async function cachedFetch<K extends string>(
     return hit;
   }
   try {
-    const res = await fetch(url, {
-      headers: { 'user-agent': UA, accept },
-      signal: AbortSignal.timeout(10_000),
-    });
+    const res = await fetch(url, { headers: { 'user-agent': UA, accept }, signal: AbortSignal.timeout(10_000) });
     if (!res.ok) {
       await res.body?.cancel();
       fail('UPSTREAM_FAILED', failed, { retryable: true });
@@ -82,14 +64,11 @@ async function cachedFetch<K extends string>(
 
 // shortcut: 绑定 skills.sh 榜单 HTML；站点改版会取不到行，届时改用官方 v1（需 Vercel OIDC）。
 async function parseLeaderboard(html: string): Promise<MarketSkill[]> {
-  const seen = new Set<string>();
-  const rows: MarketSkill[] = [];
+  const [seen, rows] = [new Set<string>(), [] as MarketSkill[]];
   let cur: { owner: string; repo: string; skill: string; name: string; installs: string } | null = null;
   const settle = () => {
     if (!cur) return;
-    const { owner, repo, skill } = cur;
-    const name = decode(cur.name).trim();
-    const installs = parseInstalls(cur.installs);
+    const [{ owner, repo, skill }, name, installs] = [cur, decode(cur.name).trim(), parseInstalls(cur.installs)];
     cur = null;
     const id = `${owner}/${repo}/${skill}`;
     if (!name || installs === null || seen.has(id) || rows.length >= 50) return;
@@ -152,13 +131,23 @@ export const searchMarket = (q: string) =>
       return body.skills.flatMap((row): MarketSkill[] => {
         const v = row as Record<string, unknown>;
         const n = Number(v.installs);
-        return typeof v.id === 'string' &&
+        const ok =
+          typeof v.id === 'string' &&
           typeof v.source === 'string' &&
           typeof v.skillId === 'string' &&
           typeof v.name === 'string' &&
           Number.isFinite(n) &&
-          n >= 0
-          ? [{ id: v.id, source: v.source, slug: v.skillId, name: v.name, installs: Math.trunc(n) }]
+          n >= 0;
+        return ok
+          ? [
+              {
+                id: v.id as string,
+                source: v.source as string,
+                slug: v.skillId as string,
+                name: v.name as string,
+                installs: Math.trunc(n),
+              },
+            ]
           : [];
       });
     },
@@ -188,10 +177,8 @@ export async function installFromMarket(input: MarketInstallInput): Promise<{
   if (!Array.isArray(body.files)) fail('UPSTREAM_FAILED', BAD_SNAPSHOT);
   if (!slugSchema.safeParse(slug).success) fail('INVALID_INPUT', `市场技能目录名不合法：${slug}`);
 
-  let skillMd: string | null = null;
-  const files: Array<{ path: string; content: string }> = [];
-  const warnings: string[] = [];
-  let chars = 0;
+  let [skillMd, chars] = [null as string | null, 0];
+  const [files, warnings] = [[] as Array<{ path: string; content: string }>, [] as string[]];
   for (const raw of body.files) {
     const e = raw as { path?: unknown; contents?: unknown } | null;
     if (typeof e?.path !== 'string' || typeof e.contents !== 'string') warnings.push('跳过快照中格式不正确的条目');

@@ -1,98 +1,75 @@
-import { type ContentPolicyDecision, evaluateContentPolicy } from '@agentport/core';
+import { ACTION_RANK, type ContentPolicyDecision, evaluateContentPolicy } from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 
-async function recordPolicyHit(
-  db: Database,
-  input: {
-    policy: NonNullable<ContentPolicyDecision['policy']>;
-    direction: 'inbound' | 'outbound';
-    action: 'block' | 'redact';
-    sourceKind: 'run_prompt' | 'model_request';
-    sourceId: string;
-    runId?: string;
-    destination?: string;
-    subject: { kind: 'agent' | 'user'; id: string };
-    matchDigest: string | null;
-    snippet: string;
-  },
-) {
-  const { policy, action, subject } = input;
+const JSON_TOKEN_RE = /("(?:[^"\\]|\\.)*")(\s*:)?|[{}[\]]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g;
+type HitMeta = {
+  sourceKind: 'run_prompt' | 'model_request';
+  sourceId: string;
+  subject: { kind: 'agent' | 'user'; id: string };
+  direction?: 'inbound' | 'outbound';
+  runId?: string;
+  destination?: string;
+  snippet?: string;
+};
+
+async function recordPolicyHit(db: Database, hit: ContentPolicyDecision, meta: HitMeta) {
+  if (!hit.policy || hit.action === 'allow') return null;
+  const { policy } = hit;
+  const { sourceKind, sourceId, runId, destination, subject } = meta;
+  const [direction, snippet] = [meta.direction ?? policy.direction, meta.snippet ?? hit.snippet];
+  const action = hit.action === 'require_approval' ? 'block' : hit.action;
+  const runOpt = runId === undefined ? {} : { runId };
+  const base = { policyId: policy.id, policyName: policy.name, ...runOpt };
   await db.transaction(async (tx) => {
+    const actorOpt = sourceKind === 'model_request' || subject.kind === 'user' ? { actor: subject.id } : {};
+    const destOpt = destination === undefined ? {} : { destination };
     const event = await repo.security.createPolicyEvent(tx, {
-      policyId: policy.id,
-      policyName: policy.name,
+      ...base,
       policyVersion: policy.version,
-      direction: input.direction,
+      direction,
       action,
-      sourceKind: input.sourceKind,
-      sourceId: input.sourceId,
-      ...(input.runId === undefined ? {} : { runId: input.runId }),
-      ...(input.sourceKind === 'model_request' || subject.kind === 'user' ? { actor: subject.id } : {}),
-      matchDigest: input.matchDigest ?? '',
-      snippet: input.snippet,
-      ...(input.destination === undefined ? {} : { destination: input.destination }),
+      sourceKind,
+      sourceId,
+      ...actorOpt,
+      matchDigest: hit.matchDigest ?? '',
+      snippet,
+      ...destOpt,
     });
     if (action === 'block') {
-      await repo.security.createViolationCase(tx, {
-        policyId: policy.id,
-        policyName: policy.name,
+      const v = {
+        ...base,
         eventId: event.id,
-        ...(input.runId === undefined ? {} : { runId: input.runId }),
         subjectKind: subject.kind,
         subjectId: subject.id,
-        severity: 'high',
-        summary: input.snippet,
-      });
+        severity: 'high' as const,
+        summary: snippet,
+      };
+      await repo.security.createViolationCase(tx, v);
     }
+    const auditAction = action === 'block' ? 'policy.blocked' : 'policy.redacted';
     await repo.audit.writeAuditInTx(tx, {
       actor: subject.id,
-      ...(subject.kind === 'agent' ? { actorKind: 'agent' as const } : {}),
-      action: action === 'block' ? 'policy.blocked' : 'policy.redacted',
+      ...(subject.kind === 'agent' && { actorKind: 'agent' as const }),
+      action: auditAction,
       target: event.id,
-      input: {
-        policyId: policy.id,
-        direction: input.direction,
-        ...(input.runId === undefined ? {} : { runId: input.runId }),
-      },
+      input: { policyId: policy.id, direction, ...runOpt },
       status: 'ok',
     });
   });
+  return action;
 }
 
 export async function checkRunPromptPolicy(
   db: Database,
-  input: {
-    agentId: string;
-    prompt: string;
-    sourceId: string;
-    subject: { kind: 'agent' | 'user'; id: string };
-  },
+  input: { agentId: string; prompt: string; sourceId: string; subject: { kind: 'agent' | 'user'; id: string } },
 ): Promise<string | null> {
-  const policies = await repo.security.listEnabledContentPolicies(db, input.agentId);
-  const hit = evaluateContentPolicy({
-    text: input.prompt,
-    policies,
-    agentId: input.agentId,
-    direction: 'inbound',
-  });
-  if (hit.policy === null || hit.action === 'allow') return hit.text;
-  const action = hit.action === 'require_approval' ? 'block' : hit.action;
-  await recordPolicyHit(db, {
-    policy: hit.policy,
-    direction: hit.policy.direction,
-    action,
-    sourceKind: 'run_prompt',
-    sourceId: input.sourceId,
-    destination: input.sourceId,
-    subject: input.subject,
-    matchDigest: hit.matchDigest,
-    snippet: hit.snippet,
-  });
-  return action === 'redact' ? hit.text : null;
+  const { agentId, prompt, sourceId, subject } = input;
+  const policies = await repo.security.listEnabledContentPolicies(db, agentId);
+  const hit = evaluateContentPolicy({ text: prompt, policies, agentId, direction: 'inbound' });
+  const action = await recordPolicyHit(db, hit, { sourceKind: 'run_prompt', sourceId, destination: sourceId, subject });
+  return action === 'block' ? null : hit.text;
 }
-
-const RANK = { allow: 0, redact: 1, require_approval: 2, block: 3 };
 
 export async function checkOutboundPolicy(
   db: Database,
@@ -105,54 +82,35 @@ export async function checkOutboundPolicy(
   );
   if (!policies.length) return { blocked: false, text };
 
-  let strongest: ContentPolicyDecision | undefined;
+  const evalOut = (t: string) => evaluateContentPolicy({ text: t, policies, agentId, direction: 'outbound' });
+  const orig = evalOut(input.originalText ?? text);
+  let strongest: ContentPolicyDecision | undefined =
+    orig.policy !== null && (orig.action === 'block' || orig.action === 'require_approval') ? orig : undefined;
   let body = text;
-  const orig = evaluateContentPolicy({
-    text: input.originalText ?? text,
-    policies,
-    agentId,
-    direction: 'outbound',
-  });
-  if (orig.policy !== null && (orig.action === 'block' || orig.action === 'require_approval')) {
-    strongest = orig;
-  } else {
+  if (!strongest) {
     let [depth, modelValue] = [0, false];
-    body = text.replace(
-      /("(?:[^"\\]|\\.)*")(\s*:)?|[{}[\]]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g,
-      (token: string, quoted: string | undefined, colon: string | undefined) => {
-        const isModelVal = modelValue;
-        modelValue = false;
-        if (token === '{' || token === '[') {
-          depth++;
-          return token;
-        }
-        if (token === '}' || token === ']') {
-          depth--;
-          return token;
-        }
-        const value: string = quoted === undefined ? token : JSON.parse(quoted);
-        modelValue = depth === 1 && colon !== undefined && value === 'model';
-        const d = evaluateContentPolicy({ text: value, policies, agentId, direction: 'outbound' });
-        if (d.action === 'allow') return token;
-        if (d.action === 'redact' && (quoted === undefined || colon !== undefined || isModelVal)) d.action = 'block';
-        if (!strongest || RANK[d.action] > RANK[strongest.action]) strongest = d;
-        return d.action === 'redact' ? JSON.stringify(d.text) : token;
-      },
-    );
+    body = text.replace(JSON_TOKEN_RE, (token: string, quoted: string | undefined, colon: string | undefined) => {
+      const isModelVal = modelValue;
+      modelValue = false;
+      if (token === '{' || token === '[') return (depth++, token);
+      if (token === '}' || token === ']') return (depth--, token);
+      const value: string = quoted === undefined ? token : JSON.parse(quoted);
+      modelValue = depth === 1 && colon !== undefined && value === 'model';
+      const d = evalOut(value);
+      if (d.action === 'allow') return token;
+      if (d.action === 'redact' && (quoted === undefined || colon !== undefined || isModelVal)) d.action = 'block';
+      if (!strongest || ACTION_RANK[d.action] > ACTION_RANK[strongest.action]) strongest = d;
+      return d.action === 'redact' ? JSON.stringify(d.text) : token;
+    });
   }
-  if (strongest?.policy == null || strongest.action === 'allow') return { blocked: false, text };
-
-  const action = strongest.action === 'require_approval' ? 'block' : strongest.action;
-  await recordPolicyHit(db, {
-    policy: strongest.policy,
+  const meta: HitMeta = {
     direction: 'outbound',
-    action,
     sourceKind: 'model_request',
     sourceId,
     runId,
     subject: { kind: 'agent', id: agentId },
-    matchDigest: strongest.matchDigest,
     snippet: '[REDACTED]',
-  });
-  return { blocked: action === 'block', text: action === 'block' ? '' : body };
+  };
+  const action = strongest ? await recordPolicyHit(db, strongest, meta) : null;
+  return { blocked: action === 'block', text: action === null ? text : action === 'block' ? '' : body };
 }

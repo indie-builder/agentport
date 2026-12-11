@@ -1,14 +1,14 @@
-import { AppError } from '@agentport/core';
+import * as C from '@agentport/core';
 import { type Database, repo, schema } from '@agentport/db';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { z } from 'zod';
 
+import type { RequestContext as Ctx } from '../../http/context.js';
 import { pageOptions, requireCursorPage } from '../../http/pagination.js';
 import * as M from './common.js';
 
-const K = repo.knowledge;
-const WV = schema.knowledgeWikiVersions;
+const [K, H, WV] = [repo.knowledge, M.os, schema.knowledgeWikiVersions];
 const VERSION_NOT_IN_PAGE = '版本不存在或不属于该页面';
 const WIKI_LINK_RE = /\[\[([^[\]]+)\]\]/g;
 const GRAPH_LIMIT = 300;
@@ -17,8 +17,7 @@ type WikiPageRow = typeof schema.knowledgeWikiPages.$inferSelect;
 type MdNode = { type: string; value?: string; children?: MdNode[] };
 
 function extractLinks(markdown: string) {
-  const links: Array<{ slug: string; anchor: string | null }> = [];
-  const seen = new Set<string>();
+  const [links, seen] = [[] as Array<{ slug: string; anchor: string | null }>, new Set<string>()];
   const visit = (n: MdNode) => {
     if (n.type === 'code' || n.type === 'inlineCode' || n.type === 'html') return;
     if (n.type === 'text' && n.value) {
@@ -40,19 +39,13 @@ function extractLinks(markdown: string) {
   return links;
 }
 
-const pageMdSchema = z.object({
-  id: z.string(),
-  slug: z.string(),
-  title: z.string(),
-  markdown: z.string().nullable(),
-});
+const pageMdSchema = z.object({ id: z.string(), slug: z.string(), title: z.string(), markdown: z.string().nullable() });
 const latestMarkdowns = async (db: Database, baseId: string, limit?: number) =>
   z.array(pageMdSchema).parse(
     await db.execute(sql`
       select p.id, p.slug, p.title, v.markdown from knowledge_wiki_pages p
       left join lateral (select wv.markdown from knowledge_wiki_versions wv where wv.page_id = p.id order by wv.version desc limit 1) v on true
-      where p.base_id = ${baseId} order by p.created_at, p.id ${limit === undefined ? sql`` : sql`limit ${limit}`}
-    `),
+      where p.base_id = ${baseId} order by p.created_at, p.id ${limit === undefined ? sql`` : sql`limit ${limit}`}`),
   );
 
 const getVer = async (db: Database, pageId: string, versionId: string) =>
@@ -65,18 +58,19 @@ const getVer = async (db: Database, pageId: string, versionId: string) =>
   )[0] ?? null;
 
 async function publishWithIndex(
-  d: M.KnowledgeDeps,
+  c: Ctx,
   page: WikiPageRow,
   versionId: string,
   audit?: { action: string; input?: unknown },
 ) {
-  const version = await getVer(d.db, page.id, versionId);
-  if (!version) throw new AppError('NOT_FOUND', VERSION_NOT_IN_PAGE);
+  const version = (await getVer(c.db, page.id, versionId)) ?? C.fail('NOT_FOUND', VERSION_NOT_IN_PAGE);
   const data = Buffer.from(version.markdown, 'utf8');
-  const sha = await M.storeBlob(d.config.KNOWLEDGE_DIR, data);
-  const filename = `${page.slug}.md`;
-  const D = schema.knowledgeDocuments;
-  const committed = await d.db.transaction(async (tx) => {
+  const [sha, filename, D] = [
+    await M.storeBlob(c.config.KNOWLEDGE_DIR, data),
+    `${page.slug}.md`,
+    schema.knowledgeDocuments,
+  ];
+  const committed = await c.db.transaction(async (tx) => {
     const updated = await K.publishWikiVersionTx(tx, page.id, version.id);
     if (!updated) return null;
     const [existing] = await tx
@@ -98,75 +92,59 @@ async function publishWithIndex(
       await repo.governance.assertKnowledgeDocumentQuota(tx, page.baseId);
       doc = await K.createDocument(tx, {
         baseId: page.baseId,
-        folderId: null,
         title: updated.title,
         sourceType: 'manual',
-        sourceId: null,
-        sourceUrl: null,
-        sourcePath: null,
         mimeType: 'text/markdown',
         sizeBytes: data.length,
         contentKind: 'wiki',
         metadata,
       });
     }
-    const job = await M.createJob(tx, {
-      baseId: page.baseId,
+    const payload = {
+      type: 'ingest' as const,
       documentId: doc.id,
-      payload: {
-        type: 'ingest',
-        documentId: doc.id,
-        publish: 'automatic',
-        input: {
-          blobSha256: sha,
-          filename,
-          mimeType: 'text/markdown',
-          expectedCurrentVersionId: doc.currentVersionId,
-        },
-        versionMetadata: { wikiPageId: page.id, wikiVersionId: version.id },
-      },
-    });
+      publish: 'automatic' as const,
+      input: { blobSha256: sha, filename, mimeType: 'text/markdown', expectedCurrentVersionId: doc.currentVersionId },
+      versionMetadata: { wikiPageId: page.id, wikiVersionId: version.id },
+    };
+    const job = await M.createJob(tx, payload, page.baseId, doc.id);
     await M.writeAuditTx(
       tx,
-      d,
+      c,
       audit?.action ?? 'knowledge.wiki.published',
       page.id,
       audit?.input ?? { baseId: page.baseId, versionId: version.id },
     );
     return { page: updated, jobId: job.id };
   });
-  if (!committed) throw new AppError('NOT_FOUND', VERSION_NOT_IN_PAGE);
-  await M.enqueueAfterCommit(d.log, { id: committed.jobId });
-  await repo.governance.notifyKnowledgeDocumentQuota(d.db, page.baseId);
+  if (!committed) C.fail('NOT_FOUND', VERSION_NOT_IN_PAGE);
+  await M.enqueueAfterCommit(c.log, { id: committed.jobId });
+  await repo.governance.notifyKnowledgeDocumentQuota(c.db, page.baseId);
   return committed.page;
 }
 
 export const baseWikiHandlers = {
-  wikiPages: M.os.bases.wikiPages.handler(async ({ input, context }) => {
-    await M.authBase(context, input.params.id);
-    return M.pageOf(await K.listWikiPages(context.db, input.params.id, pageOptions(input.query)), M.withDates);
+  wikiPages: H.bases.wikiPages.handler(async ({ input: { params, query }, context: c }) => {
+    await M.authBase(c, params.id);
+    return requireCursorPage(await K.listWikiPages(c.db, params.id, pageOptions(query)));
   }),
-  createWikiPage: M.os.bases.createWikiPage.handler(async ({ input, context }) => {
-    const base = await M.authBase(context, input.params.id, 'knowledge.content.manage');
-    return M.withDates(
-      await K.createWikiPage(
-        context.db,
-        {
-          baseId: base.id,
-          slug: input.body.slug,
-          title: input.body.title,
-          ...M.defined({ parentId: input.body.parentId, position: input.body.position }),
-        },
-        M.auditEntry(M.depsOf(context), 'knowledge.wiki.created', undefined, {
-          baseId: base.id,
-          slug: input.body.slug,
-        }),
-      ),
+  createWikiPage: H.bases.createWikiPage.handler(async ({ input: { params, body: b }, context: c }) => {
+    const base = await M.authBase(c, params.id, 'knowledge.content.manage');
+    const row = {
+      baseId: base.id,
+      slug: b.slug,
+      title: b.title,
+      ...M.defined({ parentId: b.parentId, position: b.position }),
+    };
+    return K.createWikiPage(
+      c.db,
+      row,
+      M.auditEntry(c, 'knowledge.wiki.created', undefined, { baseId: base.id, slug: b.slug }),
     );
   }),
-  wikiGraph: M.os.bases.wikiGraph.handler(async ({ input, context }) => {
-    await M.authBase(context, input.params.id);
-    const rows = await latestMarkdowns(context.db, input.params.id, GRAPH_LIMIT + 1);
+  wikiGraph: H.bases.wikiGraph.handler(async ({ input: { params }, context: c }) => {
+    await M.authBase(c, params.id);
+    const rows = await latestMarkdowns(c.db, params.id, GRAPH_LIMIT + 1);
     const vis = rows.slice(0, GRAPH_LIMIT);
     const bySlug = new Map(vis.map((r) => [r.slug.toLowerCase(), r.id]));
     const edges = new Map<string, { from: string; to: string }>();
@@ -185,85 +163,56 @@ export const baseWikiHandlers = {
 };
 
 export const wikiHandlers = {
-  get: M.os.wiki.get.handler(async ({ input, context }) => {
-    const page = await M.authWiki(context, input.params.pageId);
-    const versions = requireCursorPage(await K.listWikiVersions(context.db, page.id, pageOptions(input.query)));
-    return {
-      ...M.withDates(page),
-      versions: versions.items.map(M.withCreated),
-      nextCursor: versions.nextCursor,
-    };
+  get: H.wiki.get.handler(async ({ input: { params, query }, context: c }) => {
+    const page = await M.authWiki(c, params.pageId);
+    const versions = requireCursorPage(await K.listWikiVersions(c.db, page.id, pageOptions(query)));
+    return { ...page, versions: versions.items, nextCursor: versions.nextCursor };
   }),
-  update: M.os.wiki.update.handler(async ({ input, context }) => {
-    const page = await M.authWiki(context, input.params.pageId, 'knowledge.publish');
-    const d = M.depsOf(context);
-    const b = input.body;
+  update: H.wiki.update.handler(async ({ input: { params, body: b }, context: c }) => {
+    const page = await M.authWiki(c, params.pageId, 'knowledge.publish');
     const structure = M.defined({ title: b.title, parentId: b.parentId, position: b.position });
     const hasStruct = Object.keys(structure).length > 0;
-    const audit = M.auditEntry(d, 'knowledge.wiki.updated', page.id, {
+    const audit = M.auditEntry(c, 'knowledge.wiki.updated', page.id, {
       baseId: page.baseId,
       hasMarkdown: b.markdown !== undefined,
       fields: Object.keys(structure),
     });
     if (b.markdown !== undefined) {
-      const [prev] = await context.db
-        .select()
-        .from(WV)
-        .where(eq(WV.pageId, page.id))
-        .orderBy(desc(WV.version))
-        .limit(1);
-      await K.saveWikiDraft(
-        context.db,
-        page.id,
-        {
-          markdown: b.markdown,
-          sourceChunkIds: prev?.sourceChunkIds ?? [],
-          model: 'manual',
-          generatedBy: 'manual',
-          ...M.defined({ expectedVersion: b.expectedVersion }),
-          ...(hasStruct && { structure }),
-        },
-        audit,
-      );
-    } else if (hasStruct) {
+      const [prev] = await c.db.select().from(WV).where(eq(WV.pageId, page.id)).orderBy(desc(WV.version)).limit(1);
+      const draft = {
+        markdown: b.markdown,
+        sourceChunkIds: prev?.sourceChunkIds ?? [],
+        model: 'manual',
+        generatedBy: 'manual' as const,
+        ...M.defined({ expectedVersion: b.expectedVersion }),
+        ...(hasStruct && { structure }),
+      };
+      await K.saveWikiDraft(c.db, page.id, draft, audit);
+    } else if (hasStruct)
       await K.updateWikiPageStructure(
-        context.db,
+        c.db,
         page.id,
-        {
-          ...structure,
-          ...M.defined({ expectedVersionId: b.expectedVersion }),
-        },
+        { ...structure, ...M.defined({ expectedVersionId: b.expectedVersion }) },
         audit,
       );
-    }
-    const updated = await K.getWikiPage(context.db, page.id);
-    if (!updated) M.notFound('Wiki 页面');
-    return M.withDates(updated);
+    return (await K.getWikiPage(c.db, page.id)) ?? M.notFound('Wiki 页面');
   }),
-  generate: M.os.wiki.generate.handler(async ({ input, context }) => {
-    const page = await M.authWiki(context, input.params.pageId, 'knowledge.execute');
-    const job = await M.enqueue(
-      M.depsOf(context),
-      {
-        type: 'wiki_generate',
-        baseId: page.baseId,
-        pageId: page.id,
-        ...M.defined({
-          instruction: input.body.instruction,
-          sourceDocumentIds: input.body.sourceDocumentIds,
-        }),
-      },
-      { baseId: page.baseId, documentId: null },
-    );
-    return { jobId: job.id };
+  generate: H.wiki.generate.handler(async ({ input: { params, body: b }, context: c }) => {
+    const page = await M.authWiki(c, params.pageId, 'knowledge.execute');
+    const payload = {
+      type: 'wiki_generate' as const,
+      baseId: page.baseId,
+      pageId: page.id,
+      ...M.defined({ instruction: b.instruction, sourceDocumentIds: b.sourceDocumentIds }),
+    };
+    return { jobId: (await M.enqueue(c, payload, page.baseId, null)).id };
   }),
-  versions: M.os.wiki.versions.handler(async ({ input, context }) => {
-    const page = await M.authWiki(context, input.params.pageId);
-    return M.pageOf(await K.listWikiVersions(context.db, page.id, pageOptions(input.query)), M.withCreated);
-  }),
-  links: M.os.wiki.links.handler(async ({ input, context }) => {
-    const page = await M.authWiki(context, input.params.pageId);
-    const rows = await latestMarkdowns(context.db, page.baseId);
+  versions: H.wiki.versions.handler(async ({ input: { params, query }, context: c }) =>
+    requireCursorPage(await K.listWikiVersions(c.db, (await M.authWiki(c, params.pageId)).id, pageOptions(query))),
+  ),
+  links: H.wiki.links.handler(async ({ input: { params }, context: c }) => {
+    const page = await M.authWiki(c, params.pageId);
+    const rows = await latestMarkdowns(c.db, page.baseId);
     const bySlug = new Map(rows.map((r) => [r.slug.toLowerCase(), r.id]));
     const cur = rows.find((r) => r.id === page.id);
     return {
@@ -280,37 +229,27 @@ export const wikiHandlers = {
       ),
     };
   }),
-  diff: M.os.wiki.diff.handler(async ({ input, context }) => {
-    const page = await M.authWiki(context, input.params.pageId);
-    const diff = await K.getWikiVersionDiff(context.db, page.id, input.query.fromVersionId, input.query.toVersionId);
-    if (!diff) throw new AppError('NOT_FOUND', VERSION_NOT_IN_PAGE);
-    return diff;
+  diff: H.wiki.diff.handler(async ({ input: { params, query }, context: c }) => {
+    const page = await M.authWiki(c, params.pageId);
+    return (
+      (await K.getWikiVersionDiff(c.db, page.id, query.fromVersionId, query.toVersionId)) ??
+      C.fail('NOT_FOUND', VERSION_NOT_IN_PAGE)
+    );
   }),
-  publish: M.os.wiki.publish.handler(async ({ input, context }) =>
-    M.withDates(
-      await publishWithIndex(
-        M.depsOf(context),
-        await M.authWiki(context, input.params.pageId, 'knowledge.publish'),
-        input.body.versionId,
-      ),
-    ),
+  publish: H.wiki.publish.handler(async ({ input: { params, body }, context: c }) =>
+    publishWithIndex(c, await M.authWiki(c, params.pageId, 'knowledge.publish'), body.versionId),
   ),
-  rollback: M.os.wiki.rollback.handler(async ({ input, context }) => {
-    const page = await M.authWiki(context, input.params.pageId, 'knowledge.publish');
-    const d = M.depsOf(context);
-    const src = await getVer(context.db, page.id, input.body.versionId);
-    if (!src) throw new AppError('NOT_FOUND', VERSION_NOT_IN_PAGE);
-    const draft = await K.saveWikiDraft(context.db, page.id, {
-      markdown: src.markdown,
-      sourceChunkIds: src.sourceChunkIds,
-      model: src.model,
-      generatedBy: src.generatedBy,
-    });
-    if (!draft) M.notFound('Wiki 页面');
-    await publishWithIndex(d, page, draft.id, {
+  rollback: H.wiki.rollback.handler(async ({ input: { params, body }, context: c }) => {
+    const page = await M.authWiki(c, params.pageId, 'knowledge.publish');
+    const src = (await getVer(c.db, page.id, body.versionId)) ?? C.fail('NOT_FOUND', VERSION_NOT_IN_PAGE);
+    const { markdown, sourceChunkIds, model, generatedBy } = src;
+    const draft =
+      (await K.saveWikiDraft(c.db, page.id, { markdown, sourceChunkIds, model, generatedBy })) ??
+      M.notFound('Wiki 页面');
+    await publishWithIndex(c, page, draft.id, {
       action: 'knowledge.wiki.rolled_back',
       input: { baseId: page.baseId, sourceVersionId: src.id, publishedVersionId: draft.id },
     });
-    return M.withCreated(draft);
+    return draft;
   }),
 };

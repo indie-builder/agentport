@@ -1,16 +1,14 @@
 import { AppError, createConcurrencyLimit, readCappedText } from '@agentport/core';
 import { assertServerEndpoint } from '@agentport/core/net-guard';
 import type { ApiTool } from '@agentport/shared';
-import type { CallToolResult } from '@modelcontextprotocol/server';
-import { fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { type CallToolResult, fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
 
 import { errText, textResult, watchRunActive } from '../mcp-kit.js';
 import type { createApprovalEvaluator } from '../runs/approval-policy.js';
 
 const execution = createConcurrencyLimit(4);
-const MAX_PENDING = 8;
-const MAX_BODY = 1_048_576;
-
+const [MAX_PENDING, MAX_BODY] = [8, 1_048_576];
 const runMcpExecution = <T>(task: () => Promise<T>): Promise<T> =>
   execution.pendingCount >= MAX_PENDING
     ? Promise.reject(new AppError('SERVICE_UNAVAILABLE', '工具执行队列已满，请稍后重试'))
@@ -38,7 +36,6 @@ export interface GeneratedServerInput {
     args: Record<string, unknown>,
   ) => Promise<{ blocked: boolean; args: Record<string, unknown> }>;
 }
-
 const cancelled = (n: string) => errText(`调用已取消：${n}。运行已结束或请求已断开；已发送的上游请求可能仍在处理。`);
 const denied = (n: string) => errText(`禁止调用：${n}。该工具被策略禁止调用，请联系管理员。`);
 const paramStr = (v: unknown) =>
@@ -54,15 +51,11 @@ function fillPath(template: string, args: Record<string, unknown>) {
     delete rest[key];
     const text = val === undefined ? '' : paramStr(val);
     // encodeURIComponent 不转义点号，`..` 会被 URL 归一化后跳出工具声明的路径段。
-    if (text === '.' || text === '..') {
-      invalid ??= key;
-      return '';
-    }
+    if (text === '.' || text === '..') return ((invalid ??= key), '');
     return encodeURIComponent(text);
   });
   return invalid === undefined ? { ok: true as const, path, rest } : { ok: false as const, param: invalid };
 }
-
 async function callUpstream(
   tool: ApiTool,
   inp: GeneratedServerInput,
@@ -80,7 +73,6 @@ async function callUpstream(
   );
   await assertServerEndpoint(url.toString(), { nodeEnv: inp.nodeEnv, allowlist: inp.privateHostAllowlist });
   if (await isCancelled()) return cancelled(tool.name);
-
   const headers: Record<string, string> = { ...inp.headers };
   const init: RequestInit = { method: tool.method, headers };
   if (tool.paramsIn === 'query') {
@@ -89,7 +81,6 @@ async function callUpstream(
     init.body = JSON.stringify(filled.rest);
     headers['content-type'] = 'application/json';
   }
-
   return runMcpExecution(async () => {
     if (await isCancelled()) return cancelled(tool.name);
     const blocked = await recheck?.();
@@ -102,12 +93,7 @@ async function callUpstream(
       const res = await fetch(url, { ...init, redirect: 'error', signal: fetchSig });
       if (aborted()) return cancelled(tool.name);
       let truncated = false;
-      const cap = {
-        truncate: true,
-        onTruncated: () => {
-          truncated = true;
-        },
-      };
+      const cap = { truncate: true, onTruncated: () => (truncated = true) };
       let text = await readCappedText(res, MAX_BODY, 'generated tool response', cap);
       if (truncated) text = `${text}\n…[truncated at ${MAX_BODY} chars]`;
       if (aborted()) return cancelled(tool.name);
@@ -120,12 +106,10 @@ async function callUpstream(
     }
   });
 }
-
 async function runToolCall(tool: ApiTool, inp: GeneratedServerInput, args: Record<string, unknown>, sig: AbortSignal) {
   const isCancelled = async () =>
     sig.aborted || (inp.isRunActive !== undefined && !(await inp.isRunActive())) || sig.aborted;
   if (await isCancelled()) return cancelled(tool.name);
-
   const gate = async (dec?: ApprovalEval) => {
     const mode = dec?.effectiveMode ?? tool.approvalMode;
     if (mode === 'allow') return null;
@@ -139,14 +123,12 @@ async function runToolCall(tool: ApiTool, inp: GeneratedServerInput, args: Recor
     if (dec !== undefined) await inp.onApprovalRequired?.(tool.name, args, dec);
     return errText(`需要批准：${tool.name}。请在运行详情页批准后重试。`);
   };
-
   const { evaluateApproval } = inp;
   const dec = await evaluateApproval?.(tool, inp.baseUrl);
   const blocked = await gate(dec);
   if (blocked) return blocked;
   const checked = inp.checkOutbound ? await inp.checkOutbound(tool.name, args) : { blocked: false, args };
   if (checked.blocked) return denied(tool.name);
-
   const recheck =
     evaluateApproval || inp.recheckApproval
       ? async (): Promise<CallToolResult | null> => {
@@ -162,7 +144,6 @@ async function runToolCall(tool: ApiTool, inp: GeneratedServerInput, args: Recor
           return typeof custom === 'string' ? errText(custom) : custom;
         }
       : undefined;
-
   const result = await callUpstream(tool, inp, checked.args, sig, isCancelled, recheck);
   if (!tool.outputSchema || result.isError) return result;
   const text = result.content?.find((item) => item.type === 'text')?.text ?? '';
@@ -173,7 +154,6 @@ async function runToolCall(tool: ApiTool, inp: GeneratedServerInput, args: Recor
     return errText(`上游返回非 JSON，无法满足 outputSchema：${err instanceof Error ? err.message : '解析失败'}`);
   }
 }
-
 export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
   const server = new McpServer({ name: input.name, version: '1.0.0' });
   const toSchema = (s: Record<string, unknown>) =>
@@ -188,4 +168,23 @@ export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
     server.registerTool(tool.name, cfg, (args, ctx) => runToolCall(tool, input, args, ctx.mcpReq.signal));
   }
   return server;
+}
+export async function invokeGeneratedInMemory(
+  input: GeneratedServerInput,
+  clientName: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  timeout = 35_000,
+) {
+  const built = buildGeneratedServer(input);
+  const [cs, ss] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: clientName, version: '0.1.0' });
+  try {
+    await built.connect(ss);
+    await client.connect(cs);
+    return await client.callTool({ name: toolName, arguments: args }, { timeout });
+  } finally {
+    await client.close().catch(() => undefined);
+    await built.close().catch(() => undefined);
+  }
 }

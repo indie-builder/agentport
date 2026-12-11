@@ -6,6 +6,7 @@ import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Copy, Image, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
+import { focusOf, useDialogClose, useTriggerFocus } from '../../lib/dialog-guard.js';
 import { formatDateTime, formatRelative } from '../../lib/format.js';
 import {
   agentsQuery,
@@ -16,83 +17,89 @@ import {
 } from '../../lib/queries.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 import { CursorListFooter } from '../cursor-list-footer.js';
+import { DialogShell } from '../dialog-shell.js';
 import { PageSection, PageToolbar } from '../page.js';
 import { SearchInput } from '../search-input.js';
-import { EmptyState } from '../states.js';
+import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { StatusBadge } from '../status-badge.js';
 import { Button, buttonVariants } from '../ui/button.js';
+import { Dialog } from '../ui/dialog.js';
 import { KnowledgeImage } from './knowledge-citations.js';
+import { jobStatusLabel, jobStatusTone, jobTypeLabel } from './knowledge-common.js';
 import { DuplicateBaseDialog } from './knowledge-settings.js';
-import { focusOf, jobStatusLabel, jobStatusTone, jobTypeLabel, ModalDialog, QueryView } from './knowledge-shared.js';
 
 const ACTION_LABELS: Record<string, string> = {
-  'knowledge.base.created': '创建知识库',
-  'knowledge.base.updated': '更新知识库',
-  'knowledge.base.duplicated': '复制知识库',
-  'knowledge.base.imported': '导入知识库',
-  'knowledge.base.rebuilt': '重建索引',
-  'knowledge.document.uploaded': '上传文档',
-  'knowledge.document.updated': '更新文档',
-  'knowledge.document.reprocessed': '重新解析文档',
-  'knowledge.document.copied': '复制文档',
-  'knowledge.document.manual_draft_saved': '保存手写文档',
-  'knowledge.tag.created': '新建标签',
-  'knowledge.tag.renamed': '重命名标签',
-  'knowledge.tag.deleted': '删除标签',
-  'knowledge.faq.imported': '导入 FAQ',
+  'base.created': '创建知识库',
+  'base.updated': '更新知识库',
+  'base.duplicated': '复制知识库',
+  'base.imported': '导入知识库',
+  'base.rebuilt': '重建索引',
+  'document.uploaded': '上传文档',
+  'document.updated': '更新文档',
+  'document.reprocessed': '重新解析文档',
+  'document.copied': '复制文档',
+  'document.manual_draft_saved': '保存手写文档',
+  'tag.created': '新建标签',
+  'tag.renamed': '重命名标签',
+  'tag.deleted': '删除标签',
+  'faq.imported': '导入 FAQ',
 };
 const actionName = (a: string) =>
-  a.startsWith('knowledge.document.') && a.endsWith('_imported') ? '导入文档' : (ACTION_LABELS[a] ?? a);
+  a.startsWith('knowledge.document.') && a.endsWith('_imported')
+    ? '导入文档'
+    : (ACTION_LABELS[a.replace(/^knowledge\./, '')] ?? a);
 
 function ExpertUsage({ base }: { base: KnowledgeBase }) {
   const agents = useQuery(agentsQuery);
-  const used = (agents.data?.items ?? []).filter((a) => a.serverIds?.includes(base.serverId));
-  const unknown = (agents.data?.items ?? []).filter((a) => !a.serverIds).length;
+  const items = agents.data?.items ?? [];
+  const used = items.filter((a) => a.serverIds?.includes(base.serverId));
+  const unknown = items.filter((a) => !a.serverIds).length;
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <QueryView
-        pending={agents.isPending}
-        error={agents.isError ? agents.error : null}
-        onRetry={() => void agents.refetch()}
-        rows={2}
-        empty={agents.isSuccess && used.length === 0 && unknown === 0}
-        emptyProps={{
-          variant: 'idle',
-          scale: 'inline',
-          icon: <Users aria-hidden="true" />,
-          title: '还没有专家绑定此知识库',
-          description: '在专家的能力配置中勾选此库即可启用检索。',
-          action: (
+      {agents.isPending ? (
+        <LoadingState rows={2} />
+      ) : agents.isError ? (
+        <ErrorState error={agents.error} onRetry={() => void agents.refetch()} />
+      ) : used.length === 0 && unknown === 0 ? (
+        <EmptyState
+          variant="idle"
+          scale="inline"
+          icon={<Users aria-hidden="true" />}
+          title="还没有专家绑定此知识库"
+          description="在专家的能力配置中勾选此库即可启用检索。"
+          action={
             <Link to="/agents" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
               前往找专家
             </Link>
-          ),
-        }}
-      >
-        {used.length > 0 && (
-          <>
-            <ul className="flex flex-col gap-1">
-              {used.map((a) => (
-                <li key={a.id} className="flex min-w-0 items-center justify-between gap-2">
-                  <Link
-                    to="/agents/$agentId"
-                    params={{ agentId: a.id }}
-                    search={{ tab: 'config', section: 'capability' }}
-                    className="min-w-0 truncate text-sm text-fg underline underline-offset-2"
-                  >
-                    {a.name}
-                  </Link>
-                  <span className="shrink-0 text-sm text-muted-foreground">配置 · 能力</span>
-                </li>
-              ))}
-            </ul>
-            <Link to="/agents" className="self-start text-xs text-fg underline underline-offset-2">
-              选择其他专家
-            </Link>
-          </>
-        )}
-        {unknown > 0 && <span className="text-xs text-muted-foreground">部分专家的使用关系无法确认</span>}
-      </QueryView>
+          }
+        />
+      ) : (
+        <>
+          {used.length > 0 && (
+            <>
+              <ul className="flex flex-col gap-1">
+                {used.map((a) => (
+                  <li key={a.id} className="flex min-w-0 items-center justify-between gap-2">
+                    <Link
+                      to="/agents/$agentId"
+                      params={{ agentId: a.id }}
+                      search={{ tab: 'config', section: 'capability' }}
+                      className="min-w-0 truncate text-sm text-fg underline underline-offset-2"
+                    >
+                      {a.name}
+                    </Link>
+                    <span className="shrink-0 text-sm text-muted-foreground">配置 · 能力</span>
+                  </li>
+                ))}
+              </ul>
+              <Link to="/agents" className="self-start text-xs text-fg underline underline-offset-2">
+                选择其他专家
+              </Link>
+            </>
+          )}
+          {unknown > 0 && <span className="text-xs text-muted-foreground">部分专家的使用关系无法确认</span>}
+        </>
+      )}
     </div>
   );
 }
@@ -142,12 +149,12 @@ export function KnowledgeOverview({
   const imgNote = img.enabled
     ? [img.model, img.imageVectorEnabled ? `图片向量 ≥ ${img.imageVectorMinScore}` : null].filter(Boolean).join(' · ')
     : undefined;
-  const cfg: Array<[string, string, string | undefined]> = [
-    ['向量模型', pName(base.embeddingProfileId), undefined],
-    ['重排', pName(base.rerankProfileId), undefined],
-    ['音频转录', pName(base.asrProfileId), undefined],
-    ['分块', `${base.settings.chunkTokens} tokens · 重叠 ${base.settings.chunkOverlap}`, undefined],
-    ['Wiki 自动更新', base.settings.wikiAutoUpdate ? '已开启' : '未开启', undefined],
+  const cfg: Array<[string, string, (string | undefined)?]> = [
+    ['向量模型', pName(base.embeddingProfileId)],
+    ['重排', pName(base.rerankProfileId)],
+    ['音频转录', pName(base.asrProfileId)],
+    ['分块', `${base.settings.chunkTokens} tokens · 重叠 ${base.settings.chunkOverlap}`],
+    ['Wiki 自动更新', base.settings.wikiAutoUpdate ? '已开启' : '未开启'],
     ['图片处理', img.enabled ? '已启用' : '未启用', imgNote],
   ];
   const s = summary.data;
@@ -194,13 +201,12 @@ export function KnowledgeOverview({
           </Button>
         }
       >
-        <QueryView
-          pending={summary.isPending}
-          error={summary.isError ? summary.error : null}
-          onRetry={() => void summary.refetch()}
-          rows={2}
-        >
-          {s && (
+        {summary.isPending ? (
+          <LoadingState rows={2} />
+        ) : summary.isError ? (
+          <ErrorState error={summary.error} onRetry={() => void summary.refetch()} />
+        ) : (
+          s && (
             <>
               <dl className="grid max-w-2xl gap-x-8 gap-y-2 sm:grid-cols-3">
                 {(
@@ -250,8 +256,8 @@ export function KnowledgeOverview({
                 </div>
               )}
             </>
-          )}
-        </QueryView>
+          )
+        )}
       </PageSection>
       {canReadAgents && (
         <div id="knowledge-expert-usage" tabIndex={-1} className="scroll-mt-4">
@@ -262,12 +268,11 @@ export function KnowledgeOverview({
       )}
       {(activity.isPending || activity.isError || (activity.data?.length ?? 0) > 0) && (
         <PageSection title="最近活动">
-          <QueryView
-            pending={activity.isPending}
-            error={activity.isError ? activity.error : null}
-            onRetry={() => void activity.refetch()}
-            rows={2}
-          >
+          {activity.isPending ? (
+            <LoadingState rows={2} />
+          ) : activity.isError ? (
+            <ErrorState error={activity.error} onRetry={() => void activity.refetch()} />
+          ) : (
             <ul className="flex flex-col gap-2">
               {(activity.data ?? []).map((e) => (
                 <li key={e.id} className="flex min-w-0 items-baseline justify-between gap-3">
@@ -286,13 +291,13 @@ export function KnowledgeOverview({
                 </li>
               ))}
             </ul>
-          </QueryView>
+          )}
         </PageSection>
       )}
       {duplicating && (
         <DuplicateBaseDialog
           base={base}
-          finalFocus={focusOf(copyRef.current)}
+          finalFocus={focusOf(copyRef)}
           onClose={() => setDuplicating(false)}
           onDuplicated={(id) => {
             setDuplicating(false);
@@ -313,9 +318,7 @@ function LazyImg(p: { versionId: string; name: string; alt: string; className: s
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const obs = new IntersectionObserver(([e]) => setNear(e?.isIntersecting === true), {
-      rootMargin: '200px 0px',
-    });
+    const obs = new IntersectionObserver(([e]) => setNear(e?.isIntersecting === true), { rootMargin: '200px 0px' });
     obs.observe(el);
     return () => obs.disconnect();
   }, []);
@@ -342,7 +345,8 @@ export function ImagesTab({
     ).values(),
   );
   const [active, setActive] = useState<KnowledgeImageAsset | null>(null);
-  const [trigger, setTrigger] = useState<HTMLElement | null>(null);
+  const trigger = useTriggerFocus();
+  const dialog = useDialogClose(() => setActive(null), active !== null);
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -363,35 +367,33 @@ export function ImagesTab({
               : `共 ${items.length} 张图片`}
         </span>
       </PageToolbar>
-      <QueryView
-        pending={images.isPending}
-        error={images.isError && !images.isFetchNextPageError ? images.error : null}
-        onRetry={() => void images.refetch()}
-        layout="cards"
-        rows={8}
-        empty={images.isSuccess && items.length === 0}
-        emptyProps={
-          settled === ''
-            ? {
-                variant: 'stage',
-                scale: 'section',
-                icon: <Image aria-hidden="true" />,
-                title: '还没有可浏览的图片',
-                description: '上传含图片的文档并开启图片处理后，提取的图片会展示在这里。',
-              }
-            : {
-                variant: 'filter',
-                scale: 'section',
-                title: `未找到与「${settled}」匹配的图片`,
-                activeFilters: [{ key: 'q', label: '关键词', value: settled, onRemove: () => setQuery('') }],
-                action: (
-                  <Button variant="outline" size="sm" onClick={() => setQuery('')}>
-                    清除搜索
-                  </Button>
-                ),
-              }
-        }
-      >
+      {images.isPending ? (
+        <LoadingState layout="cards" rows={8} />
+      ) : images.isError && !images.isFetchNextPageError ? (
+        <ErrorState error={images.error} onRetry={() => void images.refetch()} />
+      ) : items.length === 0 ? (
+        settled === '' ? (
+          <EmptyState
+            variant="stage"
+            scale="section"
+            icon={<Image aria-hidden="true" />}
+            title="还没有可浏览的图片"
+            description="上传含图片的文档并开启图片处理后，提取的图片会展示在这里。"
+          />
+        ) : (
+          <EmptyState
+            variant="filter"
+            scale="section"
+            title={`未找到与「${settled}」匹配的图片`}
+            activeFilters={[{ key: 'q', label: '关键词', value: settled, onRemove: () => setQuery('') }]}
+            action={
+              <Button variant="outline" size="sm" onClick={() => setQuery('')}>
+                清除搜索
+              </Button>
+            }
+          />
+        )
+      ) : (
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,180px),1fr))] gap-4 pt-2">
           {items.map((a) => (
             <li key={`${a.versionId}:${a.name}`}>
@@ -420,25 +422,24 @@ export function ImagesTab({
                 <ButtonPrimitive
                   aria-label={`查看 ${a.documentTitle}${imgPage(a)} 的图片：${a.name}`}
                   onClick={(e) => {
-                    setTrigger(e.currentTarget);
+                    trigger.track(e);
                     setActive(a);
                   }}
-                  className="absolute inset-0 rounded-card focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+                  className="absolute inset-0 rounded-card outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 />
               </div>
             </li>
           ))}
         </ul>
-      </QueryView>
+      )}
       <CursorListFooter query={images} label="图片" errorTitle="更多图片没有加载出来" className="justify-start" />
       {active && (
-        <ModalDialog
-          title={active.documentTitle}
-          className="max-w-215 sm:max-w-215"
-          finalFocus={focusOf(trigger)}
-          onClose={() => setActive(null)}
+        <Dialog
+          open={dialog.open}
+          onOpenChange={(n) => !n && dialog.close()}
+          onOpenChangeComplete={dialog.onOpenChangeComplete}
         >
-          {({ finish }) => (
+          <DialogShell title={active.documentTitle} className="max-w-215 sm:max-w-215" finalFocus={trigger.finalFocus}>
             <div className="flex min-w-0 flex-col gap-4">
               <KnowledgeImage
                 versionId={active.versionId}
@@ -464,7 +465,7 @@ export function ImagesTab({
                 <div className="flex justify-end">
                   <Button
                     onClick={() =>
-                      finish(() => {
+                      dialog.finish(() => {
                         setActive(null);
                         onOpenDocument(active.documentId);
                       })
@@ -475,8 +476,8 @@ export function ImagesTab({
                 </div>
               )}
             </div>
-          )}
-        </ModalDialog>
+          </DialogShell>
+        </Dialog>
       )}
     </div>
   );

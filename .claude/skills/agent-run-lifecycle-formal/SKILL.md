@@ -26,8 +26,7 @@ bun run verify:formal
 - **同步 commit**：`903b70eb`
   - **推进规则**：只有确认 TLA+ 模型与最新源码语义完全一致并通过 `bun run verify:formal` 后，才可将此 commit SHA 向前推进。
 - **覆盖的源码文件与函数**：
-  - `packages/api/src/modules/runs/enqueue.ts`：`enqueueRunJob`、`failQueuedRunEnqueue`
-  - `packages/api/src/modules/runs/cancel-run.ts`：`cancelAgentRun`
+  - `packages/api/src/modules/runs/enqueue.ts`：`enqueueRunJob`、`failQueuedRunEnqueue`、`cancelAgentRun`
   - `packages/db/src/repo/chat.ts`：`cancelRun`
   - `packages/db/src/repo/runs.ts`：`failUnstartedRun`（联动 `packages/db/src/repo/runs.ts` 的 `isNeverStartedFailure` / `neverStartedFailureFilter`，以及 `packages/db/src/repo/chat.ts` 的 `requeueInfraFailedRun` 等谓词与原子迁移）
   - `packages/worker/src/runs/execute.ts`：`runAgentJob` 认领事务、`publishRun` 失败回退 `queued`、可重试失败回队列、`handOffPendingFinish`、`finalizeRun`

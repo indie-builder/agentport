@@ -2,9 +2,7 @@ import { CartesianGrid, Line, LineChart, XAxis, YAxis } from 'recharts';
 
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from '../../components/ui/chart.js';
 
-const CHART_CFG = {
-  ratePct: { label: '通过率', color: 'var(--color-chart-runs)' },
-} satisfies ChartConfig;
+const CHART_CFG = { ratePct: { label: '通过率', color: 'var(--color-chart-runs)' } } satisfies ChartConfig;
 
 export type EvalTrendPoint = { label: string; ratePct: number };
 

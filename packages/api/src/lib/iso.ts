@@ -14,21 +14,6 @@ export function isoDates(row: Record<string, unknown>, extra?: Record<string, un
   return extra ? { ...out, ...extra } : out;
 }
 
-export function pickIso<T extends object, K extends keyof T, E extends object>(
-  row: T,
-  keys: readonly K[],
-  extra: E,
-): Omit<IsoDates<Pick<T, K>>, keyof E> & E;
-export function pickIso<T extends object, K extends keyof T>(row: T, keys: readonly K[]): IsoDates<Pick<T, K>>;
-export function pickIso(
-  row: Record<string, unknown>,
-  keys: readonly string[],
-  extra?: Record<string, unknown>,
-): Record<string, unknown> {
-  const out = Object.fromEntries(keys.map((k) => [k, normVal(row[k])]));
-  return extra ? { ...out, ...extra } : out;
-}
-
 export function omitIso<T extends object, K extends keyof T, E extends object>(
   row: T,
   keys: readonly K[],

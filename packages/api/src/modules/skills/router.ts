@@ -1,34 +1,24 @@
 import { skillsContract } from '@agentport/contract/skills';
 import { fail, NOT_FOUND_MESSAGES, parseSkillMd } from '@agentport/core';
 import { repo } from '@agentport/db';
-import type { PermissionId, ResourceAccessLevel, SkillWithAgentCount } from '@agentport/shared';
+import type { PermissionId, ResourceAccessLevel } from '@agentport/shared';
 
 import { requireResource, requireUser, resourceAccessFilter } from '../../http/access.js';
-import { domainAudit } from '../../http/audit.js';
+import { auditedMutation, domainAudit } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';
-import { rethrowConflict } from '../../http/errors.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, mapPage } from '../../http/pagination.js';
-import { omitIso } from '../../lib/iso.js';
 import { toApi } from './api.js';
 
 const os = routerFor(skillsContract);
 const db = repo.servers;
 const audit = domainAudit('skill');
 const MISSING = NOT_FOUND_MESSAGES.skill;
-const SLUG_CONFLICT = '该 slug 已被其他技能占用，请换一个';
+const CONFLICT = { unique: '该 slug 已被其他技能占用，请换一个' };
 type SkillWrite = Parameters<typeof db.createSkill>[1];
 
 const need = async (c: RequestContext, id: string, p: PermissionId, l: ResourceAccessLevel) =>
   requireResource(c, await db.getSkill(c.db, id), p, 'skill', l, MISSING);
-
-const withConflict = async <T>(fn: () => Promise<T>): Promise<T> => {
-  try {
-    return await fn();
-  } catch (e) {
-    rethrowConflict(e, SLUG_CONFLICT);
-  }
-};
 
 async function reviewOp(
   c: RequestContext,
@@ -53,36 +43,37 @@ export const skillsRouter = os.router({
   list: os.list.handler(async ({ context: c, input: { query: q } }) => {
     const access = await resourceAccessFilter(c, 'skills.read', 'skill', 'read');
     return mapPage(
-      await db.listSkills(c.db, {
-        access,
-        status: q.status,
-        ...cursorOption(q.cursor),
-        limit: q.limit,
+      await db.listSkills(c.db, { access, status: q.status, limit: q.limit, ...cursorOption(q.cursor) }),
+      (r) => ({
+        ...toApi(r),
+        agentCount: r.agentCount,
       }),
-      (r): SkillWithAgentCount => ({ ...toApi(r), agentCount: r.agentCount }),
     );
   }),
-  create: os.create.handler(({ context: c, input: { body } }) =>
-    withConflict(async () => {
-      const row = await db.createSkill(c.db, {
-        ...body,
-        ownerBusinessId: requireUser(c).businessId,
-      });
-      await audit(c, 'created', row.id, body);
-      return toApi(row);
-    }),
+  create: os.create.handler(async ({ context: c, input: { body } }) =>
+    toApi(
+      await auditedMutation(
+        c,
+        { domain: 'skill', action: 'created', target: (r) => r.id, input: body, conflict: CONFLICT },
+        () => db.createSkill(c.db, { ...body, ownerBusinessId: requireUser(c).businessId }),
+      ),
+    ),
   ),
-  importFile: os.importFile.handler(({ context: c, input: { body } }) =>
-    withConflict(async () => {
-      const { skill, warnings } = parseSkillMd(body.skillMd);
-      const row = await db.createSkill(c.db, {
-        ...skill,
-        ownerBusinessId: requireUser(c).businessId,
-      });
-      await audit(c, 'imported', row.id, { slug: row.slug });
-      return { skill: toApi(row), warnings };
-    }),
-  ),
+  importFile: os.importFile.handler(async ({ context: c, input: { body } }) => {
+    const { skill, warnings } = parseSkillMd(body.skillMd);
+    const row = await auditedMutation(
+      c,
+      {
+        domain: 'skill',
+        action: 'imported',
+        target: (r) => r.id,
+        input: { slug: skill.slug },
+        conflict: CONFLICT,
+      },
+      () => db.createSkill(c.db, { ...skill, ownerBusinessId: requireUser(c).businessId }),
+    );
+    return { skill: toApi(row), warnings };
+  }),
   get: os.get.handler(async ({ context: c, input: { params } }) =>
     toApi(await need(c, params.id, 'skills.read', 'read')),
   ),
@@ -96,23 +87,24 @@ export const skillsRouter = os.router({
       ...(b.compatibility !== undefined && { compatibility: b.compatibility }),
       ...(b.metadata !== undefined && { metadata: b.metadata ?? {} }),
     };
-    return withConflict(async () => {
-      const row = await db.updateSkill(
-        c.db,
-        params.id,
-        patch,
-        b.expectedUpdatedAt ? new Date(b.expectedUpdatedAt) : undefined,
-      );
-      if (!row) fail('NOT_FOUND', MISSING);
-      await audit(c, 'updated', row.id, patch);
-      return toApi(row);
-    });
+    return toApi(
+      await auditedMutation(
+        c,
+        { domain: 'skill', action: 'updated', target: (r) => r.id, input: patch, conflict: CONFLICT },
+        async () =>
+          (await db.updateSkill(
+            c.db,
+            params.id,
+            patch,
+            b.expectedUpdatedAt ? new Date(b.expectedUpdatedAt) : undefined,
+          )) ?? fail('NOT_FOUND', MISSING),
+      ),
+    );
   }),
   delete: os.delete.handler(async ({ context: c, input: { params } }) => {
     await need(c, params.id, 'skills.delete', 'manage');
     if (!(await db.deleteSkill(c.db, params.id))) fail('NOT_FOUND', MISSING);
     await audit(c, 'deleted', params.id);
-    return undefined;
   }),
   submit: os.submit.handler(({ context: c, input: i }) =>
     reviewOp(
@@ -145,20 +137,18 @@ export const skillsRouter = os.router({
       { note: i.body.note },
     ),
   ),
-  files: os.files.handler(async ({ context: c, input: { params } }) => {
-    const s = await need(c, params.id, 'skills.files.read', 'read');
-    return (await db.listSkillFiles(c.db, s.id)).map((r) => omitIso(r, ['skillId']));
-  }),
+  files: os.files.handler(async ({ context: c, input: { params } }) =>
+    db.listSkillFiles(c.db, (await need(c, params.id, 'skills.files.read', 'read')).id),
+  ),
   writeFile: os.writeFile.handler(async ({ context: c, input: { params, body } }) => {
     const s = await need(c, params.id, 'skills.files.write', 'manage');
     const r = await db.upsertSkillFile(c.db, s.id, params.path, body.content);
     await audit(c, 'file.written', s.id, { path: params.path });
-    return omitIso(r, ['skillId']);
+    return r;
   }),
   deleteFile: os.deleteFile.handler(async ({ context: c, input: { params } }) => {
     const s = await need(c, params.id, 'skills.files.write', 'manage');
     if (!(await db.deleteSkillFile(c.db, s.id, params.path))) fail('NOT_FOUND', MISSING);
     await audit(c, 'file.deleted', s.id, { path: params.path });
-    return undefined;
   }),
 });

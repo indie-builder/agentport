@@ -1,40 +1,35 @@
 import { accountNameSchema, isValidBusinessId, passwordSchema, usernameSchema } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
-import { createMenuController, type MenuController } from '@ui-sdk/react/menu';
-import {
-  CirclePause,
-  CirclePlay,
-  EllipsisVertical,
-  KeyRound,
-  Pencil,
-  Plus,
-  Shield,
-  ShieldCheck,
-  Trash2,
-} from 'lucide-react';
+import { CirclePause, CirclePlay, KeyRound, Pencil, Plus, Shield, ShieldCheck, Trash2 } from 'lucide-react';
 import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Control, FieldPath, FieldValues } from 'react-hook-form';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../components/confirm-dialog.js';
 import { CopyButton } from '../components/copy-button.js';
-import { CrudCollection } from '../components/crud-collection.js';
-import type { DataColumn } from '../components/data-table.js';
+import {
+  col,
+  CrudCollection,
+  mkChip,
+  RowActionsMenu,
+  RowActionTrigger,
+  toOpts,
+  useRowActionsMenu,
+} from '../components/crud-collection.js';
 import { DialogShell } from '../components/dialog-shell.js';
 import { DraftGuardDialogs, useDraftGuard } from '../components/draft-guard.js';
 import { FilterSelect } from '../components/filter-select.js';
 import { FormField } from '../components/form-dialog.js';
 import { InspectorSheet } from '../components/inspector-sheet.js';
 import { RecordRows } from '../components/record-rows.js';
-import { type EmptyFilterChip, EmptyState, ErrorState, LoadingState } from '../components/states.js';
+import { EmptyState, ErrorState, LoadingState } from '../components/states.js';
 import { StatusBadge } from '../components/status-badge.js';
 import { Avatar, AvatarFallback } from '../components/ui/avatar.js';
 import { Badge } from '../components/ui/badge.js';
 import { Button, buttonVariants } from '../components/ui/button.js';
 import { Checkbox } from '../components/ui/checkbox.js';
 import { Dialog } from '../components/ui/dialog.js';
-import * as DM from '../components/ui/dropdown-menu.js';
 import * as F from '../components/ui/field.js';
 import { Input } from '../components/ui/input.js';
 import * as Pwd from '../components/ui/password-input.js';
@@ -42,9 +37,9 @@ import * as Tabs from '../components/ui/tabs.js';
 import { can } from '../lib/access.js';
 import { type Account, ApiError, errorMessage } from '../lib/api.js';
 import { cn } from '../lib/cn.js';
-import { guardedOpenChange, useDialogClose } from '../lib/dialog-guard.js';
-import { applyProblemToForm, withFieldMessages } from '../lib/form.js';
-import { formatDate, formatDateTime, formatRelative } from '../lib/format.js';
+import { focusOf, guardedOpenChange, useDialogClose, useTriggerFocus } from '../lib/dialog-guard.js';
+import { applyProblemToForm } from '../lib/form.js';
+import { formatDate, formatDateTime } from '../lib/format.js';
 import * as q from '../lib/queries.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
 import { useDebouncedValue } from '../lib/use-debounced-value.js';
@@ -61,27 +56,15 @@ type RoleDir = {
 };
 
 const STATUS_LABEL: Record<Account['status'], string> = { active: '启用', disabled: '停用' };
-const STATUS_OPTS: ReadonlyArray<{ value: StatusFilter; label: string }> = [
-  { value: 'all', label: '全部状态' },
-  { value: 'active', label: '启用' },
-  { value: 'disabled', label: '停用' },
-];
-
+const STATUS_OPTS = toOpts(STATUS_LABEL, '全部状态');
 const initialOf = (name: string, username: string) =>
   Array.from(name.trim() || username.trim())[0]?.toLocaleUpperCase() ?? '?';
 const sortedKey = (ids: readonly string[]) => [...ids].sort().join('\u0000');
 
-const usernameField = withFieldMessages(z.string(), usernameSchema, { tooSmall: '请填写用户名。' });
-const passwordField = withFieldMessages(z.string(), passwordSchema, {
-  tooSmall: '密码至少 8 个字符。',
-});
-const nameField = z.string().superRefine((v, ctx) => {
-  const res = accountNameSchema.safeParse(v.trim().length === 0 ? '' : v);
-  if (res.success) return;
-  for (const i of res.error.issues) {
-    ctx.addIssue({ code: 'custom', message: i.code === 'too_small' ? '请填写姓名。' : i.message });
-  }
-});
+const nameField = z
+  .string()
+  .refine((v) => v.trim().length > 0, '请填写姓名。')
+  .pipe(accountNameSchema);
 
 const createSchema = z.object({
   businessId: z.string().superRefine((v, ctx) => {
@@ -98,43 +81,38 @@ const createSchema = z.object({
               : '业务 ID 不能包含控制字符。';
     if (msg) ctx.addIssue({ code: 'custom', message: msg });
   }),
-  username: usernameField,
+  username: usernameSchema,
   name: nameField,
-  password: passwordField,
+  password: passwordSchema,
   roleIds: z.array(z.string()),
 });
-const editSchema = z.object({ username: usernameField, name: nameField });
+const editSchema = z.object({ username: usernameSchema, name: nameField });
 const resetPwdSchema = z
-  .object({ password: passwordField, confirm: z.string() })
-  .refine((v) => v.confirm === v.password, {
-    message: '两次输入的密码不一致。',
-    path: ['confirm'],
-  });
+  .object({ password: passwordSchema, confirm: z.string() })
+  .refine((v) => v.confirm === v.password, { message: '两次输入的密码不一致。', path: ['confirm'] });
 
-function PwdField<T extends FieldValues>(p: {
+const PwdField = <T extends FieldValues>(p: {
   control: Control<T>;
   name: FieldPath<T>;
   label: string;
   required?: boolean;
   disabled: boolean;
-}) {
-  return (
-    <FormField control={p.control} name={p.name} label={p.label} required={p.required} disabled={p.disabled}>
-      {(field, { id, invalid }) => (
-        <Pwd.PasswordInput
-          name={field.name}
-          autoComplete="new-password"
-          value={field.value ?? ''}
-          onValueChange={field.onChange}
-          disabled={p.disabled}
-        >
-          <Pwd.PasswordInputControl id={id} ref={field.ref} onBlur={field.onBlur} aria-invalid={invalid} />
-          <Pwd.PasswordInputToggle />
-        </Pwd.PasswordInput>
-      )}
-    </FormField>
-  );
-}
+}) => (
+  <FormField control={p.control} name={p.name} label={p.label} required={p.required} disabled={p.disabled}>
+    {(field, { id, invalid }) => (
+      <Pwd.PasswordInput
+        name={field.name}
+        autoComplete="new-password"
+        value={field.value ?? ''}
+        onValueChange={field.onChange}
+        disabled={p.disabled}
+      >
+        <Pwd.PasswordInputControl id={id} ref={field.ref} onBlur={field.onBlur} aria-invalid={invalid} />
+        <Pwd.PasswordInputToggle />
+      </Pwd.PasswordInput>
+    )}
+  </FormField>
+);
 
 export function AccountsPage() {
   const me = useQuery(q.meQuery);
@@ -171,12 +149,12 @@ export function AccountsPage() {
   const [confirmAct, setConfirmAct] = useState<{ kind: 'disable' | 'delete'; account: Account } | null>(null);
   const remove = q.useDeleteAccount();
   const setStatus = q.useSetAccountStatus();
-  const [rowMenu] = useState(() => createMenuController<Account>());
+  const rowMenu = useRowActionsMenu<Account>();
   const createRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLElement | null>(null);
-  const inspRef = useRef<HTMLElement | null>(null);
+  const menuFocus = useTriggerFocus();
+  const inspFocus = useTriggerFocus();
+  const confirmFocus = useTriggerFocus();
   const inspCloseRef = useRef<(() => void) | null>(null);
-  const confirmRef = useRef<HTMLElement | null>(null);
 
   const total = accounts.data?.total ?? 0;
   const items = useMemo(() => accounts.data?.items ?? [], [accounts.data?.items]);
@@ -206,26 +184,29 @@ export function AccountsPage() {
 
   const hasFilter = Boolean(settled) || statusFilter !== 'all' || roleFilter !== 'all';
   const clear = () => patch({ q: undefined, status: undefined, role: undefined, page: 1 });
-  const chips: EmptyFilterChip[] = (
-    [
-      ['q', '关键词', query.trim() || false],
-      ['status', '状态', statusFilter !== 'all' && STATUS_LABEL[statusFilter]],
-      ['role', '角色', roleFilter !== 'all' && (roleMap.get(roleFilter) ?? roleFilter)],
-    ] as const
-  ).flatMap(([key, label, value]) =>
-    value ? [{ key, label, value, onRemove: () => patch({ [key]: undefined, page: 1 }) }] : [],
-  );
+  const chips = [
+    ...mkChip('q', '关键词', query.trim() || false, () => patch({ q: undefined, page: 1 })),
+    ...mkChip('status', '状态', statusFilter !== 'all' && STATUS_LABEL[statusFilter], () =>
+      patch({ status: undefined, page: 1 }),
+    ),
+    ...mkChip('role', '角色', roleFilter !== 'all' && (roleMap.get(roleFilter) ?? roleFilter), () =>
+      patch({ role: undefined, page: 1 }),
+    ),
+  ];
 
   const isStageEmpty = Boolean(accounts.data) && !searchPending && items.length === 0 && !hasFilter;
-  const openInspector = useCallback((a: Account, tab: InspectorTab, el?: HTMLElement | null) => {
-    if (el) inspRef.current = el;
-    setInspected({ businessId: a.businessId, snapshot: a, tab });
-  }, []);
+  const openInspector = useCallback(
+    (a: Account, tab: InspectorTab, el?: HTMLElement | null) => {
+      if (el) inspFocus.capture(el);
+      setInspected({ businessId: a.businessId, snapshot: a, tab });
+    },
+    [inspFocus],
+  );
 
   const toggleStatus = useCallback(
     (a: Account, el?: HTMLElement | null) => {
       if (a.status === 'active') {
-        confirmRef.current = el ?? menuRef.current;
+        confirmFocus.capture(el ?? menuFocus.ref.current);
         setConfirmAct({ kind: 'disable', account: a });
         return;
       }
@@ -234,108 +215,98 @@ export function AccountsPage() {
         { onSuccess: () => toastSuccess(`已启用 ${a.name}`), onError: toastError },
       );
     },
-    [setStatus],
+    [confirmFocus, menuFocus.ref, setStatus],
   );
 
-  const requestDelete = useCallback((a: Account, el?: HTMLElement | null) => {
-    confirmRef.current = el ?? menuRef.current;
-    setConfirmAct({ kind: 'delete', account: a });
-  }, []);
+  const requestDelete = useCallback(
+    (a: Account, el?: HTMLElement | null) => {
+      confirmFocus.capture(el ?? menuFocus.ref.current);
+      setConfirmAct({ kind: 'delete', account: a });
+    },
+    [confirmFocus, menuFocus.ref],
+  );
 
   const liveInspected = inspected
     ? (items.find((a) => a.businessId === inspected.businessId) ?? inspected.snapshot)
     : null;
 
-  const columns = useMemo<DataColumn<Account>[]>(
-    () => [
-      {
-        id: 'account',
-        header: '账户',
-        locked: true,
-        width: 'minmax(164px,1.5fr)',
-        sortValue: (r) => r.name,
-        cell: (r) => (
-          <div className="flex min-w-0 items-center gap-2.5">
-            <Avatar aria-hidden="true" className="size-7 shrink-0">
-              <AvatarFallback>{initialOf(r.name, r.username)}</AvatarFallback>
-            </Avatar>
-            <div className="flex min-w-0 flex-col">
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <span className="min-w-0 [overflow-wrap:anywhere] font-medium text-fg" title={r.name}>
-                  {r.name}
-                </span>
-                {selfId === r.businessId && (
-                  <StatusBadge tone="brand" className="shrink-0">
-                    当前账户
-                  </StatusBadge>
-                )}
-              </div>
-              <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">@{r.username}</span>
-            </div>
-          </div>
-        ),
-      },
-      {
-        id: 'businessId',
-        header: '业务 ID',
-        hiddenByDefault: true,
-        width: 'minmax(120px,1fr)',
-        sortValue: (r) => r.businessId,
-        cell: (r) => (
-          <span className="block min-w-0 [overflow-wrap:anywhere] font-mono text-xs text-muted-foreground">
-            {r.businessId}
-          </span>
-        ),
-      },
-      {
-        id: 'roles',
-        header: '角色',
-        width: 'minmax(112px,1fr)',
-        sortValue: (r) => r.roles.map((x) => x.name).join('、') || null,
-        cell: (r) => <RoleBadges roles={r.roles} limit={2} inTable />,
-      },
-      {
-        id: 'status',
-        header: '状态',
-        width: '72px',
-        sortValue: (r) => r.status,
-        cell: (r) => (
-          <StatusBadge tone={r.status === 'active' ? 'success' : 'default'}>{STATUS_LABEL[r.status]}</StatusBadge>
-        ),
-      },
-      {
-        id: 'createdAt',
-        header: '创建时间',
-        width: '100px',
-        sortValue: (r) => Date.parse(r.createdAt),
-        cell: (r) => (
-          <span className="font-mono tabular-nums text-muted-foreground" title={formatDateTime(r.createdAt)}>
-            {formatDate(r.createdAt)}
-          </span>
-        ),
-      },
-      {
-        id: 'actions',
-        header: '操作',
-        locked: true,
-        align: 'end',
-        width: '96px',
-        cell: (r) => (
-          <RowActions
-            account={r}
-            canMenu={canManage || canManageRoles}
-            menu={rowMenu}
-            onMenu={(el) => {
-              menuRef.current = el;
-            }}
-            className="justify-end"
-            onInspect={(a, el) => openInspector(a, 'profile', el)}
-          />
-        ),
-      },
-    ],
-    [canManage, canManageRoles, openInspector, rowMenu, selfId],
+  const rowActions = (a: Account, cls?: string) => (
+    <div className={cn('flex items-center gap-1', cls)}>
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={`查看 ${a.name} 详情`}
+        onClick={(e) => {
+          e.stopPropagation();
+          openInspector(a, 'profile', e.currentTarget);
+        }}
+      >
+        详情
+      </Button>
+      {(canManage || canManageRoles) && (
+        <RowActionTrigger menu={rowMenu} row={a} label={`操作 ${a.name}`} onTrigger={menuFocus.capture} />
+      )}
+    </div>
   );
+
+  const columns = [
+    col<Account>(
+      'account',
+      '账户',
+      (r) => (
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Avatar aria-hidden="true" className="size-7 shrink-0">
+            <AvatarFallback>{initialOf(r.name, r.username)}</AvatarFallback>
+          </Avatar>
+          <div className="flex min-w-0 flex-col">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <span className="min-w-0 [overflow-wrap:anywhere] font-medium text-fg" title={r.name}>
+                {r.name}
+              </span>
+              {selfId === r.businessId && (
+                <StatusBadge tone="brand" className="shrink-0">
+                  当前账户
+                </StatusBadge>
+              )}
+            </div>
+            <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">@{r.username}</span>
+          </div>
+        </div>
+      ),
+      { locked: true, width: 'minmax(164px,1.5fr)', sortValue: (r) => r.name },
+    ),
+    col<Account>(
+      'businessId',
+      '业务 ID',
+      (r) => (
+        <span className="block min-w-0 [overflow-wrap:anywhere] font-mono text-xs text-muted-foreground">
+          {r.businessId}
+        </span>
+      ),
+      { hiddenByDefault: true, width: 'minmax(120px,1fr)', sortValue: (r) => r.businessId },
+    ),
+    col<Account>('roles', '角色', (r) => <RoleBadges roles={r.roles} limit={2} inTable />, {
+      width: 'minmax(112px,1fr)',
+      sortValue: (r) => r.roles.map((x) => x.name).join('、') || null,
+    }),
+    col<Account>(
+      'status',
+      '状态',
+      (r) => <StatusBadge tone={r.status === 'active' ? 'success' : 'default'}>{STATUS_LABEL[r.status]}</StatusBadge>,
+      { width: '72px', sortValue: (r) => r.status },
+    ),
+    col<Account>(
+      'createdAt',
+      '创建时间',
+      (r) => (
+        <span className="font-mono tabular-nums text-muted-foreground" title={formatDateTime(r.createdAt)}>
+          {formatDate(r.createdAt)}
+        </span>
+      ),
+      { width: '100px', sortValue: (r) => Date.parse(r.createdAt) },
+    ),
+    col<Account>('actions', '操作', (r) => rowActions(r, 'justify-end'), { locked: true, align: 'end', width: '96px' }),
+  ];
 
   return (
     <CrudCollection
@@ -356,48 +327,7 @@ export function AccountsPage() {
       onRowClick={(a, el) => openInspector(a, 'profile', el)}
       view={view}
       onViewChange={(next) => patch({ view: next })}
-      card={{
-        hover: 'shadow',
-        title: (a) => (
-          <span className="inline-flex min-w-0 items-center gap-2">
-            <Avatar aria-hidden="true" className="size-7 shrink-0">
-              <AvatarFallback>{initialOf(a.name, a.username)}</AvatarFallback>
-            </Avatar>
-            <span className="truncate" title={a.name}>
-              {a.name}
-            </span>
-          </span>
-        ),
-        badge: (a) => (selfId === a.businessId ? <StatusBadge tone="brand">当前账户</StatusBadge> : null),
-        subtitle: (a) => `@${a.username}`,
-        actions: (a) => (
-          <StatusBadge tone={a.status === 'active' ? 'success' : 'default'}>{STATUS_LABEL[a.status]}</StatusBadge>
-        ),
-        rows: (a) => [
-          { label: '角色', value: <RoleBadges roles={a.roles} limit={3} /> },
-          {
-            label: '创建于',
-            value: formatRelative(a.createdAt),
-            title: formatDateTime(a.createdAt),
-          },
-        ],
-        footer: (a) => (
-          <div className="flex w-full items-center justify-between gap-2">
-            <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={a.businessId}>
-              {a.businessId}
-            </span>
-            <RowActions
-              account={a}
-              canMenu={canManage || canManageRoles}
-              menu={rowMenu}
-              onMenu={(el) => {
-                menuRef.current = el;
-              }}
-              onInspect={(item, el) => openInspector(item, 'profile', el)}
-            />
-          </div>
-        ),
-      }}
+      card={{ hover: 'shadow' }}
       search={query}
       onSearchChange={(v) => patch({ q: v || undefined, page: 1 })}
       searchPlaceholder="搜索业务 ID、用户名或姓名…"
@@ -452,7 +382,7 @@ export function AccountsPage() {
         confirmAct
           ? {
               open: true,
-              triggerRef: confirmRef,
+              triggerRef: confirmFocus.ref,
               onClose: () => setConfirmAct(null),
               title:
                 confirmAct.kind === 'disable'
@@ -507,7 +437,7 @@ export function AccountsPage() {
             <CreateAccountDialog
               canAssignRoles={canManageRoles}
               roleDir={roleDir}
-              finalFocus={() => (createRef.current?.isConnected ? createRef.current : null)}
+              finalFocus={focusOf(createRef)}
               onClose={() => setCreating(false)}
             />
           )}
@@ -520,7 +450,7 @@ export function AccountsPage() {
               canManage={canManage}
               canManageRoles={canManageRoles}
               roleDir={roleDir}
-              finalFocus={() => (inspRef.current?.isConnected ? inspRef.current : null)}
+              finalFocus={inspFocus.finalFocus}
               onToggleStatus={toggleStatus}
               onDelete={requestDelete}
               closeRef={inspCloseRef}
@@ -530,43 +460,38 @@ export function AccountsPage() {
               }}
             />
           )}
-          <DM.DropdownMenu controller={rowMenu}>
-            <DM.DropdownMenuContent align="end" sideOffset={4} className="w-40">
-              {(st) => {
-                const a = st.payload as Account | undefined;
-                if (!a) return null;
-                const item = (show: boolean, Icon: typeof Pencil, label: string, onSelect: () => void) =>
-                  show ? (
-                    <DM.DropdownMenuItem onSelect={onSelect}>
-                      <Icon aria-hidden="true" /> {label}
-                    </DM.DropdownMenuItem>
-                  ) : null;
-                return (
-                  <>
-                    <DM.DropdownMenuGroup>
-                      {item(canManage, Pencil, '编辑资料', () => openInspector(a, 'profile', menuRef.current))}
-                      {item(canManageRoles, ShieldCheck, '分配角色', () => openInspector(a, 'roles', menuRef.current))}
-                      {item(canManage, KeyRound, '重置密码', () => openInspector(a, 'security', menuRef.current))}
-                      {item(
-                        canManage,
-                        a.status === 'active' ? CirclePause : CirclePlay,
-                        a.status === 'active' ? '停用' : '启用',
-                        () => toggleStatus(a, menuRef.current),
-                      )}
-                    </DM.DropdownMenuGroup>
-                    {canManage && (
-                      <>
-                        <DM.DropdownMenuSeparator />
-                        <DM.DropdownMenuItem variant="destructive" onSelect={() => requestDelete(a, menuRef.current)}>
-                          <Trash2 aria-hidden="true" /> 删除认证
-                        </DM.DropdownMenuItem>
-                      </>
-                    )}
-                  </>
-                );
-              }}
-            </DM.DropdownMenuContent>
-          </DM.DropdownMenu>
+          <RowActionsMenu
+            menu={rowMenu}
+            items={(a) => [
+              canManage && {
+                label: '编辑资料',
+                icon: Pencil,
+                onSelect: () => openInspector(a, 'profile', menuFocus.ref.current),
+              },
+              canManageRoles && {
+                label: '分配角色',
+                icon: ShieldCheck,
+                onSelect: () => openInspector(a, 'roles', menuFocus.ref.current),
+              },
+              canManage && {
+                label: '重置密码',
+                icon: KeyRound,
+                onSelect: () => openInspector(a, 'security', menuFocus.ref.current),
+              },
+              canManage && {
+                label: a.status === 'active' ? '停用' : '启用',
+                icon: a.status === 'active' ? CirclePause : CirclePlay,
+                onSelect: () => toggleStatus(a, menuFocus.ref.current),
+              },
+              canManage && {
+                label: '删除认证',
+                icon: Trash2,
+                danger: true,
+                separatorBefore: true,
+                onSelect: () => requestDelete(a, menuFocus.ref.current),
+              },
+            ]}
+          />
         </>
       }
     />
@@ -574,11 +499,10 @@ export function AccountsPage() {
 }
 
 function RoleBadges(p: { roles: Account['roles']; limit: number; inTable?: boolean }) {
-  if (p.roles.length === 0) {
+  if (p.roles.length === 0)
     return (
       <span className={cn('text-muted-foreground', !p.inTable && 'text-xs')}>{p.inTable ? '—' : '未分配角色'}</span>
     );
-  }
   const rest = p.roles.length - p.limit;
   return (
     <div
@@ -596,52 +520,6 @@ function RoleBadges(p: { roles: Account['roles']; limit: number; inTable?: boole
         <Badge variant="outline" className="shrink-0">
           <span className="font-mono tabular-nums">+{rest}</span>
         </Badge>
-      )}
-    </div>
-  );
-}
-
-function RowActions(p: {
-  account: Account;
-  canMenu: boolean;
-  menu: MenuController<Account>;
-  onMenu: (el: HTMLElement) => void;
-  className?: string;
-  onInspect: (a: Account, el: HTMLElement) => void;
-}) {
-  return (
-    <div className={cn('flex items-center gap-1', p.className)}>
-      <Button
-        variant="ghost"
-        size="sm"
-        aria-label={`查看 ${p.account.name} 详情`}
-        onClick={(e) => {
-          e.stopPropagation();
-          p.onInspect(p.account, e.currentTarget);
-        }}
-      >
-        详情
-      </Button>
-      {p.canMenu && (
-        <DM.DropdownMenuTrigger
-          controller={p.menu}
-          payload={p.account}
-          render={
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`操作 ${p.account.name}`}
-              onFocus={(e) => p.onMenu(e.currentTarget)}
-              onPointerDown={(e) => p.onMenu(e.currentTarget)}
-              onClick={(e) => {
-                e.stopPropagation();
-                p.onMenu(e.currentTarget);
-              }}
-            >
-              <EllipsisVertical aria-hidden="true" />
-            </Button>
-          }
-        />
       )}
     </div>
   );
@@ -722,9 +600,7 @@ function AccountInspectorSheet(p: {
   const saveRoles = q.useSetAccountRoles();
   const resetPwd = q.useResetAccountPassword();
 
-  const profileForm = useZodForm(editSchema, {
-    defaultValues: { username: account.username, name: account.name },
-  });
+  const profileForm = useZodForm(editSchema, { defaultValues: { username: account.username, name: account.name } });
   const pwdForm = useZodForm(resetPwdSchema, { defaultValues: { password: '', confirm: '' } });
   const initialRoles = useMemo(() => account.roles.map((r) => r.id), [account.roles]);
   const [roleIds, setRoleIds] = useState<string[]>(initialRoles);
@@ -739,8 +615,6 @@ function AccountInspectorSheet(p: {
         : p.canManage && savedTab !== 'security' && pwdForm.formState.isDirty;
   const pending = (update.isPending || saveRoles.isPending || resetPwd.isPending) && !savedTab;
   const guard = useDraftGuard(dirty, pending, dialog.close);
-  const applyProfErr = (err: unknown) => applyProblemToForm(profileForm, err);
-  const applyPwdErr = (err: unknown) => applyProblemToForm(pwdForm, err);
 
   const prevRef = useRef(account);
   useEffect(() => {
@@ -756,7 +630,7 @@ function AccountInspectorSheet(p: {
 
   const runSave = async (
     kind: InspectorTab,
-    fn: () => Promise<void>,
+    fn: () => Promise<unknown>,
     msg: string,
     onFieldErr?: (err: unknown) => boolean,
   ) => {
@@ -874,17 +748,15 @@ function AccountInspectorSheet(p: {
                     runSave(
                       'profile',
                       () =>
-                        update
-                          .mutateAsync({
-                            businessId: account.businessId,
-                            input: {
-                              ...(v.username === account.username ? {} : { username: v.username }),
-                              ...(v.name === account.name ? {} : { name: v.name }),
-                            },
-                          })
-                          .then(() => undefined),
+                        update.mutateAsync({
+                          businessId: account.businessId,
+                          input: {
+                            ...(v.username === account.username ? {} : { username: v.username }),
+                            ...(v.name === account.name ? {} : { name: v.name }),
+                          },
+                        }),
                       '账户资料已更新',
-                      applyProfErr,
+                      (err) => applyProblemToForm(profileForm, err),
                     ),
                   )();
                 }}
@@ -915,7 +787,7 @@ function AccountInspectorSheet(p: {
                     return setErrs((er) => ({ ...er, roles: '角色目录没有加载出来，请重试后再保存。' }));
                   void runSave(
                     'roles',
-                    () => saveRoles.mutateAsync({ businessId: account.businessId, roleIds }).then(() => undefined),
+                    () => saveRoles.mutateAsync({ businessId: account.businessId, roleIds }),
                     '角色已更新',
                   );
                 }}
@@ -963,12 +835,9 @@ function AccountInspectorSheet(p: {
                     void pwdForm.handleSubmit((v) =>
                       runSave(
                         'security',
-                        () =>
-                          resetPwd
-                            .mutateAsync({ businessId: account.businessId, password: v.password })
-                            .then(() => undefined),
+                        () => resetPwd.mutateAsync({ businessId: account.businessId, password: v.password }),
                         '密码已重置',
-                        applyPwdErr,
+                        (err) => applyProblemToForm(pwdForm, err),
                       ),
                     )();
                   }}

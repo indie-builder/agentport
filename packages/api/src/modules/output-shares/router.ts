@@ -11,7 +11,6 @@ import { CONVERSATION_MISSING } from '../chat/access.js';
 import { auditShare, auditShareRevoked, resolveSharedFile, toOutputShare } from './shared.js';
 
 const os = routerFor(outputSharesContract);
-
 const publicFile = (f: OutputFile, sha256: string): PublicOutputShare['file'] => ({
   name: f.path.split('/').at(-1) ?? 'download',
   size: f.size,
@@ -22,12 +21,8 @@ const publicFile = (f: OutputFile, sha256: string): PublicOutputShare['file'] =>
 
 async function needConv(c: RequestContext, id: string) {
   const conv = requireFound(await repo.chat.getConversation(c.db, id), 'conversation');
-  await authorizeObject(
-    c,
-    'conversations.share',
-    { objectId: conv.id, createdBy: conv.createdBy, privateContent: true },
-    CONVERSATION_MISSING,
-  );
+  const res = { objectId: conv.id, createdBy: conv.createdBy, privateContent: true };
+  await authorizeObject(c, 'conversations.share', res, CONVERSATION_MISSING);
   return conv;
 }
 
@@ -41,9 +36,7 @@ export const outputSharesRouter = os.router({
     const conv = await needConv(c, params.id);
     if (await repo.chat.isConversationDataDomainRestricted(c.db, conv.id))
       fail('FORBIDDEN', '该会话读取过数据域治理数据，其成果不支持公开分享');
-    const slug = await repo.agents.findAgentSlug(c.db, conv.agentId);
-    if (slug === null) fail('NOT_FOUND', OUTPUT_MISSING_MESSAGE);
-
+    const slug = (await repo.agents.findAgentSlug(c.db, conv.agentId)) ?? fail('NOT_FOUND', OUTPUT_MISSING_MESSAGE);
     const { file, data } = await readWorkspaceOutput(c, {
       slug,
       conversationId: conv.id,
@@ -55,10 +48,8 @@ export const outputSharesRouter = os.router({
       throw err;
     });
     if (sha256Hex(data) !== file.sha256) fail('CONFLICT', '成果文件内容与快照记录不一致，请重新发布后再分享');
-
     const existing = await repo.chat.findOutputShareByTriple(c.db, conv.id, body.runId, body.path);
     if (existing?.sha256 === file.sha256) return toOutputShare(existing, c);
-
     const token = crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true });
     const row = await repo.chat.createOutputShare(c.db, {
       conversationId: conv.id,
@@ -68,11 +59,7 @@ export const outputSharesRouter = os.router({
       tokenHash: sha256Hex(token),
       tokenEncrypted: await encryptSecrets({ token }, c.config.APP_SECRET_KEY),
     });
-    await auditShare(c, 'created', row.id, {
-      conversationId: conv.id,
-      runId: row.runId,
-      path: row.path,
-    });
+    await auditShare(c, 'created', row.id, { conversationId: conv.id, runId: row.runId, path: row.path });
     return toOutputShare(row, c);
   }),
   list: os.list.handler(async ({ input: { params, query }, context: c }) => {
@@ -83,18 +70,13 @@ export const outputSharesRouter = os.router({
   revoke: os.revoke.handler(async ({ input: { params }, context: c }) => {
     const active = await repo.chat.findActiveOutputShareById(c.db, params.id);
     if (active) {
-      const conv = await repo.chat.getConversation(c.db, active.conversationId);
-      if (!conv) fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
-      await authorizeObject(
-        c,
-        'conversations.share',
-        { objectId: active.id, createdBy: conv.createdBy, privateContent: true },
-        SHARE_MISSING_MESSAGE,
-      );
+      const conv =
+        (await repo.chat.getConversation(c.db, active.conversationId)) ?? fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
+      const res = { objectId: active.id, createdBy: conv.createdBy, privateContent: true };
+      await authorizeObject(c, 'conversations.share', res, SHARE_MISSING_MESSAGE);
     }
     const row = await repo.chat.revokeOutputShare(c.db, params.id);
     if (row) await auditShareRevoked(c, row);
-    return undefined;
   }),
   publicMetadata: os.publicMetadata.handler(async ({ input: { params }, context: c }) => {
     const s = await needShared(c, params.id);

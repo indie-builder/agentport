@@ -1,5 +1,4 @@
 import * as core from '@agentport/core';
-import { isRecord } from '@agentport/core/record';
 import { errorText, type KnowledgeAudioMetadata, type KnowledgeLocator } from '@agentport/shared';
 import { parse as parseCsv } from 'csv-parse/sync';
 
@@ -55,32 +54,28 @@ function detectFormat(filename: string, mimeType: string) {
 }
 
 function htmlToMarkdown(html: string): string {
-  const drop =
-    'head,title,script,style,noscript,template,nav,footer,aside,iframe,svg,canvas,form,button,input,select,textarea';
-  const s = K.createTurndown(drop.split(','));
+  const s = K.createTurndown(
+    'head,title,script,style,noscript,template,nav,footer,aside,iframe,svg,canvas,form,button,input,select,textarea'.split(
+      ',',
+    ),
+  );
   s.addRule('gfmTable', {
     filter: 'table',
     replacement: (_c, node) => {
       if (!('getElementsByTagName' in node && typeof node.getElementsByTagName === 'function')) return '';
-      type TrEl = {
-        childNodes: ArrayLike<{ nodeType: number; nodeName: string; textContent: string | null }>;
-      };
+      type TrEl = { childNodes: ArrayLike<{ nodeType: number; nodeName: string; textContent: string | null }> };
       const trs = (node as { getElementsByTagName(t: string): ArrayLike<TrEl> }).getElementsByTagName('tr');
-      const cells = (r: TrEl) =>
-        Array.from(r.childNodes)
-          .filter((c) => c.nodeType === 1 && /^(TD|TH)$/.test(c.nodeName))
-          .map((c) => c.textContent ?? '');
       const rows = Array.from(trs)
-        .map(cells)
+        .map((r) =>
+          Array.from(r.childNodes)
+            .filter((c) => c.nodeType === 1 && /^(TD|TH)$/.test(c.nodeName))
+            .map((c) => c.textContent ?? ''),
+        )
         .filter((r) => r.length > 0);
       return rows.length ? `\n\n${K.renderMarkdownTable(rows)}\n\n` : '';
     },
   });
-  return s
-    .turndown(html)
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return K.normMd(s.turndown(html).replace(/[ \t]+\n/g, '\n'));
 }
 
 async function parseAudio(input: {
@@ -111,24 +106,12 @@ async function parseAudio(input: {
     const [blocks, audioSegs]: [core.ParsedBlock[], KnowledgeAudioMetadata['segments']] = [[], []];
     let [markdown, off] = ['', 0];
     for (const s of segs) {
-      if (markdown) {
-        markdown += '\n\n';
-        off += 2;
-      }
+      if (markdown) [markdown, off] = [`${markdown}\n\n`, off + 2];
       const start = off;
       markdown += s.text;
       off += s.text.length;
-      const span = {
-        startOffset: start,
-        endOffset: off,
-        timeFromMs: s.timeFromMs,
-        timeToMs: s.timeToMs,
-      };
-      blocks.push({
-        content: s.text,
-        heading: '',
-        locator: { ...span, ref: `asr:segment:${s.index}` },
-      });
+      const span = { startOffset: start, endOffset: off, timeFromMs: s.timeFromMs, timeToMs: s.timeToMs };
+      blocks.push({ content: s.text, heading: '', locator: { ...span, ref: `asr:segment:${s.index}` } });
       audioSegs.push(span);
     }
     return { ...emptyDoc(markdown, blocks), audio: { ...base, segments: audioSegs } };
@@ -150,8 +133,7 @@ async function parseDocument(input: {
   signal?: AbortSignal;
 }): Promise<core.ParsedDocument> {
   if (input.signal?.aborted) throw pErr('aborted', '解析已取消');
-  const sniffed = sniffImage(input.bytes);
-  const declared = (input.mimeType.split(';')[0] ?? '').trim().toLowerCase();
+  const [sniffed, declared] = [sniffImage(input.bytes), (input.mimeType.split(';')[0] ?? '').trim().toLowerCase()];
   if (sniffed) {
     const norm = declared === 'image/jpg' ? 'image/jpeg' : declared;
     if (norm.startsWith('image/') && norm !== sniffed.mimeType)
@@ -161,10 +143,9 @@ async function parseDocument(input: {
     });
     const name = `image-1.${sniffed.ext}`;
     const ref = `![${name}](images/${name})`;
-    const img = { name, data: input.bytes, mimeType: sniffed.mimeType, page: 1 };
     return {
       markdown: ref,
-      images: [img],
+      images: [{ name, data: input.bytes, mimeType: sniffed.mimeType, page: 1 }],
       pageMap: [],
       blocks: [{ content: ref, heading: '', locator: { page: 1, kind: 'image' } }],
     };
@@ -213,12 +194,7 @@ async function parseDocument(input: {
         return {
           content,
           heading: '',
-          locator: {
-            page: 'unknown',
-            startOffset,
-            endOffset: cur,
-            line: core.lineAtOffset(ls, startOffset),
-          },
+          locator: { page: 'unknown', startOffset, endOffset: cur, line: core.lineAtOffset(ls, startOffset) },
         };
       });
     return emptyDoc(text, blocks);
@@ -271,19 +247,10 @@ export function createParsingAdapter(options: { parserUrl?: string | undefined; 
         filename: input.filename,
         mimeType: input.mimeType,
       });
-      const base = {
-        bytes,
-        filename: input.filename,
-        ...(input.signal ? { signal: input.signal } : {}),
-      };
+      const base = { bytes, filename: input.filename, ...(input.signal ? { signal: input.signal } : {}) };
       if (audio) {
         if (!input.asr || !input.asrProfileName) throw pErr('invalid_input', '知识库没有可用的音频转录模型');
-        return parseAudio({
-          ...base,
-          mimeType: audio.mimeType,
-          asr: input.asr,
-          asrProfileName: input.asrProfileName,
-        });
+        return parseAudio({ ...base, mimeType: audio.mimeType, asr: input.asr, asrProfileName: input.asrProfileName });
       }
       return parseDocument({ ...base, mimeType: input.mimeType, ...docOpts });
     },
@@ -308,20 +275,22 @@ export function createParsingAdapter(options: { parserUrl?: string | undefined; 
         .chunkBlocks(blocks, markdown, { chunkSize: opts.chunkTokens, chunkOverlap: opts.overlap })
         .map((c) => {
           const l = c.locator;
-          const loc: KnowledgeLocator = {};
-          if (num(l.page)) loc.pageFrom = l.page;
-          if (num(l.pageTo)) loc.pageTo = l.pageTo;
-          if (num(l.line)) loc.lineFrom = l.line;
-          if (num(l.startOffset)) loc.startOffset = l.startOffset;
-          if (num(l.endOffset)) loc.endOffset = l.endOffset;
-          if (num(l.timeFromMs) && num(l.timeToMs)) [loc.timeFromMs, loc.timeToMs] = [l.timeFromMs, l.timeToMs];
-          if (typeof l.ref === 'string') loc.parserRef = l.ref;
-          const b = isRecord(l.bbox) ? l.bbox : undefined;
-          if (b && num(b.l) && num(b.t) && num(b.r) && num(b.b))
-            loc.bbox = { left: b.l, top: b.t, right: b.r, bottom: b.b };
-          if (c.heading) loc.headingPath = c.heading.split(' > ').filter(Boolean);
+          const b = K.rec(l.bbox);
+          const loc: KnowledgeLocator = {
+            ...(num(l.page) ? { pageFrom: l.page } : {}),
+            ...(num(l.pageTo) ? { pageTo: l.pageTo } : {}),
+            ...(num(l.line) ? { lineFrom: l.line } : {}),
+            ...(num(l.startOffset) ? { startOffset: l.startOffset } : {}),
+            ...(num(l.endOffset) ? { endOffset: l.endOffset } : {}),
+            ...(num(l.timeFromMs) && num(l.timeToMs) ? { timeFromMs: l.timeFromMs, timeToMs: l.timeToMs } : {}),
+            ...(typeof l.ref === 'string' ? { parserRef: l.ref } : {}),
+            ...(b && num(b.l) && num(b.t) && num(b.r) && num(b.b)
+              ? { bbox: { left: b.l, top: b.t, right: b.r, bottom: b.b } }
+              : {}),
+            ...(c.heading ? { headingPath: c.heading.split(' > ').filter(Boolean) } : {}),
+          };
           return {
-            kind: core.isTableBlock(c.content) ? ('table' as const) : ('text' as const),
+            kind: core.isTableBlock(c.content) ? 'table' : 'text',
             heading: c.heading || null,
             content: c.content,
             pageFrom: loc.pageFrom ?? null,

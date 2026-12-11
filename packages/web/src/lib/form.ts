@@ -57,35 +57,6 @@ export function useFormBlocker(
   return { ...blocker, proceed: () => !pending && blocker.proceed?.() };
 }
 
-type FieldMsgs = {
-  tooSmall?: string | undefined;
-  tooBig?: string | undefined;
-  invalidFormat?: string | undefined;
-  invalidType?: string | undefined;
-};
-const MSG_MAP: Record<string, keyof FieldMsgs> = {
-  too_small: 'tooSmall',
-  too_big: 'tooBig',
-  invalid_format: 'invalidFormat',
-  invalid_type: 'invalidType',
-};
-
-export const withFieldMessages = <TIn, TOut = TIn>(
-  base: z.ZodType<TOut, TIn>,
-  schema: z.ZodType,
-  messages: FieldMsgs,
-  o?: { allowEmpty?: boolean | undefined },
-) =>
-  base.superRefine((value, ctx) => {
-    if (o?.allowEmpty && value === '') return;
-    const p = schema.safeParse(value);
-    if (p.success) return;
-    for (const i of p.error.issues) {
-      const k = MSG_MAP[i.code];
-      ctx.addIssue({ code: 'custom', message: (k ? messages[k] : undefined) ?? i.message });
-    }
-  });
-
 const WRAPPERS = new Set(['body', 'query', 'params']);
 function fieldPath(ptr: string): string {
   const segs = ptr.split('/');

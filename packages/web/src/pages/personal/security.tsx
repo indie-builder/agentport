@@ -22,19 +22,8 @@ import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 
 const pwSchema = z
-  .object({
-    currentPassword: z.string().min(1, '请填写当前密码'),
-    newPassword: passwordSchema,
-    confirmPassword: z.string(),
-  })
-  .superRefine((v, ctx) => {
-    if (v.newPassword !== v.confirmPassword)
-      ctx.addIssue({
-        code: 'custom',
-        path: ['confirmPassword'],
-        message: '两次输入的新密码不一致',
-      });
-  });
+  .object({ currentPassword: z.string().min(1), newPassword: passwordSchema, confirmPassword: z.string() })
+  .refine((v) => v.newPassword === v.confirmPassword, { path: ['confirmPassword'], message: '两次输入的新密码不一致' });
 
 const PW_FIELDS = [
   ['currentPassword', '当前密码', 'current-password', true],
@@ -52,12 +41,9 @@ const detailRows = (s: PersonalSession) => [
 ];
 
 export function PersonalSecurityPage() {
-  const s = useSearch({ from: '/_shell/personal/security' });
+  const view: ListView = useSearch({ from: '/_shell/personal/security' }).view ?? 'cards';
   const nav = useNavigate({ from: '/personal/security' });
-  const view: ListView = s.view ?? 'cards';
-  const sessions = Q.usePersonalSessions();
-  const change = Q.useChangePassword();
-  const revoke = Q.useRevokePersonalSession();
+  const [sessions, change, revoke] = [Q.usePersonalSessions(), Q.useChangePassword(), Q.useRevokePersonalSession()];
   const [pwOpen, setPwOpen] = useState(false);
   const [target, setTarget] = useState<PersonalSession | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -69,18 +55,20 @@ export function PersonalSecurityPage() {
     await goLogin();
   };
 
-  const trigger = (cls: string) => (
-    <Col.CollapsibleTrigger render={<Button variant="muted" size="sm" className={cls} />}>
-      <ChevronRight
-        data-icon="inline-start"
-        className="transition-transform duration-150 ease-out-soft group-aria-expanded:rotate-90"
-        aria-hidden="true"
-      />
-      会话详情
-    </Col.CollapsibleTrigger>
-  );
-  const revokeBtn = (x: PersonalSession) =>
-    x.current ? null : (
+  const renderSession = (x: PersonalSession) => {
+    const ip = x.ipAddress || '未记录 IP';
+    const badge = x.current ? <StatusBadge tone="brand">当前设备</StatusBadge> : null;
+    const trig = (cls: string) => (
+      <Col.CollapsibleTrigger render={<Button variant="muted" size="sm" className={cls} />}>
+        <ChevronRight
+          data-icon="inline-start"
+          className="transition-transform duration-150 ease-out-soft group-aria-expanded:rotate-90"
+          aria-hidden="true"
+        />
+        会话详情
+      </Col.CollapsibleTrigger>
+    );
+    const revokeBtn = !x.current && (
       <Button
         variant="destructive"
         size="sm"
@@ -94,13 +82,54 @@ export function PersonalSecurityPage() {
         撤销
       </Button>
     );
+    if (view === 'cards')
+      return (
+        <C.Card size="sm" className="h-full">
+          <Col.Collapsible className="flex min-h-0 flex-1 flex-col gap-(--card-spacing)">
+            <C.CardHeader>
+              <C.CardTitle className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 text-xs font-normal text-muted-foreground">最近活动</span>
+                <span className="min-w-0 truncate" title={x.updatedAt}>
+                  {formatDateTime(x.updatedAt)}
+                </span>
+                {badge}
+              </C.CardTitle>
+            </C.CardHeader>
+            <C.CardContent className="flex flex-1 flex-col gap-2">
+              <RecordRows rows={[{ label: 'IP', value: ip, mono: true }]} />
+              {trig('group -ml-2 self-start')}
+              <Col.CollapsibleContent animated>
+                <RecordRows rows={detailRows(x)} />
+              </Col.CollapsibleContent>
+            </C.CardContent>
+            {revokeBtn && <C.CardFooter className="justify-end">{revokeBtn}</C.CardFooter>}
+          </Col.Collapsible>
+        </C.Card>
+      );
+    return (
+      <Col.Collapsible>
+        <div className="flex min-h-16 flex-wrap items-center gap-x-4 gap-y-2 py-3">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="text-base text-fg">最近活动 {formatDateTime(x.updatedAt)}</span>
+            <span className="text-sm text-muted-foreground">{ip}</span>
+            {badge}
+          </div>
+          {trig('group shrink-0')}
+          {revokeBtn}
+        </div>
+        <Col.CollapsibleContent animated>
+          <RecordRows className="pb-3" rows={detailRows(x)} />
+        </Col.CollapsibleContent>
+      </Col.Collapsible>
+    );
+  };
 
   const ordered = sessions.data ? [...sessions.data.items].sort(byAct) : [];
-  const groups: [string, PersonalSession[]][] = (
+  const groups = (
     [
       ['当前会话', ordered.filter((x) => x.current)],
       ['其他会话', ordered.filter((x) => !x.current)],
-    ] as [string, PersonalSession[]][]
+    ] as const
   ).filter(([, list]) => list.length > 0);
 
   return (
@@ -148,56 +177,19 @@ export function PersonalSecurityPage() {
           <div className="flex min-w-0 flex-col gap-6">
             {groups.map(([title, list]) => (
               <P.PageSection key={title} title={title} divided={false} className="gap-3">
-                {view === 'cards' ? (
-                  <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2">
-                    {list.map((x) => (
-                      <li key={x.id} className="min-w-0">
-                        <C.Card size="sm" className="h-full">
-                          <Col.Collapsible className="flex min-h-0 flex-1 flex-col gap-(--card-spacing)">
-                            <C.CardHeader>
-                              <C.CardTitle className="flex min-w-0 items-center gap-2">
-                                <span className="shrink-0 text-xs font-normal text-muted-foreground">最近活动</span>
-                                <span className="min-w-0 truncate" title={x.updatedAt}>
-                                  {formatDateTime(x.updatedAt)}
-                                </span>
-                                {x.current && <StatusBadge tone="brand">当前设备</StatusBadge>}
-                              </C.CardTitle>
-                            </C.CardHeader>
-                            <C.CardContent className="flex flex-1 flex-col gap-2">
-                              <RecordRows rows={[{ label: 'IP', value: x.ipAddress || '未记录 IP', mono: true }]} />
-                              {trigger('group -ml-2 self-start')}
-                              <Col.CollapsibleContent animated>
-                                <RecordRows rows={detailRows(x)} />
-                              </Col.CollapsibleContent>
-                            </C.CardContent>
-                            {!x.current && <C.CardFooter className="justify-end">{revokeBtn(x)}</C.CardFooter>}
-                          </Col.Collapsible>
-                        </C.Card>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <ul className="divide-y border-y">
-                    {list.map((x) => (
-                      <li key={x.id}>
-                        <Col.Collapsible>
-                          <div className="flex min-h-16 flex-wrap items-center gap-x-4 gap-y-2 py-3">
-                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
-                              <span className="text-base text-fg">最近活动 {formatDateTime(x.updatedAt)}</span>
-                              <span className="text-sm text-muted-foreground">{x.ipAddress || '未记录 IP'}</span>
-                              {x.current && <StatusBadge tone="brand">当前设备</StatusBadge>}
-                            </div>
-                            {trigger('group shrink-0')}
-                            {revokeBtn(x)}
-                          </div>
-                          <Col.CollapsibleContent animated>
-                            <RecordRows className="pb-3" rows={detailRows(x)} />
-                          </Col.CollapsibleContent>
-                        </Col.Collapsible>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <ul
+                  className={
+                    view === 'cards'
+                      ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2'
+                      : 'divide-y border-y'
+                  }
+                >
+                  {list.map((x) => (
+                    <li key={x.id} className={view === 'cards' ? 'min-w-0' : undefined}>
+                      {renderSession(x)}
+                    </li>
+                  ))}
+                </ul>
               </P.PageSection>
             ))}
           </div>
@@ -215,11 +207,8 @@ export function PersonalSecurityPage() {
           draft="本次密码输入不会保留。"
           submitLabel="保存新密码"
           pendingLabel="正在修改…"
-          onSubmit={async (v) => {
-            await change.mutateAsync({
-              currentPassword: v.currentPassword,
-              newPassword: v.newPassword,
-            });
+          onSubmit={async ({ currentPassword, newPassword }) => {
+            await change.mutateAsync({ currentPassword, newPassword });
             toastSuccess('密码已修改，请重新登录。');
             Q.clearSessionQueries();
             await goLogin();

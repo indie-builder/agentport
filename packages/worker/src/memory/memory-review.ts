@@ -1,49 +1,31 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
-
 import { hashMcpToken, reviewAnchorMissingMessage, selectReviewWindow } from '@agentport/core';
-import { logEvent, type Logger } from '@agentport/core/logger';
+import type { Logger } from '@agentport/core/logger';
 import { type Database, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
-import { type Options, query, type SDKMessage, type SDKResultSuccess } from '@anthropic-ai/claude-agent-sdk';
-import { RedisClient } from 'bun';
 import { eq } from 'drizzle-orm';
-import { z } from 'zod';
 
-import { type Config, createWorkerLogger, loadConfig, modelProxyUpstream, sdkEnv } from '../config.js';
+import { type Config, createWorkerLogger, loadConfig, modelProxyUpstream } from '../config.js';
 import { checkOutboundPolicy } from '../content-policy.js';
 import { resolveAgentVersionSnapshot } from '../handlers.js';
 import { type ModelProxy, resolveProviderUpstreams } from '../model-proxy.js';
-import {
-  hermeticQueryOptions,
-  ONE_SHOT_NO_STRUCTURED_OUTPUT_MESSAGE,
-  requireOneShotSuccess,
-  runOneShotSdkQuery,
-} from '../one-shot-sdk.js';
+import { type OneShotQueryFn, runStructuredSdkQuery } from '../one-shot-sdk.js';
 import { claimRunTerminal, notifyRunTerminal } from '../run-finish.js';
-import { resolveTmpDir } from '../tmp.js';
+import { configureRunnerClient, openRunCancel, type RunCancelHandle } from '../runner-client.js';
 
-type MemoryReviewQueryFn = (params: { prompt: string; options: Options }) => AsyncGenerator<SDKMessage, void>;
-type Spend = {
-  costUsd: string | null;
-  turns: number | null;
-  inputTokens: number | null;
-  outputTokens: number | null;
-};
+type Spend = { costUsd: string | null; turns: number | null; inputTokens: number | null; outputTokens: number | null };
 type SnapshotMessage = { conversationId: string; id: string; role: string; text: string };
 class MemoryReviewCancelled extends Error {}
 
 async function loadSnapshot(db: Database, sources: S.MemoryReviewSource[]): Promise<SnapshotMessage[]> {
   const snapshot: SnapshotMessage[] = [];
-  for (const source of sources) {
-    const rows = await repo.chat.listMessages(db, source.conversationId);
-    const messages = rows.map((r) => ({
-      conversationId: source.conversationId,
+  for (const s of sources) {
+    const msgs = (await repo.chat.listMessages(db, s.conversationId)).map((r) => ({
+      conversationId: s.conversationId,
       id: r.id,
       role: r.role,
       text: repo.chat.messageText(r.content) ?? '',
     }));
-    const win = selectReviewWindow(messages, source);
+    const win = selectReviewWindow(msgs, s);
     if (win.kind === 'missing') throw new Error(`${reviewAnchorMissingMessage(win.anchor)}: ${win.messageId}`);
     snapshot.push(...win.messages);
   }
@@ -141,43 +123,12 @@ function validateProposal(
   if (idxErr !== null) throw new Error(`补主题索引后超限：${idxErr}`);
 }
 
-async function watchCancel(redisUrl: string, runId: string, onCancel: () => void, logger?: Logger) {
-  const [redis, lookup] = [new RedisClient(redisUrl), new RedisClient(redisUrl)];
-  redis.onclose = lookup.onclose = () => undefined;
-  try {
-    await redis.connect();
-    const ch = S.runCancelKey(runId);
-    const listener = () => onCancel();
-    redis.onconnect = () => {
-      void redis
-        .subscribe(ch, listener)
-        .then(async () => {
-          if (await lookup.exists(ch)) onCancel();
-        })
-        .catch((err: unknown) => {
-          if (logger) logEvent(logger, 'queue error', { queue: 'memory-review-cancel' }, 'error', { err });
-        });
-    };
-    await redis.subscribe(ch, listener);
-    if (await lookup.exists(ch)) onCancel();
-    return async () => {
-      redis.onconnect = () => undefined;
-      redis.close();
-      lookup.close();
-    };
-  } catch (err) {
-    redis.close();
-    lookup.close();
-    throw err;
-  }
-}
-
 export async function executeMemoryReview(
   db: Database,
   input: { runId: string; redisUrl: string; signal: AbortSignal },
   deps: {
     config?: Config;
-    queryFn?: MemoryReviewQueryFn;
+    queryFn?: OneShotQueryFn;
     logger?: Logger;
     modelProxy?: Pick<ModelProxy, 'localUrl' | 'issueToken' | 'revokeToken'>;
   } = {},
@@ -210,11 +161,9 @@ export async function executeMemoryReview(
   input.signal.addEventListener('abort', onShutdown, { once: true });
   if (input.signal.aborted) onShutdown();
 
-  let cwd: string | undefined;
-  let unwatch: (() => Promise<void>) | undefined;
+  let cancelHandle: RunCancelHandle | undefined;
   const spendRef: { current: Spend | null } = { current: null };
-  let status: 'succeeded' | 'failed' | 'cancelled' = 'succeeded';
-  let error: string | null = null;
+  let [status, error]: ['succeeded' | 'failed' | 'cancelled', string | null] = ['succeeded', null];
 
   try {
     try {
@@ -240,12 +189,7 @@ export async function executeMemoryReview(
         ({ model, maxTurns, maxBudgetUsd, timeoutMs } = def.agent);
       } else {
         const [a] = await db
-          .select({
-            model: AG.model,
-            maxTurns: AG.maxTurns,
-            maxBudgetUsd: AG.maxBudgetUsd,
-            timeoutMs: AG.timeoutMs,
-          })
+          .select({ model: AG.model, maxTurns: AG.maxTurns, maxBudgetUsd: AG.maxBudgetUsd, timeoutMs: AG.timeoutMs })
           .from(AG)
           .where(eq(AG.id, run.agentId))
           .limit(1);
@@ -259,17 +203,18 @@ export async function executeMemoryReview(
       }
 
       const snapshot = await loadSnapshot(db, review.sources);
-      const byId = new Map(snapshot.map((m) => [m.id, m]));
-      cwd = await mkdtemp(join(resolveTmpDir(), 'pace-memory-review-'));
-      unwatch = await watchCancel(input.redisUrl, input.runId, () => terminate('cancel'), deps.logger);
+      const config = deps.config ?? loadConfig();
+      const logger = deps.logger ?? createWorkerLogger(config);
+      configureRunnerClient(input.redisUrl, logger);
+      cancelHandle = openRunCancel(input.runId, logger);
+      cancelHandle.onCancel(() => terminate('cancel'));
+      await cancelHandle.ready;
       if (ctrl.signal.aborted) throw new MemoryReviewCancelled();
 
       timeout = setTimeout(() => terminate('timeout'), timeoutMs);
       timeout.unref();
 
       const prompt = buildPrompt(review.target, review.before, review.instruction, snapshot);
-      const config = deps.config ?? loadConfig();
-      const logger = deps.logger ?? createWorkerLogger(config);
       let outbound = JSON.stringify(prompt);
       for (const agentId of new Set([run.agentId, ...sources.map((s) => s.agentId)])) {
         const checked = await checkOutboundPolicy(db, logger, {
@@ -292,6 +237,7 @@ export async function executeMemoryReview(
       );
       if (upstreams.routed && upstreams.blocked) throw new Error('记忆审核无法使用模型供应商或审批目的地');
       if (ctrl.signal.aborted) throw new MemoryReviewCancelled();
+
       let envOverrides: Record<string, string> | undefined;
       if (deps.modelProxy) {
         const token = deps.modelProxy.issueToken(input.runId);
@@ -310,50 +256,38 @@ export async function executeMemoryReview(
       }
       if (ctrl.signal.aborted) throw new MemoryReviewCancelled();
 
-      const reviewCwd = cwd;
-      let success: SDKResultSuccess | undefined;
-      const schemaObj = z.toJSONSchema(S.memoryReviewProposalSchema, { target: 'draft-7' });
-      const outcome = await runOneShotSdkQuery({
+      const res = await runStructuredSdkQuery({
+        tmpPrefix: 'pace-memory-review-',
         signal: ctrl.signal,
-        cwd: reviewCwd,
-        create: (abortController) =>
-          (deps.queryFn ?? query)({
-            prompt: JSON.parse(outbound) as string,
-            options: hermeticQueryOptions({
-              model,
-              maxTurns,
-              maxBudgetUsd,
-              cwd: reviewCwd,
-              anthropicBaseUrl: config.ANTHROPIC_BASE_URL,
-              abortController,
-              ...(envOverrides ? { env: { ...sdkEnv(reviewCwd, config.ANTHROPIC_BASE_URL), ...envOverrides } } : {}),
-              outputFormat: { type: 'json_schema', schema: schemaObj },
-            }),
-          }),
+        prompt: JSON.parse(outbound) as string,
+        model,
+        maxTurns,
+        maxBudgetUsd,
+        anthropicBaseUrl: config.ANTHROPIC_BASE_URL,
+        schema: S.memoryReviewProposalSchema,
+        ...(envOverrides ? { envOverrides } : {}),
+        ...(deps.queryFn ? { queryFn: deps.queryFn } : {}),
         onResultFrame: (m) => {
           const r = m as {
             total_cost_usd?: unknown;
             num_turns?: unknown;
             usage?: { input_tokens?: unknown; output_tokens?: unknown };
           };
+          const num = (v: unknown) => (typeof v === 'number' ? v : null);
           spendRef.current = {
             costUsd: typeof r.total_cost_usd === 'number' ? String(r.total_cost_usd) : null,
-            turns: typeof r.num_turns === 'number' ? r.num_turns : null,
-            inputTokens: typeof r.usage?.input_tokens === 'number' ? r.usage.input_tokens : null,
-            outputTokens: typeof r.usage?.output_tokens === 'number' ? r.usage.output_tokens : null,
+            turns: num(r.num_turns),
+            inputTokens: num(r.usage?.input_tokens),
+            outputTokens: num(r.usage?.output_tokens),
           };
         },
-        onSuccessFrame: (m) => {
-          success = m;
-        },
       });
-      requireOneShotSuccess(outcome, () => new MemoryReviewCancelled());
-      if (!success) throw new Error('SDK 没有返回成功结果');
-      if (success.structured_output == null) throw new Error(ONE_SHOT_NO_STRUCTURED_OUTPUT_MESSAGE);
-      const parsed = S.memoryReviewProposalSchema.safeParse(success.structured_output);
-      if (!parsed.success) throw new Error(`模型返回的提案不符合结构: ${parsed.error.message}`);
-      validateProposal(review.target, review.before, parsed.data, byId);
-      if (!(await repo.memory.updateReviewProposal(db, input.runId, parsed.data))) {
+      if (!res.ok) {
+        if (res.kind === 'aborted' || res.kind === 'timeout') throw new MemoryReviewCancelled();
+        throw new Error(res.message);
+      }
+      validateProposal(review.target, review.before, res.data, new Map(snapshot.map((m) => [m.id, m])));
+      if (!(await repo.memory.updateReviewProposal(db, input.runId, res.data))) {
         throw new Error('记忆审核记录不存在，提案未保存');
       }
     } catch (err) {
@@ -397,7 +331,6 @@ export async function executeMemoryReview(
     deps.modelProxy?.revokeToken(input.runId);
     await repo.runs.setRunModelTokenHash(db, input.runId, null).catch(() => undefined);
     ctrl.abort();
-    if (cwd) await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
-    await unwatch?.();
+    cancelHandle?.close();
   }
 }

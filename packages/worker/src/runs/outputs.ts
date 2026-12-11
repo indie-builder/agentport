@@ -1,3 +1,4 @@
+import type { Stats } from 'node:fs';
 import { lstat, opendir } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -26,68 +27,45 @@ export function selectedOutput(content: unknown): S.OutputRef | null {
     }
     return null;
   }
-  if (!isRecord(content)) return null;
-  const parsed = S.outputRefSchema.safeParse(content.output);
-  return parsed.success ? parsed.data : null;
+  return isRecord(content) ? (S.outputRefSchema.safeParse(content.output).data ?? null) : null;
 }
 
 export const promptWithSelectedOutput = (prompt: string, out: S.OutputRef | null) =>
   out === null
     ? prompt
-    : [
-        prompt,
-        '',
-        `用户选择了上一版交付文件作为修改对象：${join(S.OUTPUTS_CONTAINER_DIR, out.path)}`,
-        '直接在该路径上修改；未改动的文件保持原样，用户会看到新版本。',
-      ].join('\n');
+    : `${prompt}\n\n用户选择了上一版交付文件作为修改对象：${join(S.OUTPUTS_CONTAINER_DIR, out.path)}\n直接在该路径上修改；未改动的文件保持原样，用户会看到新版本。`;
 
 export const promptWithAttachments = (prompt: string, atts: readonly S.MessageAttachment[]) =>
   !atts.length
     ? prompt
-    : [
-        prompt,
-        '',
-        '用户随本轮消息提供了这些附件，已只读挂载到容器内：',
-        ...atts.map(
+    : `${prompt}\n\n用户随本轮消息提供了这些附件，已只读挂载到容器内：\n${atts
+        .map(
           (a) =>
             `- ${JSON.stringify(a.filename)}：${join(S.INPUTS_CONTAINER_DIR, `${a.id}${S.attachmentExtension(a.mimeType)}`)}（${a.mimeType}，${a.size} bytes）`,
-        ),
-        `先 Read 相关资料再分析；读取失败要明确说明。输入只读，交付写 ${S.OUTPUTS_CONTAINER_DIR}。`,
-      ].join('\n');
+        )
+        .join('\n')}\n先 Read 相关资料再分析；读取失败要明确说明。输入只读，交付写 ${S.OUTPUTS_CONTAINER_DIR}。`;
 
 export function promptWithOpenUiAction(content: unknown, fallback: string): string {
-  let text: string | null = null;
-  let action: Record<string, unknown> | null = null;
-  if (Array.isArray(content)) {
-    for (const p of content) {
-      if (!isRecord(p)) continue;
-      if (p.type === 'text' && text === null && typeof p.text === 'string') text = p.text;
-      // 校验后保留原始对象，避免 zod strip 契约外字段（如 params）丢上下文
-      else if (p.type === 'openui_action' && action === null && S.openUiActionPartSchema.safeParse(p).success) {
-        action = p;
-      }
-    }
-  } else if (isRecord(content) && content.type === 'text' && typeof content.text === 'string') {
-    text = content.text;
-  }
-  const base = text ?? fallback;
+  const isArr = Array.isArray(content);
+  const textPart = (isArr ? content : [content]).find(
+    (p): p is { text: string } => isRecord(p) && p.type === 'text' && typeof p.text === 'string',
+  );
+  // 校验后保留原始对象，避免 zod strip 契约外字段（如 params）丢上下文
+  const action = isArr
+    ? content.find(
+        (p): p is Record<string, unknown> =>
+          isRecord(p) && p.type === 'openui_action' && S.openUiActionPartSchema.safeParse(p).success,
+      )
+    : undefined;
+  const base = textPart?.text ?? fallback;
   if (!action) return base;
   let params = action.params;
-  if (
-    action.context !== undefined &&
-    isRecord(params) &&
-    'context' in params &&
-    Bun.deepEquals(params.context, action.context)
-  ) {
+  const { context, formState, formName } = action;
+  if (context !== undefined && isRecord(params) && 'context' in params && Bun.deepEquals(params.context, context)) {
     const { context: _dup, ...rest } = params;
     params = Object.keys(rest).length ? rest : undefined;
   }
-  const payload = JSON.stringify({
-    ...(params === undefined ? {} : { params }),
-    ...(action.context === undefined ? {} : { context: action.context }),
-    ...(action.formState === undefined ? {} : { formState: action.formState }),
-    ...(action.formName === undefined ? {} : { formName: action.formName }),
-  });
+  const payload = JSON.stringify({ params, context, formState, formName });
   return payload === '{}' ? base : `${base}\n\n[openui_action] ${payload}`;
 }
 
@@ -98,12 +76,8 @@ export async function prepareRunOutputs(input: RunOutputsIdentity & { sourceRunI
 
 export async function lastMessageIdOfRun(db: Database, runId: string) {
   const M = schema.messages;
-  const [row] = await db
-    .select({ id: M.id })
-    .from(M)
-    .where(eq(M.runId, runId))
-    .orderBy(desc(M.createdAt), desc(M.id))
-    .limit(1);
+  const q = db.select({ id: M.id }).from(M).where(eq(M.runId, runId));
+  const [row] = await q.orderBy(desc(M.createdAt), desc(M.id)).limit(1);
   if (!row) throw new Error(`run ${runId} has no persisted message boundary`);
   return row.id;
 }
@@ -126,79 +100,65 @@ export async function publishRunOutputsIfSettled(
     cleanupError?: string;
   },
 ): Promise<{ published: boolean; problem?: string }> {
+  const { status, userMessageId, afterMessageId, messagesWritten, messageSaveError, retrying, cleanupError } = input;
   const storage = { root: id.workspacesDir, ...id };
-  if (input.cleanupError !== undefined) await core.setOutputDraftBlocked(storage, input.cleanupError);
-  if (input.messagesWritten === false) {
+  if (cleanupError !== undefined) await core.setOutputDraftBlocked(storage, cleanupError);
+  if (messagesWritten === false)
     return {
       published: false,
-      problem: `${MESSAGES_NOT_SAVED_ERROR}：${input.messageSaveError ?? '消息保存被拒绝，运行可能已由外部终止'}`,
+      problem: `${MESSAGES_NOT_SAVED_ERROR}：${messageSaveError ?? '消息保存被拒绝，运行可能已由外部终止'}`,
     };
-  }
   const blocked = await core.outputDraftBlockedReason(storage);
-  const problem =
-    blocked !== null
-      ? `容器未能确认停止，产出未发布：${blocked}`
-      : input.retrying
-        ? '基础设施重试中，本轮产出未发布'
-        : undefined;
-  if (problem !== undefined) return { published: false, problem };
-  await core.publishOutputSnapshot({
-    ...storage,
-    status: input.status,
-    userMessageId: input.userMessageId,
-    afterMessageId: typeof input.afterMessageId === 'string' ? input.afterMessageId : await input.afterMessageId(),
-  });
+  if (blocked !== null || retrying) {
+    const problem = blocked !== null ? `容器未能确认停止，产出未发布：${blocked}` : '基础设施重试中，本轮产出未发布';
+    return { published: false, problem };
+  }
+  const after = typeof afterMessageId === 'string' ? afterMessageId : await afterMessageId();
+  await core.publishOutputSnapshot({ ...storage, status, userMessageId, afterMessageId: after });
   await core.setOutputDraftBlocked(storage, null);
   return { published: true };
 }
 
-const MAX_FORK_BYTES = 64 * 1024 * 1024;
+const MAX_FORK_BYTES = 64 << 20;
 const lstatOrNull = (p: string) =>
-  lstat(p).catch((e: unknown) => {
-    if (S.hasErrorCode(e, 'ENOENT')) return null;
-    throw e;
-  });
-
-async function findSessionFile(sessionsRoot: string, sessionId: string): Promise<string | null> {
-  const projects = join(sessionsRoot, 'projects');
-  const pInfo = await lstatOrNull(projects);
-  if (!pInfo) return null;
-  if (pInfo.isSymbolicLink() || !pInfo.isDirectory()) core.fail('INVALID_INPUT', 'fork 转写目录不是普通目录');
-  const reader = await opendir(projects);
-  try {
-    let seen = 0;
-    for await (const entry of reader) {
-      if (++seen > 1_000) core.fail('INVALID_INPUT', 'fork 转写项目目录超过上限');
-      if (!entry.isDirectory()) continue;
-      const dir = join(projects, entry.name);
-      const dInfo = await lstatOrNull(dir);
-      if (!dInfo || dInfo.isSymbolicLink() || !dInfo.isDirectory()) {
-        core.fail('INVALID_INPUT', 'fork 转写目录不是普通目录');
-      }
-      const cand = join(dir, `${sessionId}.jsonl`);
-      const fInfo = await lstatOrNull(cand);
-      if (fInfo && !fInfo.isSymbolicLink() && fInfo.isFile() && fInfo.nlink === 1) return cand;
-    }
-  } finally {
-    await reader.close().catch((e: unknown) => {
-      if (!S.hasErrorCode(e, 'ERR_DIR_CLOSED')) throw e;
-    });
-  }
-  return null;
-}
+  lstat(p).catch((e: unknown) => (S.hasErrorCode(e, 'ENOENT') ? null : Promise.reject(e)));
+const isRealDir = (i: Stats | null): i is Stats => i !== null && !i.isSymbolicLink() && i.isDirectory();
+const isRegFile = (i: Stats | null): i is Stats => i !== null && !i.isSymbolicLink() && i.isFile() && i.nlink === 1;
+const failInput = (msg: string): never => core.fail('INVALID_INPUT', msg);
 
 export async function readForkUuidMap(
   sessionsRoot: string,
   newSessionId: string,
   wanted: ReadonlySet<string>,
 ): Promise<Array<{ from: string; to: string }>> {
-  const file = await findSessionFile(sessionsRoot, newSessionId);
-  if (!file) return [];
-  const info = await lstat(file).catch(() => null);
-  if (!info || info.isSymbolicLink() || !info.isFile() || info.nlink !== 1) {
-    core.fail('INVALID_INPUT', 'fork 转写文件不是普通文件');
+  const projects = join(sessionsRoot, 'projects');
+  const pInfo = await lstatOrNull(projects);
+  if (!pInfo) return [];
+  if (!isRealDir(pInfo)) failInput('fork 转写目录不是普通目录');
+  let hit: { file: string; size: number } | null = null;
+  const dirReader = await opendir(projects);
+  try {
+    let seen = 0;
+    for await (const entry of dirReader) {
+      if (++seen > 1_000) failInput('fork 转写项目目录超过上限');
+      if (!entry.isDirectory()) continue;
+      const dir = join(projects, entry.name);
+      if (!isRealDir(await lstatOrNull(dir))) failInput('fork 转写目录不是普通目录');
+      const cand = join(dir, `${newSessionId}.jsonl`);
+      const fInfo = await lstatOrNull(cand);
+      if (isRegFile(fInfo)) {
+        hit = { file: cand, size: fInfo.size };
+        break;
+      }
+    }
+  } finally {
+    await dirReader
+      .close()
+      .catch((e: unknown) => (S.hasErrorCode(e, 'ERR_DIR_CLOSED') ? undefined : Promise.reject(e)));
   }
-  if (info.size > MAX_FORK_BYTES) core.fail('INVALID_INPUT', 'fork 转写文件超过上限');
+  if (!hit) return [];
+  if (hit.size > MAX_FORK_BYTES) failInput('fork 转写文件超过上限');
+
   const map: Array<{ from: string; to: string }> = [];
   const handleLine = (line: string) => {
     let entry: unknown;
@@ -210,25 +170,18 @@ export async function readForkUuidMap(
     if (!isRecord(entry) || typeof entry.uuid !== 'string' || !isRecord(entry.forkedFrom)) return;
     const from = entry.forkedFrom.messageUuid;
     if (typeof from === 'string' && wanted.has(from) && from !== entry.uuid) map.push({ from, to: entry.uuid });
-    if (map.length > 100_000) core.fail('INVALID_INPUT', 'fork 转写映射条数超过上限');
+    if (map.length > 100_000) failInput('fork 转写映射条数超过上限');
   };
-  const reader = Bun.file(file).stream().getReader();
-  const dec = new TextDecoder();
+  const [reader, dec] = [Bun.file(hit.file).stream().getReader(), new TextDecoder()];
   let [bytes, buf] = [0, ''];
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > MAX_FORK_BYTES) core.fail('INVALID_INPUT', 'fork 转写文件超过上限');
-      buf += dec.decode(value, { stream: true });
-      for (let nl = buf.indexOf('\n'); nl !== -1; nl = buf.indexOf('\n')) {
-        handleLine(buf.slice(0, nl).replace(/\r$/, ''));
-        buf = buf.slice(nl + 1);
-      }
+    for (let r = await reader.read(); !r.done; r = await reader.read()) {
+      if ((bytes += r.value.byteLength) > MAX_FORK_BYTES) failInput('fork 转写文件超过上限');
+      const lines = (buf + dec.decode(r.value, { stream: true })).split('\n');
+      buf = lines.pop() ?? '';
+      for (const l of lines) handleLine(l.replace(/\r$/, ''));
     }
-    buf += dec.decode();
-    if (buf) handleLine(buf.replace(/\r$/, ''));
+    if ((buf += dec.decode())) handleLine(buf.replace(/\r$/, ''));
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();

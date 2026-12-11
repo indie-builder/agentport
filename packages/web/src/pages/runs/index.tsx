@@ -1,57 +1,61 @@
-import { runStatusSchema, type RunTrigger, runTriggerSchema, utcWindowStart } from '@agentport/shared';
+import { type RunTrigger, utcWindowStart } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { Download, EllipsisVertical, RefreshCw } from 'lucide-react';
+import { Download, RefreshCw } from 'lucide-react';
 import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
 
-import { CrudCollection } from '../../components/crud-collection.js';
-import type { DataColumn } from '../../components/data-table.js';
+import {
+  col,
+  CrudCollection,
+  RowActionsMenu,
+  RowActionTrigger,
+  toOpts,
+  useRowActionsMenu,
+} from '../../components/crud-collection.js';
+import { InspectorSection } from '../../components/detail-inspector.js';
 import { FilterSelect } from '../../components/filter-select.js';
 import { InspectorSheet } from '../../components/inspector-sheet.js';
 import { PageNote } from '../../components/page.js';
 import { RecordRows } from '../../components/record-rows.js';
 import { RunStatusBadge } from '../../components/run/run-status-badge.js';
 import { RunErrorAlert, StepRowContent } from '../../components/run/run-steps.js';
-import { type EmptyFilterChip, ErrorState, LoadingState } from '../../components/states.js';
+import { ErrorState, LoadingState } from '../../components/states.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '../../components/ui/dropdown-menu.js';
 import { defined } from '../../components/ui/part-class.js';
 import { can } from '../../lib/access.js';
 import { api, errorMessage, type RunListItem, type RunStatus } from '../../lib/api.js';
 import { downloadBlob, downloadJson } from '../../lib/browser-files.js';
 import { cn } from '../../lib/cn.js';
 import { toCsv } from '../../lib/csv.js';
-import { useDialogClose } from '../../lib/dialog-guard.js';
-import {
-  formatCost,
-  formatDateTime,
-  formatDuration,
-  formatRelative,
-  formatTokens,
-  runStatusLabel,
-  runTriggerLabel,
-  shortId,
-  timeRangeOptions,
-} from '../../lib/format.js';
+import { useDialogClose, useTriggerFocus } from '../../lib/dialog-guard.js';
+import * as F from '../../lib/format.js';
 import { meQuery, useAgents, useRun, useRuns } from '../../lib/queries.js';
 import { toastError } from '../../lib/toast.js';
 
-const MONO2 = 'shrink-0 font-mono text-2xs tabular-nums text-muted-foreground';
 const DEL = <span className="text-muted-foreground">已删除的专家</span>;
-const col = (
+const STATUS_OPTS = toOpts(F.runStatusLabel, { value: '', label: '全部状态' });
+const TRIGGER_OPTS = toOpts(F.runTriggerLabel, { value: '', label: '全部触发' });
+const CSV_COLS = ['运行ID', '专家', '状态', '来源', '时间', '耗时ms', '成本USD', '输入Token', '输出Token'];
+const CARD_COLS = new Set(['startedAt', 'latency', 'cost', 'error']);
+
+// Flags: l=locked, n=numeric, h=hiddenByDefault, e=align end
+const rc = (
   id: string,
   header: string,
   width: string,
   cell: (r: RunListItem) => ReactNode,
-  extra?: Partial<DataColumn<RunListItem>>,
-): DataColumn<RunListItem> => ({ id, header, width, cell, ...extra });
+  sortValue?: (r: RunListItem) => string | number | null,
+  f = '',
+) =>
+  col(id, header, cell, {
+    width,
+    ...defined({ sortValue }),
+    ...(f.includes('l') ? { locked: true } : {}),
+    ...(f.includes('n') ? { numeric: true } : {}),
+    ...(f.includes('h') ? { hiddenByDefault: true } : {}),
+    ...(f.includes('e') ? { align: 'end' as const } : {}),
+  });
 
 function ExpandableError({ error }: { error: string }) {
   const [open, setOpen] = useState(false);
@@ -59,10 +63,7 @@ function ExpandableError({ error }: { error: string }) {
     <div className="flex min-w-0 items-baseline gap-2">
       <span
         title={open ? undefined : error}
-        className={cn(
-          'min-w-0 text-danger',
-          open ? 'break-words whitespace-normal' : 'overflow-hidden text-ellipsis whitespace-nowrap',
-        )}
+        className={cn('min-w-0 text-danger', open ? 'break-words whitespace-normal' : 'truncate')}
       >
         {error}
       </span>
@@ -89,16 +90,12 @@ function RunPreviewSheet(p: {
 }) {
   const sheet = useDialogClose(p.onClose);
   const run = useRun(p.runId);
-  const d = run.data?.run;
-  const conv = run.data?.conversation;
-  const steps = run.data?.steps ?? [];
+  const [d, conv, steps] = [run.data?.run, run.data?.conversation, run.data?.steps ?? []];
   const status = d?.status ?? p.fallback?.status;
   const recent = steps.slice(-5);
   const base = Math.max(0, steps.length - recent.length);
   const u = new URL(p.backTo, 'http://localhost');
   u.searchParams.delete('preview');
-  const qs = u.searchParams.toString();
-  const cleanBack = `${u.pathname}${qs ? `?${qs}` : ''}${u.hash}`;
 
   return (
     <InspectorSheet
@@ -106,7 +103,7 @@ function RunPreviewSheet(p: {
       onOpenChange={(n) => !n && sheet.close()}
       onOpenChangeComplete={sheet.onOpenChangeComplete}
       size="md"
-      title={`运行 ${shortId(p.runId)}`}
+      title={`运行 ${F.shortId(p.runId)}`}
       eyebrow={status ? <RunStatusBadge status={status} /> : null}
       finalFocus={p.finalFocus}
       footer={
@@ -121,7 +118,7 @@ function RunPreviewSheet(p: {
           <Link
             to="/runs/$runId"
             params={{ runId: p.runId }}
-            search={{ backTo: cleanBack }}
+            search={{ backTo: `${u.pathname}${u.search}${u.hash}` }}
             className={buttonVariants({ size: 'sm' })}
           >
             进入完整轨迹
@@ -138,39 +135,42 @@ function RunPreviewSheet(p: {
           <RecordRows
             rows={[
               { label: '专家', value: d?.agentName ?? DEL },
-              { label: '状态', value: d ? runStatusLabel[d.status] : '—' },
-              { label: '开始时间', mono: true, value: formatDateTime(d?.startedAt) },
-              { label: '耗时', mono: true, value: formatDuration(d?.latencyMs) },
+              { label: '状态', value: d ? F.runStatusLabel[d.status] : '—' },
+              { label: '开始时间', mono: true, value: F.formatDateTime(d?.startedAt) },
+              { label: '耗时', mono: true, value: F.formatDuration(d?.latencyMs) },
               { label: '轮次', mono: true, value: d?.turns ?? '—' },
-              { label: '成本', mono: true, value: formatCost(d?.costUsd) },
+              { label: '成本', mono: true, value: F.formatCost(d?.costUsd) },
               {
                 label: 'Tokens',
                 mono: true,
-                value: `${formatTokens(d?.inputTokens)} / ${formatTokens(d?.outputTokens)}`,
+                value: `${F.formatTokens(d?.inputTokens)} / ${F.formatTokens(d?.outputTokens)}`,
               },
             ]}
           />
           {d?.error && <RunErrorAlert status={d.status} error={d.error} />}
-          <section className="flex min-w-0 flex-col gap-2 border-t border-line pt-4">
-            <div className="flex items-baseline justify-between gap-2">
-              <h3 className="text-sm font-medium text-fg">步骤概览</h3>
-              <span className={MONO2}>共 {steps.length} 步</span>
-            </div>
+          <InspectorSection
+            title="步骤概览"
+            badge={
+              <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
+                共 {steps.length} 步
+              </span>
+            }
+          >
             {!recent.length ? (
               <p className="text-xs text-muted-foreground">暂无执行步骤。</p>
             ) : (
               <ol className="flex min-w-0 flex-col divide-y divide-line rounded-item border border-line bg-surface">
-                {recent.map((s, i) => {
-                  const n = base + i + 1;
-                  return (
-                    <li key={`${n}:${s.at}:${s.kind}`} className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
-                      <StepRowContent num={n} step={s} meta={formatDateTime(s.at)} />
-                    </li>
-                  );
-                })}
+                {recent.map((s, i) => (
+                  <li
+                    key={`${base + i + 1}:${s.at}:${s.kind}`}
+                    className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs"
+                  >
+                    <StepRowContent num={base + i + 1} step={s} meta={F.formatDateTime(s.at)} />
+                  </li>
+                ))}
               </ol>
             )}
-          </section>
+          </InspectorSection>
         </div>
       )}
     </InspectorSheet>
@@ -188,7 +188,8 @@ export function RunsPage() {
   const trigger = search.trigger ?? '';
   const range = search.range ?? 'all';
   const since = range === 'all' ? undefined : utcWindowStart(Number(range)).toISOString();
-  const triggerRef = useRef<HTMLElement | null>(null);
+  const focus = useTriggerFocus();
+  const exportMenu = useRowActionsMenu<true>();
   const searchRef = useRef(search);
   searchRef.current = search;
 
@@ -197,18 +198,13 @@ export function RunsPage() {
   const clearAll = () => setFilter({ agent: undefined, status: undefined, trigger: undefined, range: undefined });
   const openPreview = useCallback(
     (id: string, el: HTMLElement) => {
-      triggerRef.current = el;
+      focus.capture(el);
       void navigate({ to: '/runs', search: { ...searchRef.current, preview: id }, replace: true });
     },
-    [navigate],
+    [focus, navigate],
   );
   const closePreview = useCallback(
-    () =>
-      void navigate({
-        to: '/runs',
-        search: { ...searchRef.current, preview: undefined },
-        replace: true,
-      }),
+    () => void navigate({ to: '/runs', search: { ...searchRef.current, preview: undefined }, replace: true }),
     [navigate],
   );
 
@@ -227,20 +223,19 @@ export function RunsPage() {
       const data = await api.exportRuns(q);
       if (fmt === 'json') downloadJson(data, 'runs.json');
       else {
-        const rows = data.items.map((r) => [
-          r.id,
-          r.agentName ?? '已删除的专家',
-          runStatusLabel[r.status],
-          r.trigger ? runTriggerLabel[r.trigger] : '',
-          formatDateTime(r.startedAt),
-          r.latencyMs ?? '',
-          r.costUsd ?? '',
-          r.inputTokens,
-          r.outputTokens,
-        ]);
         const csv = toCsv(
-          ['运行ID', '专家', '状态', '来源', '时间', '耗时ms', '成本USD', '输入Token', '输出Token'],
-          rows,
+          CSV_COLS,
+          data.items.map((r) => [
+            r.id,
+            r.agentName ?? '已删除的专家',
+            F.runStatusLabel[r.status],
+            r.trigger ? F.runTriggerLabel[r.trigger] : '',
+            F.formatDateTime(r.startedAt),
+            r.latencyMs ?? '',
+            r.costUsd ?? '',
+            r.inputTokens,
+            r.outputTokens,
+          ]),
         );
         downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'runs.csv');
       }
@@ -251,154 +246,169 @@ export function RunsPage() {
     }
   };
 
+  const previewBtn = useCallback(
+    (r: RunListItem, stop = false) => (
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={`速览运行 ${F.shortId(r.id)}`}
+        onClick={(e) => {
+          if (stop) e.stopPropagation();
+          openPreview(r.id, e.currentTarget);
+        }}
+      >
+        速览
+      </Button>
+    ),
+    [openPreview],
+  );
+
   const columns = useMemo(
     () => [
-      col(
+      rc(
         'id',
         '运行 ID',
         '148px',
         (r) => (
           <code className="font-mono text-xs text-muted-foreground" title={r.id}>
-            {shortId(r.id)}
+            {F.shortId(r.id)}
           </code>
         ),
-        { locked: true, sortValue: (r) => r.id },
+        (r) => r.id,
+        'l',
       ),
-      col('agent', '专家', 'minmax(140px,1fr)', (r) => <span className="truncate text-fg">{r.agentName ?? DEL}</span>, {
-        locked: true,
-        sortValue: (r) => r.agentName ?? '',
-      }),
-      col('status', '状态', '104px', (r) => <RunStatusBadge status={r.status} />, {
-        sortValue: (r) => r.status,
-      }),
-      col(
+      rc(
+        'agent',
+        '专家',
+        'minmax(140px,1fr)',
+        (r) => <span className="truncate text-fg">{r.agentName ?? DEL}</span>,
+        (r) => r.agentName ?? '',
+        'l',
+      ),
+      rc(
+        'status',
+        '状态',
+        '104px',
+        (r) => <RunStatusBadge status={r.status} />,
+        (r) => r.status,
+      ),
+      rc(
         'startedAt',
         '开始',
         '96px',
         (r) => (
-          <span className="text-sm text-muted-foreground" title={formatDateTime(r.startedAt)}>
-            {formatRelative(r.startedAt)}
+          <span className="text-sm text-muted-foreground" title={F.formatDateTime(r.startedAt)}>
+            {F.formatRelative(r.startedAt)}
           </span>
         ),
-        { sortValue: (r) => r.startedAt },
+        (r) => r.startedAt,
       ),
-      col('latency', '耗时', '80px', (r) => formatDuration(r.latencyMs), {
-        numeric: true,
-        sortValue: (r) => r.latencyMs ?? null,
-      }),
-      col('cost', '成本', '80px', (r) => formatCost(r.costUsd), {
-        numeric: true,
-        sortValue: (r) => r.costUsd ?? null,
-      }),
-      col('turns', '轮次', '64px', (r) => r.turns ?? '—', {
-        numeric: true,
-        hiddenByDefault: true,
-        sortValue: (r) => r.turns ?? null,
-      }),
-      col(
+      rc(
+        'latency',
+        '耗时',
+        '80px',
+        (r) => F.formatDuration(r.latencyMs),
+        (r) => r.latencyMs ?? null,
+        'n',
+      ),
+      rc(
+        'cost',
+        '成本',
+        '80px',
+        (r) => F.formatCost(r.costUsd),
+        (r) => r.costUsd ?? null,
+        'n',
+      ),
+      rc(
+        'turns',
+        '轮次',
+        '64px',
+        (r) => r.turns ?? '—',
+        (r) => r.turns ?? null,
+        'nh',
+      ),
+      rc(
         'tokens',
         'Tokens',
         '104px',
         (r) => (
           <span title={`输入 ${r.inputTokens ?? '—'} / 输出 ${r.outputTokens ?? '—'}`}>
-            {formatTokens(r.inputTokens)} / {formatTokens(r.outputTokens)}
+            {F.formatTokens(r.inputTokens)} / {F.formatTokens(r.outputTokens)}
           </span>
         ),
-        {
-          numeric: true,
-          hiddenByDefault: true,
-          sortValue: (r) => (r.inputTokens ?? 0) + (r.outputTokens ?? 0),
-        },
+        (r) => (r.inputTokens ?? 0) + (r.outputTokens ?? 0),
+        'nh',
       ),
-      col('trigger', '来源', '88px', (r) => (r.trigger ? runTriggerLabel[r.trigger] : '—'), {
-        hiddenByDefault: true,
-        sortValue: (r) => r.trigger ?? null,
-      }),
-      col('error', '错误', 'minmax(140px,1fr)', (r) =>
+      rc(
+        'trigger',
+        '来源',
+        '88px',
+        (r) => (r.trigger ? F.runTriggerLabel[r.trigger] : '—'),
+        (r) => r.trigger ?? null,
+        'h',
+      ),
+      rc('error', '错误', 'minmax(140px,1fr)', (r) =>
         r.error ? <ExpandableError error={r.error} /> : <span className="text-muted-foreground">—</span>,
       ),
-      col(
-        'actions',
-        '操作',
-        '72px',
-        (r) => (
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label={`速览运行 ${shortId(r.id)}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              openPreview(r.id, e.currentTarget);
-            }}
-          >
-            速览
-          </Button>
-        ),
-        { locked: true, align: 'end' },
-      ),
+      rc('actions', '操作', '72px', (r) => previewBtn(r, true), undefined, 'le'),
     ],
-    [openPreview],
+    [previewBtn],
   );
 
-  const filterDefs = [
-    {
-      key: 'agent',
-      chip: '专家',
-      label: '按专家筛选',
-      value: agentId,
-      chipVal: agents.data?.find((a) => a.id === agentId)?.name ?? agentId,
-      active: Boolean(agentId),
-      options: [{ value: '', label: '全部专家' }, ...(agents.data ?? []).map((a) => ({ value: a.id, label: a.name }))],
-      set: (v: string) => setFilter({ agent: v || undefined }),
-    },
-    {
-      key: 'status',
-      chip: '状态',
-      label: '按状态筛选',
-      value: status,
-      chipVal: status ? runStatusLabel[status] : '',
-      active: Boolean(status),
-      options: [
-        { value: '', label: '全部状态' },
-        ...runStatusSchema.options.map((v) => ({ value: v, label: runStatusLabel[v] })),
-      ],
-      set: (v: string) => setFilter({ status: (v || undefined) as RunStatus | undefined }),
-    },
-    {
-      key: 'trigger',
-      chip: '触发',
-      label: '按触发筛选',
-      value: trigger,
-      chipVal: trigger ? runTriggerLabel[trigger] : '',
-      active: Boolean(trigger),
-      options: [
-        { value: '', label: '全部触发' },
-        ...runTriggerSchema.options.map((v) => ({ value: v, label: runTriggerLabel[v] })),
-      ],
-      set: (v: string) => setFilter({ trigger: (v || undefined) as RunTrigger | undefined }),
-    },
-    {
-      key: 'range',
-      chip: '时间范围',
-      label: '按时间范围过滤',
-      value: range,
-      chipVal: timeRangeOptions.find((o) => o.value === range)?.label ?? range,
-      active: range !== 'all',
-      options: timeRangeOptions,
-      set: (v: string) => setFilter({ range: v === 'all' ? undefined : (v as '7' | '30' | '90') }),
-    },
-  ];
+  const filterSpecs = [
+    [
+      'agent',
+      '专家',
+      '按专家筛选',
+      agentId,
+      agentId ? (agents.data?.find((a) => a.id === agentId)?.name ?? agentId) : '',
+      [{ value: '', label: '全部专家' }, ...(agents.data ?? []).map((a) => ({ value: a.id, label: a.name }))],
+      (v: string) => setFilter({ agent: v || undefined }),
+    ],
+    [
+      'status',
+      '状态',
+      '按状态筛选',
+      status,
+      status ? F.runStatusLabel[status] : '',
+      STATUS_OPTS,
+      (v: string) => setFilter({ status: (v || undefined) as RunStatus | undefined }),
+    ],
+    [
+      'trigger',
+      '触发',
+      '按触发筛选',
+      trigger,
+      trigger ? F.runTriggerLabel[trigger] : '',
+      TRIGGER_OPTS,
+      (v: string) => setFilter({ trigger: (v || undefined) as RunTrigger | undefined }),
+    ],
+    [
+      'range',
+      '时间范围',
+      '按时间范围过滤',
+      range,
+      range !== 'all' ? (F.timeRangeOptions.find((o) => o.value === range)?.label ?? range) : '',
+      F.timeRangeOptions,
+      (v: string) => setFilter({ range: v === 'all' ? undefined : (v as '7' | '30' | '90') }),
+    ],
+  ] as const;
 
   const items = runs.data?.pages.flatMap((p) => p.items) ?? [];
-  const chips: EmptyFilterChip[] = filterDefs
-    .filter((f) => f.active)
-    .map((f) => ({
-      key: f.key,
-      label: f.chip,
-      value: f.chipVal,
-      onRemove: () => f.set(f.key === 'range' ? 'all' : ''),
+  const chips = filterSpecs
+    .filter(([, , , , v]) => Boolean(v))
+    .map(([key, label, , , value, , set]) => ({
+      key,
+      label,
+      value,
+      onRemove: () => set(key === 'range' ? 'all' : ''),
     }));
   const refetch = () => void runs.refetch();
+  const runLink = (r: RunListItem, children: ReactNode, className: string) => (
+    <Link to="/runs/$runId" params={{ runId: r.id }} search={{ backTo: location.href }} className={className}>
+      {children}
+    </Link>
+  );
 
   return (
     <CrudCollection
@@ -406,18 +416,14 @@ export function RunsPage() {
       description={`${chips.length ? '符合筛选条件的运行' : '全部运行'} · 排序仅作用于当前显示`}
       rows={items}
       rowKey={(r) => r.id}
-      rowLabel={(r) => `${r.agentName ?? '已删除的专家'} · ${formatDateTime(r.startedAt)} · ${shortId(r.id)}`}
+      rowLabel={(r) => `${r.agentName ?? '已删除的专家'} · ${F.formatDateTime(r.startedAt)} · ${F.shortId(r.id)}`}
       columns={columns}
       tableLabel="运行列表"
       storageKey="pace.runs.columns-v2"
       view={search.view ?? 'table'}
       onViewChange={(v) => setFilter({ view: v }, true)}
       onRowClick={(r) =>
-        void navigate({
-          to: '/runs/$runId',
-          params: { runId: r.id },
-          search: { backTo: location.href },
-        })
+        void navigate({ to: '/runs/$runId', params: { runId: r.id }, search: { backTo: location.href } })
       }
       status={runs.isPending ? 'pending' : runs.isError && runs.data === undefined ? 'error' : 'success'}
       error={runs.error}
@@ -438,48 +444,11 @@ export function RunsPage() {
             />
             {runs.isFetching ? '刷新中…' : '刷新'}
           </Button>
-          {can(me.data, 'runs.export') && (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <Button variant="ghost" size="icon" aria-label="更多操作">
-                    <EllipsisVertical aria-hidden="true" />
-                  </Button>
-                }
-              />
-              <DropdownMenuContent align="end" sideOffset={4} className="w-48">
-                <DropdownMenuGroup>
-                  {(
-                    [
-                      ['json', '导出运行 (JSON)'],
-                      ['csv', '导出 CSV'],
-                    ] as const
-                  ).map(([fmt, label]) => (
-                    <DropdownMenuItem
-                      key={fmt}
-                      disabled={exporting === fmt}
-                      aria-busy={exporting === fmt}
-                      onSelect={() => void exportAs(fmt)}
-                    >
-                      <Download aria-hidden="true" />
-                      {exporting === fmt ? '导出中…' : label}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+          {can(me.data, 'runs.export') && <RowActionTrigger menu={exportMenu} row={true} label="更多操作" />}
         </>
       }
-      menuFilters={filterDefs.map((f) => (
-        <FilterSelect
-          key={f.key}
-          value={f.value}
-          onValueChange={f.set}
-          options={f.options}
-          label={f.label}
-          className="w-full"
-        />
+      menuFilters={filterSpecs.map(([key, , label, value, , options, set]) => (
+        <FilterSelect key={key} value={value} onValueChange={set} options={options} label={label} className="w-full" />
       ))}
       beforeContent={
         <>
@@ -521,91 +490,55 @@ export function RunsPage() {
         ),
       }}
       card={{
-        title: (r) => (
-          <Link
-            to="/runs/$runId"
-            params={{ runId: r.id }}
-            search={{ backTo: location.href }}
-            className="block truncate hover:underline"
-          >
-            {r.agentName ?? DEL}
-          </Link>
-        ),
+        title: (r) => runLink(r, r.agentName ?? DEL, 'block truncate hover:underline'),
         actions: (r) => <RunStatusBadge status={r.status} />,
-        rows: (r) => {
-          const hasTok = r.inputTokens != null || r.outputTokens != null;
-          return [
-            {
-              label: '开始',
-              value: (
-                <span title={formatDateTime(r.startedAt)}>
-                  {formatRelative(r.startedAt)}
-                  {r.latencyMs != null ? ` · ${formatDuration(r.latencyMs)}` : ''}
-                </span>
-              ),
-            },
-            {
-              label: '成本 / 轮次',
-              ...defined({
-                title: hasTok ? `输入 ${r.inputTokens ?? '—'} / 输出 ${r.outputTokens ?? '—'}` : undefined,
-              }),
-              value: `${formatCost(r.costUsd)}${r.turns != null ? ` · ${r.turns} 轮` : ''}`,
-            },
-            ...(hasTok
-              ? [
-                  {
-                    label: 'Tokens',
-                    mono: true,
-                    value: `${formatTokens(r.inputTokens)} / ${formatTokens(r.outputTokens)}`,
-                  },
-                ]
-              : []),
-            ...(r.error ? [{ label: '错误', value: <ExpandableError error={r.error} /> }] : []),
-          ];
-        },
+        rows: (r) =>
+          columns
+            .filter((c) => CARD_COLS.has(c.id) && (c.id !== 'error' || Boolean(r.error)))
+            .map((c) => ({ label: c.header, value: c.cell?.(r) ?? '—', mono: Boolean(c.numeric) })),
         footer: (r) => (
           <div className="flex w-full items-center justify-between gap-2">
             <code className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={r.id}>
-              {shortId(r.id)}
+              {F.shortId(r.id)}
             </code>
             <div className="flex shrink-0 items-center gap-1 -me-2.5">
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label={`速览运行 ${shortId(r.id)}`}
-                onClick={(e) => openPreview(r.id, e.currentTarget)}
-              >
-                速览
-              </Button>
-              <Link
-                to="/runs/$runId"
-                params={{ runId: r.id }}
-                search={{ backTo: location.href }}
-                className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'shrink-0')}
-              >
-                查看详情
-              </Link>
+              {previewBtn(r)}
+              {runLink(r, '查看详情', cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'shrink-0'))}
             </div>
           </div>
         ),
       }}
-      cursorFooter={{
-        className: 'pt-2',
-        query: runs,
-        errorVariant: 'note',
-        errorTitle: '更多运行没有加载出来',
-      }}
+      cursorFooter={{ className: 'pt-2', query: runs, errorVariant: 'note', errorTitle: '更多运行没有加载出来' }}
       extra={
-        search.preview && (
-          <RunPreviewSheet
-            key={search.preview}
-            runId={search.preview}
-            fallback={items.find((i) => i.id === search.preview)}
-            backTo={location.href}
-            onClose={closePreview}
-            finalFocus={() => (triggerRef.current?.isConnected ? triggerRef.current : null)}
+        <>
+          <RowActionsMenu
+            menu={exportMenu}
+            items={() =>
+              (
+                [
+                  ['json', '导出运行 (JSON)'],
+                  ['csv', '导出 CSV'],
+                ] as const
+              ).map(([fmt, label]) => ({
+                key: fmt,
+                icon: Download,
+                disabled: exporting === fmt,
+                label: exporting === fmt ? '导出中…' : label,
+                onSelect: () => void exportAs(fmt),
+              }))
+            }
           />
-        )
+          {search.preview && (
+            <RunPreviewSheet
+              key={search.preview}
+              runId={search.preview}
+              fallback={items.find((i) => i.id === search.preview)}
+              backTo={location.href}
+              onClose={closePreview}
+              finalFocus={focus.finalFocus}
+            />
+          )}
+        </>
       }
     />
   );

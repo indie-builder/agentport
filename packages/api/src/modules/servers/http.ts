@@ -16,16 +16,14 @@ import { INVALID_BEARER_TOKEN_MESSAGE, INVALID_JSON_BODY_MESSAGE } from '../../h
 import { access } from '../../http/middleware.js';
 import { isRunCancelRequested } from '../../queue/producer.js';
 import { errText, mcpServerHandler, sleepAbort, textResult } from '../mcp-kit.js';
+import { checkPromptPolicy } from '../runs/access.js';
 import * as AP from '../runs/approval-policy.js';
-import { cancelAgentRun } from '../runs/cancel-run.js';
 import { requireRunQueueCapacity } from '../runs/capacity.js';
-import { enqueueRunOrRollback } from '../runs/enqueue.js';
-import { enforceContentPolicy } from '../security/policy-gate.js';
+import { cancelAgentRun, enqueueRunOrRollback } from '../runs/enqueue.js';
 import { requestToolApproval, serverMcpResponse, validRunToken } from './mcp-endpoint.js';
 
 const APPROVAL_STALE_MESSAGE = '工具审批已失效，调用未执行';
-const POLL_MS = 2_000;
-const MAX_CONCURRENT_INVOKES = 4;
+const [POLL_MS, MAX_CONCURRENT_INVOKES] = [2_000, 4];
 let activeInvokes = 0;
 
 type UserPrincipal = Extract<S.Principal, { kind: 'user' }>;
@@ -39,7 +37,6 @@ interface AgentInvoker {
     tokenId?: string;
   }): Promise<string>;
 }
-
 const RUN_AGENT_INPUT_SCHEMA = fromJsonSchema<Record<string, unknown>>({
   type: 'object',
   properties: {
@@ -64,36 +61,34 @@ function createInvoker(app: AppContext): AgentInvoker {
         if (repo.agents.isAgentInactive(ag)) fail('AGENT_DISABLED', `agent ${slug} is archived or deleted`);
         await requireRunQueueCapacity('run queue is full');
         if (signal?.aborted) fail('UPSTREAM_FAILED', 'agent run cancelled');
-        const actor = principal ? principal.businessId : 'mcp';
-        const actorKind = principal ? ('user' as const) : ('service' as const);
+        const [actor, actorKind] = principal ? [principal.businessId, 'user' as const] : ['mcp', 'service' as const];
         const subject = principal
           ? { kind: 'user' as const, businessId: principal.businessId }
           : { kind: 'service' as const, serviceId: 'mcp' as const };
         const reqId = crypto.randomUUID();
-        const policy = await enforceContentPolicy({
-          db,
-          log,
+        const policy = await checkPromptPolicy(app, {
           requestId: reqId,
           actor,
-          anthropicBaseUrl: app.config.ANTHROPIC_BASE_URL,
           agentId: ag.id,
           origin: 'mcp',
-          sourceKind: 'run_prompt',
           sourceId: reqId,
           texts: [prompt],
           payload: ([text]) => ({ data: text, binding: { slug, prompt } }),
         });
         if (signal?.aborted) fail('UPSTREAM_FAILED', 'agent run cancelled');
         const msg = policy.payload;
-        const { run, conversationId } = await repo.chat.admitChatRun(db, {
+        const a1 = {
           agentId: ag.id,
           message: msg,
           title: `mcp: ${msg.slice(0, 60)}`,
-          trigger: 'mcp',
+          trigger: 'mcp' as const,
           subject,
+        };
+        const a2 = {
           ...(ag.publishedVersion !== null && { agentVersion: ag.publishedVersion }),
           ...(policy.eventId !== null && { policyEventId: policy.eventId }),
-        });
+        };
+        const { run, conversationId } = await repo.chat.admitChatRun(db, { ...a1, ...a2 });
         const auditRun = (action: string, input: Record<string, unknown>) =>
           repo.audit.writeAudit(db, log, {
             actor,
@@ -126,8 +121,7 @@ function createInvoker(app: AppContext): AgentInvoker {
             throw err;
           }
           if (signal?.aborted) await cancelled();
-          const cur = await repo.chat.getRun(db, run.id);
-          if (!cur) notFound('run', 'run disappeared');
+          const cur = (await repo.chat.getRun(db, run.id)) ?? notFound('run', 'run disappeared');
           status = cur.status;
           if (S.isTerminalRunStatus(status)) {
             if (status !== 'succeeded')
@@ -138,19 +132,19 @@ function createInvoker(app: AppContext): AgentInvoker {
         }
         if (S.isActiveRunStatus(status)) await abortRun({ reason: 'deadline' }, `agent run ${run.id} timed out`);
         const msgs = await repo.chat.listMessages(db, conversationId);
-        const text = msgs
-          .filter((m) => m.role === 'assistant')
-          .map((m) => repo.chat.messageText(m.content) ?? '')
-          .filter(Boolean)
-          .join('\n\n');
-        return text || '（智能体没有产生文本输出）';
+        return (
+          msgs
+            .filter((m) => m.role === 'assistant')
+            .map((m) => repo.chat.messageText(m.content) ?? '')
+            .filter(Boolean)
+            .join('\n\n') || '（智能体没有产生文本输出）'
+        );
       } finally {
         activeInvokes--;
       }
     },
   };
 }
-
 const approvalPayload = (a: {
   id: string;
   deniedAt: Date | null;
@@ -230,18 +224,21 @@ async function handleToolApproval(c: Context<HttpEnv>) {
     return fail('CONFLICT', APPROVAL_STALE_MESSAGE);
   };
   const key = ctx.config.APP_SECRET_KEY;
-  const tool = await AP.getRunApprovalTool(ctx.db, runId, serverId, toolName, key).catch(invalidate);
-  if (!tool) return invalidate();
-  const evalFn = AP.createApprovalEvaluator({ db: ctx.db, runId, serverId, secretKey: key });
-  const dec = await evalFn(tool, undefined, boundId).catch(invalidate);
+  const tool =
+    (await AP.getRunApprovalTool(ctx.db, runId, serverId, toolName, key).catch(invalidate)) ?? (await invalidate());
+  const dec = await AP.createApprovalEvaluator({ db: ctx.db, runId, serverId, secretKey: key })(
+    tool,
+    undefined,
+    boundId,
+  ).catch(invalidate);
   if (dec.effectiveMode === 'deny') {
     await AP.auditToolPolicyDenial(ctx, { runId, serverId, toolName, matchedRuleIds: dec.matchedRuleIds });
     if (boundId === undefined) return statusJson('denied');
   }
   if (boundId !== undefined) {
-    const bound = dec.approval ?? null;
-    if (!bound || dec.effectiveMode !== 'ask' || bound.id !== boundId) fail('CONFLICT', APPROVAL_STALE_MESSAGE);
-    return c.json(approvalPayload(bound));
+    if (!dec.approval || dec.effectiveMode !== 'ask' || dec.approval.id !== boundId)
+      fail('CONFLICT', APPROVAL_STALE_MESSAGE);
+    return c.json(approvalPayload(dec.approval));
   }
   if (dec.effectiveMode === 'allow') return statusJson('approved');
   const body =
@@ -257,10 +254,10 @@ async function handleToolApproval(c: Context<HttpEnv>) {
 export function registerServersHttp(app: Hono<HttpEnv>, deps: AppContext & { invoker?: AgentInvoker }): void {
   app.on('POST', '/api/servers/import-file', requestBodyLimit(8 * 1024 * 1024));
   const invoker = deps.invoker ?? createInvoker(deps);
-  const mcpRate: MiddlewareHandler<HttpEnv> = async (c, next) => {
-    await c.get('context').limit(60, 'mcp:server');
-    await next();
-  };
+  const mcpRate: MiddlewareHandler<HttpEnv> = async (c, next) => (
+    await c.get('context').limit(60, 'mcp:server'),
+    next()
+  );
   const mcpBody = requestBodyLimit(1_048_576);
   const expected = resolveRuntimeFlags(deps.config).platformMcpToken;
   const mcpAccess = (reason: string) => access({ kind: 'service', boundary: 'mcp', reason });
@@ -271,15 +268,11 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: AppContext & { inv
     mcpAccess('platform MCP endpoint authenticates with PLATFORM_MCP_TOKEN or API token'),
     async (c) => {
       const ctx = c.get('context');
-      const { rows, principal, tok } = await resolvePlatformMcpAuth(
-        ctx,
-        expected,
-        bearerToken(c.req.header('authorization') ?? undefined),
-      );
+      const auth = await resolvePlatformMcpAuth(ctx, expected, bearerToken(c.req.header('authorization') ?? undefined));
       return mcpServerHandler(
         'agentport',
         (server) => {
-          for (const spec of rows) {
+          for (const spec of auth.rows) {
             const name = `run_${spec.slug.replace(/[^a-z0-9_-]/gi, '_').toLowerCase()}`;
             const cfg = {
               title: spec.name,
@@ -290,17 +283,16 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: AppContext & { inv
               const prompt = typeof args.prompt === 'string' ? args.prompt : '';
               if (!prompt) return errText('prompt is required');
               try {
-                if (tok !== undefined) await checkTokenConcurrency(ctx, tok);
-                const text = await invoker.invoke({
+                if (auth.tok !== undefined) await checkTokenConcurrency(ctx, auth.tok);
+                const inv = {
                   slug: spec.slug,
                   prompt,
-                  // 客户端断开（tools/call 取消）时 SDK 通过 ctx.mcpReq.signal 通知，run 必须随之停下。
                   signal: rCtx.mcpReq.signal,
                   ...(typeof args.timeoutMs === 'number' && { timeoutMs: args.timeoutMs }),
-                  ...(principal !== undefined && { principal }),
-                  ...(tok !== undefined && { tokenId: tok.id }),
-                });
-                return textResult(text);
+                  ...(auth.principal && { principal: auth.principal }),
+                  ...(auth.tok && { tokenId: auth.tok.id }),
+                };
+                return textResult(await invoker.invoke(inv));
               } catch (err) {
                 return errText(S.errorText(err));
               }

@@ -2,10 +2,9 @@
   "packages/db/src/repo/agents.ts": 972,
   "packages/db/src/repo/chat.ts": 896,
   "packages/db/src/repo/knowledge-docs.ts": 917,
-  "packages/web/src/pages/accounts.tsx": 1196,
-  "packages/web/src/pages/agents/agent-editor.tsx": 1156,
-  "packages/web/src/pages/agents/agents-page.tsx": 928,
-  "packages/web/src/pages/integrations.tsx": 1139,
-  "packages/web/src/pages/roles.tsx": 919,
-  "packages/web/src/pages/skills.tsx": 928
+  "packages/web/src/pages/accounts.tsx": 1065,
+  "packages/web/src/pages/agents/agents-page.tsx": 811,
+  "packages/web/src/pages/integrations.tsx": 853,
+  "packages/web/src/pages/roles.tsx": 916,
+  "packages/web/src/pages/skills.tsx": 855
 }

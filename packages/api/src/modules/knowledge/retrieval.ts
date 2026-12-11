@@ -6,24 +6,16 @@ import * as S from '@agentport/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
-import type { BaseRow, KnowledgeDeps } from './common.js';
+import type { RequestContext as Ctx } from '../../http/context.js';
+import type { BaseRow } from './common.js';
 import { normalizeFaqQuestion } from './faq-io.js';
 
 export const QUOTE_LIMIT = 1200;
 const ALL_KINDS = ['document', 'faq', 'wiki'] as const;
 const K = repo.knowledge;
 
-type SearchQuery = Omit<
-  S.KnowledgeSearchQuery,
-  'kinds' | 'minVectorScore' | 'diagnostics' | 'onlyRecommended' | 'faqPriority' | 'faqDirectAnswerThreshold'
-> & {
-  kinds?: readonly (typeof ALL_KINDS)[number][];
-  minVectorScore?: number;
-  diagnostics?: boolean;
-  onlyRecommended?: boolean;
-  faqPriority?: boolean;
-  faqDirectAnswerThreshold?: number;
-};
+type SearchQuery = Pick<S.KnowledgeSearchQuery, 'q' | 'folders' | 'tags' | 'limit' | 'rerank'> &
+  Partial<Omit<S.KnowledgeSearchQuery, 'kinds'>> & { kinds?: readonly (typeof ALL_KINDS)[number][] };
 type Scope = { baseId: string; query: SearchQuery; imgOn: boolean; profileId: string };
 
 const [str, num] = [z.string(), z.number()];
@@ -82,13 +74,13 @@ const JOIN = sql`from knowledge_chunks c join knowledge_documents d on d.id = c.
 
 async function vecRows(db: Database, s: Scope, vec: number[], min: number, role: SQL) {
   const lit = `[${vec.join(',')}]`;
-  const rows = await db.execute(sql`
-    select ${COLS}, 1 - (c.embedding <=> ${lit}::vector) as rank ${JOIN}
-    where ${scopeSql(s)} and v.embedding_profile_id = ${s.profileId} and ${role}
-      and c.embedding is not null and (c.embedding <=> ${lit}::vector) <= ${1 - min}
-    order by c.embedding <=> ${lit}::vector, c.id limit 50
-  `);
-  return z.array(rowSchema).parse(rows);
+  return z.array(rowSchema).parse(
+    await db.execute(sql`
+      select ${COLS}, 1 - (c.embedding <=> ${lit}::vector) as rank ${JOIN}
+      where ${scopeSql(s)} and v.embedding_profile_id = ${s.profileId} and ${role}
+        and c.embedding is not null and (c.embedding <=> ${lit}::vector) <= ${1 - min}
+      order by c.embedding <=> ${lit}::vector, c.id limit 50`),
+  );
 }
 
 async function loadProfile(db: Database, id: string | null, kind: 'embedding' | 'rerank', secretKey: string) {
@@ -107,29 +99,19 @@ export async function searchKnowledge(
   opts: { secretKey: string; signal?: AbortSignal },
 ): Promise<S.KnowledgeSearchResult> {
   const t0 = Date.now();
-  const base = await K.getBase(db, baseId);
-  if (!base) C.fail('NOT_FOUND', C.KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
+  const base = (await K.getBase(db, baseId)) ?? C.fail('NOT_FOUND', C.KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
   if (base.status !== 'active') C.fail('CONFLICT', C.KNOWLEDGE_BASE_DISABLED_MESSAGE);
 
   const imgP = base.settings.imageProcessing;
-  const scope: Scope = {
-    baseId,
-    query,
-    imgOn: imgP?.enabled === true,
-    profileId: base.embeddingProfileId,
-  };
-  const warnings: S.KnowledgeSearchWarning[] = [];
-  const seg = C.segmentForSearch(query.q);
+  const scope: Scope = { baseId, query, imgOn: imgP?.enabled === true, profileId: base.embeddingProfileId };
+  const [warnings, seg] = [[] as S.KnowledgeSearchWarning[], C.segmentForSearch(query.q)];
   const [keyword, prof] = await Promise.all([
     seg
       ? db
           .execute(
-            sql`
-            select ${COLS}, ts_rank_cd(c.search_vector, plainto_tsquery('simple', ${seg})) as rank ${JOIN}
+            sql`select ${COLS}, ts_rank_cd(c.search_vector, plainto_tsquery('simple', ${seg})) as rank ${JOIN}
             where ${scopeSql(scope)} and coalesce(c.metadata ->> 'imageRole', '') <> 'vector'
-              and c.search_vector @@ plainto_tsquery('simple', ${seg})
-            order by rank desc, c.id limit 50
-          `,
+              and c.search_vector @@ plainto_tsquery('simple', ${seg}) order by rank desc, c.id limit 50`,
           )
           .then((r) => z.array(rowSchema).parse(r))
           .catch((cause) => C.fail('INTERNAL_ERROR', '关键词检索失败', { cause }))
@@ -139,11 +121,15 @@ export async function searchKnowledge(
 
   let [vector, imageVector, degraded]: [Row[], Row[], boolean] = [[], [], true];
   if (prof) {
-    const embP = { ...prof, dimensions: S.KNOWLEDGE_EMBEDDING_DIMENSIONS };
     try {
-      const [vec] = await C.embedTexts(embP, [seg || query.q], opts.signal, 'search_query');
+      const [vec] = await C.embedTexts(
+        { ...prof, dimensions: S.KNOWLEDGE_EMBEDDING_DIMENSIONS },
+        [seg || query.q],
+        opts.signal,
+        'search_query',
+      );
       if (vec) {
-        const imageEnabled =
+        const imgVecOn =
           imgP?.imageVectorEnabled &&
           imgP.enabled &&
           S.supportsKnowledgeImageVectors({
@@ -151,7 +137,7 @@ export async function searchKnowledge(
             model: prof.model,
             supportsImageInput: prof.imageInputEnabled,
           });
-        const [textVec, imgVec] = await Promise.all([
+        [vector, imageVector] = await Promise.all([
           vecRows(
             db,
             scope,
@@ -159,36 +145,30 @@ export async function searchKnowledge(
             query.minVectorScore ?? 0.3,
             sql`coalesce(c.metadata ->> 'imageRole', '') <> 'vector'`,
           ),
-          imageEnabled
+          imgVecOn
             ? vecRows(db, scope, vec, imgP.imageVectorMinScore, sql`c.metadata ->> 'imageRole' = 'vector'`).catch(
                 () => [] as Row[],
               )
             : Promise.resolve([] as Row[]),
         ]);
-        vector = textVec;
-        imageVector = imgVec;
         degraded = false;
       }
     } catch {
       degraded = true;
     }
   }
-  if (degraded)
-    warnings.push({
-      code: 'embedding_unavailable',
-      message: '向量检索不可用，结果仅来自关键词匹配',
-    });
+  if (degraded) warnings.push({ code: 'embedding_unavailable', message: '向量检索不可用，结果仅来自关键词匹配' });
 
   const merged = new Map<string, Cand>();
-  [keyword, vector, imageVector].forEach((rows, pIdx) => {
+  [keyword, vector, imageVector].forEach((rows, pIdx) =>
     rows.forEach((row, idx) => {
       const cur = merged.get(row.chunk_id) ?? { row, rrf: 0, keyword: null, vector: null };
       cur.rrf += 1 / (61 + idx);
       if (pIdx === 0) cur.keyword = Number(row.rank);
       else cur.vector = Math.max(cur.vector ?? Number.NEGATIVE_INFINITY, Number(row.rank));
       merged.set(row.chunk_id, cur);
-    });
-  });
+    }),
+  );
   const fused = [...merged.values()].sort((a, b) => b.rrf - a.rrf).slice(0, 30);
 
   const faqVerIds = [
@@ -220,11 +200,12 @@ export async function searchKnowledge(
 
   const pickedAns = new Map<string, string[]>();
   const ansOf = (vId: string, d: S.KnowledgeFaq) => {
-    const c = pickedAns.get(vId);
-    if (c) return c;
-    const p = d.answers[randomInt(Math.max(d.answers.length, 1))];
-    const chosen = strat(d) === 'random' && d.answers.length > 1 && p !== undefined ? [p] : d.answers;
-    pickedAns.set(vId, chosen);
+    let chosen = pickedAns.get(vId);
+    if (!chosen) {
+      const p = d.answers[randomInt(Math.max(d.answers.length, 1))];
+      chosen = strat(d) === 'random' && d.answers.length > 1 && p !== undefined ? [p] : d.answers;
+      pickedAns.set(vId, chosen);
+    }
     return chosen;
   };
 
@@ -243,11 +224,13 @@ export async function searchKnowledge(
           opts.signal,
         );
         const byChunk = new Map<string, number>(
-          scores.map((e) => {
-            const c = cands[e.index];
-            if (!c) throw new Error('rerank 返回了越界的候选索引');
-            return [c.row.chunk_id, e.score];
-          }),
+          scores.map((e) => [
+            cands[e.index]?.row.chunk_id ??
+              (() => {
+                throw new Error('rerank 返回了越界的候选索引');
+              })(),
+            e.score,
+          ]),
         );
         rerankScores = byChunk;
         ordered = [...cands].sort(
@@ -255,9 +238,7 @@ export async function searchKnowledge(
         );
         rerankState = 'applied';
       } catch {
-        rerankScores = null;
-        ordered = cands;
-        rerankState = 'unavailable';
+        [rerankScores, ordered, rerankState] = [null, cands, 'unavailable'];
       }
     }
     if (rerankState === 'unavailable')
@@ -266,12 +247,10 @@ export async function searchKnowledge(
 
   if ((query.kinds ?? ALL_KINDS).includes('wiki')) {
     const [pRow] = await db.execute<{ count: number }>(sql`
-      select count(*)::int as count from knowledge_wiki_pages p
-      where p.base_id = ${baseId} and p.status = 'published'
+      select count(*)::int as count from knowledge_wiki_pages p where p.base_id = ${baseId} and p.status = 'published'
         and not exists (select 1 from knowledge_documents d join knowledge_document_versions v on v.id = d.current_version_id
           where d.base_id = p.base_id and d.content_kind = 'wiki' and d.status = 'ready'
-            and d.metadata ->> 'wikiPageId' = p.id and v.metadata ->> 'wikiVersionId' = p.current_version_id)
-    `);
+            and d.metadata ->> 'wikiPageId' = p.id and v.metadata ->> 'wikiVersionId' = p.current_version_id)`);
     if (pRow?.count)
       warnings.push({
         code: 'wiki_index_pending',
@@ -289,21 +268,14 @@ export async function searchKnowledge(
       ordered = [...faqs, ...ordered.filter(({ row }) => row.content_kind !== 'faq')];
   }
 
-  const limited = ordered.slice(0, query.limit);
-  const parents = new Map<string, string>();
+  const [limited, parents] = [ordered.slice(0, query.limit), new Map<string, string>()];
   const wanted = limited.map(({ row }) => row).filter((r) => r.parent_ordinal !== null && r.content_kind !== 'faq');
   if (wanted.length) {
-    const pRows = await db.execute<{
-      version_id: string;
-      parent_ordinal: number;
-      content: string;
-    }>(sql`
+    const pRows = await db.execute<{ version_id: string; parent_ordinal: number; content: string }>(sql`
       select c.version_id, c.parent_ordinal, c.content from knowledge_chunks c
       where c.version_id = any(${pgArr([...new Set(wanted.map((r) => r.version_id))], 'text')})
         and c.parent_ordinal = any(${pgArr([...new Set(wanted.map((r) => r.parent_ordinal))], 'int')})
-        and c.enabled and coalesce(c.index_role, 'leaf') = 'leaf'
-      order by c.version_id, c.parent_ordinal, c.ordinal, c.id
-    `);
+        and c.enabled and coalesce(c.index_role, 'leaf') = 'leaf' order by c.version_id, c.parent_ordinal, c.ordinal, c.id`);
     for (const r of pRows) {
       const k = `${r.version_id}:${r.parent_ordinal}`;
       parents.set(k, parents.has(k) ? `${parents.get(k)}\n\n${r.content}` : r.content);
@@ -386,12 +358,7 @@ export async function searchKnowledge(
       elapsedMs: Date.now() - t0,
       candidates: ordered.map((c) => ({
         chunkId: c.row.chunk_id,
-        scores: {
-          keyword: c.keyword,
-          vector: c.vector,
-          rrf: c.rrf,
-          rerank: rerankScores?.get(c.row.chunk_id) ?? null,
-        },
+        scores: { keyword: c.keyword, vector: c.vector, rrf: c.rrf, rerank: rerankScores?.get(c.row.chunk_id) ?? null },
       })),
     };
   }
@@ -401,14 +368,10 @@ export async function searchKnowledge(
 const mean = (vs: number[]) => (vs.length ? vs.reduce((a, b) => a + b, 0) / vs.length : 0);
 
 export async function evaluateBase(
-  d: KnowledgeDeps,
+  c: Ctx,
   base: BaseRow,
   body: {
-    cases: Array<{
-      q: string;
-      expectedTargets: S.KnowledgeTarget[];
-      expectedChunkIds?: string[] | undefined;
-    }>;
+    cases: Array<{ q: string; expectedTargets: S.KnowledgeTarget[]; expectedChunkIds?: string[] | undefined }>;
     limit: number;
     rerank: boolean;
     minVectorScore: number;
@@ -423,47 +386,41 @@ export async function evaluateBase(
   for (const tc of body.cases) {
     for (const t of tc.expectedTargets) {
       if (t.kind === 'wiki') {
-        const p = await K.getWikiPage(d.db, t.id);
+        const p = await K.getWikiPage(c.db, t.id);
         if (!p || p.baseId !== id) C.fail('INVALID_INPUT', `期望 Wiki 页面不属于该知识库：${t.id}`);
       } else {
-        const doc = await K.getDocument(d.db, t.id);
+        const doc = await K.getDocument(c.db, t.id);
         if (!doc || doc.baseId !== id || doc.contentKind !== (t.kind === 'faq' ? 'faq' : 'document'))
           C.fail('INVALID_INPUT', `期望目标不属于该知识库：${t.id}`);
       }
     }
     for (const cid of tc.expectedChunkIds ?? []) {
-      const c = await K.getChunk(d.db, cid);
-      if (!c || c.baseId !== id) C.fail('INVALID_INPUT', `期望分块不属于该知识库：${cid}`);
+      const ch = await K.getChunk(c.db, cid);
+      if (!ch || ch.baseId !== id) C.fail('INVALID_INPUT', `期望分块不属于该知识库：${cid}`);
     }
   }
 
   const results = [];
   for (const tc of body.cases) {
     if (!tc.expectedTargets.length) C.fail('INVALID_INPUT', `样本「${tc.q}」没有期望目标`);
-    const expKeys = new Set(tc.expectedTargets.map((t) => `${t.kind}:${t.id}`));
-    const expChunks = tc.expectedChunkIds === undefined ? null : [...new Set(tc.expectedChunkIds)];
-    const t0 = Date.now();
+    const [expKeys, expChunks, t0] = [
+      new Set(tc.expectedTargets.map((t) => `${t.kind}:${t.id}`)),
+      tc.expectedChunkIds ? [...new Set(tc.expectedChunkIds)] : null,
+      Date.now(),
+    ];
+    const { limit, rerank, minVectorScore } = body;
     const res = await searchKnowledge(
-      d.db,
+      c.db,
       id,
-      {
-        q: tc.q,
-        kinds: ALL_KINDS,
-        folders: [],
-        tags: [],
-        limit: body.limit,
-        rerank: body.rerank,
-        minVectorScore: body.minVectorScore,
-        diagnostics: false,
-        onlyRecommended: false,
-        faqPriority: false,
-        faqDirectAnswerThreshold: 0.9,
-      },
-      { secretKey: d.config.APP_SECRET_KEY },
+      { q: tc.q, folders: [], tags: [], limit, rerank, minVectorScore },
+      { secretKey: c.config.APP_SECRET_KEY },
     );
-    const elapsedMs = Math.max(0, Date.now() - t0);
+    const [elapsedMs, matched, hitChunks] = [
+      Math.max(0, Date.now() - t0),
+      new Set<string>(),
+      new Set(res.hits.map((h) => h.chunkId)),
+    ];
     let firstRank: number | null = null;
-    const matched = new Set<string>();
     res.hits.forEach((h, i) => {
       const k = `${h.target.kind}:${h.target.id}`;
       if (expKeys.has(k)) {
@@ -471,7 +428,6 @@ export async function evaluateBase(
         if (firstRank === null) firstRank = i + 1;
       }
     });
-    const hitChunks = new Set(res.hits.map((h) => h.chunkId));
     results.push({
       q: tc.q,
       hit: matched.size > 0,

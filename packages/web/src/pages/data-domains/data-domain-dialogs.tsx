@@ -1,91 +1,170 @@
 import * as S from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { type RefObject, useEffect, useState } from 'react';
-import type { UseFormReturn } from 'react-hook-form';
+import type {
+  ArrayPath,
+  FieldArray,
+  FieldError as RhfErr,
+  FieldPath,
+  FieldValues,
+  UseFormReturn,
+} from 'react-hook-form';
 import { z } from 'zod';
 
-import { FormDialog, FormField, SelectField, TextareaField } from '../../components/form-dialog.js';
+import { toOpts } from '../../components/crud-collection.js';
+import { FormDialog, FormField, FormFieldArray, SelectField, TextareaField } from '../../components/form-dialog.js';
 import { RequiredMark } from '../../components/required-mark.js';
 import { SearchInput } from '../../components/search-input.js';
-import * as St from '../../components/states.js';
+import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import * as Fd from '../../components/ui/field.js';
 import * as IG from '../../components/ui/input-group.js';
 import { Input } from '../../components/ui/input.js';
 import { Listbox, ListboxItem, ListboxItemIndicator } from '../../components/ui/listbox.js';
 import { defined } from '../../components/ui/part-class.js';
 import * as PW from '../../components/ui/password-input.js';
-import * as Sel from '../../components/ui/select.js';
-import type {
-  DataDomain,
-  DataDomainIdentity,
-  DataDomainInput,
-  DataDomainPatch,
-  DataDomainQueryApproval,
-} from '../../lib/api.js';
+import type { DataDomain, DataDomainIdentity, DataDomainQueryApproval } from '../../lib/api.js';
 import { errorMessage } from '../../lib/api.js';
 import { shortId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
-import {
-  type DupFn,
-  firstMsg,
-  KeyValueRows,
-  type KvRow,
-  kvRowSchema,
-  PRE_CLS,
-  refineKv,
-  scanKv,
-  SmBtn,
-} from './data-domain-shared.js';
+import { OptionSelect, PRE_CLS, SmBtn } from './data-domain-shared.js';
 
-const DATASOURCES: ReadonlyArray<{ value: S.DataDomainDatasource; label: string }> = [
-  { value: 'postgres', label: 'PostgreSQL' },
-  { value: 'duckdb', label: 'DuckDB' },
-];
-const APPROVAL_MODES = [
-  { value: 'off', label: '关闭' },
-  { value: 'all', label: '每次查询需审批' },
-];
-const PG_KEYS = new Set(['host', 'port', 'database', 'user', 'password']);
-const DUCK_KEYS = new Set(['url', 'format']);
-const connDup: DupFn = (i, p) => `第 ${i + 1} 行：与第 ${p + 1} 行重复，请合并`;
-
-type ConnFieldValues = {
-  datasource: S.DataDomainDatasource;
-  pgHost: string;
-  pgPort: string;
-  pgDatabase: string;
-  pgUser: string;
-  pgPassword: string;
-  duckUrl: string;
-  duckFormat: string;
-  extraConnection: KvRow[];
+const DATASOURCES = toOpts({ postgres: 'PostgreSQL', duckdb: 'DuckDB' });
+const APPROVAL_MODES = toOpts({ off: '关闭', all: '每次查询需审批' });
+const GUIDED = {
+  postgres: [
+    ['host', '主机 (host)', 'db.example.com', true],
+    ['port', '端口 (port)', '5432', false],
+    ['database', '数据库 (database)', 'analytics', false],
+    ['user', '用户名 (user)', 'readonly_user', false],
+  ],
+  duckdb: [
+    ['url', '文件路径 (url)', '/data/warehouse', true],
+    ['format', '格式 (format)', 'duckdb', false],
+  ],
+} as const;
+const GUIDED_KEYS = {
+  postgres: new Set<string>(['host', 'port', 'database', 'user', 'password']),
+  duckdb: new Set<string>(['url', 'format']),
 };
+const str = z.string();
+const connObjSchema = z.object({
+  host: str,
+  port: str,
+  database: str,
+  user: str,
+  password: str,
+  url: str,
+  format: str,
+});
+type ConnObj = z.infer<typeof connObjSchema>;
+const emptyConn = (ds: S.DataDomainDatasource): ConnObj => ({
+  host: '',
+  port: ds === 'postgres' ? '5432' : '',
+  database: '',
+  user: '',
+  password: '',
+  url: '',
+  format: '',
+});
 
-function buildConnectionRecord(v: ConnFieldValues): Record<string, string> {
-  const extra = scanKv(v.extraConnection, '参数名', connDup).record;
-  if (v.datasource === 'postgres') {
-    return {
-      ...extra,
-      ...(v.pgHost.trim() ? { host: v.pgHost.trim() } : {}),
-      ...(v.pgPort.trim() ? { port: v.pgPort.trim() } : {}),
-      ...(v.pgDatabase.trim() ? { database: v.pgDatabase.trim() } : {}),
-      ...(v.pgUser.trim() ? { user: v.pgUser.trim() } : {}),
-      ...(v.pgPassword ? { password: v.pgPassword } : {}),
-    };
+type KvRow = { key: string; value: string };
+const kvSchema = z.array(z.object({ key: str, value: str }));
+
+function parseKv(
+  rows: KvRow[],
+  keyName: string,
+  opts?: {
+    rec?: { keyType: z.ZodType<string>; valueType: z.ZodType<string> };
+    blocked?: Set<string>;
+    emptyMsg?: string;
+  },
+) {
+  const issues: Array<{ path: (string | number)[]; message: string }> = [];
+  const seen = new Map<string, number>();
+  const entries: Array<[string, string]> = [];
+  for (const [i, { key, value }] of rows.entries()) {
+    const k = key.trim();
+    if (!k && !value) continue;
+    if (!k) issues.push({ path: [i, 'key'], message: `第 ${i + 1} 行：请填写${keyName}` });
+    else if (seen.has(k))
+      issues.push({ path: [i, 'key'], message: `第 ${i + 1} 行：与第 ${(seen.get(k) ?? 0) + 1} 行重复，请合并` });
+    else if (opts?.blocked?.has(k))
+      issues.push({ path: [i, 'key'], message: `第 ${i + 1} 行：「${k}」已由上方表单项管理，请勿重复填写` });
+    else {
+      seen.set(k, i);
+      entries.push([k, value]);
+      if (opts?.rec) {
+        const kr = opts.rec.keyType.safeParse(k);
+        if (!kr.success) issues.push({ path: [i, 'key'], message: kr.error.issues[0]?.message ?? '格式无效' });
+        const vr = opts.rec.valueType.safeParse(value);
+        if (!vr.success) issues.push({ path: [i, 'value'], message: vr.error.issues[0]?.message ?? '格式无效' });
+      }
+    }
   }
-  return {
-    ...extra,
-    ...(v.duckUrl.trim() ? { url: v.duckUrl.trim() } : {}),
-    ...(v.duckFormat.trim() ? { format: v.duckFormat.trim() } : {}),
-  };
+  if (entries.length === 0 && issues.length === 0 && opts?.emptyMsg) issues.push({ path: [], message: opts.emptyMsg });
+  return { issues, record: Object.fromEntries(entries) as Record<string, string> };
+}
+
+function KvFieldArray<T extends FieldValues, N extends ArrayPath<T>>(p: {
+  form: UseFormReturn<T>;
+  name: N;
+  label: string;
+  addLabel: string;
+  keyLabel: string;
+  valLabel: string;
+  description?: string | undefined;
+  disabled: boolean;
+  secret?: boolean | undefined;
+}) {
+  const err = p.form.formState.errors[p.name] as
+    ({ root?: RhfErr; message?: string } & Record<number, { key?: RhfErr; value?: RhfErr }>) | undefined;
+  return (
+    <FormFieldArray
+      control={p.form.control}
+      name={p.name}
+      label={p.label}
+      addLabel={p.addLabel}
+      description={p.description}
+      defaultItem={{ key: '', value: '' } as FieldArray<T, N>}
+      disabled={p.disabled}
+      error={err?.root?.message ?? err?.message}
+      renderRow={(_item, i, { disabled }) => {
+        const [ke, ve] = [err?.[i]?.key?.message, err?.[i]?.value?.message];
+        const cols = [
+          ['key', p.keyLabel, 'w-40 shrink-0', ke, false],
+          ['value', p.valLabel, 'min-w-0 flex-1', ve, p.secret],
+        ] as const;
+        return (
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2">
+              {cols.map(([f, lbl, cls, msg, sec]) => (
+                <Input
+                  key={f}
+                  {...p.form.register(`${p.name}.${i}.${f}` as FieldPath<T>)}
+                  aria-label={`第 ${i + 1} 项${lbl}`}
+                  placeholder={f}
+                  className={`${cls} font-mono text-xs`}
+                  autoComplete="off"
+                  disabled={disabled}
+                  aria-invalid={Boolean(msg)}
+                  {...(sec ? { 'data-agent-secret': true } : {})}
+                />
+              ))}
+            </div>
+            {ke && <Fd.FieldError>{ke}</Fd.FieldError>}
+            {ve && <Fd.FieldError>{ve}</Fd.FieldError>}
+          </div>
+        );
+      }}
+    />
+  );
 }
 
 const sameRecord = (a: Record<string, string>, b: Record<string, string>) => {
   const ak = Object.keys(a);
-  const bk = Object.keys(b);
-  return ak.length === bk.length && ak.every((k) => Object.hasOwn(b, k) && a[k] === b[k]);
+  return ak.length === Object.keys(b).length && ak.every((k) => Object.hasOwn(b, k) && a[k] === b[k]);
 };
 
 const domainSchema = (initialDatasource: S.DataDomainDatasource | null) =>
@@ -95,70 +174,68 @@ const domainSchema = (initialDatasource: S.DataDomainDatasource | null) =>
       slug: S.dataDomainInputSchema.shape.slug,
       description: S.dataDomainInputSchema.shape.description.unwrap(),
       datasource: S.dataDomainInputSchema.shape.datasource,
-      pgHost: z.string(),
-      pgPort: z.string(),
-      pgDatabase: z.string(),
-      pgUser: z.string(),
-      pgPassword: z.string(),
-      duckUrl: z.string(),
-      duckFormat: z.string(),
-      extraConnection: kvRowSchema,
+      conn: connObjSchema,
+      extraConnection: kvSchema,
       queryApprovalMode: S.dataDomainQueryApprovalModeSchema,
     })
     .superRefine((v, ctx) => {
-      const guided = v.datasource === 'postgres' ? PG_KEYS : DUCK_KEYS;
-      refineKv(
-        ctx,
-        'extraConnection',
-        v.extraConnection,
-        '参数名',
-        connDup,
-        null,
-        S.dataDomainInputSchema.shape.connection,
-        true,
-      );
-      for (const [i, row] of v.extraConnection.entries()) {
-        const k = row.key.trim();
-        if (k && guided.has(k)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['extraConnection', i, 'key'],
-            message: `第 ${i + 1} 行：「${k}」已由上方表单项管理，请勿重复填写`,
-          });
-        }
-      }
-      const extra = scanKv(v.extraConnection, '参数名', connDup).record;
+      const add = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
+      const { issues, record: extra } = parseKv(v.extraConnection, '参数名', {
+        rec: S.dataDomainInputSchema.shape.connection,
+        blocked: GUIDED_KEYS[v.datasource],
+      });
+      for (const i of issues) add(['extraConnection', ...i.path], i.message);
       if (v.datasource === 'postgres') {
-        const hasUrl = Boolean(extra.connection_url?.trim() || extra.connectionUrl?.trim() || extra.dsn?.trim());
-        if (!v.pgHost.trim() && !hasUrl) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['pgHost'],
-            message: '请填写主机地址（或在额外参数中填写 connection_url）',
-          });
-        }
-        const port = v.pgPort.trim();
-        if (port && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)) {
-          ctx.addIssue({ code: 'custom', path: ['pgPort'], message: '端口必须是 1 到 65535 之间的整数' });
-        }
+        if (!v.conn.host.trim() && !(extra.connection_url?.trim() || extra.connectionUrl?.trim() || extra.dsn?.trim()))
+          add(['conn', 'host'], '请填写主机地址（或在额外参数中填写 connection_url）');
+        const port = v.conn.port.trim();
+        if (port && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535))
+          add(['conn', 'port'], '端口必须是 1 到 65535 之间的整数');
       } else {
-        const url = v.duckUrl.trim();
-        if (!url) {
-          ctx.addIssue({ code: 'custom', path: ['duckUrl'], message: '请填写 DuckDB 文件或目录路径' });
-        } else if (url.includes('\0') || url.replaceAll('\\', '/').split('/').includes('..')) {
-          ctx.addIssue({ code: 'custom', path: ['duckUrl'], message: 'DuckDB 路径不能包含空字节或 .. 目录穿越' });
-        }
+        const url = v.conn.url.trim();
+        if (!url) add(['conn', 'url'], '请填写 DuckDB 文件或目录路径');
+        else if (url.includes('\0') || url.replaceAll('\\', '/').split('/').includes('..'))
+          add(['conn', 'url'], 'DuckDB 路径不能包含空字节或 .. 目录穿越');
       }
-      const parsed = S.dataDomainInputSchema.shape.connection.safeParse(buildConnectionRecord(v));
-      if (!parsed.success && (initialDatasource === null || initialDatasource !== v.datasource)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['extraConnection'],
-          message: firstMsg(parsed.error.issues, '请至少填写一项连接配置'),
-        });
-      }
+      const parsed = S.dataDomainInputSchema.shape.connection.safeParse(buildConnection(v));
+      if (!parsed.success && (initialDatasource === null || initialDatasource !== v.datasource))
+        add(['extraConnection'], parsed.error.issues[0]?.message ?? '请至少填写一项连接配置');
     });
+
 type DomainForm = z.infer<ReturnType<typeof domainSchema>>;
+
+function buildConnection(v: DomainForm): Record<string, string> {
+  const out = { ...parseKv(v.extraConnection, '参数名').record };
+  for (const [k] of GUIDED[v.datasource]) {
+    const val = v.conn[k].trim();
+    if (val) out[k] = val;
+  }
+  if (v.datasource === 'postgres' && v.conn.password) out.password = v.conn.password;
+  return out;
+}
+
+const isConnModified = (v: DomainForm, dm: DataDomain | null) =>
+  !dm || v.datasource !== dm.datasource || !sameRecord(buildConnection(v), dm.maskedConnection);
+
+function defaultsFromDomain(dm: DataDomain | null): DomainForm {
+  const ds = dm?.datasource ?? 'duckdb';
+  const mc = dm?.maskedConnection ?? {};
+  const guided = GUIDED_KEYS[ds];
+  const conn: ConnObj = { ...emptyConn(ds) };
+  if (ds === 'postgres' && dm) conn.port = mc.port ?? '';
+  for (const k of guided) if (mc[k] !== undefined) conn[k as keyof ConnObj] = mc[k];
+  return {
+    name: dm?.name ?? '',
+    slug: dm?.slug ?? '',
+    description: dm?.description ?? '',
+    datasource: ds,
+    conn,
+    extraConnection: Object.entries(mc)
+      .filter(([k]) => !guided.has(k))
+      .map(([key, value]) => ({ key, value })),
+    queryApprovalMode: dm?.queryApprovalMode ?? 'off',
+  };
+}
 
 function DomainFields(p: {
   form: UseFormReturn<DomainForm>;
@@ -168,25 +245,20 @@ function DomainFields(p: {
   pending: boolean;
   onTesting: (b: boolean) => void;
 }) {
-  const testDraft = Q.useTestDataDomainConnection();
-  const testSaved = Q.useTestSavedDataDomainConnection(p.domain?.id ?? '');
+  const [testDraft, testSaved] = [
+    Q.useTestDataDomainConnection(),
+    Q.useTestSavedDataDomainConnection(p.domain?.id ?? ''),
+  ];
   const [res, setRes] = useState<{ ok: boolean; error?: string | undefined } | null>(null);
   const { form, domain, onTesting, pending: d } = p;
   const c = form.control;
-  const ds = form.watch('datasource');
+  const v = form.watch();
   const testingNow = testDraft.isPending || testSaved.isPending;
 
   useEffect(() => onTesting(testingNow), [onTesting, testingNow]);
   useEffect(() => {
-    const sub = form.watch((_v, { name }) => {
-      if (
-        name === 'datasource' ||
-        name?.startsWith('pg') ||
-        name?.startsWith('duck') ||
-        name?.startsWith('extraConnection')
-      ) {
-        setRes(null);
-      }
+    const sub = form.watch((_val, { name }) => {
+      if (name === 'datasource' || name?.startsWith('conn') || name?.startsWith('extraConnection')) setRes(null);
     });
     return () => sub.unsubscribe();
   }, [form]);
@@ -194,62 +266,32 @@ function DomainFields(p: {
   const handleDatasourceChange = (next: S.DataDomainDatasource) => {
     if (next === form.getValues('datasource')) return;
     form.setValue('datasource', next, { shouldDirty: true });
-    form.setValue('pgHost', '', { shouldDirty: true });
-    form.setValue('pgPort', next === 'postgres' ? '5432' : '', { shouldDirty: true });
-    form.setValue('pgDatabase', '', { shouldDirty: true });
-    form.setValue('pgUser', '', { shouldDirty: true });
-    form.setValue('pgPassword', '', { shouldDirty: true });
-    form.setValue('duckUrl', '', { shouldDirty: true });
-    form.setValue('duckFormat', '', { shouldDirty: true });
+    form.setValue('conn', emptyConn(next), { shouldDirty: true });
     form.setValue('extraConnection', [], { shouldDirty: true });
-    form.clearErrors([
-      'pgHost',
-      'pgPort',
-      'pgDatabase',
-      'pgUser',
-      'pgPassword',
-      'duckUrl',
-      'duckFormat',
-      'extraConnection',
-    ]);
+    form.clearErrors(['conn', 'extraConnection']);
     setRes(null);
   };
 
-  const v = form.watch();
-  const connChanged =
-    !domain || v.datasource !== domain.datasource || !sameRecord(buildConnectionRecord(v), domain.maskedConnection);
-  const showTestBtn = domain && !connChanged ? p.canTestSaved : p.canTest;
+  const showTestBtn = domain && !isConnModified(v, domain) ? p.canTestSaved : p.canTest;
 
   const runTest = async () => {
     const cur = form.getValues();
-    const unchangedSaved =
-      domain !== null &&
-      cur.datasource === domain.datasource &&
-      sameRecord(buildConnectionRecord(cur), domain.maskedConnection);
-    if (unchangedSaved) {
-      setRes(null);
-      try {
-        setRes(await testSaved.mutateAsync());
-      } catch (err) {
-        setRes({ ok: false, error: errorMessage(err) });
-      }
-      return;
-    }
-    const { issues } = scanKv(cur.extraConnection, '参数名', connDup);
-    if (issues[0]) return setRes({ ok: false, error: issues[0].message });
-    const record = buildConnectionRecord(cur);
-    if (Object.keys(record).length === 0) return setRes({ ok: false, error: '请先填写连接配置' });
-    if (Object.values(record).some((val) => val === S.SECRET_MASK)) {
-      return setRes({ ok: false, error: '请重新填写脱敏密码，或先保存更改后再测试已保存连接' });
-    }
-    const parsed = S.dataDomainConnectionTestInputSchema.safeParse({
-      datasource: cur.datasource,
-      connection: record,
-    });
-    if (!parsed.success) return setRes({ ok: false, error: firstMsg(parsed.error.issues, '请检查连接配置') });
     setRes(null);
+    const saved = domain !== null && !isConnModified(cur, domain);
+    let draftInput: { datasource: S.DataDomainDatasource; connection: Record<string, string> } | undefined;
+    if (!saved) {
+      const { issues } = parseKv(cur.extraConnection, '参数名');
+      if (issues[0]) return setRes({ ok: false, error: issues[0].message });
+      const connection = buildConnection(cur);
+      if (Object.keys(connection).length === 0) return setRes({ ok: false, error: '请先填写连接配置' });
+      if (Object.values(connection).some((val) => val === S.SECRET_MASK))
+        return setRes({ ok: false, error: '请重新填写脱敏密码，或先保存更改后再测试已保存连接' });
+      const parsed = S.dataDomainConnectionTestInputSchema.safeParse({ datasource: cur.datasource, connection });
+      if (!parsed.success) return setRes({ ok: false, error: parsed.error.issues[0]?.message ?? '请检查连接配置' });
+      draftInput = parsed.data;
+    }
     try {
-      setRes(await testDraft.mutateAsync(parsed.data));
+      setRes(draftInput ? await testDraft.mutateAsync(draftInput) : await testSaved.mutateAsync());
     } catch (err) {
       setRes({ ok: false, error: errorMessage(err) });
     }
@@ -278,69 +320,45 @@ function DomainFields(p: {
         description={domain ? '切换数据源类型会清空当前连接配置并需要重新填写。' : undefined}
       >
         {(field, { id, invalid, describedBy }) => (
-          <Sel.Select
+          <OptionSelect
+            id={id}
             value={field.value}
-            items={[...DATASOURCES]}
+            options={DATASOURCES}
             disabled={d}
-            onValueChange={(next) => next !== null && handleDatasourceChange(next as S.DataDomainDatasource)}
-          >
-            <Sel.SelectTrigger id={id} className="w-full" aria-invalid={invalid} aria-describedby={describedBy}>
-              <Sel.SelectValue />
-            </Sel.SelectTrigger>
-            <Sel.SelectContent>
-              <Sel.SelectGroup>
-                {DATASOURCES.map((o) => (
-                  <Sel.SelectItem key={o.value} value={o.value}>
-                    {o.label}
-                  </Sel.SelectItem>
-                ))}
-              </Sel.SelectGroup>
-            </Sel.SelectContent>
-          </Sel.Select>
+            invalid={invalid}
+            describedBy={describedBy}
+            onValueChange={(next) => handleDatasourceChange(next as S.DataDomainDatasource)}
+          />
         )}
       </FormField>
 
-      {ds === 'postgres' ? (
-        <Fd.FieldGroup className="grid gap-3 sm:grid-cols-2">
+      <Fd.FieldGroup className="grid gap-3 sm:grid-cols-2">
+        {GUIDED[v.datasource].map(([k, label, placeholder, required]) => (
           <FormField
+            key={k}
             control={c}
-            name="pgHost"
-            label="主机 (host)"
-            required
+            name={`conn.${k}`}
+            label={label}
             mono
-            placeholder="db.example.com"
+            placeholder={placeholder}
+            required={required}
             disabled={d}
           />
-          <FormField control={c} name="pgPort" label="端口 (port)" mono placeholder="5432" disabled={d} />
+        ))}
+        {v.datasource === 'postgres' && (
           <FormField
             control={c}
-            name="pgDatabase"
-            label="数据库 (database)"
-            mono
-            placeholder="analytics"
-            disabled={d}
-          />
-          <FormField control={c} name="pgUser" label="用户名 (user)" mono placeholder="readonly_user" disabled={d} />
-          <FormField
-            control={c}
-            name="pgPassword"
+            name="conn.password"
             label="密码 (password)"
             disabled={d}
             className="sm:col-span-2"
             description={domain ? '保持 •••• 即沿用现有密码；清除后留空将移除已保存密码。' : undefined}
           >
-            {(field, { id, invalid, describedBy }) =>
-              field.value === S.SECRET_MASK ? (
+            {(field, { id, invalid, describedBy }) => {
+              const a11y = { id, 'aria-invalid': invalid, 'aria-describedby': describedBy, 'data-agent-secret': true };
+              return field.value === S.SECRET_MASK ? (
                 <IG.InputGroup data-disabled={d}>
-                  <IG.InputGroupInput
-                    id={id}
-                    value={S.SECRET_MASK}
-                    readOnly
-                    disabled={d}
-                    aria-invalid={invalid}
-                    aria-describedby={describedBy}
-                    data-agent-secret
-                  />
+                  <IG.InputGroupInput {...a11y} value={S.SECRET_MASK} readOnly disabled={d} />
                   <IG.InputGroupAddon align="inline-end">
                     <IG.InputGroupButton disabled={d} onClick={() => field.onChange('')}>
                       清除重设
@@ -356,86 +374,47 @@ function DomainFields(p: {
                   disabled={d}
                 >
                   <PW.PasswordInputControl
-                    id={id}
+                    {...a11y}
                     ref={field.ref}
                     onBlur={field.onBlur}
                     placeholder="输入密码（可选）"
-                    aria-invalid={invalid}
-                    aria-describedby={describedBy}
-                    data-agent-secret
                   />
                   <PW.PasswordInputToggle />
                 </PW.PasswordInput>
-              )
-            }
+              );
+            }}
           </FormField>
-        </Fd.FieldGroup>
-      ) : (
-        <Fd.FieldGroup className="grid gap-3 sm:grid-cols-2">
-          <FormField
-            control={c}
-            name="duckUrl"
-            label="文件路径 (url)"
-            required
-            mono
-            placeholder="/data/warehouse"
-            disabled={d}
-          />
-          <FormField control={c} name="duckFormat" label="格式 (format)" mono placeholder="duckdb" disabled={d} />
-        </Fd.FieldGroup>
-      )}
-
-      <Fd.Field data-disabled={d} data-invalid={Boolean(form.formState.errors.extraConnection)}>
-        <Fd.FieldLabel>额外连接参数（可选）</Fd.FieldLabel>
-        <KeyValueRows
-          form={form}
-          name="extraConnection"
-          prefix="dd-conn"
-          labels={['参数名', '参数值', '连接参数', '添加额外参数']}
-          disabled={d}
-          secret
-          extra={
-            showTestBtn && (
-              <SmBtn type="button" disabled={d} aria-busy={testingNow} onClick={() => void runTest()}>
-                {testingNow ? '测试中…' : '测试连接'}
-              </SmBtn>
-            )
-          }
-        />
-        {res && (
-          <p role="status" className={res.ok ? 'text-sm text-success' : 'text-sm text-danger'}>
-            {res.ok ? '连接成功' : `连接失败：${res.error ?? '未知错误'}`}
-          </p>
         )}
-        {domain && <Fd.FieldDescription>敏感字段以 •••• 脱敏显示；保持 •••• 不动即保留原配置。</Fd.FieldDescription>}
-      </Fd.Field>
+      </Fd.FieldGroup>
+
+      <KvFieldArray
+        form={form}
+        name="extraConnection"
+        label="额外连接参数（可选）"
+        addLabel="添加额外参数"
+        keyLabel="参数名"
+        valLabel="参数值"
+        description={domain ? '敏感字段以 •••• 脱敏显示；保持 •••• 不动即保留原配置。' : undefined}
+        disabled={d}
+        secret
+      />
+      {(showTestBtn || res) && (
+        <div className="flex flex-wrap items-center gap-3">
+          {showTestBtn && (
+            <SmBtn type="button" disabled={d} aria-busy={testingNow} onClick={() => void runTest()}>
+              {testingNow ? '测试中…' : '测试连接'}
+            </SmBtn>
+          )}
+          {res && (
+            <p role="status" className={res.ok ? 'text-sm text-success' : 'text-sm text-danger'}>
+              {res.ok ? '连接成功' : `连接失败：${res.error ?? '未知错误'}`}
+            </p>
+          )}
+        </div>
+      )}
       <SelectField control={c} name="queryApprovalMode" label="查询审批" options={APPROVAL_MODES} disabled={d} />
     </>
   );
-}
-
-function defaultsFromDomain(dm: DataDomain | null): DomainForm {
-  const ds = dm?.datasource ?? 'duckdb';
-  const mc = dm?.maskedConnection ?? {};
-  const guided = ds === 'postgres' ? PG_KEYS : DUCK_KEYS;
-  const extraConnection = Object.entries(mc)
-    .filter(([k]) => !guided.has(k))
-    .map(([key, value]) => ({ key, value }));
-  return {
-    name: dm?.name ?? '',
-    slug: dm?.slug ?? '',
-    description: dm?.description ?? '',
-    datasource: ds,
-    pgHost: ds === 'postgres' ? (mc.host ?? '') : '',
-    pgPort: ds === 'postgres' ? (dm ? (mc.port ?? '') : '5432') : '5432',
-    pgDatabase: ds === 'postgres' ? (mc.database ?? '') : '',
-    pgUser: ds === 'postgres' ? (mc.user ?? '') : '',
-    pgPassword: ds === 'postgres' ? (mc.password ?? '') : '',
-    duckUrl: ds === 'duckdb' ? (mc.url ?? '') : '',
-    duckFormat: ds === 'duckdb' ? (mc.format ?? '') : '',
-    extraConnection,
-    queryApprovalMode: dm?.queryApprovalMode ?? 'off',
-  };
 }
 
 export function DataDomainFormDialog(p: {
@@ -448,37 +427,24 @@ export function DataDomainFormDialog(p: {
   const [create, update] = [Q.useCreateDataDomain(), Q.useUpdateDataDomain()];
   const [testing, setTesting] = useState(false);
   const dm = p.domain;
-  const defaults = defaultsFromDomain(dm);
   return (
     <FormDialog
       onClose={p.onClose}
       title={dm ? `编辑「${dm.name}」` : '新建数据域'}
       schema={domainSchema(dm?.datasource ?? null)}
-      defaultValues={defaults}
+      defaultValues={defaultsFromDomain(dm)}
       submitLabel={dm ? '保存更改' : '创建'}
       pending={testing}
       draft="填写的内容会丢失。"
       {...defined({ triggerRef: p.triggerRef })}
       onSubmit={async (v) => {
-        const connection = buildConnectionRecord(v);
-        const base = {
-          name: v.name,
-          slug: v.slug,
-          description: v.description,
-          datasource: v.datasource,
-          queryApprovalMode: v.queryApprovalMode,
-        };
+        const { conn: _c, extraConnection: _e, ...base } = v;
         if (dm) {
-          const connModified = v.datasource !== dm.datasource || !sameRecord(connection, dm.maskedConnection);
-          const patch: DataDomainPatch = {
-            ...base,
-            ...(connModified ? { connection } : {}),
-          };
+          const patch = { ...base, ...(isConnModified(v, dm) ? { connection: buildConnection(v) } : {}) };
           await update.mutateAsync({ id: dm.id, patch });
           toastSuccess('已保存');
         } else {
-          const input: DataDomainInput = { ...base, connection };
-          const created = await create.mutateAsync(input);
+          const created = await create.mutateAsync({ ...base, connection: buildConnection(v) });
           toastSuccess(`已创建「${created.name}」`);
         }
       }}
@@ -497,21 +463,13 @@ export function DataDomainFormDialog(p: {
   );
 }
 
-const idDup: DupFn = (i) => `第 ${i + 1} 行：属性名重复，请合并`;
-const idSchema = z
-  .object({ businessId: S.businessIdSchema, properties: kvRowSchema })
-  .superRefine((v, ctx) =>
-    refineKv(
-      ctx,
-      'properties',
-      v.properties,
-      '属性名',
-      idDup,
-      '请至少填写一项属性',
-      S.dataDomainIdentityInputSchema.shape.properties,
-      false,
-    ),
-  );
+const idSchema = z.object({ businessId: S.businessIdSchema, properties: kvSchema }).superRefine((v, ctx) => {
+  const { issues } = parseKv(v.properties, '属性名', {
+    rec: S.dataDomainIdentityInputSchema.shape.properties,
+    emptyMsg: '请至少填写一项属性',
+  });
+  for (const i of issues) ctx.addIssue({ code: 'custom', path: ['properties', ...i.path], message: i.message });
+});
 type IdForm = z.infer<typeof idSchema>;
 
 function IdentityFields(p: {
@@ -542,9 +500,9 @@ function IdentityFields(p: {
             value={query}
             onChange={setQuery}
           />
-          {acc.isPending && <St.LoadingState rows={2} />}
-          {acc.isError && <St.ErrorState error={acc.error} onRetry={() => void acc.refetch()} />}
-          {acc.data?.items.length === 0 && <St.EmptyState variant="filter" scale="inline" title="没有匹配的业务用户" />}
+          {acc.isPending && <LoadingState rows={2} />}
+          {acc.isError && <ErrorState error={acc.error} onRetry={() => void acc.refetch()} />}
+          {acc.data?.items.length === 0 && <EmptyState variant="filter" scale="inline" title="没有匹配的业务用户" />}
           {acc.data && acc.data.items.length > 0 && (
             <Listbox
               aria-label="可选择的业务用户"
@@ -592,17 +550,16 @@ function IdentityFields(p: {
           disabled={d}
         />
       )}
-      <Fd.Field data-disabled={d} data-invalid={Boolean(p.form.formState.errors.properties)}>
-        <Fd.FieldLabel>属性</Fd.FieldLabel>
-        <KeyValueRows
-          form={p.form}
-          name="properties"
-          prefix="dd-id"
-          labels={['属性名', '属性值', '属性', '添加属性']}
-          disabled={d}
-        />
-        <Fd.FieldDescription>属性用于把业务用户映射到数据域中的身份过滤条件；属性名不能重复。</Fd.FieldDescription>
-      </Fd.Field>
+      <KvFieldArray
+        form={p.form}
+        name="properties"
+        label="属性"
+        addLabel="添加属性"
+        keyLabel="属性名"
+        valLabel="属性值"
+        description="属性用于把业务用户映射到数据域中的身份过滤条件；属性名不能重复。"
+        disabled={d}
+      />
     </>
   );
 }
@@ -632,7 +589,7 @@ export function IdentityDialog(p: {
         await upsert.mutateAsync({
           id: p.dataDomainId,
           businessId: v.businessId,
-          properties: scanKv(v.properties, '属性名', idDup).record,
+          properties: parseKv(v.properties, '属性名').record,
         });
         toastSuccess(p.identity ? '已保存身份属性' : '已添加身份属性');
       }}
@@ -645,6 +602,7 @@ export function IdentityDialog(p: {
 }
 
 const decisionSchema = z.object({ note: S.dataDomainApprovalDecisionSchema.shape.note.unwrap() });
+
 export function ApprovalDecisionDialog(p: {
   dataDomainId: string;
   approval: DataDomainQueryApproval;
@@ -666,12 +624,7 @@ export function ApprovalDecisionDialog(p: {
       pendingLabel="提交中…"
       {...defined({ triggerRef: p.triggerRef })}
       onSubmit={async (v) => {
-        await decide.mutateAsync({
-          id: p.dataDomainId,
-          approvalId: p.approval.id,
-          decision: p.decision,
-          note: v.note,
-        });
+        await decide.mutateAsync({ id: p.dataDomainId, approvalId: p.approval.id, decision: p.decision, note: v.note });
         toastSuccess(ok ? '已批准查询' : '已拒绝查询');
       }}
     >

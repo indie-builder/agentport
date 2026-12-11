@@ -8,16 +8,14 @@ import {
   knowledgeJobPayloadSchema,
   type KnowledgeJobQueuePayload,
 } from '@agentport/shared';
-import { createBunRedisClient, Queue } from 'bullmq';
-import { RedisClient } from 'bun';
+import type { Queue } from 'bullmq';
 import { and, eq, gte, inArray, isNull, or } from 'drizzle-orm';
 
 import { startIntervalTicker } from '../interval-ticker.js';
 import { queueState } from '../queue-state.js';
+import { openQueue } from '../queue-worker.js';
 
-const RECONCILE_MS = 5 * 60_000;
-const DAY_MS = 24 * 60 * 60_000;
-const RUNNING_GRACE_MS = 5 * 60_000;
+const [RECONCILE_MS, DAY_MS, RUNNING_GRACE_MS] = [5 * 60_000, 24 * 60 * 60_000, 5 * 60_000];
 const KNOWLEDGE_LOST_ERROR = 'knowledge worker lost track of this job';
 const tJobs = schema.knowledgeJobs;
 type Db = ReturnType<typeof createDb>['db'];
@@ -28,11 +26,10 @@ async function reconcileKnowledgeJobs(
   queue: Queue<KnowledgeJobQueuePayload>,
   now = Date.now(),
 ): Promise<void> {
-  const rows = await db
+  for (const row of await db
     .select()
     .from(tJobs)
-    .where(inArray(tJobs.status, ['queued', 'running']));
-  for (const row of rows) {
+    .where(inArray(tJobs.status, ['queued', 'running']))) {
     if (row.status === 'running' && now - (row.startedAt ?? row.createdAt).getTime() < RUNNING_GRACE_MS) continue;
     const state = await queueState(queue, row.id).catch(() => undefined);
     if (state === undefined) continue;
@@ -45,12 +42,7 @@ async function reconcileKnowledgeJobs(
       }
       const error = timedOut ? '任务超时' : KNOWLEDGE_LOST_ERROR;
       try {
-        const finished = await repo.knowledge.finishJob(db, row.id, {
-          fromStatus: 'running',
-          status: 'failed',
-          error,
-        });
-        if (!finished) continue;
+        if (!(await repo.knowledge.finishJob(db, row.id, { fromStatus: 'running', status: 'failed', error }))) continue;
         if (row.type === 'summary' && row.documentId !== null) {
           const p = knowledgeJobPayloadSchema.safeParse(row.payload);
           const vid = p.success && p.data.type === 'summary' ? p.data.versionId : undefined;
@@ -60,13 +52,12 @@ async function reconcileKnowledgeJobs(
               logger.warn({ err, documentId: row.documentId }, 'knowledge document summary settle failed'),
             );
         }
-        if (row.documentId !== null) {
+        if (row.documentId !== null)
           await repo.knowledge
             .settleProcessingDocument(db, row.documentId)
             .catch((err: unknown) =>
               logger.warn({ err, documentId: row.documentId }, 'knowledge document settle failed'),
             );
-        }
         logger.warn({ jobId: row.id, error }, 'knowledge job reconciled as failed');
       } catch (err) {
         logger.warn({ err, jobId: row.id }, 'knowledge job reconcile finish failed');
@@ -84,11 +75,10 @@ async function reconcileKnowledgeJobs(
     }
   }
 
-  const dayStart = new Date(Math.floor(now / DAY_MS) * DAY_MS);
   const cleanupWhere = and(
     eq(tJobs.type, 'cleanup'),
     isNull(tJobs.baseId),
-    or(gte(tJobs.createdAt, dayStart), inArray(tJobs.status, ['queued', 'running'])),
+    or(gte(tJobs.createdAt, new Date(Math.floor(now / DAY_MS) * DAY_MS)), inArray(tJobs.status, ['queued', 'running'])),
   );
   if ((await db.select({ id: tJobs.id }).from(tJobs).where(cleanupWhere).limit(1))[0]) return;
   const job = await repo.knowledge.createJob(db, {
@@ -109,21 +99,20 @@ export async function startKnowledgeReconciler(input: {
   redisUrl: string;
   prefix?: string;
 }): Promise<() => Promise<void>> {
-  const connection = createBunRedisClient(new RedisClient(input.redisUrl));
-  const opts = { connection, ...(input.prefix !== undefined ? { prefix: input.prefix } : {}) };
-  const queue = new Queue<KnowledgeJobQueuePayload>(KNOWLEDGE_JOBS_QUEUE, opts);
-  queue.on('error', () => input.logger.warn('knowledge queue connection failed'));
-  await queue.waitUntilReady();
+  const qh = openQueue<KnowledgeJobQueuePayload>(input.redisUrl, KNOWLEDGE_JOBS_QUEUE, {
+    ...(input.prefix !== undefined ? { prefix: input.prefix } : {}),
+    onError: () => input.logger.warn('knowledge queue connection failed'),
+  });
+  await qh.queue.waitUntilReady();
   const stopTicker = startIntervalTicker(
     () =>
-      reconcileKnowledgeJobs(input.db, input.logger, queue).catch((err: unknown) =>
+      reconcileKnowledgeJobs(input.db, input.logger, qh.queue).catch((err: unknown) =>
         input.logger.error({ err }, 'knowledge reconcile failed'),
       ),
     RECONCILE_MS,
   );
   return async () => {
     await stopTicker();
-    await queue.close();
-    await connection.quit();
+    await qh.close();
   };
 }

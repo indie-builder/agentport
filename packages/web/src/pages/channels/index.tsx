@@ -4,6 +4,7 @@ import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { Lock, Plus } from 'lucide-react';
 import { useState } from 'react';
 
+import { StaleNote } from '../../components/chat/chat-thread/parts.js';
 import { CrudCollection } from '../../components/crud-collection.js';
 import type { DataColumn } from '../../components/data-table.js';
 import { FormDialog, FormField, TextareaField } from '../../components/form-dialog.js';
@@ -11,9 +12,9 @@ import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
 import type { ListView } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
+import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import { formatRelative } from '../../lib/format.js';
 import { meQuery, useChannels, useCreateChannel } from '../../lib/queries.js';
-import { StaleNote } from './channel-run-sheet.js';
 
 const LINK_CLS =
   'min-w-0 truncate rounded-item text-sm font-medium text-fg transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
@@ -66,24 +67,21 @@ export function ChannelsPage() {
   const nav = useNavigate({ from: '/channels/' });
   const search = useSearch({ from: '/_shell/channels/' });
   const [creating, setCreating] = useState(false);
+  const trigger = useTriggerFocus();
 
   const canCreate = can(me.data, 'conversations.create');
   const items = chs.data ?? [];
   const has = items.length > 0;
   const status = chs.isPending ? 'pending' : chs.isError && !chs.data ? 'error' : 'success';
   const createBtn = canCreate ? (
-    <Button onClick={() => setCreating(true)}>
-      <Plus aria-hidden="true" />
-      新建频道
+    <Button onClick={(e) => (trigger.track(e), setCreating(true))}>
+      <Plus aria-hidden="true" /> 新建频道
     </Button>
   ) : undefined;
-  const open = (c: ChannelListItem) => void nav({ to: '/channels/$channelId', params: { channelId: c.id } });
-  const setView = (view: ListView) => void nav({ to: '/channels', search: { ...search, view }, replace: true });
   const retry = () => void chs.refetch();
   const lock = !canCreate ? (
     <span className="inline-flex items-center gap-1.5">
-      <Lock className="size-3.5" aria-hidden="true" />
-      管理员把你加入频道后，频道会显示在这里。
+      <Lock className="size-3.5" aria-hidden="true" /> 管理员把你加入频道后，频道会显示在这里。
     </span>
   ) : undefined;
 
@@ -98,9 +96,11 @@ export function ChannelsPage() {
       columns={cols}
       tableLabel="频道列表"
       storageKey="channels.columns"
-      onRowClick={open}
+      onRowClick={(c) => void nav({ to: '/channels/$channelId', params: { channelId: c.id } })}
       view={search.view ?? 'cards'}
-      onViewChange={has ? setView : undefined}
+      onViewChange={
+        has ? (view: ListView) => void nav({ to: '/channels', search: { ...search, view }, replace: true }) : undefined
+      }
       status={status}
       error={chs.error}
       onRetry={retry}
@@ -126,15 +126,12 @@ export function ChannelsPage() {
             pendingLabel="创建中…"
             draft="新建频道草稿会丢失。"
             pending={create.isPending}
+            finalFocus={trigger.finalFocus}
             onClose={() => setCreating(false)}
             onSubmit={async ({ name, description }) => {
               const d = description?.trim();
               const ch = await create.mutateAsync({ name, ...(d ? { description: d } : {}) });
-              void nav({
-                to: '/channels/$channelId',
-                params: { channelId: ch.id },
-                ignoreBlocker: true,
-              });
+              void nav({ to: '/channels/$channelId', params: { channelId: ch.id }, ignoreBlocker: true });
             }}
           >
             {(f, { pending }) => {

@@ -1,7 +1,7 @@
 import { logEvent, type Logger } from '@agentport/core/logger';
 import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
-import { getNextMillis, Queue, Worker } from 'bullmq';
+import { getNextMillis, type Job, Queue, Worker } from 'bullmq';
 import { and, eq } from 'drizzle-orm';
 
 import { checkRunPromptPolicy } from '../content-policy.js';
@@ -10,103 +10,71 @@ import { openQueue } from '../queue-worker.js';
 import { checkUserAgentAccess } from '../runs/run-access.js';
 import { startSingleFlight } from './single-flight.js';
 
-const ENQUEUE_ATTEMPTS = 3;
-const MISSED_GRACE_MS = 60_000;
-
-interface RunQueueJobLike {
-  getState: () => Promise<string>;
-  remove: () => Promise<void>;
-}
-
-interface RunsQueueLike {
-  getWaitingCount: () => Promise<number>;
-  getJob: (jobId: string) => Promise<RunQueueJobLike | undefined>;
-  add: (name: 'run', data: S.AgentRunJob, opts: { jobId: string }) => Promise<unknown>;
-}
-
-interface ScheduleTriggerJobLike {
-  data: S.ScheduleTriggerJob;
-  opts: { prevMillis?: number };
-  updateData: (data: S.ScheduleTriggerJob) => Promise<void>;
-}
-
-const audit = (db: Database, logger: Logger, action: string, target: string, input?: unknown) =>
-  repo.audit.writeAudit(db, logger, {
-    actor: 'worker',
-    actorKind: 'service',
-    action,
-    target,
-    status: 'ok',
-    input,
-  });
-
+const [ENQUEUE_ATTEMPTS, MISSED_GRACE_MS] = [3, 60_000];
+const audit = (db: Database, log: Logger, action: string, target: string, input?: unknown) =>
+  repo.audit.writeAudit(db, log, { actor: 'worker', actorKind: 'service', action, target, status: 'ok', input });
 const failRun = async (
   db: Database,
   runId: string,
   error: string,
   errorKind: Extract<S.RunErrorKind, 'agent' | 'infra'>,
 ) =>
-  (await repo.runs.failUnstartedRun(db, runId, {
-    error,
-    errorKind,
-    includeNeverStarted: errorKind === 'agent',
-  })) !== undefined;
+  (await repo.runs.failUnstartedRun(db, runId, { error, errorKind, includeNeverStarted: errorKind === 'agent' })) !==
+  undefined;
 
-async function peekRunJob(queue: RunsQueueLike, runId: string) {
-  const j = await queue.getJob(runId);
+async function peekRunJob(q: Queue<S.AgentRunJob>, runId: string) {
+  const j = await q.getJob(runId);
   return j === undefined ? null : { j, st: await j.getState() };
 }
 
-async function isPermanentlyDoneInDb(db: Database, runId: string): Promise<boolean> {
-  const row = await repo.chat.getRun(db, runId);
-  return !row || (row.status !== 'queued' && row.status !== 'running' && !repo.runs.isNeverStartedFailure(row));
+async function isDoneInDb(db: Database, runId: string): Promise<boolean> {
+  const r = await repo.chat.getRun(db, runId);
+  return !r || (r.status !== 'queued' && r.status !== 'running' && !repo.runs.isNeverStartedFailure(r));
 }
 
 async function enqueueRun(
   db: Database,
-  logger: Logger,
-  queue: RunsQueueLike,
+  log: Logger,
+  q: Queue<S.AgentRunJob>,
   job: { runId: string; agentId: string; conversationId: string; prompt: string },
   sched: repo.ops.ScheduleRow,
 ) {
+  const check = async (cur: Awaited<ReturnType<typeof peekRunJob>>, quietRm: boolean) => {
+    if (!cur) return 'add' as const;
+    if (S.isActiveJobState(cur.st)) return 'active' as const;
+    if (cur.st === 'completed' || cur.st === 'failed') {
+      if (cur.st === 'completed' && (await isDoneInDb(db, job.runId))) return 'active' as const;
+      await (quietRm ? cur.j.remove().catch(() => undefined) : cur.j.remove());
+      return 'removed' as const;
+    }
+    return 'other' as const;
+  };
   for (let attempt = 1; attempt <= ENQUEUE_ATTEMPTS; attempt += 1) {
     try {
-      const existing = await peekRunJob(queue, job.runId);
-      if (existing) {
-        if (S.isActiveJobState(existing.st)) return true;
-        if (existing.st === 'completed' || existing.st === 'failed') {
-          if (existing.st === 'completed' && (await isPermanentlyDoneInDb(db, job.runId))) return true;
-          await existing.j.remove();
-        }
-      }
-      for (let verifyTry = 0; verifyTry < 2; verifyTry += 1) {
-        await queue.add('run', job, S.runEnqueueOptions(job.runId));
-        const after = await peekRunJob(queue, job.runId);
-        if (after && S.isActiveJobState(after.st)) return true;
-        if (after && (after.st === 'completed' || after.st === 'failed')) {
-          if (after.st === 'completed' && (await isPermanentlyDoneInDb(db, job.runId))) return true;
-          if (verifyTry === 0) {
-            await after.j.remove().catch(() => undefined);
-            continue;
-          }
-        }
+      if ((await check(await peekRunJob(q, job.runId), false)) === 'active') return true;
+      for (let v = 0; v < 2; v += 1) {
+        await q.add('run', job, S.runEnqueueOptions(job.runId));
+        const after = await peekRunJob(q, job.runId);
+        const st = await check(after, v === 0);
+        if (st === 'active') return true;
+        if (st === 'removed' && v === 0) continue;
         throw new Error(`schedule run job ${job.runId} not active after enqueue (state=${after?.st ?? 'missing'})`);
       }
     } catch (err) {
-      logger.warn({ err, runId: job.runId, attempt }, 'schedule enqueue failed');
+      log.warn({ err, runId: job.runId, attempt }, 'schedule enqueue failed');
     }
   }
-  const cur = await peekRunJob(queue, job.runId).catch(() => undefined);
+  const cur = await peekRunJob(q, job.runId).catch(() => undefined);
   if (cur === undefined) return false;
   if (cur !== null && S.isActiveJobState(cur.st)) return true;
-  if (cur?.st === 'completed') return await isPermanentlyDoneInDb(db, job.runId).catch(() => false);
+  if (cur?.st === 'completed') return isDoneInDb(db, job.runId).catch(() => false);
   if (await failRun(db, job.runId, '定时任务入队失败', 'infra')) {
-    const afterMark = await peekRunJob(queue, job.runId).catch(() => undefined);
-    if (afterMark === undefined || afterMark?.st === 'completed' || (afterMark && S.isActiveJobState(afterMark.st))) {
+    const after = await peekRunJob(q, job.runId).catch(() => undefined);
+    if (after === undefined || after?.st === 'completed' || (after && S.isActiveJobState(after.st))) {
       await repo.chat
         .requeueInfraFailedRun(db, job.runId)
-        .catch((err: unknown) => logger.warn({ err, runId: job.runId }, 'schedule enqueue rollback revert failed'));
-      return Boolean(afterMark && S.isActiveJobState(afterMark.st));
+        .catch((err: unknown) => log.warn({ err, runId: job.runId }, 'schedule enqueue rollback revert failed'));
+      return Boolean(after && S.isActiveJobState(after.st));
     }
     await repo.notifications
       .createScheduleFailedNotification(db, {
@@ -117,29 +85,29 @@ async function enqueueRun(
         body: `定时任务「${sched.name}」未能启动运行，请打开定时任务查看`,
       })
       .catch((err: unknown) =>
-        logger.warn({ err, scheduleId: sched.id, runId: job.runId }, 'schedule notification failed'),
+        log.warn({ err, scheduleId: sched.id, runId: job.runId }, 'schedule notification failed'),
       );
   }
   return false;
 }
 
 async function processScheduleTrigger(
-  { db, logger, runsQueue }: { db: Database; logger: Logger; runsQueue: RunsQueueLike },
-  job: ScheduleTriggerJobLike,
+  { db, logger: log, runsQueue }: { db: Database; logger: Logger; runsQueue: Queue<S.AgentRunJob> },
+  job: Job<S.ScheduleTriggerJob>,
 ): Promise<'fired' | 'skipped' | 'duplicate' | 'failed'> {
   const parsed = S.scheduleTriggerJobSchema.safeParse(job.data);
   if (!parsed.success) {
-    logger.warn({ data: job.data }, 'skip schedule trigger: invalid payload');
+    log.warn({ data: job.data }, 'skip schedule trigger: invalid payload');
     return 'skipped';
   }
   const data = parsed.data;
   const triggerAt = data.triggerAt ?? job.opts.prevMillis;
   if (triggerAt === undefined) {
-    logger.warn({ data }, 'skip schedule trigger: missing planned time');
+    log.warn({ data }, 'skip schedule trigger: missing planned time');
     return 'skipped';
   }
   const skip = async (target: string, reason: Record<string, unknown>) => {
-    await audit(db, logger, 'schedule.skipped', target, reason);
+    await audit(db, log, 'schedule.skipped', target, reason);
     return 'skipped' as const;
   };
 
@@ -210,14 +178,9 @@ async function processScheduleTrigger(
     }
     const ok = await enqueueRun(
       db,
-      logger,
+      log,
       runsQueue,
-      {
-        runId: existing.id,
-        agentId: existing.agentId,
-        conversationId: existing.conversationId,
-        prompt,
-      },
+      { runId: existing.id, agentId: existing.agentId, conversationId: existing.conversationId, prompt },
       sched,
     );
     return ok ? 'fired' : 'failed';
@@ -242,64 +205,51 @@ async function processScheduleTrigger(
   if (claim === 'agent_disabled' || claim === 'budget_exceeded') {
     return skip(data.scheduleId, { reason: claim, agentId: sched.agentId });
   }
-
-  if (!(await enqueueRun(db, logger, runsQueue, { runId, agentId: sched.agentId, conversationId, prompt }, sched))) {
+  if (!(await enqueueRun(db, log, runsQueue, { runId, agentId: sched.agentId, conversationId, prompt }, sched))) {
     return 'failed';
   }
-  await audit(db, logger, 'schedule.fired', data.scheduleId, { runId, agentId: sched.agentId });
-  logger.info({ scheduleId: data.scheduleId, runId }, 'schedule fired');
+  await audit(db, log, 'schedule.fired', data.scheduleId, { runId, agentId: sched.agentId });
+  log.info({ scheduleId: data.scheduleId, runId }, 'schedule fired');
   return 'fired';
 }
 
-export function startScheduleScheduler(input: {
+export function startScheduleScheduler(i: {
   db: Database;
   logger: Logger;
   redisUrl: string;
   reconcileMs: number;
   prefix?: string;
 }) {
-  const qh = openQueue<S.ScheduleTriggerJob>(input.redisUrl, S.SCHEDULE_TRIGGERS_QUEUE, {
-    ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
-    onError: (err) => logEvent(input.logger, 'queue error', { queue: S.SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
+  const onErr = (queue: string) => (err: unknown) => logEvent(i.logger, 'queue error', { queue }, 'error', { err });
+  const pfx = i.prefix === undefined ? {} : { prefix: i.prefix };
+  const qh = openQueue<S.ScheduleTriggerJob>(i.redisUrl, S.SCHEDULE_TRIGGERS_QUEUE, {
+    ...pfx,
+    onError: onErr(S.SCHEDULE_TRIGGERS_QUEUE),
   });
-  const opts = {
-    connection: qh.connection,
-    ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
-  };
-  const runsQueue = new Queue<S.AgentRunJob>(S.RUNS_QUEUE, opts);
-  runsQueue.on('error', (err) => logEvent(input.logger, 'queue error', { queue: S.RUNS_QUEUE }, 'error', { err }));
+  const runsQueue = new Queue<S.AgentRunJob>(S.RUNS_QUEUE, { connection: qh.connection, ...pfx });
+  runsQueue.on('error', onErr(S.RUNS_QUEUE));
   const worker = new Worker<S.ScheduleTriggerJob>(
     S.SCHEDULE_TRIGGERS_QUEUE,
-    (job) => processScheduleTrigger({ db: input.db, logger: input.logger, runsQueue }, job),
-    { ...opts, concurrency: 1, autorun: false },
+    (job) => processScheduleTrigger({ db: i.db, logger: i.logger, runsQueue }, job),
+    { connection: qh.connection, ...pfx, concurrency: 1, autorun: false },
   );
-  worker.on('error', (err) =>
-    logEvent(input.logger, 'queue error', { queue: S.SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
-  );
-  worker.on('failed', (job, err) => input.logger.error({ jobId: job?.id, err }, 'schedule trigger failed'));
+  worker.on('error', onErr(S.SCHEDULE_TRIGGERS_QUEUE));
+  worker.on('failed', (job, err) => i.logger.error({ jobId: job?.id, err }, 'schedule trigger failed'));
 
   let closed = false;
   const ready = Promise.all([qh.queue.waitUntilReady(), runsQueue.waitUntilReady(), worker.waitUntilReady()]).then(
     () => undefined,
   );
-  void ready.then(
-    () => {
-      if (!closed) {
-        worker
-          .run()
-          .catch((err: unknown) =>
-            logEvent(input.logger, 'queue error', { queue: S.SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
-          );
-      }
-    },
-    (err: unknown) => logEvent(input.logger, 'queue error', { queue: S.SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
-  );
+  void ready.then(() => {
+    if (!closed) void worker.run().catch(onErr(S.SCHEDULE_TRIGGERS_QUEUE));
+  }, onErr(S.SCHEDULE_TRIGGERS_QUEUE));
 
   const syncTask = startSingleFlight(() =>
     (async () => {
       await ready;
-      const rows = await repo.ops.listSchedulesForSync(input.db);
-      const desired = new Map(rows.filter((r) => r.enabled).map((r) => [r.id, r]));
+      const desired = new Map(
+        (await repo.ops.listSchedulesForSync(i.db)).filter((r) => r.enabled).map((r) => [r.id, r]),
+      );
       const existing = new Map((await qh.queue.getJobSchedulers()).map((e) => [e.key, e]));
       for (const [id, row] of desired) {
         const args = S.scheduleTriggerArgs(id, row.cron, row.timezone);
@@ -310,17 +260,20 @@ export function startScheduleScheduler(input: {
           const anchor = row.lastRunAt ?? row.createdAt;
           const next = getNextMillis(anchor.getTime(), { pattern: row.cron, tz: row.timezone });
           if (next !== undefined && next <= Date.now()) {
-            const jobId = `catch-up:${id}:${anchor.getTime()}`;
-            await qh.queue.add(args[2].name, { scheduleId: id, triggerAt: next }, { ...args[2].opts, jobId });
+            await qh.queue.add(
+              args[2].name,
+              { scheduleId: id, triggerAt: next },
+              { ...args[2].opts, jobId: `catch-up:${id}:${anchor.getTime()}` },
+            );
           }
         } catch (err) {
-          input.logger.warn({ err, scheduleId: id }, 'schedule catch-up failed');
+          i.logger.warn({ err, scheduleId: id }, 'schedule catch-up failed');
         }
       }
       for (const id of existing.keys()) if (!desired.has(id)) await qh.queue.removeJobScheduler(id);
-    })().catch((err: unknown) => input.logger.error({ err }, 'schedule reconcile failed')),
+    })().catch((err: unknown) => i.logger.error({ err }, 'schedule reconcile failed')),
   );
-  const stopTicker = startIntervalTicker(syncTask.run, input.reconcileMs);
+  const stopTicker = startIntervalTicker(syncTask.run, i.reconcileMs);
 
   return {
     sync: syncTask.run,

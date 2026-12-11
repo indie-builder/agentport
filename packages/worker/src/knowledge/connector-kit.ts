@@ -1,20 +1,16 @@
-import { isIP } from 'node:net';
-
 import { readCappedBytes, readCappedText } from '@agentport/core';
-import { isLoopbackAddress, isPrivateAddress } from '@agentport/core/net-guard';
+import { assertServerEndpoint, isLoopbackAddress } from '@agentport/core/net-guard';
 import { isRecord } from '@agentport/core/record';
 import { errorText } from '@agentport/shared';
 import TurndownService from 'turndown';
 
 import type { Config } from '../config.js';
-import { trimSlash, uniquePath } from './source-paths.js';
 
 export type ConnectorNetwork = {
   trustedHosts?: readonly string[];
   allowLoopback?: boolean;
   nodeEnv?: Config['NODE_ENV'];
 };
-
 export type SourceType =
   | 'rss'
   | 'gitlab'
@@ -27,14 +23,12 @@ export type SourceType =
   | 'ima'
   | 'seafile'
   | 'nextcloud';
-
 export type SourceConfig = ConnectorNetwork & {
   type: SourceType;
   url: string;
   credentials: Record<string, string>;
   settings: Record<string, unknown>;
 };
-
 export interface SourceItem {
   sourceId: string;
   sourceUrl: string | null;
@@ -48,20 +42,8 @@ export interface SourceItem {
   rangeId?: string;
   failure?: { code: string; message: string; retryable: boolean };
 }
-
-export type SourceSnapshot = {
-  items: SourceItem[];
-  cursor: Record<string, unknown>;
-  complete: boolean;
-};
-type RangeArg = {
-  id?: string;
-  kind: string;
-  externalId: string;
-  ref: string | null;
-  paths: string[];
-};
-
+export type SourceSnapshot = { items: SourceItem[]; cursor: Record<string, unknown>; complete: boolean };
+type RangeArg = { id?: string; kind: string; externalId: string; ref: string | null; paths: string[] };
 export interface KnowledgeConnector {
   sync(input: {
     connectionId: string;
@@ -105,17 +87,15 @@ export class SourceTruncatedError extends Error {
 }
 
 export const enc = encodeURIComponent;
-export const qs = (params: Record<string, string | number | undefined>) => {
-  const p = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') p.set(k, String(v));
-  return p.toString();
-};
+export const trimSlash = (v: string) => v.replace(/\/+$/, '');
+export const normMd = (s: string) => s.replace(/\n{3,}/g, '\n\n').trim();
+export const basicAuth = (u: string, p: string) => `Basic ${Buffer.from(`${u}:${p}`, 'utf8').toString('base64')}`;
 export const itemErr = (msg: string, code: string, retryable = false) => new SourceItemError(msg, code, retryable);
 export const rethrowAuth = (err: unknown) => {
   if (err instanceof SourceAuthError) throw err;
 };
-export const isAbort = (err: unknown, signal?: AbortSignal) =>
-  signal?.aborted === true || (err instanceof Error && err.name === 'AbortError');
+export const isAbort = (err: unknown, s?: AbortSignal) =>
+  s?.aborted === true || (err instanceof Error && err.name === 'AbortError');
 export const signalOpt = (signal?: AbortSignal): { signal?: AbortSignal } => (signal ? { signal } : {});
 export const netOpts = (c: {
   allowLoopback?: boolean | undefined;
@@ -126,27 +106,41 @@ export const netOpts = (c: {
   ...(c.trustedHosts?.length ? { trustedHosts: c.trustedHosts } : {}),
   ...(c.nodeEnv !== undefined ? { nodeEnv: c.nodeEnv } : {}),
 });
-
-export async function sleepAborted(ms: number, signal?: AbortSignal): Promise<void> {
-  if (!signal) {
-    await Bun.sleep(ms);
-    return;
-  }
-  signal.throwIfAborted();
-  let onAbort: (() => void) | undefined;
-  try {
-    await Promise.race([
-      Bun.sleep(ms),
-      new Promise<never>((_, rej) => {
-        onAbort = () => rej(signal.reason ?? new Error('aborted'));
-        signal.addEventListener('abort', onAbort, { once: true });
-      }),
-    ]);
-  } finally {
-    if (onAbort) signal.removeEventListener('abort', onAbort);
-  }
+export const once = () => {
+  const s = new Set<string>();
+  return (k: string) => (s.has(k) ? false : (s.add(k), true));
+};
+export const qs = (params: Record<string, string | number | undefined>) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') p.set(k, String(v));
+  return p.toString();
+};
+export function uniquePath(path: string, used: Set<string>, token: string): string {
+  const dot = path.lastIndexOf('.');
+  const out = used.has(path)
+    ? dot > 0
+      ? `${path.slice(0, dot)} [${token}]${path.slice(dot)}`
+      : `${path} [${token}]`
+    : path;
+  used.add(out);
+  return out;
 }
+export const isSafeSegment = (s: string, rejectEncoded = false) =>
+  s !== '' && s !== '.' && s !== '..' && !/[/\\\0]/.test(s) && (!rejectEncoded || !/%2f|%5c/i.test(s));
+export const assertCanonicalSegments = (segs: readonly string[], msg: string) => {
+  for (const s of segs) if (!isSafeSegment(s, true)) throw new Error(msg);
+};
+export const sanitizeSegment = (value: string, fallback: string) =>
+  value
+    .replace(/[\\/:*?"<>|]+/g, '-')
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+    .slice(0, 120)
+    .trim() || fallback;
 
+export const rec = (v: unknown) => (isRecord(v) ? v : undefined);
 export const badSchema = (l: string): never => {
   throw new Error(`${l} response does not match the expected schema`);
 };
@@ -161,16 +155,20 @@ export const optBool = (v: unknown) => (typeof v === 'boolean' ? v : undefined);
 export const reqBool = (v: unknown, l: string) => (typeof v === 'boolean' ? v : badSchema(l));
 export const idStr = (v: unknown) =>
   typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+export const reqId = (v: unknown, l: string) => idStr(v) || badSchema(l);
 export const reqVal = (v: unknown, msg: string) => {
   const t = typeof v === 'string' ? v.trim() : '';
   if (!t) throw new Error(msg);
   return t;
 };
-export const strRec = (v: unknown) => {
-  const out: Record<string, string> = {};
-  if (isRecord(v)) for (const [k, val] of Object.entries(v)) if (typeof val === 'string') out[k] = val;
-  return out;
+export const oneOf = <T extends string>(v: unknown, vals: readonly T[], msg: string): T => {
+  if (typeof v === 'string' && (vals as readonly string[]).includes(v)) return v as T;
+  throw new Error(msg);
 };
+export const strRec = (v: unknown) =>
+  isRecord(v)
+    ? Object.fromEntries(Object.entries(v).filter((e): e is [string, string] => typeof e[1] === 'string'))
+    : {};
 export const strArr = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
 const pairs = (raw: string): Record<string, string> =>
@@ -181,26 +179,20 @@ const TEXT_MIME = pairs(
 export const BIN_MIME = pairs(
   '.pdf=application/pdf,.doc=application/msword,.docx=application/vnd.openxmlformats-officedocument.wordprocessingml.document,.ppt=application/vnd.ms-powerpoint,.pptx=application/vnd.openxmlformats-officedocument.presentationml.presentation,.xls=application/vnd.ms-excel,.xlsx=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.odt=application/vnd.oasis.opendocument.text,.ods=application/vnd.oasis.opendocument.spreadsheet,.odp=application/vnd.oasis.opendocument.presentation,.rtf=application/rtf,.epub=application/epub+zip,.png=image/png,.jpg=image/jpeg,.jpeg=image/jpeg,.gif=image/gif,.webp=image/webp',
 );
-export const REPO_TEXT_MIME: Record<string, string> = {
-  ...TEXT_MIME,
-  '.rst': 'text/plain',
-  '.adoc': 'text/plain',
+export const REPO_TEXT_MIME: Record<string, string> = { ...TEXT_MIME, '.rst': 'text/plain', '.adoc': 'text/plain' };
+const EXT_BY_MIME: Record<string, string> = {
+  ...Object.fromEntries(
+    '.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.odt,.ods,.odp,.rtf,.epub,.png,.jpg,.gif,.webp,.txt,.html,.csv,.md,.json,.xml,.yaml'
+      .split(',')
+      .flatMap((e) => {
+        const m = BIN_MIME[e] ?? REPO_TEXT_MIME[e];
+        return m ? [[m, e.slice(1)]] : [];
+      }),
+  ),
+  ...pairs('text/x-markdown=md,application/md=md,application/markdown=md,image/jpg=jpg'),
 };
-export const MIME_ALIASES = pairs(
-  'text/x-markdown=text/markdown,application/md=text/markdown,application/markdown=text/markdown,image/jpg=image/jpeg',
-);
-const EXT_BY_MIME: Record<string, string> = {};
-for (const e of '.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.odt,.ods,.odp,.rtf,.epub,.png,.jpg,.gif,.webp,.txt,.html,.csv,.md,.json,.xml,.yaml'.split(
-  ',',
-)) {
-  const m = BIN_MIME[e] ?? REPO_TEXT_MIME[e];
-  if (m) EXT_BY_MIME[m] = e.slice(1);
-}
 
-export const extDot = (n: string) => {
-  const i = n.lastIndexOf('.');
-  return i < 0 ? '' : n.slice(i).toLowerCase();
-};
+export const extDot = (n: string) => (n.lastIndexOf('.') < 0 ? '' : n.slice(n.lastIndexOf('.')).toLowerCase());
 export const extName = (n: string) => extDot(n).slice(1);
 export const declaredMime = (ct: string | null | undefined) => {
   const m = ct?.split(';')[0]?.trim().toLowerCase();
@@ -224,17 +216,22 @@ export const textContentType = (v: string | null) => {
 };
 export const encodeSegments = (v: string) => v.split('/').map(enc).join('/');
 export const titleWithExt = (n: string, ext: string) => (extName(n) === ext.toLowerCase() ? n : `${n}.${ext}`);
+export const ensureFileExt = (name: string, mime: string | undefined, fb = '') => {
+  if (extDot(name)) return name;
+  const e = extForMime(mime);
+  return e ? `${name}.${e}` : fb ? `${name}${fb}` : name;
+};
+export const checkBytes = (bytes: Uint8Array, label: string, expected?: number) => {
+  if (!bytes.length) throw itemErr(`${label} downloaded 0 bytes`, 'fetch_failed', true);
+  if (expected !== undefined && bytes.length !== expected)
+    throw itemErr(`${label} size mismatch: listed ${expected}, downloaded ${bytes.length}`, 'fetch_failed', true);
+};
 
 const MAX_BYTES = 10 * 1024 * 1024;
-const FORBIDDEN_HDRS = new Set([
-  'host',
-  'content-length',
-  'transfer-encoding',
-  'connection',
-  'upgrade',
-  'proxy-authorization',
-]);
-const HOP_HDRS = new Set([...FORBIDDEN_HDRS, 'proxy-authenticate', 'te', 'trailer', 'keep-alive']);
+const FORBIDDEN_HDRS = new Set(
+  'host,content-length,transfer-encoding,connection,upgrade,proxy-authorization'.split(','),
+);
+const HOP_HDRS = new Set([...FORBIDDEN_HDRS, ...'proxy-authenticate,te,trailer,keep-alive'.split(',')]);
 
 export type FetchOptions = ConnectorNetwork & {
   method?: 'GET' | 'POST' | 'PROPFIND';
@@ -246,37 +243,35 @@ export type FetchOptions = ConnectorNetwork & {
 };
 
 export async function validateSourceUrl(raw: string, opts: ConnectorNetwork = {}): Promise<URL> {
-  let url: URL;
+  let url: URL | undefined;
   try {
     url = new URL(raw);
-  } catch {
-    throw new Error(`invalid source URL: ${raw}`);
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:')
-    throw new Error(`source URL must use http or https: ${raw}`);
-  if (url.username || url.password) throw new Error('source URL must not contain credentials; put them in credentials');
-  const host = url.hostname.replace(/^\[|\]$/g, '');
-  if (opts.allowLoopback && (opts.nodeEnv === 'development' || opts.nodeEnv === 'test') && isLoopbackAddress(host))
-    return url;
-  if (opts.trustedHosts?.includes(url.port ? `${url.hostname}:${url.port}` : url.hostname)) return url;
-  let addrs: string[];
-  if (isIP(host)) addrs = [host];
-  else {
-    try {
-      addrs = (await Bun.dns.lookup(host, { backend: 'system' })).map((e) => e.address);
-    } catch {
-      throw new Error(`cannot resolve source host: ${host}`);
-    }
-  }
-  if (!addrs.length || addrs.some((a) => isPrivateAddress(a, opts.nodeEnv === 'development')))
-    throw new Error(`source host resolves to a private address: ${host}`);
-  return url;
+  } catch {}
+  const hosts = [...(opts.trustedHosts ?? [])];
+  const devOrTest = opts.nodeEnv === 'development' || opts.nodeEnv === 'test';
+  if (url && opts.allowLoopback && devOrTest && isLoopbackAddress(url.hostname)) hosts.push(url.hostname);
+  await assertServerEndpoint(raw, {
+    nodeEnv: opts.nodeEnv ?? 'production',
+    allowlist: hosts.join(','),
+    allowDevLocal: false,
+  });
+  return url ?? new URL(raw);
 }
 
 export async function validateSiteUrl(raw: string, net: ConnectorNetwork, label: string) {
   const site = new URL(await validateSourceUrl(raw, net));
   if (site.search || site.hash) throw new Error(`${label} must not contain a query or fragment`);
   return { site, base: `${site.origin}${trimSlash(site.pathname)}` };
+}
+
+export function checkOriginCtx(link: string, base: URL, label: string, mkErr = (m: string) => new Error(m)): URL {
+  const url = new URL(link, base);
+  if (url.origin !== base.origin) throw mkErr(`${label} left the expected origin`);
+  if (url.username || url.password) throw mkErr(`${label} contains credentials`);
+  const pre = trimSlash(base.pathname);
+  if (pre && url.pathname !== pre && !url.pathname.startsWith(`${pre}/`))
+    throw mkErr(`${label} left the expected context path`);
+  return url;
 }
 
 export const redactUrls = (msg: string) =>
@@ -294,9 +289,8 @@ export async function fetchChecked(raw: string, opts: FetchOptions): Promise<Res
     if (FORBIDDEN_HDRS.has(k.toLowerCase())) throw new Error(`request header ${k} is not allowed`);
     if (/[\r\n]/.test(k) || /[\r\n]/.test(v)) throw new Error('request headers must not contain CR/LF');
   }
-  let cur = new URL(raw);
+  let [cur, tainted] = [new URL(raw), false];
   const label = `${cur.origin}${cur.pathname}`;
-  let tainted = false;
   const timeout = opts.signal
     ? AbortSignal.any([opts.signal, AbortSignal.timeout(20_000)])
     : AbortSignal.timeout(20_000);
@@ -305,8 +299,7 @@ export async function fetchChecked(raw: string, opts: FetchOptions): Promise<Res
     await validateSourceUrl(cur.href, netOpts(opts));
     if (opts.authOrigin !== undefined && cur.origin !== opts.authOrigin) tainted = true;
     const sendAuth = opts.authOrigin !== undefined && !tainted && cur.origin === opts.authOrigin;
-    const method = sendAuth ? (opts.method ?? 'GET') : 'GET';
-    const bodyAbort = new AbortController();
+    const [method, bodyAbort] = [sendAuth ? (opts.method ?? 'GET') : 'GET', new AbortController()];
     const res = await fetch(cur.href, {
       method,
       redirect: 'manual',
@@ -322,8 +315,7 @@ export async function fetchChecked(raw: string, opts: FetchOptions): Promise<Res
       continue;
     }
     if (!res.ok) {
-      let body = '';
-      let unavailable = false;
+      let [body, unavailable] = ['', false];
       if (res.status === 403) {
         const stop = setTimeout(() => bodyAbort.abort(), 2_000);
         try {
@@ -336,8 +328,11 @@ export async function fetchChecked(raw: string, opts: FetchOptions): Promise<Res
         }
       } else await res.body?.cancel();
       const ra = res.headers.get('retry-after');
-      const rl = res.headers.get('x-ratelimit-remaining') === '0' || ra !== null;
-      const limited = res.status === 403 && (rl || /secondary rate limit|abuse detection/i.test(body));
+      const limited =
+        res.status === 403 &&
+        (res.headers.get('x-ratelimit-remaining') === '0' ||
+          ra !== null ||
+          /secondary rate limit|abuse detection/i.test(body));
       const msg = `HTTP ${res.status} from ${cur.origin}${cur.pathname}${limited && ra ? ` (retry after ${ra}s)` : ''}`;
       if ((res.status === 401 || (res.status === 403 && !limited && !unavailable)) && opts.authFailure !== 'item')
         throw new SourceAuthError(msg);
@@ -352,15 +347,15 @@ export const readCapped = (r: Response, l: string) => readCappedText(r, MAX_BYTE
 export const readBytesCapped = (r: Response, l: string) => readCappedBytes(r, MAX_BYTES, l);
 const fetchText = async (u: string, o: FetchOptions, l: string) => readCapped(await fetchChecked(u, o), l);
 const fetchBytes = async (u: string, o: FetchOptions, l: string) => readBytesCapped(await fetchChecked(u, o), l);
-export function parseJsonRaw(text: string, label: string): unknown {
+export const jsonRes = async (r: Response, l: string): Promise<unknown> => {
   try {
-    return JSON.parse(text);
+    return JSON.parse(await readCapped(r, l));
   } catch {
-    throw new Error(`${label} returned invalid JSON`);
+    throw new Error(`${l} returned invalid JSON`);
   }
-}
-const fetchJson = async <T>(u: string, parse: (r: unknown) => T, o: FetchOptions, l: string): Promise<T> =>
-  parse(parseJsonRaw(await fetchText(u, o, l), l));
+};
+const fetchJson = async <T>(u: string, parse: (r: unknown) => T, o: FetchOptions, l: string) =>
+  parse(await jsonRes(await fetchChecked(u, o), l));
 
 export const postJson = (
   url: string,
@@ -368,20 +363,7 @@ export const postJson = (
   net: ConnectorNetwork,
   signal: AbortSignal | undefined,
   label: string,
-) =>
-  fetchJson(
-    url,
-    (r) => asObj(r, label),
-    {
-      method: 'POST',
-      body: JSON.stringify(body),
-      headers: { 'content-type': 'application/json; charset=utf-8' },
-      authOrigin: new URL(url).origin,
-      ...net,
-      ...signalOpt(signal),
-    },
-    label,
-  );
+) => createClient(url, {}, net, signal).post(url, body, label);
 
 export async function fetchDownload(
   config: SourceConfig,
@@ -390,25 +372,22 @@ export async function fetchDownload(
   signal: AbortSignal | undefined,
   label: string,
 ) {
-  const headers: Record<string, string> = {};
-  for (const [n, v] of Object.entries(rawHeaders)) {
-    const k = n.trim().toLowerCase();
-    if (k && !HOP_HDRS.has(k) && !/[\r\n]/.test(n) && !/[\r\n]/.test(v)) headers[k] = v;
-  }
+  const headers = Object.fromEntries(
+    Object.entries(rawHeaders).flatMap(([n, v]) => {
+      const k = n.trim().toLowerCase();
+      return k && !HOP_HDRS.has(k) && !/[\r\n]/.test(n) && !/[\r\n]/.test(v) ? [[k, v]] : [];
+    }),
+  );
   try {
     const target = await validateSourceUrl(url, netOpts(config));
-    const opts: FetchOptions = {
+    const res = await fetchChecked(target.href, {
       headers,
       authOrigin: target.origin,
       authFailure: 'item',
       ...netOpts(config),
       ...signalOpt(signal),
-    };
-    const res = await fetchChecked(target.href, opts);
-    return {
-      bytes: await readBytesCapped(res, label),
-      contentType: res.headers.get('content-type'),
-    };
+    });
+    return { bytes: await readBytesCapped(res, label), contentType: res.headers.get('content-type') };
   } catch (err) {
     if (err instanceof SourceAuthError || isAbort(err, signal)) throw err;
     throw new Error(redactUrls(errorText(err)));
@@ -430,48 +409,56 @@ export function createClient(
     ...signalOpt(signal),
     ...x,
   });
+  const obj = (p: string, l: string, x?: Partial<FetchOptions>) => fetchJson(u(p), (r) => asObj(r, l), o(x), l);
   return {
     raw: (p: string, x?: Partial<FetchOptions>) => fetchChecked(u(p), o(x)),
     text: (p: string, l: string, x?: Partial<FetchOptions>) => fetchText(u(p), o(x), l),
     bytes: (p: string, l: string, x?: Partial<FetchOptions>) => fetchBytes(u(p), o(x), l),
     json: <T>(p: string, fn: (r: unknown) => T, l: string, x?: Partial<FetchOptions>) => fetchJson(u(p), fn, o(x), l),
-    obj: (p: string, l: string, x?: Partial<FetchOptions>) => fetchJson(u(p), (r) => asObj(r, l), o(x), l),
+    obj,
     arr: (p: string, l: string, x?: Partial<FetchOptions>) => fetchJson(u(p), (r) => asArr(r, l), o(x), l),
+    post: (p: string, body: unknown, l: string, x?: Partial<FetchOptions>) =>
+      obj(p, l, {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { ...headers, 'content-type': 'application/json; charset=utf-8' },
+        ...x,
+      }),
   };
 }
 
-export function parseCursor(cursor: Record<string, unknown> | undefined, type?: string) {
-  if (!cursor || !Object.keys(cursor).length) return undefined;
-  if (cursor.version !== 1 || typeof cursor.initial !== 'boolean')
-    throw new Error(type ? `invalid ${type} cursor; start from a cursor returned by readSource` : 'invalid cursor');
-  return { version: 1 as const, initial: cursor.initial };
-}
-
-export async function paginate<T, C extends string | number = string>(opts: {
-  label: string;
-  initial: C;
-  cursorName?: string;
-  maxPages?: number;
-  page: (cursor: C, collected: readonly T[]) => Promise<{ items: readonly T[]; next?: C; hasMore?: boolean }>;
-}): Promise<T[]> {
-  const [max, cname] = [opts.maxPages ?? 1000, opts.cursorName ?? 'cursor'];
-  const items: T[] = [];
-  const seen = new Set<C>(opts.initial === '' ? [] : [opts.initial]);
-  let cur = opts.initial;
+type Widen<C> = C extends string ? string : number;
+export async function paginate<T, C extends string | number = string>(
+  label: string,
+  initial: C,
+  page: (
+    cursor: Widen<C>,
+    count: number,
+  ) => Promise<{ items: readonly T[]; next?: Widen<C> | undefined; hasMore?: boolean }>,
+  opts?: { cursorName?: string; maxPages?: number },
+): Promise<T[]> {
+  let cur = initial as Widen<C>;
+  const [max, cname, items, seen] = [
+    opts?.maxPages ?? 1000,
+    opts?.cursorName ?? 'cursor',
+    [] as T[],
+    new Set<Widen<C>>(cur === '' ? [] : [cur]),
+  ];
   for (let p = 0; p < max; p += 1) {
-    const res = await opts.page(cur, items);
+    const res = await page(cur, items.length);
     items.push(...res.items);
     if (res.hasMore === false) return items;
     if (res.next === undefined || res.next === '') {
-      if (res.hasMore === true) throw new Error(`${opts.label} set hasMore without a ${cname}`);
+      if (res.hasMore === true) throw new Error(`${label} set hasMore without a ${cname}`);
       return items;
     }
-    if (seen.has(res.next)) throw new Error(`${opts.label} repeated ${cname} ${String(res.next)}`);
-    seen.add(res.next);
-    cur = res.next;
+    if (seen.has(res.next)) throw new Error(`${label} repeated ${cname} ${String(res.next)}`);
+    seen.add((cur = res.next));
   }
-  throw new SourceTruncatedError(`${opts.label} exceeded ${max} pages`);
+  throw new SourceTruncatedError(`${label} exceeded ${max} pages`);
 }
+
+type EmitOpt = { url?: string; rev?: string; comp?: 'full' | 'summary'; mime?: string };
 
 export class SourceCollector {
   readonly items: SourceItem[] = [];
@@ -487,11 +474,9 @@ export class SourceCollector {
 
   private add(id: string, title: string, patch: Partial<SourceItem>): void {
     const sourceId = `${this.cid}:${id}`;
-    if (!patch.failure && sourceId.length > 500) {
-      this.failRaw(id, title, 'invalid_response', '来源条目标识超过 500 字符，无法生成可移植的来源 ID');
-      return;
-    }
-    const base: SourceItem = {
+    if (!patch.failure && sourceId.length > 500)
+      return this.failRaw(id, title, 'invalid_response', '来源条目标识超过 500 字符，无法生成可移植的来源 ID');
+    const base = {
       sourceId,
       sourceUrl: null,
       sourcePath: null,
@@ -499,49 +484,37 @@ export class SourceCollector {
       mimeType: 'application/octet-stream',
       revision: id,
       content: { markdown: '' },
-      ...(this.rangeId ? { rangeId: this.rangeId } : {}),
-      ...patch,
     };
-    this.items.push(base);
+    this.items.push({ ...base, ...(this.rangeId ? { rangeId: this.rangeId } : {}), ...patch });
   }
-
-  md(
-    id: string,
-    title: string,
-    p: string,
-    body: string,
-    opt: { url?: string; rev?: string; comp?: 'full' | 'summary'; mime?: string } = {},
-  ) {
+  private emit(id: string, title: string, p: string, content: SourceItem['content'], mimeType: string, opt: EmitOpt) {
     this.add(id, title, {
       sourceUrl: opt.url || null,
       sourcePath: p || null,
-      mimeType: opt.mime ?? 'text/markdown',
-      content: { markdown: body },
+      mimeType,
+      content,
       ...(opt.rev ? { revision: opt.rev } : {}),
       ...(opt.comp ? { completeness: opt.comp } : {}),
     });
   }
-  bin(id: string, title: string, p: string, bytes: Uint8Array, mime: string, opt: { url?: string; rev?: string } = {}) {
-    this.add(id, title, {
-      sourceUrl: opt.url || null,
-      sourcePath: p || null,
-      mimeType: mime,
-      content: Buffer.from(bytes),
-      ...(opt.rev ? { revision: opt.rev } : {}),
-    });
-  }
+  md = (id: string, title: string, p: string, body: string, opt: EmitOpt = {}) =>
+    this.emit(id, title, p, { markdown: body }, opt.mime ?? 'text/markdown', opt);
+  bin = (id: string, title: string, p: string, bytes: Uint8Array, mime: string, opt: EmitOpt = {}) =>
+    this.emit(id, title, p, Buffer.from(bytes), mime, opt);
   failRaw(id: string, title: string, code: string, msg: string, retryable = false): void {
     this.complete = false;
     this.add(id, title, { failure: { code, message: msg.slice(0, 500), retryable } });
   }
   fail(id: string, title: string, err: unknown, retryable = true): void {
-    if (err instanceof SourceItemError) {
-      this.failRaw(id, title, err.code, errorText(err), err.retryable);
-      return;
-    }
+    if (err instanceof SourceItemError) return this.failRaw(id, title, err.code, errorText(err), err.retryable);
     const trunc = err instanceof SourceTruncatedError;
-    const code = trunc ? 'truncated' : retryable ? 'fetch_failed' : 'unsupported_type';
-    this.failRaw(id, title, code, errorText(err), trunc ? false : retryable);
+    this.failRaw(
+      id,
+      title,
+      trunc ? 'truncated' : retryable ? 'fetch_failed' : 'unsupported_type',
+      errorText(err),
+      trunc ? false : retryable,
+    );
   }
   async guard<T>(
     id: string,
@@ -571,12 +544,7 @@ export class SourceCollector {
   }
 }
 
-export type ReadCtx = {
-  config: SourceConfig;
-  cursor: Record<string, unknown> | undefined;
-  signal: AbortSignal | undefined;
-  col: SourceCollector;
-};
+export type ReadCtx = { config: SourceConfig; signal: AbortSignal | undefined; col: SourceCollector };
 
 export function renderMarkdownTable(
   rows: string[][],

@@ -13,10 +13,7 @@ import { resolveReturnTo } from '../lib/auth-redirect.js';
 import { clearSessionQueries, meQuery, queryClient } from '../lib/queries.js';
 import { useZodForm } from '../lib/use-zod-form.js';
 
-const schema = z.object({
-  username: z.string().min(1, '请填写用户名。'),
-  password: z.string().min(1, '请填写密码。'),
-});
+const schema = z.object({ username: z.string().min(1), password: z.string().min(1) });
 
 const Logo = ({ size, className }: { size: string; className?: string }) => (
   <Button
@@ -56,9 +53,7 @@ export function LoginPage() {
     register,
     handleSubmit,
     formState: { errors },
-  } = useZodForm(schema, {
-    defaultValues: { username: '', password: '' },
-  });
+  } = useZodForm(schema, { defaultValues: { username: '', password: '' } });
   const clearErr = { onChange: () => setError(null) };
   const userField = register('username', clearErr);
   const { name: pwName, ...pwField } = register('password', clearErr);

@@ -72,12 +72,7 @@ function buildTree(fs: PluginFileInput[]): Tr.TreeItemData[] {
     for (const seg of f.path.split('/').slice(0, -1)) {
       let next = cur.dirs.get(seg);
       if (!next) {
-        next = {
-          name: seg,
-          path: cur.path ? `${cur.path}/${seg}` : seg,
-          dirs: new Map(),
-          files: [],
-        };
+        next = { name: seg, path: cur.path ? `${cur.path}/${seg}` : seg, dirs: new Map(), files: [] };
         cur.dirs.set(seg, next);
       }
       cur = next;
@@ -106,11 +101,7 @@ function PluginDoc(p: {
   const links = useMemo(
     () =>
       p.files && p.onSelectFile
-        ? {
-            from: p.file.path,
-            files: new Set(p.files.map((i) => i.path)),
-            onSelect: p.onSelectFile,
-          }
+        ? { from: p.file.path, files: new Set(p.files.map((i) => i.path)), onSelect: p.onSelectFile }
         : undefined,
     [p.file.path, p.files, p.onSelectFile],
   );
@@ -264,10 +255,7 @@ function PluginDetailContent(p: {
   const hasFiles = files.length > 0;
   const activeTab = hasFiles ? p.tab : 'intro';
   const filesTab = useRef<HTMLButtonElement>(null);
-  const [visited, setVisited] = useState({
-    intro: activeTab === 'intro',
-    content: activeTab === 'content',
-  });
+  const [visited, setVisited] = useState({ intro: activeTab === 'intro', content: activeTab === 'content' });
   if (!visited[activeTab]) setVisited((v) => ({ ...v, [activeTab]: true }));
 
   const groups = useMemo(() => {
@@ -286,18 +274,10 @@ function PluginDetailContent(p: {
     const inlineMcp = keysOf(manifest?.mcpServers);
     const mdRow = (name: string, path: string) => {
       const f = find(path);
-      return {
-        name,
-        path: f?.path,
-        description: f && readPluginMarkdown(f.content, name).description,
-      };
+      return { name, path: f?.path, description: f && readPluginMarkdown(f.content, name).description };
     };
     return [
-      {
-        title: '技能',
-        icon: I.Wrench,
-        rows: cap.skills.map((n) => mdRow(n, `skills/${n}/SKILL.md`)),
-      },
+      { title: '技能', icon: I.Wrench, rows: cap.skills.map((n) => mdRow(n, `skills/${n}/SKILL.md`)) },
       {
         title: '命令',
         icon: I.Terminal,
@@ -363,110 +343,12 @@ function PluginDetailContent(p: {
     ['标识', [{ label: 'slug', value: plugin.slug, mono: true }]],
   ];
 
-  const exportMenu = can(me.data, 'plugins.export') ? (
-    <DM.DropdownMenu>
-      <DM.DropdownMenuTrigger
-        render={
-          <Button variant="ghost" size="icon" aria-label="更多操作">
-            <I.EllipsisVertical />
-          </Button>
-        }
-      />
-      <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
-        <DM.DropdownMenuItem render={<a href={`/api/plugins/${plugin.id}/export`} />}>
-          <I.Download /> 导出 ZIP
-        </DM.DropdownMenuItem>
-      </DM.DropdownMenuContent>
-    </DM.DropdownMenu>
-  ) : undefined;
-
-  const introBody = visited.intro && (
-    <div className="grid grid-cols-1 items-start gap-10 pb-4 @4xl:grid-cols-[minmax(0,1fr)_280px]">
-      <div className="flex min-w-0 flex-col gap-6">
-        {desc && <p className="max-w-[68ch] whitespace-pre-wrap break-words text-sm">{desc}</p>}
-        {groups.length > 0
-          ? groups.map(({ title, icon: Icon, rows }) => (
-              <P.PageSection key={title} title={title} divided={false} className="gap-2">
-                <ul className="overflow-hidden rounded-lg border divide-y">
-                  {rows.map(({ name, description: sum, path }) => {
-                    const Row = path === undefined ? 'div' : 'button';
-                    return (
-                      <li key={path ? `${name}:${path}` : name}>
-                        <Row
-                          {...(path ? { type: 'button' as const, onClick: () => openFromIntro(path) } : {})}
-                          className={cn(
-                            'grid min-h-11 w-full min-w-0 grid-cols-[auto_minmax(0,150px)_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2 text-left',
-                            path &&
-                              'transition-colors duration-150 ease-out-soft hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-                          )}
-                        >
-                          <Icon className="size-4" />
-                          <span className="truncate font-medium" title={name}>
-                            {name}
-                          </span>
-                          <span className="truncate text-muted-foreground" title={sum}>
-                            {sum}
-                          </span>
-                          <I.ChevronRight className={path ? 'size-4 text-muted-foreground' : 'invisible size-4'} />
-                        </Row>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </P.PageSection>
-            ))
-          : idleState('未在此插件中检测到能力清单', <I.PackageOpen />, '未包含技能、命令、代理、钩子或 MCP 配置。')}
-        {readme && (
-          <P.PageSection title="说明" divided={false}>
-            <PluginDoc
-              file={readmeForPage(readme, plugin.name)}
-              mode="read"
-              files={files}
-              onSelectFile={openFromIntro}
-            />
-          </P.PageSection>
-        )}
-      </div>
-      <aside aria-label="插件信息" className="flex min-w-0 max-w-[320px] flex-col gap-6">
-        {aside.map(([title, rows]) => (
-          <P.PageSection
-            key={title}
-            title={title}
-            titleClassName="text-xs font-normal text-muted-foreground"
-            divided={false}
-            className="gap-2"
-          >
-            <RecordRows rows={rows} />
-          </P.PageSection>
-        ))}
-        {(cap.hasHooks || execCount > 0 || mcpCount > 0) && (
-          <P.PageSection
-            title="运行影响"
-            titleClassName="text-xs font-normal text-muted-foreground"
-            divided={false}
-            className="gap-2"
-          >
-            <div className="flex flex-wrap gap-2">
-              {cap.hasHooks && <Badge>包含钩子</Badge>}
-              {execCount > 0 && <Badge>可执行文件 {execCount} 个</Badge>}
-              {mcpCount > 0 && <Badge>MCP {mcpCount} 个</Badge>}
-            </div>
-          </P.PageSection>
-        )}
-      </aside>
-    </div>
-  );
-
   return (
     <P.Page>
       <T.Tabs<Tab>
         value={activeTab}
         onValueChange={(n) =>
-          onNavigate({
-            tab: n,
-            file: n === 'intro' ? file : (file ?? defaultFile(files)?.path),
-            mode,
-          })
+          onNavigate({ tab: n, file: n === 'intro' ? file : (file ?? defaultFile(files)?.path), mode })
         }
         className="min-h-0 min-w-0 flex-1 gap-4"
       >
@@ -481,7 +363,24 @@ function PluginDetailContent(p: {
             title={plugin.name}
             eyebrow={plugin.version ? <Badge variant="outline">{plugin.version}</Badge> : null}
             subtitle={<span title={subtitle}>{subtitle}</span>}
-            actions={exportMenu}
+            actions={
+              can(me.data, 'plugins.export') ? (
+                <DM.DropdownMenu>
+                  <DM.DropdownMenuTrigger
+                    render={
+                      <Button variant="ghost" size="icon" aria-label="更多操作">
+                        <I.EllipsisVertical />
+                      </Button>
+                    }
+                  />
+                  <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
+                    <DM.DropdownMenuItem render={<a href={`/api/plugins/${plugin.id}/export`} />}>
+                      <I.Download /> 导出 ZIP
+                    </DM.DropdownMenuItem>
+                  </DM.DropdownMenuContent>
+                </DM.DropdownMenu>
+              ) : undefined
+            }
           />
           <div className="border-b">
             <T.TabsList variant="line" aria-label="插件视图">
@@ -508,7 +407,91 @@ function PluginDetailContent(p: {
         </P.PageTopbar>
         <P.PageBody className={`${COL} gap-0 overflow-hidden`}>
           <T.TabsContent value="intro" keepMounted className="@container min-h-0 flex-1 overflow-y-auto">
-            {introBody}
+            {visited.intro && (
+              <div className="grid grid-cols-1 items-start gap-10 pb-4 @4xl:grid-cols-[minmax(0,1fr)_280px]">
+                <div className="flex min-w-0 flex-col gap-6">
+                  {desc && <p className="max-w-[68ch] whitespace-pre-wrap break-words text-sm">{desc}</p>}
+                  {groups.length > 0
+                    ? groups.map(({ title, icon: Icon, rows }) => (
+                        <P.PageSection key={title} title={title} divided={false} className="gap-2">
+                          <ul className="overflow-hidden rounded-lg border divide-y">
+                            {rows.map(({ name, description: sum, path }) => {
+                              const Row = path === undefined ? 'div' : 'button';
+                              return (
+                                <li key={path ? `${name}:${path}` : name}>
+                                  <Row
+                                    {...(path ? { type: 'button' as const, onClick: () => openFromIntro(path) } : {})}
+                                    className={cn(
+                                      'grid min-h-11 w-full min-w-0 grid-cols-[auto_minmax(0,150px)_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2 text-left',
+                                      path &&
+                                        'transition-colors duration-150 ease-out-soft hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+                                    )}
+                                  >
+                                    <Icon className="size-4" />
+                                    <span className="truncate font-medium" title={name}>
+                                      {name}
+                                    </span>
+                                    <span className="truncate text-muted-foreground" title={sum}>
+                                      {sum}
+                                    </span>
+                                    <I.ChevronRight
+                                      className={path ? 'size-4 text-muted-foreground' : 'invisible size-4'}
+                                    />
+                                  </Row>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </P.PageSection>
+                      ))
+                    : idleState(
+                        '未在此插件中检测到能力清单',
+                        <I.PackageOpen />,
+                        '未包含技能、命令、代理、钩子或 MCP 配置。',
+                      )}
+                  {readme && (
+                    <P.PageSection title="说明" divided={false}>
+                      <PluginDoc
+                        file={readmeForPage(readme, plugin.name)}
+                        mode="read"
+                        files={files}
+                        onSelectFile={openFromIntro}
+                      />
+                    </P.PageSection>
+                  )}
+                </div>
+                <aside aria-label="插件信息" className="flex min-w-0 max-w-[320px] flex-col gap-6">
+                  {[
+                    ...aside.map(([title, rows]): [string, ReactNode] => [
+                      title,
+                      <RecordRows key={title} rows={rows} />,
+                    ]),
+                    ...(cap.hasHooks || execCount > 0 || mcpCount > 0
+                      ? [
+                          [
+                            '运行影响',
+                            <div key="impact" className="flex flex-wrap gap-2">
+                              {cap.hasHooks && <Badge>包含钩子</Badge>}
+                              {execCount > 0 && <Badge>可执行文件 {execCount} 个</Badge>}
+                              {mcpCount > 0 && <Badge>MCP {mcpCount} 个</Badge>}
+                            </div>,
+                          ] as [string, ReactNode],
+                        ]
+                      : []),
+                  ].map(([title, body]) => (
+                    <P.PageSection
+                      key={title}
+                      title={title}
+                      titleClassName="text-xs font-normal text-muted-foreground"
+                      divided={false}
+                      className="gap-2"
+                    >
+                      {body}
+                    </P.PageSection>
+                  ))}
+                </aside>
+              </div>
+            )}
           </T.TabsContent>
           {hasFiles && (
             <T.TabsContent value="content" keepMounted className="min-h-0 flex-1 overflow-hidden">
@@ -578,29 +561,28 @@ function PluginContent(p: {
     p.onSelectFile(v);
   };
   const toggleLabel = open ? '收起文件列表' : '展开文件列表';
-  const crumbs = (
-    <BC.Breadcrumb aria-label="文件路径">
-      <BC.BreadcrumbList size="sm">
-        {selected.path.split('/').map((seg, i, arr) => (
-          <Fragment key={arr.slice(0, i + 1).join('/')}>
-            {i > 0 && <BC.BreadcrumbSeparator />}
-            <BC.BreadcrumbItem className="min-w-0 break-all">
-              {i === arr.length - 1 ? (
-                <BC.BreadcrumbPage className="break-all">{seg}</BC.BreadcrumbPage>
-              ) : (
-                <span className="break-all text-muted-foreground">{seg}</span>
-              )}
-            </BC.BreadcrumbItem>
-          </Fragment>
-        ))}
-      </BC.BreadcrumbList>
-    </BC.Breadcrumb>
-  );
   const docPane = (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <div className="max-w-[75ch] shrink-0 ps-4 pb-4">
         <ReaderToolbar
-          identity={crumbs}
+          identity={
+            <BC.Breadcrumb aria-label="文件路径">
+              <BC.BreadcrumbList size="sm">
+                {selected.path.split('/').map((seg, i, arr) => (
+                  <Fragment key={arr.slice(0, i + 1).join('/')}>
+                    {i > 0 && <BC.BreadcrumbSeparator />}
+                    <BC.BreadcrumbItem className="min-w-0 break-all">
+                      {i === arr.length - 1 ? (
+                        <BC.BreadcrumbPage className="break-all">{seg}</BC.BreadcrumbPage>
+                      ) : (
+                        <span className="break-all text-muted-foreground">{seg}</span>
+                      )}
+                    </BC.BreadcrumbItem>
+                  </Fragment>
+                ))}
+              </BC.BreadcrumbList>
+            </BC.Breadcrumb>
+          }
           {...(selected.executable ? { meta: <Badge variant="outline">可执行</Badge> } : {})}
           {...(isMd(selected.path) ? { mode: p.mode, onModeChange: p.onSelectMode } : {})}
           copy={{ value: selected.content, label: `复制 ${selected.path}` }}
@@ -651,33 +633,37 @@ function PluginContent(p: {
     </Tr.Tree>
   );
 
-  return wide ? (
+  return (
     <div className="flex h-full min-h-0 flex-col">
-      {!open && <div id={PANEL_ID} hidden />}
-      <R.Resizable orientation="horizontal" autoSaveId="plugin-detail-content" className="min-h-0 flex-1">
-        {open && (
-          <R.ResizablePanel id="files" defaultSize="240px" minSize="180px" maxSize="360px" className="min-h-0">
-            <div ref={filesPane} id={PANEL_ID} className="h-full min-h-0 overflow-y-auto pb-4 pe-4">
-              {tree}
-            </div>
-          </R.ResizablePanel>
-        )}
-        {open && <R.ResizableHandle className="w-px border-r" aria-label="调整文件树宽度" />}
-        <R.ResizablePanel id="document" minSize="320px" className="min-h-0">
+      {wide ? (
+        <>
+          {!open && <div id={PANEL_ID} hidden />}
+          <R.Resizable orientation="horizontal" autoSaveId="plugin-detail-content" className="min-h-0 flex-1">
+            {open && (
+              <R.ResizablePanel id="files" defaultSize="240px" minSize="180px" maxSize="360px" className="min-h-0">
+                <div ref={filesPane} id={PANEL_ID} className="h-full min-h-0 overflow-y-auto pb-4 pe-4">
+                  {tree}
+                </div>
+              </R.ResizablePanel>
+            )}
+            {open && <R.ResizableHandle className="w-px border-r" aria-label="调整文件树宽度" />}
+            <R.ResizablePanel id="document" minSize="320px" className="min-h-0">
+              {docPane}
+            </R.ResizablePanel>
+          </R.Resizable>
+        </>
+      ) : (
+        <>
+          <div ref={filesPane} id={PANEL_ID} className="shrink-0">
+            <Collapsible open={filesOpen} onOpenChange={setFilesOpen}>
+              <CollapsibleContent animated>
+                <div className="max-h-[40vh] overflow-y-auto border-b py-2">{tree}</div>
+              </CollapsibleContent>
+            </Collapsible>
+          </div>
           {docPane}
-        </R.ResizablePanel>
-      </R.Resizable>
-    </div>
-  ) : (
-    <div className="flex h-full min-h-0 flex-col">
-      <div ref={filesPane} id={PANEL_ID} className="shrink-0">
-        <Collapsible open={filesOpen} onOpenChange={setFilesOpen}>
-          <CollapsibleContent animated>
-            <div className="max-h-[40vh] overflow-y-auto border-b py-2">{tree}</div>
-          </CollapsibleContent>
-        </Collapsible>
-      </div>
-      {docPane}
+        </>
+      )}
     </div>
   );
 }

@@ -13,14 +13,14 @@ import { FilterPopover } from './filter-popover.js';
 import { FilterSelect, toOpts } from './filter-select.js';
 import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from './page.js';
 import { type RecordRow, RecordRows } from './record-rows.js';
-import { type RowActionItem, RowActionsMenu, RowActionTrigger, useRowActionsMenu } from './row-actions-menu.js';
+import { RowActionsMenu, RowActionTrigger, useRowActionsMenu } from './row-actions-menu.js';
 import { SearchInput } from './search-input.js';
 import { ActiveFilterChips, type EmptyFilterChip, EmptyState, ErrorState, LoadingState, mkChip } from './states.js';
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from './ui/card.js';
 import { defined } from './ui/part-class.js';
 import { type ListView, ViewToggle } from './view-toggle.js';
 
-export { col, mkChip, type RowActionItem, RowActionsMenu, RowActionTrigger, toOpts, useRowActionsMenu };
+export { col, mkChip, RowActionsMenu, RowActionTrigger, toOpts, useRowActionsMenu };
 
 type CrudCardSpec<T> = {
   title?: ((row: T) => ReactNode) | undefined;

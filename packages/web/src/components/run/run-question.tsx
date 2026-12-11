@@ -63,9 +63,7 @@ export function RunQuestionCard(p: {
   const readOnly = !p.live || q.status !== 'pending' || expired;
   const heading =
     q.status === 'pending' ? (expired ? '已失效' : p.live ? '需要你的回答' : STATUS.pending) : STATUS[q.status];
-
-  const answers: Record<string, string> = {};
-  const choices: Record<string, string[]> = {};
+  const [answers, choices]: [Record<string, string>, Record<string, string[]>] = [{}, {}];
   let complete = true;
   for (const [i, item] of q.questions.entries()) {
     const d = drafts[i] ?? EMPTY;
@@ -79,7 +77,8 @@ export function RunQuestionCard(p: {
     }
   }
 
-  const update = (i: number, next: Draft) => setDrafts((prev) => ({ ...prev, [i]: next }));
+  const patch = (i: number, part: Partial<Draft>) =>
+    setDrafts((prev) => ({ ...prev, [i]: { ...(prev[i] ?? EMPTY), ...part } }));
   const send = (response: PublicQuestionResponse) =>
     responder.mutate({ runId: q.runId, requestId: q.requestId, response });
   const busy = responder.isPending;
@@ -116,8 +115,7 @@ export function RunQuestionCard(p: {
             {q.questions.map((item, i) => {
               const d = drafts[i] ?? EMPTY;
               const gid = `${baseId}-${i}`;
-              const allOpts = [...item.options, { value: OTHER, label: '其他', description: undefined }];
-              const rows = allOpts.map((o) => {
+              const rows = [...item.options, { value: OTHER, label: '其他', description: undefined }].map((o) => {
                 const id = `${gid}-${o.value}`;
                 const isOther = o.value === OTHER;
                 return (
@@ -129,14 +127,11 @@ export function RunQuestionCard(p: {
                         disabled={busy}
                         checked={isOther ? d.otherOn : d.picked.includes(o.value)}
                         onCheckedChange={(c) =>
-                          update(
+                          patch(
                             i,
                             isOther
-                              ? { ...d, otherOn: c }
-                              : {
-                                  ...d,
-                                  picked: c ? [...d.picked, o.value] : d.picked.filter((v) => v !== o.value),
-                                },
+                              ? { otherOn: c }
+                              : { picked: c ? [...d.picked, o.value] : d.picked.filter((v) => v !== o.value) },
                           )
                         }
                       />
@@ -165,11 +160,9 @@ export function RunQuestionCard(p: {
                       disabled={busy}
                       value={d.otherOn ? OTHER : (d.picked[0] ?? '')}
                       onValueChange={(v) =>
-                        update(
+                        patch(
                           i,
-                          v === OTHER
-                            ? { ...d, picked: [], otherOn: true }
-                            : { picked: [v], otherOn: false, other: '' },
+                          v === OTHER ? { picked: [], otherOn: true } : { picked: [v], otherOn: false, other: '' },
                         )
                       }
                     >
@@ -183,7 +176,7 @@ export function RunQuestionCard(p: {
                         id={`${gid}-other-in`}
                         disabled={busy}
                         value={d.other}
-                        onChange={(e) => update(i, { ...d, other: e.target.value })}
+                        onChange={(e) => patch(i, { other: e.target.value })}
                       />
                     </Field>
                   )}

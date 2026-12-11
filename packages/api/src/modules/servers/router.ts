@@ -3,7 +3,6 @@ import * as C from '@agentport/core';
 import { assertSafeUrl, assertServerEndpoint } from '@agentport/core/net-guard';
 import { repo as dbRepo } from '@agentport/db';
 import * as S from '@agentport/shared';
-import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 
 import { requireResource, requireUser, resourceAccessFilter } from '../../http/access.js';
 import { auditedMutation } from '../../http/audit.js';
@@ -13,8 +12,7 @@ import { routerFor } from '../../http/orpc.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 import { toApiServer, toApiTool } from '../mcp-kit.js';
 import { checkOutboundToolArgs } from '../security/outbound-policy.js';
-import { buildGeneratedServer } from './generated.js';
-import { listTools } from './repo.js';
+import { invokeGeneratedInMemory } from './generated.js';
 import { testConnection, testStdioInSandbox } from './test-connection.js';
 
 const sr = dbRepo.servers;
@@ -51,7 +49,6 @@ const connectorCatalog: S.ConnectorCatalogItem[] = [
 
 const randomToken = () =>
   crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true });
-
 function maskServer(s: S.Server): S.Server {
   if (s.kind === 'knowledge' || s.kind === 'data_domain') return s;
   const masked = Object.fromEntries(Object.keys(s.kind === 'stdio' ? s.env : s.headers).map((k) => [k, S.SECRET_MASK]));
@@ -60,7 +57,6 @@ function maskServer(s: S.Server): S.Server {
     ? { ...s, url: S.maskUrlCredentials(s.url), headers: masked }
     : { ...s, baseUrl: S.maskUrlCredentials(s.baseUrl), headers: masked };
 }
-
 async function splitInput(inp: S.ServerInput, key: string, mcpToken?: string) {
   const sec = inp.kind === 'stdio' ? inp.env : inp.headers;
   const secretsEncrypted = Object.keys(sec).length > 0 ? await C.encryptSecrets(sec, key) : null;
@@ -72,7 +68,6 @@ async function splitInput(inp: S.ServerInput, key: string, mcpToken?: string) {
         : { baseUrl: inp.baseUrl, mcpToken: mcpToken ?? randomToken() };
   return { config, secretsEncrypted };
 }
-
 const toServerWrite = async (x: S.ServerInput, key: string) => ({
   name: x.name,
   kind: x.kind,
@@ -93,6 +88,11 @@ const authGen = async (c: Ctx, id: string, p: S.PermissionId, key: keyof typeof 
   const row = await authSrv(c, id, p, 'manage');
   if (row.kind !== 'generated') C.fail('INVALID_INPUT', GEN_ERR[key]);
   return row;
+};
+const authToolMgmt = async (c: Ctx, id: string) => {
+  const srv = await authSrv(c, id, 'servers.tools.manage', 'manage');
+  if (srv.kind === 'data_domain') C.fail('FORBIDDEN', '数据域连接不支持工具管理');
+  return srv;
 };
 const assertNotManaged = (kind: string) => {
   if (kind === 'knowledge' || kind === 'data_domain')
@@ -118,32 +118,25 @@ const audit = (c: Ctx, action: string, ex: AuditExtra) =>
 
 const os = routerFor(serversContract);
 type UpdateBody = Parameters<Parameters<typeof os.update.handler>[0]>[0]['input']['body'];
-
 const mut = <T>(
   c: Ctx,
   action: string,
   target: string | ((r: T) => string),
   run: () => Promise<T>,
   ex?: { input?: unknown; conflict?: string },
-) =>
-  auditedMutation(
-    c,
-    {
-      domain: 'server',
-      action,
-      target,
-      ...(ex?.input !== undefined && { input: ex.input }),
-      ...(ex?.conflict && { conflict: { unique: ex.conflict } }),
-    },
-    run,
-  );
+) => {
+  const o = { domain: 'server', action, target, ...(ex?.input !== undefined && { input: ex.input }) };
+  return auditedMutation(c, { ...o, ...(ex?.conflict && { conflict: { unique: ex.conflict } }) }, run);
+};
 
 async function updateServerRow(c: Ctx, id: string, b: UpdateBody) {
   const authRow = await authSrv(c, id, 'servers.update', 'manage');
   assertNotManaged(authRow.kind);
   await assertEndpoint(c, authRow.kind, b.url, b.baseUrl);
-  const expAt = b.expectedUpdatedAt === undefined ? undefined : new Date(b.expectedUpdatedAt);
-  const key = c.config.APP_SECRET_KEY;
+  const [expAt, key] = [
+    b.expectedUpdatedAt === undefined ? undefined : new Date(b.expectedUpdatedAt),
+    c.config.APP_SECRET_KEY,
+  ];
   const updated = await c.db.transaction(async (tx) => {
     const row = await sr.lockServer(tx, id);
     if (!row) return null;
@@ -166,11 +159,8 @@ async function updateServerRow(c: Ctx, id: string, b: UpdateBody) {
         : cur.kind === 'http'
           ? { ...cm, kind: 'http', url: b.url ?? cur.url, headers: mergeSec(b.headers, cur.headers) }
           : { ...cm, kind: 'generated', baseUrl: b.baseUrl ?? cur.baseUrl, headers: mergeSec(b.headers, cur.headers) };
-    const split = await splitInput(
-      next,
-      key,
-      typeof row.config.mcpToken === 'string' ? row.config.mcpToken : undefined,
-    );
+    const tok = typeof row.config.mcpToken === 'string' ? row.config.mcpToken : undefined;
+    const split = await splitInput(next, key, tok);
     const sameSec = Bun.deepEquals(
       next.kind === 'stdio' ? next.env : next.headers,
       cur.kind === 'stdio' ? cur.env : cur.headers,
@@ -178,42 +168,39 @@ async function updateServerRow(c: Ctx, id: string, b: UpdateBody) {
     );
     const cfg: Record<string, unknown> = { ...row.config, ...split.config };
     if (cur.kind === 'http' && next.kind === 'http' && (next.url !== cur.url || !sameSec)) delete cfg.toolCatalog;
-    const patch = {
-      name: next.name,
-      description: next.description,
-      config: cfg,
-      secretsEncrypted: sameSec ? row.secretsEncrypted : split.secretsEncrypted,
-    };
-    const saved = await sr.updateServer(tx, id, patch, expAt);
+    const secEnc = sameSec ? row.secretsEncrypted : split.secretsEncrypted;
+    const saved = await sr.updateServer(
+      tx,
+      id,
+      { name: next.name, description: next.description, config: cfg, secretsEncrypted: secEnc },
+      expAt,
+    );
     return saved ? toMasked(c, saved) : null;
   });
   return updated ?? notFound('server');
 }
-
 async function runToolTestInvoke(c: Ctx, id: string, toolId: string, args: Record<string, unknown>) {
   const srv = await toApiServer(await authGen(c, id, 'servers.tools.manage', 'test'), c.config.APP_SECRET_KEY);
   if (srv.kind !== 'generated') return C.fail('INVALID_INPUT', GEN_ERR.test);
   const toolRow = await sr.getApiTool(c.db, toolId);
   if (!toolRow || toolRow.serverId !== id) return notFound('tool');
   const tool = toApiTool(toolRow);
-  const built = buildGeneratedServer({
+  const t0 = Date.now();
+  const mode = tool.approvalMode === 'deny' ? ('deny' as const) : ('allow' as const);
+  const checkOutbound = (n: string, a: Record<string, unknown>) =>
+    checkOutboundToolArgs({ db: c.db, agentId: null, runId: null, sourceId: `${id}/${n}`, args: a });
+  const cfg = {
     name: srv.name,
     baseUrl: srv.baseUrl,
     headers: srv.headers,
-    tools: [{ ...tool, enabled: true, approvalMode: tool.approvalMode === 'deny' ? 'deny' : 'allow' }],
+    tools: [{ ...tool, enabled: true, approvalMode: mode }],
     nodeEnv: c.config.NODE_ENV,
     privateHostAllowlist: c.config.GENERATED_PRIVATE_HOST_ALLOWLIST,
-    checkOutbound: (n, a) =>
-      checkOutboundToolArgs({ db: c.db, agentId: null, runId: null, sourceId: `${id}/${n}`, args: a }),
-  });
-  const [cSide, sSide] = InMemoryTransport.createLinkedPair();
-  await built.connect(sSide);
-  const client = new Client({ name: 'agentport-tools-test', version: '0.1.0' });
-  const t0 = Date.now();
+    checkOutbound,
+  };
   let ok = false;
   try {
-    await client.connect(cSide);
-    const r = await client.callTool({ name: tool.name, arguments: args }, { timeout: 35_000 });
+    const r = await invokeGeneratedInMemory(cfg, 'agentport-tools-test', tool.name, args);
     const text = r.content?.filter((x) => x.type === 'text').map((x) => x.text ?? '')[0];
     ok = r.isError !== true;
     return { ok, ...(text !== undefined && { text }), isError: r.isError === true, durationMs: Date.now() - t0 };
@@ -226,8 +213,6 @@ async function runToolTestInvoke(c: Ctx, id: string, toolId: string, args: Recor
       input: { ok, durationMs },
       status: ok ? 'ok' : 'error',
     });
-    await client.close().catch(() => undefined);
-    await built.close().catch(() => undefined);
   }
 }
 
@@ -239,7 +224,7 @@ export const serversRouter = os.router({
     );
     return { items: await Promise.all(page.items.map((r) => toMasked(c, r))), nextCursor: page.nextCursor };
   }),
-  catalog: os.catalog.handler(() => S.connectorCatalogSchema.parse(connectorCatalog)),
+  catalog: os.catalog.handler(() => connectorCatalog),
   create: os.create.handler(({ input: { body: b }, context: c }) =>
     mut(
       c,
@@ -316,8 +301,7 @@ export const serversRouter = os.router({
         const next = randomToken();
         return (await sr.updateServer(tx, r.id, { config: { ...locked.config, mcpToken: next } })) ? next : null;
       });
-      if (!token) return notFound('server');
-      return { token, endpoint: `${c.config.SELF_URL}${S.mcpEndpointPath(r.id)}` };
+      return token ? { token, endpoint: `${c.config.SELF_URL}${S.mcpEndpointPath(r.id)}` } : notFound('server');
     });
   }),
   update: os.update.handler(({ input: i, context: c }) =>
@@ -385,19 +369,13 @@ export const serversRouter = os.router({
     });
     await sr.recordTestResult(c.db, srv.id, res.ok, res.ok ? res.tools.length : null, res.runtimeEnvironment ?? null);
     if (res.ok && srv.kind === 'http') await dbRepo.chat.cacheServerToolCatalog(c.db, srv.id, res.tools);
-    return S.serverTestResultSchema.parse(res);
+    return res;
   }),
   tools: {
     list: os.tools.list.handler(async ({ input: i, context: c }) => {
-      await requireResource(
-        c,
-        await sr.getServerAccessRow(c.db, i.params.id),
-        'servers.read',
-        'server',
-        'read',
-        C.NOT_FOUND_MESSAGES.server,
-      );
-      return listTools(c.db, i.params.id);
+      const row = await sr.getServerAccessRow(c.db, i.params.id);
+      await requireResource(c, row, 'servers.read', 'server', 'read', C.NOT_FOUND_MESSAGES.server);
+      return (await sr.listApiTools(c.db, i.params.id)).map(toApiTool);
     }),
     create: os.tools.create.handler(({ input: i, context: c }) =>
       mut(
@@ -469,8 +447,7 @@ export const serversRouter = os.router({
     ),
     update: os.tools.update.handler(async ({ input: i, context: c }) => {
       const { id, toolId } = i.params;
-      if ((await authSrv(c, id, 'servers.tools.manage', 'manage')).kind === 'data_domain')
-        return C.fail('FORBIDDEN', '数据域连接不支持工具管理');
+      await authToolMgmt(c, id);
       const patch: dbRepo.servers.ApiToolPatch = {
         ...i.body,
         ...('outputSchema' in i.body ? { outputSchema: i.body.outputSchema ?? null } : {}),
@@ -494,8 +471,7 @@ export const serversRouter = os.router({
     }),
     delete: os.tools.delete.handler(async ({ input: i, context: c }) => {
       const { id, toolId } = i.params;
-      const srv = await authSrv(c, id, 'servers.tools.manage', 'manage');
-      if (srv.kind === 'data_domain') return C.fail('FORBIDDEN', '数据域连接不支持工具管理');
+      const srv = await authToolMgmt(c, id);
       const deleted = await c.db.transaction(async (tx) => {
         const cap = await sr.deleteApiTool(tx, id, toolId);
         if (!cap) return null;

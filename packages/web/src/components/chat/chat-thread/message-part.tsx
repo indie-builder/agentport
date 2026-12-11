@@ -14,9 +14,7 @@ import { defined } from '../../ui/part-class.js';
 import { Skeleton } from '../../ui/skeleton.js';
 import { AttachmentList } from './parts.js';
 
-const OpenUiBlock = lazy(async () => ({
-  default: (await import('../../../openui/renderer.js')).OpenUiBlock,
-}));
+const OpenUiBlock = lazy(async () => ({ default: (await import('../../../openui/renderer.js')).OpenUiBlock }));
 const HAS_ROOT = /^\s*root\s*=/m;
 const NOTICE_TONE = {
   ok: ['success', 'bg-success'],
@@ -24,6 +22,7 @@ const NOTICE_TONE = {
   warning: ['warning', 'bg-warning'],
   muted: ['muted', 'bg-subtle'],
 } as const;
+const fallbackMd = (program: string) => <Markdown text={`\`\`\`openui-lang\n${program}\n\`\`\``} />;
 
 export interface OpenUiSnapshot {
   conversationId?: string;
@@ -45,11 +44,7 @@ class OpenUiErrorBoundary extends Component<
   static getDerivedStateFromProps = (p: { program: string }, s: { hasError: boolean; program: string }) =>
     p.program !== s.program ? { hasError: false, program: p.program } : null;
   render() {
-    return this.state.hasError ? (
-      <Markdown text={`\`\`\`openui-lang\n${this.props.program}\n\`\`\``} />
-    ) : (
-      this.props.children
-    );
+    return this.state.hasError ? fallbackMd(this.props.program) : this.props.children;
   }
 }
 
@@ -60,21 +55,20 @@ function OpenUiSegment(p: {
   blockKey: string;
   onAction?: ((action: OpenUiAction) => void) | undefined;
   initialState?: Record<string, unknown>;
-  snapshot?: OpenUiSnapshot;
+  snapshot: OpenUiSnapshot;
 }) {
   const [invalid, setInvalid] = useState<string | null>(null);
-  if (invalid === p.program) return <Markdown text={`\`\`\`openui-lang\n${p.program}\n\`\`\``} />;
-  if (p.streaming && !HAS_ROOT.test(p.program) && !p.previousProgram) {
+  if (invalid === p.program) return fallbackMd(p.program);
+  if (p.streaming && !HAS_ROOT.test(p.program) && !p.previousProgram)
     return (
       <div role="status" aria-busy="true" className="text-sm text-muted-foreground">
         正在更新界面…
       </div>
     );
-  }
-  const skel = <Skeleton role="status" aria-busy="true" aria-label="加载中" className="h-6.5 w-full" />;
+  const { uiProgram: _a, previousUiProgram: _b, uiState: _c, ...hostProps } = p.snapshot;
   return (
     <OpenUiErrorBoundary program={p.program}>
-      <Suspense fallback={skel}>
+      <Suspense fallback={<Skeleton role="status" aria-busy="true" aria-label="加载中" className="h-6.5 w-full" />}>
         <OpenUiBlock
           program={p.program}
           streaming={p.streaming}
@@ -84,11 +78,7 @@ function OpenUiSegment(p: {
             previousProgram: p.previousProgram,
             onAction: p.onAction,
             initialState: p.initialState,
-            messageId: p.snapshot?.messageId,
-            conversationId: p.snapshot?.conversationId,
-            onToolCall: p.snapshot?.onToolCall,
-            onSaveState: p.snapshot?.onSaveState,
-            onApprove: p.snapshot?.onApprove,
+            ...hostProps,
           })}
         />
       </Suspense>
@@ -96,76 +86,97 @@ function OpenUiSegment(p: {
   );
 }
 
-function AssistantText(p: {
-  text: string;
+function TextPart(p: {
+  item: Extract<ChatItem, { kind: 'text' }>;
   openUi: boolean;
   streaming: boolean;
   onAction?: ((action: OpenUiAction) => void) | undefined;
-  snapshot?: OpenUiSnapshot;
+  openUiSnapshot?: OpenUiSnapshot;
 }) {
-  const source = p.openUi && !p.streaming && p.snapshot?.uiProgram ? p.snapshot.uiProgram : p.text;
-  const unavailablePersistedOpenUi = !p.streaming && Boolean(p.snapshot?.messageId) && !p.snapshot?.uiProgram;
+  const { item, streaming } = p;
+  const msgOpenUi =
+    item.parentToolUseId === undefined &&
+    Boolean(p.openUi || p.onAction || p.openUiSnapshot) &&
+    (item.uiFormat ? item.uiFormat === 'openui' : p.openUi);
+  const snapshot: OpenUiSnapshot = {
+    ...defined({
+      messageId: item.messageId ?? item.id?.split(':')[0],
+      uiProgram: item.uiProgram ?? undefined,
+      uiState: item.uiState ?? undefined,
+    }),
+    ...p.openUiSnapshot,
+  };
+  const unavailablePersisted = !streaming && Boolean(snapshot.messageId) && !snapshot.uiProgram;
+  const source = msgOpenUi && !streaming && snapshot.uiProgram ? snapshot.uiProgram : item.text;
   const segments = useMemo(
     () =>
-      p.openUi && !unavailablePersistedOpenUi
-        ? cachedSegmentOpenUi(source)
-        : [{ kind: 'markdown' as const, text: source }],
-    [p.openUi, unavailablePersistedOpenUi, source],
+      msgOpenUi && !unavailablePersisted ? cachedSegmentOpenUi(source) : [{ kind: 'markdown' as const, text: source }],
+    [msgOpenUi, unavailablePersisted, source],
   );
   const stateBlocks = useMemo(() => {
-    const parsed = openUiStateEnvelopeSchema.safeParse(p.snapshot?.uiState);
+    const parsed = openUiStateEnvelopeSchema.safeParse(snapshot.uiState);
     return parsed.success ? parsed.data.blocks : {};
-  }, [p.snapshot?.uiState]);
-  const prevPrograms = useMemo(() => {
-    if (!p.snapshot?.previousUiProgram) return null;
-    return new Map(
-      cachedSegmentOpenUi(p.snapshot.previousUiProgram).flatMap((s) =>
-        s.kind === 'openui' && s.blockKey !== undefined ? [[s.blockKey, s.text] as const] : [],
-      ),
-    );
-  }, [p.snapshot?.previousUiProgram]);
-
-  if (segments.length === 1 && segments[0]?.kind === 'markdown') {
-    return <Markdown text={segments[0].text} streaming={p.streaming} />;
-  }
+  }, [snapshot.uiState]);
+  const prevPrograms = useMemo(
+    () =>
+      snapshot.previousUiProgram
+        ? new Map(
+            cachedSegmentOpenUi(snapshot.previousUiProgram).flatMap((s) =>
+              s.kind === 'openui' && s.blockKey !== undefined ? [[s.blockKey, s.text] as const] : [],
+            ),
+          )
+        : null,
+    [snapshot.previousUiProgram],
+  );
+  const largePlain =
+    item.text.length > LARGE_CONTENT_CHARS &&
+    !(msgOpenUi && !unavailablePersisted && (Boolean(snapshot.uiProgram) || segments.some((s) => s.kind === 'openui')));
   let offset = 0;
+
   return (
-    <div className="flex min-w-0 flex-col gap-4">
-      {segments.map((seg) => {
-        const start = offset;
-        offset += seg.text.length + 1;
-        if (seg.kind === 'markdown') {
-          return <Markdown key={`md-${start}`} text={seg.text} streaming={p.streaming} />;
-        }
-        if (seg.blockKey === undefined) return null;
-        const st = stateBlocks[seg.blockKey];
-        return (
-          <OpenUiSegment
-            key={`openui-${seg.blockKey}`}
-            blockKey={seg.blockKey}
-            program={seg.text}
-            streaming={p.streaming}
-            onAction={p.onAction}
-            {...defined({
-              previousProgram: prevPrograms?.get(seg.blockKey),
-              initialState: isRecord(st) ? st : undefined,
-              snapshot: p.snapshot,
-            })}
-          />
-        );
-      })}
+    <div className="min-w-0">
+      {largePlain ? (
+        <CollapsibleText text={item.text} className="whitespace-pre-wrap break-words text-base text-fg" />
+      ) : segments.length === 1 && segments[0]?.kind === 'markdown' ? (
+        <Markdown text={segments[0].text} streaming={streaming} />
+      ) : (
+        <div className="flex min-w-0 flex-col gap-4">
+          {segments.map((seg) => {
+            const start = offset;
+            offset += seg.text.length + 1;
+            if (seg.kind === 'markdown') return <Markdown key={`md-${start}`} text={seg.text} streaming={streaming} />;
+            if (seg.blockKey === undefined) return null;
+            const st = stateBlocks[seg.blockKey];
+            return (
+              <OpenUiSegment
+                key={`openui-${seg.blockKey}`}
+                blockKey={seg.blockKey}
+                program={seg.text}
+                streaming={streaming}
+                onAction={p.onAction}
+                snapshot={snapshot}
+                {...defined({
+                  previousProgram: prevPrograms?.get(seg.blockKey),
+                  initialState: isRecord(st) ? st : undefined,
+                })}
+              />
+            );
+          })}
+        </div>
+      )}
+      {item.truncated && <p className="text-sm text-muted-foreground">该段内容超过单块上限，只显示了前一部分。</p>}
     </div>
   );
 }
 
-function FoldingMessageBody({ text }: { text: string }) {
+function FoldingBody({ text }: { text: string }) {
   const ref = useRef<HTMLParagraphElement>(null);
-  const [overflowing, setOverflowing] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [over, setOver] = useState(false);
+  const [open, setOpen] = useState(false);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const measure = () => setOverflowing(el.scrollHeight > 300);
+    const measure = () => setOver(el.scrollHeight > 300);
     measure();
     const obs = new ResizeObserver(measure);
     obs.observe(el);
@@ -175,50 +186,42 @@ function FoldingMessageBody({ text }: { text: string }) {
     <>
       <p
         ref={ref}
-        className={cn(
-          'whitespace-pre-wrap break-words',
-          overflowing && !expanded && 'max-h-75 overflow-hidden mask-fade-v',
-        )}
+        className={cn('whitespace-pre-wrap break-words', over && !open && 'max-h-75 overflow-hidden mask-fade-v')}
       >
         {text}
       </p>
-      {overflowing && (
+      {over && (
         <Button
           type="button"
           variant="link"
           size="sm"
-          aria-expanded={expanded}
-          aria-label={expanded ? '收起消息' : '展开完整消息'}
-          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={open}
+          aria-label={open ? '收起消息' : '展开完整消息'}
+          onClick={() => setOpen((v) => !v)}
           className="self-start"
         >
-          {expanded ? '收起' : '展开'}
+          {open ? '收起' : '展开'}
         </Button>
       )}
     </>
   );
 }
 
-export const MessagePart = memo(function MessagePart({
-  item,
-  openUi,
-  streaming,
-  onAction,
-  openUiSnapshot,
-}: {
+export const MessagePart = memo(function MessagePart(p: {
   item: Exclude<ChatItem, { kind: 'tool' }>;
   openUi: boolean;
   streaming: boolean;
   openUiSnapshot?: OpenUiSnapshot;
   onAction?: ((action: OpenUiAction) => void) | undefined;
 }) {
+  const { item } = p;
   if (item.kind === 'user') {
     return (
       <div className="flex min-w-0 flex-col gap-2">
         {item.text && (
           <Bubble align={item.self === false ? 'start' : 'end'} variant="secondary" className="max-w-[85%]">
             <BubbleContent size="lg">
-              <FoldingMessageBody text={item.text} />
+              <FoldingBody text={item.text} />
             </BubbleContent>
           </Bubble>
         )}
@@ -226,11 +229,11 @@ export const MessagePart = memo(function MessagePart({
           <AttachmentList
             label="附件"
             state="done"
-            items={item.attachments.map((att) => ({
-              ...defined({ id: att.id, downloadUrl: att.downloadUrl }),
-              name: att.filename,
-              size: att.size,
-              isImage: att.mimeType.startsWith('image/'),
+            items={item.attachments.map((a) => ({
+              ...defined({ id: a.id, downloadUrl: a.downloadUrl }),
+              name: a.filename,
+              size: a.size,
+              isImage: a.mimeType.startsWith('image/'),
             }))}
           />
         )}
@@ -248,43 +251,5 @@ export const MessagePart = memo(function MessagePart({
       </Marker>
     );
   }
-  const canRenderOpenUi = openUi || Boolean(onAction || openUiSnapshot);
-  const msgOpenUi =
-    item.parentToolUseId !== undefined || !canRenderOpenUi
-      ? false
-      : item.uiFormat
-        ? item.uiFormat === 'openui'
-        : openUi;
-  const snapshot: OpenUiSnapshot = {
-    ...defined({
-      messageId: item.messageId ?? item.id?.split(':')[0],
-      uiProgram: item.uiProgram ?? undefined,
-      uiState: item.uiState ?? undefined,
-    }),
-    ...openUiSnapshot,
-  };
-  const unavailablePersistedOpenUi = !streaming && Boolean(snapshot.messageId) && !snapshot.uiProgram;
-  const largePlain =
-    item.text.length > LARGE_CONTENT_CHARS &&
-    !(
-      msgOpenUi &&
-      !unavailablePersistedOpenUi &&
-      (Boolean(snapshot.uiProgram) || cachedSegmentOpenUi(item.text).some((s) => s.kind === 'openui'))
-    );
-  return (
-    <div className="min-w-0">
-      {largePlain ? (
-        <CollapsibleText text={item.text} className="whitespace-pre-wrap break-words text-base text-fg" />
-      ) : (
-        <AssistantText
-          text={item.text}
-          openUi={msgOpenUi}
-          streaming={streaming}
-          onAction={onAction}
-          snapshot={snapshot}
-        />
-      )}
-      {item.truncated && <p className="text-sm text-muted-foreground">该段内容超过单块上限，只显示了前一部分。</p>}
-    </div>
-  );
+  return <TextPart {...p} item={item} />;
 });

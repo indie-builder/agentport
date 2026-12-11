@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { DataTable } from '../../components/data-table.js';
-import { FilterSelect } from '../../components/filter-select.js';
+import { FilterSelect, toOpts } from '../../components/filter-select.js';
 import * as FD from '../../components/form-dialog.js';
 import { SearchInput } from '../../components/search-input.js';
 import * as St from '../../components/states.js';
@@ -17,6 +17,7 @@ import { Button } from '../../components/ui/button.js';
 import { Checkbox } from '../../components/ui/checkbox.js';
 import { FieldError, FieldLegend, FieldSet } from '../../components/ui/field.js';
 import { cn } from '../../lib/cn.js';
+import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
@@ -30,18 +31,15 @@ const KIND_LABEL: Record<S.ResourceKind, string> = {
   plugin: '插件',
   runtime_environment: '运行环境',
 };
-const KIND_OPTS = S.resourceKindSchema.options.map((v) => ({ value: v, label: KIND_LABEL[v] }));
+const PERMS = [
+  ['canUse', 'grant-can-use', '可使用', '读取与执行'],
+  ['canManage', 'grant-can-manage', '可管理', '包含全部管理操作'],
+] as const;
 
+const { businessId: bidSchema, canUse: useSchema, canManage: manageSchema } = S.resourceGrantInputSchema.shape;
 const grantSchema = z
-  .object({
-    businessId: S.resourceGrantInputSchema.shape.businessId,
-    canUse: S.resourceGrantInputSchema.shape.canUse,
-    canManage: S.resourceGrantInputSchema.shape.canManage,
-  })
-  .refine((v) => v.canUse || v.canManage, {
-    message: '至少选择「可使用」或「可管理」。',
-    path: ['canUse'],
-  });
+  .object({ businessId: bidSchema, canUse: useSchema, canManage: manageSchema })
+  .refine((v) => v.canUse || v.canManage, { message: '至少选择「可使用」或「可管理」。', path: ['canUse'] });
 
 export function GrantsSection({ canManage }: { canManage: boolean }) {
   const search = useSearch({ from: '/_shell/governance' });
@@ -54,6 +52,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
   const grants = Q.useResourceGrants(kind, resourceId);
   const upsert = Q.useUpsertResourceGrant();
   const revoke = Q.useDeleteResourceGrant();
+  const focus = useTriggerFocus();
   const [adding, setAdding] = useState(false);
   const [revoking, setRevoking] = useState<S.ResourceGrant | null>(null);
   const cache = useRef(new Map<string, S.GovernanceResource>());
@@ -61,9 +60,14 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
   for (const item of items) cache.current.set(`${kind}:${item.id}`, item);
   const selected = items.find((i) => i.id === resourceId) ?? cache.current.get(`${kind}:${resourceId}`) ?? null;
   const notFound = resources.isSuccess && !resources.hasNextPage && !settled && resourceId.length > 0 && !selected;
+  const selectedName = selected?.name ?? resourceId;
   const grantRows = grants.data ?? [];
   const go = (patch: Partial<typeof search>) =>
     void navigate({ to: '/governance', search: { ...search, ...patch }, replace: true });
+  const openAdd = (e: { currentTarget: HTMLElement }) => {
+    focus.track(e);
+    setAdding(true);
+  };
 
   const columns = mkCols<S.ResourceGrant>([
     [
@@ -101,7 +105,15 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
       'actions',
       '操作',
       (g) => (
-        <Button variant="ghost" size="sm" aria-label={`撤销 ${g.name} 的授权`} onClick={() => setRevoking(g)}>
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={`撤销 ${g.name} 的授权`}
+          onClick={(e) => {
+            focus.track(e);
+            setRevoking(g);
+          }}
+        >
           撤销
         </Button>
       ),
@@ -118,10 +130,10 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
             value={kind}
             label="资源类型"
             className="w-full min-w-0"
-            options={KIND_OPTS}
+            options={toOpts(KIND_LABEL)}
             onValueChange={(next) => {
-              const parsed = S.resourceKindSchema.safeParse(next);
-              if (parsed.success) go({ resourceKind: parsed.data, resourceId: undefined, resourceQ: undefined });
+              const p = S.resourceKindSchema.safeParse(next);
+              if (p.success) go({ resourceKind: p.data, resourceId: undefined, resourceQ: undefined });
             }}
           />
           <SearchInput
@@ -183,8 +195,8 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
           <>
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span className="min-w-0 truncate text-base font-medium text-fg" title={selected?.name ?? resourceId}>
-                  {selected?.name ?? resourceId}
+                <span className="min-w-0 truncate text-base font-medium text-fg" title={selectedName}>
+                  {selectedName}
                 </span>
                 <StatusBadge>{KIND_LABEL[kind]}</StatusBadge>
                 {selected?.ownerName && (
@@ -192,7 +204,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
                 )}
               </div>
               {canManage && (
-                <Button disabled={grants.isPending} onClick={() => setAdding(true)}>
+                <Button disabled={grants.isPending} onClick={openAdd}>
                   <Plus data-icon="inline-start" aria-hidden="true" /> 新增授权
                 </Button>
               )}
@@ -208,7 +220,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
                 description="当前仅资源所有者与平台管理员可访问。"
                 action={
                   canManage ? (
-                    <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
+                    <Button variant="outline" size="sm" onClick={openAdd}>
                       新增授权
                     </Button>
                   ) : undefined
@@ -232,13 +244,14 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
       {adding && !notFound && (
         <FD.FormDialog
           title="新增资源授权"
-          description={`${KIND_LABEL[kind]} · ${selected?.name ?? resourceId}`}
+          description={`${KIND_LABEL[kind]} · ${selectedName}`}
           className="max-w-lg sm:max-w-lg"
           submitLabel="保存授权"
           pendingLabel="正在保存…"
           draft="填写的内容会丢失。"
           schema={grantSchema}
           defaultValues={{ businessId: '', canUse: true, canManage: false }}
+          finalFocus={focus.finalFocus}
           onClose={() => setAdding(false)}
           onSubmit={async (values) => {
             await upsert.mutateAsync({ resourceKind: kind, resourceId, ...values });
@@ -250,9 +263,9 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
             return (
               <>
                 <FD.FormField control={form.control} name="businessId" label="账户" required disabled={pending}>
-                  {(field, { id, invalid, describedBy }) => (
+                  {(field, meta) => (
                     <AccountCombobox
-                      id={id}
+                      {...meta}
                       label="账户"
                       value={field.value}
                       onChange={(bid) => field.onChange(bid)}
@@ -260,8 +273,6 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
                       excludeBusinessIds={grantRows.map((g) => g.businessId)}
                       inputRef={field.ref}
                       onBlur={field.onBlur}
-                      invalid={invalid}
-                      describedBy={describedBy}
                     />
                   )}
                 </FD.FormField>
@@ -270,12 +281,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
                     权限
                   </FieldLegend>
                   <div className="flex flex-col gap-2">
-                    {(
-                      [
-                        ['canUse', 'grant-can-use', '可使用', '读取与执行'],
-                        ['canManage', 'grant-can-manage', '可管理', '包含全部管理操作'],
-                      ] as const
-                    ).map(([name, id, title, hint]) => (
+                    {PERMS.map(([name, id, title, hint]) => (
                       <Controller
                         key={name}
                         control={form.control}
@@ -309,6 +315,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
           open
           title="撤销资源授权"
           description={`撤销后「${revoking.name}」将失去对该资源的${revoking.canManage ? '管理' : '使用'}权限。`}
+          finalFocus={focus.finalFocus}
           onClose={() => setRevoking(null)}
           onConfirm={async () => {
             await revoke.mutateAsync(revoking);

@@ -11,15 +11,14 @@ import {
   jobStatusLabel,
   jobStatusTone,
   type KnowledgeCaps,
-  QueryView,
   sourceStatusLabel,
-} from '../../../components/knowledge/knowledge-shared.js';
+} from '../../../components/knowledge/knowledge-common.js';
 import {
   Collapsible as MotionCollapsible,
   CollapsibleContent as MotionCollapsibleContent,
 } from '../../../components/motion-collapsible.js';
 import { PageToolbar } from '../../../components/page.js';
-import { EmptyState } from '../../../components/states.js';
+import { EmptyState, ErrorState, LoadingState } from '../../../components/states.js';
 import { StatusBadge } from '../../../components/status-badge.js';
 import { Button } from '../../../components/ui/button.js';
 import { Checkbox } from '../../../components/ui/checkbox.js';
@@ -55,6 +54,8 @@ import { toast, toastError, toastSuccess } from '../../../lib/toast.js';
 import { provOf, sourceSummary } from './source-connectors.js';
 import { SourceDialog } from './source-dialog.js';
 
+const SOURCE_TONE = { active: 'success', auth_error: 'danger', paused: 'outline', disabled: 'outline' } as const;
+
 export function SourcesTab({
   baseId,
   caps,
@@ -75,16 +76,15 @@ export function SourcesTab({
   const sync = useSyncKnowledgeSource(baseId);
   const jobs = useKnowledgeJobs(baseId);
   const client = useQueryClient();
-  const [creating, setCreating] = useState(false);
   const [selected, setSelected] = useState<string | null>(sourceId ?? null);
   useEffect(() => setSelected(sourceId ?? null), [sourceId]);
   const selectSource = (id: string | null) => {
     setSelected(id);
     onSelectSource(id ?? undefined);
   };
+  const [dialog, setDialog] = useState<'new' | KnowledgeSource | null>(null);
   const [deleting, setDeleting] = useState<KnowledgeSource | null>(null);
   const [deleteDocs, setDeleteDocs] = useState(false);
-  const [editing, setEditing] = useState<KnowledgeSource | null>(null);
   const [syncJobs, setSyncJobs] = useState<Array<{ id: string; sourceId: string }>>([]);
   const [probeJobs, setProbeJobs] = useState<Record<string, string>>({});
   const settledRef = useRef(new Set<string>());
@@ -94,21 +94,17 @@ export function SourcesTab({
 
   useEffect(() => {
     const gone = missingSync.filter((e, i) => !settledRef.current.has(e.id) && isMissingJob(syncDetails[i]?.error));
-    if (!gone.length) return;
-    for (const e of gone) settledRef.current.add(e.id);
-    setSyncJobs((prev) => prev.filter((e) => !gone.some((g) => g.id === e.id)));
-    toast.warning('同步任务已不存在，可能来源已删除；请刷新来源列表');
-  }, [missingSync, syncDetails]);
-
-  useEffect(() => {
-    const knownSync = new Map<string, KnowledgeJob>();
-    for (const j of jobs.data ?? []) knownSync.set(j.id, j);
+    if (gone.length) {
+      for (const e of gone) settledRef.current.add(e.id);
+      setSyncJobs((prev) => prev.filter((e) => !gone.some((g) => g.id === e.id)));
+      toast.warning('同步任务已不存在，可能来源已删除；请刷新来源列表');
+    }
+    const known = new Map<string, KnowledgeJob>((jobs.data ?? []).map((j) => [j.id, j]));
     missingSync.forEach((e, i) => {
-      const j = syncDetails[i]?.data;
-      if (j) knownSync.set(e.id, j);
+      if (syncDetails[i]?.data) known.set(e.id, syncDetails[i].data);
     });
     const done = syncJobs.filter(
-      (e) => !settledRef.current.has(e.id) && isTerminalKnowledgeJob(knownSync.get(e.id)?.status),
+      (e) => !settledRef.current.has(e.id) && isTerminalKnowledgeJob(known.get(e.id)?.status),
     );
     if (!done.length) return;
     for (const e of done) {
@@ -117,55 +113,82 @@ export function SourcesTab({
     }
     for (const k of [knowledgeKeys.sources(baseId), knowledgeKeys.documents(baseId), knowledgeKeys.jobs(baseId)])
       void client.invalidateQueries({ queryKey: k });
-    const failed = done.map((e) => knownSync.get(e.id)).find((j) => j?.status === 'failed');
+    const failed = done.map((e) => known.get(e.id)).find((j) => j?.status === 'failed');
     if (failed)
       toastError(new Error(knowledgeJobErrorText(failed.error) ?? '来源同步失败，已保留失败原因，可修正后重试'));
   }, [baseId, client, jobs.data, missingSync, syncDetails, syncJobs]);
+
+  const list = sources.data ?? [];
+  const runTest = (id: string) =>
+    test.mutate(id, {
+      onSuccess: (r) => {
+        setProbeJobs((prev) => ({ ...prev, [id]: r.jobId }));
+        toastSuccess('已提交连接测试，结果见下方');
+      },
+      onError: toastError,
+    });
+  const runSync = (id: string) =>
+    sync.mutate(id, {
+      onSuccess: (r) => {
+        selectSource(id);
+        setSyncJobs((prev) => [...prev, { id: r.jobId, sourceId: id }]);
+        toastSuccess('已提交同步任务');
+      },
+      onError: toastError,
+    });
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <PageToolbar>
         <span role="status" className="text-xs text-muted-foreground">
-          {sources.isPending ? '加载中…' : sources.isError ? '数量不可用' : `${sources.data?.length ?? 0} 个来源`}
+          {sources.isPending ? '加载中…' : sources.isError ? '数量不可用' : `${list.length} 个来源`}
         </span>
         {caps.sources && (
-          <Button className="ml-auto" onClick={() => setCreating(true)}>
+          <Button className="ml-auto" onClick={() => setDialog('new')}>
             <Plus data-icon="inline-start" aria-hidden="true" /> 新建来源
           </Button>
         )}
       </PageToolbar>
-      <QueryView
-        pending={sources.isPending}
-        error={sources.isError && !sources.isFetchNextPageError ? sources.error : null}
-        onRetry={() => void sources.refetch()}
-        empty={Boolean(sources.data && !sources.data.length)}
-        emptyProps={{
-          variant: 'stage',
-          scale: 'section',
-          specimen: 'connectors',
-          title: '接入外部数据源',
-          description: '定时同步外部文档库或站点内容，保持知识库持续更新。',
-          action: caps.sources ? (
-            <Button onClick={() => setCreating(true)}>
-              <Plus data-icon="inline-start" aria-hidden="true" /> 新建来源
-            </Button>
-          ) : undefined,
-          footer: caps.sources ? undefined : '当前账户没有管理外部来源的权限。',
-        }}
-      >
+      {sources.isPending ? (
+        <LoadingState />
+      ) : sources.isError && !sources.isFetchNextPageError ? (
+        <ErrorState error={sources.error} onRetry={() => void sources.refetch()} />
+      ) : !list.length ? (
+        <EmptyState
+          variant="stage"
+          scale="section"
+          specimen="connectors"
+          title="接入外部数据源"
+          description="定时同步外部文档库或站点内容，保持知识库持续更新。"
+          action={
+            caps.sources ? (
+              <Button onClick={() => setDialog('new')}>
+                <Plus data-icon="inline-start" aria-hidden="true" /> 新建来源
+              </Button>
+            ) : undefined
+          }
+          footer={caps.sources ? undefined : '当前账户没有管理外部来源的权限。'}
+        />
+      ) : (
         <ul className="flex flex-col">
-          {(sources.data ?? []).map((s) => {
+          {list.map((s) => {
             const p = provOf(s.type);
-            const Icon = p.icon;
             const lastSt = s.lastSyncStatus
               ? (jobStatusLabel[s.lastSyncStatus as keyof typeof jobStatusLabel] ?? s.lastSyncStatus)
               : null;
+            const probeId = probeJobs[s.id];
+            const syncTitle =
+              s.status !== 'active'
+                ? '来源未启用，无法同步'
+                : sync.isPending
+                  ? '正在提交同步任务'
+                  : '立即提交一次同步任务';
             return (
               <li key={s.id} className="border-b py-3 last:border-b-0">
                 <MotionCollapsible open={selected === s.id} className="flex min-w-0 flex-col gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-3">
                     <span className="flex size-7 shrink-0 items-center justify-center rounded-item border border-line text-muted-foreground">
-                      <Icon className="size-3.5" aria-hidden="true" />
+                      <p.icon className="size-3.5" aria-hidden="true" />
                     </span>
                     <ButtonPrimitive
                       aria-label={`查看来源 ${s.name}`}
@@ -176,11 +199,7 @@ export function SourcesTab({
                       {s.name}
                     </ButtonPrimitive>
                     <StatusBadge tone="outline">{p.label}</StatusBadge>
-                    <StatusBadge
-                      tone={s.status === 'active' ? 'success' : s.status === 'auth_error' ? 'danger' : 'outline'}
-                    >
-                      {sourceStatusLabel[s.status]}
-                    </StatusBadge>
+                    <StatusBadge tone={SOURCE_TONE[s.status]}>{sourceStatusLabel[s.status]}</StatusBadge>
                     <span className="text-xs text-muted-foreground">
                       上次同步 {lastSt ? `${lastSt} · ` : ''}
                       {formatRelative(s.lastSyncAt)}
@@ -192,15 +211,7 @@ export function SourcesTab({
                           size="sm"
                           disabled={test.isPending}
                           title="提交一次只读远程连接测试，结果写入任务"
-                          onClick={() =>
-                            test.mutate(s.id, {
-                              onSuccess: (r) => {
-                                setProbeJobs((prev) => ({ ...prev, [s.id]: r.jobId }));
-                                toastSuccess('已提交连接测试，结果见下方');
-                              },
-                              onError: toastError,
-                            })
-                          }
+                          onClick={() => runTest(s.id)}
                         >
                           检查配置
                         </Button>
@@ -210,23 +221,8 @@ export function SourcesTab({
                           variant="outline"
                           size="sm"
                           disabled={sync.isPending || s.status !== 'active'}
-                          title={
-                            s.status !== 'active'
-                              ? '来源未启用，无法同步'
-                              : sync.isPending
-                                ? '正在提交同步任务'
-                                : '立即提交一次同步任务'
-                          }
-                          onClick={() =>
-                            sync.mutate(s.id, {
-                              onSuccess: (r) => {
-                                selectSource(s.id);
-                                setSyncJobs((prev) => [...prev, { id: r.jobId, sourceId: s.id }]);
-                                toastSuccess('已提交同步任务');
-                              },
-                              onError: toastError,
-                            })
-                          }
+                          title={syncTitle}
+                          onClick={() => runSync(s.id)}
                         >
                           立即同步
                         </Button>
@@ -237,7 +233,7 @@ export function SourcesTab({
                             variant="ghost"
                             size="icon-sm"
                             aria-label={`编辑来源 ${s.name}`}
-                            onClick={() => setEditing(s)}
+                            onClick={() => setDialog(s)}
                           >
                             <Pencil />
                           </Button>
@@ -258,7 +254,7 @@ export function SourcesTab({
                   </div>
                   <span className="truncate text-xs text-muted-foreground">{sourceSummary(s)}</span>
                   {s.lastError && <span className="text-sm text-danger">{s.lastError}</span>}
-                  {probeJobs[s.id] && <SourceProbeStatus jobId={probeJobs[s.id] ?? ''} />}
+                  {probeId && <SourceProbeStatus jobId={probeId} />}
                   <MotionCollapsibleContent animated>
                     <SourceRuns sourceId={s.id} onOpenDocument={onOpenDocument} />
                   </MotionCollapsibleContent>
@@ -267,16 +263,13 @@ export function SourcesTab({
             );
           })}
         </ul>
-      </QueryView>
+      )}
       <CursorListFooter query={sources} autoDrain label="其余来源" className="justify-start" />
-      {(creating || editing) && (
+      {dialog && (
         <SourceDialog
           baseId={baseId}
-          {...(editing ? { source: editing } : {})}
-          onClose={() => {
-            setCreating(false);
-            setEditing(null);
-          }}
+          {...(dialog === 'new' ? {} : { source: dialog })}
+          onClose={() => setDialog(null)}
         />
       )}
       {deleting && (
@@ -290,10 +283,7 @@ export function SourcesTab({
           }
           onClose={() => setDeleting(null)}
           onConfirm={async () => {
-            await remove.mutateAsync({
-              sourceId: deleting.id,
-              documents: deleteDocs ? 'delete' : 'keep',
-            });
+            await remove.mutateAsync({ sourceId: deleting.id, documents: deleteDocs ? 'delete' : 'keep' });
             if (selected === deleting.id) selectSource(null);
             toastSuccess('来源已删除');
           }}
@@ -312,13 +302,12 @@ function SourceProbeStatus({ jobId }: { jobId: string }) {
   const job = useKnowledgeJobDetail(jobId);
   if (job.isPending) return <span className="text-xs text-muted-foreground">连接测试进行中…</span>;
   if (job.isError) return <span className="text-sm text-danger">连接测试结果没有加载出来。</span>;
-  const st = job.data?.status;
-  const res = job.data?.result;
+  const { status: st, result: res, error } = job.data ?? {};
   if (!res)
     return (
       <span className="text-xs text-muted-foreground">
         连接测试{st === 'failed' ? '失败' : st === 'cancelled' ? '已取消' : '进行中'}
-        {st !== 'cancelled' && job.data?.error ? ` · ${knowledgeJobErrorText(job.data.error)}` : ''}
+        {st !== 'cancelled' && error ? ` · ${knowledgeJobErrorText(error)}` : ''}
       </span>
     );
   return (
@@ -356,23 +345,26 @@ function SyncRunItems({
   return (
     <div className="flex flex-col gap-2">
       <ul className="flex flex-col gap-1">
-        {rows.map((it) => (
-          <li key={it.id} className="flex flex-wrap items-center gap-2 text-sm">
-            <StatusBadge tone={it.status === 'failed' ? 'danger' : 'outline'}>
-              {it.status === 'failed' ? '失败' : '跳过'}
-            </StatusBadge>
-            <span className="font-mono text-xs text-muted-foreground">{it.externalId}</span>
-            <span className="text-danger">
-              {it.code}
-              {it.message ? `: ${it.message}` : ''}
-            </span>
-            {it.documentId && (
-              <Button variant="link" size="xs" onClick={() => onOpenDocument(it.documentId ?? '')}>
-                打开文档
-              </Button>
-            )}
-          </li>
-        ))}
+        {rows.map((it) => {
+          const docId = it.documentId;
+          return (
+            <li key={it.id} className="flex flex-wrap items-center gap-2 text-sm">
+              <StatusBadge tone={it.status === 'failed' ? 'danger' : 'outline'}>
+                {it.status === 'failed' ? '失败' : '跳过'}
+              </StatusBadge>
+              <span className="font-mono text-xs text-muted-foreground">{it.externalId}</span>
+              <span className="text-danger">
+                {it.code}
+                {it.message ? `: ${it.message}` : ''}
+              </span>
+              {docId && (
+                <Button variant="link" size="xs" onClick={() => onOpenDocument(docId)}>
+                  打开文档
+                </Button>
+              )}
+            </li>
+          );
+        })}
       </ul>
       <CursorListFooter query={items} label="逐项结果" errorTitle="内容没有加载出来" className="justify-start" />
     </div>
@@ -381,27 +373,28 @@ function SyncRunItems({
 
 function SourceRuns({ sourceId, onOpenDocument }: { sourceId: string; onOpenDocument: (id: string) => void }) {
   const runs = useKnowledgeSourceRuns(sourceId);
+  const list = runs.data ?? [];
   return (
     <div className="flex min-w-0 flex-col gap-1 rounded-item bg-sunken/40 p-2">
       <span className="text-sm font-medium text-muted-foreground">同步记录</span>
-      {runs.isPending && <span className="text-xs text-muted-foreground">加载中…</span>}
-      {runs.isError && (
+      {runs.isPending ? (
+        <span className="text-xs text-muted-foreground">加载中…</span>
+      ) : runs.isError ? (
         <Button variant="link" size="xs" onClick={() => void runs.refetch()}>
           同步记录没有加载出来，重试
         </Button>
-      )}
-      {runs.data && !runs.data.length && (
+      ) : !list.length ? (
         <EmptyState variant="idle" scale="inline" icon={<Clock aria-hidden="true" />} title="还没有同步记录" />
-      )}
-      {(runs.data?.length ?? 0) > 0 && (
+      ) : (
         <Timeline aria-label="同步记录">
-          {(runs.data ?? []).map((r) => {
+          {list.map((r) => {
             const st =
               r.status === 'succeeded'
-                ? ('complete' as const)
+                ? 'complete'
                 : r.status === 'running' || r.status === 'queued'
-                  ? ('current' as const)
+                  ? 'current'
                   : undefined;
+            const at = r.startedAt ?? r.createdAt;
             return (
               <TimelineItem key={r.id} value={r.id} density="compact" size="xs" {...(st ? { status: st } : {})}>
                 <TimelineMarker tone={r.status === 'failed' ? 'danger' : 'default'} />
@@ -415,9 +408,7 @@ function SourceRuns({ sourceId, onOpenDocument }: { sourceId: string; onOpenDocu
                       </span>
                     </span>
                   </TimelineTitle>
-                  <TimelineTime dateTime={r.startedAt ?? r.createdAt}>
-                    {formatDateTime(r.startedAt ?? r.createdAt)}
-                  </TimelineTime>
+                  <TimelineTime dateTime={at}>{formatDateTime(at)}</TimelineTime>
                 </div>
                 {r.error && (
                   <TimelineDescription size="xs" tone="danger">
@@ -427,7 +418,7 @@ function SourceRuns({ sourceId, onOpenDocument }: { sourceId: string; onOpenDocu
                 <Disclosure
                   label={`逐项结果${r.stats.failed > 0 ? ` · 失败 ${r.stats.failed}` : ''}`}
                   className="ps-2"
-                  triggerClassName="rounded-icon outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  triggerClassName="rounded-icon"
                 >
                   <div className="mt-1">
                     <SyncRunItems sourceId={sourceId} syncRunId={r.id} onOpenDocument={onOpenDocument} />

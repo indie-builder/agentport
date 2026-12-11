@@ -17,8 +17,7 @@ export async function testConnection(
 ): Promise<S.ServerTestResult> {
   const t0 = Date.now();
   try {
-    let url: string;
-    let headers: Record<string, string>;
+    let [url, headers]: [string, Record<string, string>] = ['', {}];
     if (server.kind === 'http') {
       await assertSafeUrl(server.url, nodeEnv);
       [url, headers] = [server.url, server.headers];
@@ -26,9 +25,7 @@ export async function testConnection(
       await assertServerEndpoint(server.baseUrl, { nodeEnv, allowlist: privateHostAllowlist });
       if (!self) throw new Error('generated server requires platform MCP endpoint info');
       [url, headers] = [`${self.baseUrl}${S.mcpEndpointPath(server.id)}`, { authorization: `Bearer ${self.token}` }];
-    } else {
-      throw new Error('stdio server 只能在沙盒内测试');
-    }
+    } else throw new Error('stdio server 只能在沙盒内测试');
     const transport = new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers, redirect: 'error' } });
     const client = new Client({ name: 'agentport', version: '0.1.0' });
     try {
@@ -49,17 +46,15 @@ export async function testConnection(
     return { ok: false, tools: [], error, durationMs };
   }
 }
-
 export async function testStdioInSandbox(
   serverId: string,
   logger: TestLogger,
   options: { runtimeEnvironmentId?: string | null; timeoutMs?: number; redisUrl: string },
 ): Promise<S.ServerTestResult> {
-  const timeoutMs = options.timeoutMs ?? S.SANDBOX_PROBE_WAIT_TIMEOUT_MS;
-  const t0 = Date.now();
-  const payload: S.SandboxProbeJob = {
+  const [timeoutMs, t0] = [options.timeoutMs ?? S.SANDBOX_PROBE_WAIT_TIMEOUT_MS, Date.now()];
+  const payload = {
     serverId,
-    ...(options.runtimeEnvironmentId ? { runtimeEnvironmentId: options.runtimeEnvironmentId } : {}),
+    ...(options.runtimeEnvironmentId && { runtimeEnvironmentId: options.runtimeEnvironmentId }),
   };
   const res = await runQueueJobAndWait({
     redisUrl: options.redisUrl,

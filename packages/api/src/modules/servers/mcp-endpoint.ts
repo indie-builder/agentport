@@ -10,11 +10,10 @@ import { INVALID_BEARER_TOKEN_MESSAGE } from '../../http/errors.js';
 import { isRunCancelRequested, publishChannelEventSafely } from '../../queue/producer.js';
 import { buildDataDomainServer } from '../data-domains/mcp.js';
 import { buildKnowledgeServer } from '../knowledge/mcp.js';
+import { toApiTool } from '../mcp-kit.js';
 import * as AP from '../runs/approval-policy.js';
-import { summarizeToolArguments } from '../runs/tool-arguments.js';
 import { checkOutboundToolArgs } from '../security/outbound-policy.js';
 import { buildGeneratedServer } from './generated.js';
-import { listTools } from './repo.js';
 
 export async function requestToolApproval(
   app: AppContext,
@@ -39,13 +38,12 @@ export async function requestToolApproval(
       toolName,
       decisionHash: dec.decisionHash,
       expiresAt: new Date(Date.now() + config.APPROVAL_WAIT_MS),
-      argumentsSummary: summarizeToolArguments(args),
+      argumentsSummary: AP.summarizeToolArguments(args),
     });
     if (created.approvedAt !== null || created.deniedAt !== null) return created;
     const owner = await repo.runs.getRunInitiator(tx, runId);
     if (owner === null) return created;
-    const srv = await repo.servers.getServer(tx, serverId);
-    const eventId = newId('webhookEvent');
+    const [srv, eventId] = [await repo.servers.getServer(tx, serverId), newId('webhookEvent')];
     const data = {
       runId,
       approvalId: created.id,
@@ -69,22 +67,23 @@ export async function requestToolApproval(
   });
   if (!apr) fail('CONFLICT', '工具审批判定已变更，调用未执行');
   if (apr.approvedAt !== null || apr.deniedAt !== null) return apr;
-
   const chId = apr.channelId;
   const recipients =
     chId !== null
-      ? await repo.channels.listChannelApproverBusinessIds(db, chId).catch((err: unknown) => {
-          log.warn({ err, channelId: chId, approvalId: apr.id }, 'channel approver lookup failed');
-          return [];
-        })
+      ? await repo.channels
+          .listChannelApproverBusinessIds(db, chId)
+          .catch(
+            (err: unknown) => (
+              log.warn({ err, channelId: chId, approvalId: apr.id }, 'channel approver lookup failed'),
+              []
+            ),
+          )
       : await repo.runs
           .getRunInitiator(db, runId)
           .then((id) => (id === null ? [] : [id]))
-          .catch((err: unknown) => {
-            log.warn({ err, runId, approvalId: apr.id }, 'approval recipient lookup failed');
-            return [];
-          });
-
+          .catch(
+            (err: unknown) => (log.warn({ err, runId, approvalId: apr.id }, 'approval recipient lookup failed'), []),
+          );
   const note = {
     kind: 'approval' as const,
     title: chId !== null ? '频道工具调用等待审批' : '工具调用等待审批',
@@ -112,7 +111,6 @@ export async function requestToolApproval(
   }
   return apr;
 }
-
 export async function validRunToken(
   c: RequestContext,
   runId: string | null,
@@ -136,7 +134,6 @@ export async function validRunToken(
     tokenMatches(rt.hash, token, hashMcpToken)
   );
 }
-
 function handlerFor(app: AppContext, serverId: string, runId: string | null): McpHttpHandler {
   const { db, config } = app;
   return createMcpHandler(
@@ -151,48 +148,44 @@ function handlerFor(app: AppContext, serverId: string, runId: string | null): Mc
         snap === null && typeof cfg.url === 'string' ? cfg.url : typeof cfg.baseUrl === 'string' ? cfg.baseUrl : '';
       const headers = src.secretsEncrypted ? await decryptSecrets(src.secretsEncrypted, config.APP_SECRET_KEY) : {};
       const [tools, agentId] = await Promise.all([
-        snap?.tools ?? listTools(db, serverId),
+        snap?.tools ?? repo.servers.listApiTools(db, serverId).then((rs) => rs.map(toApiTool)),
         runId === null ? null : repo.runs.getRunAgentId(db, runId),
       ]);
-      const runOpts =
-        runId === null
-          ? {}
-          : {
-              evaluateApproval: AP.createApprovalEvaluator({ db, runId, serverId, secretKey: config.APP_SECRET_KEY }),
-              isRunActive: async () => (await repo.runs.isRunActive(db, runId)) && !(await isRunCancelRequested(runId)),
-              onApprovalRequired: async (
-                toolName: string,
-                args: Record<string, unknown>,
-                dec: { decisionHash: string },
-              ) => {
-                await requestToolApproval(app, runId, serverId, toolName, args, dec);
-              },
-            };
-      return buildGeneratedServer({
+      const base = {
         name: src.name,
         baseUrl,
         headers,
         tools,
         nodeEnv: config.NODE_ENV,
         privateHostAllowlist: config.GENERATED_PRIVATE_HOST_ALLOWLIST,
+      };
+      return buildGeneratedServer({
+        ...base,
         checkOutbound: (t, a) => checkOutboundToolArgs({ db, agentId, runId, sourceId: `${serverId}/${t}`, args: a }),
         onDenied: (t, a, ids) =>
           AP.auditToolPolicyDenial(app, { runId, serverId, toolName: t, args: a, ...(ids && { matchedRuleIds: ids }) }),
-        ...runOpts,
+        ...(runId !== null && {
+          evaluateApproval: AP.createApprovalEvaluator({ db, runId, serverId, secretKey: config.APP_SECRET_KEY }),
+          isRunActive: async () => (await repo.runs.isRunActive(db, runId)) && !(await isRunCancelRequested(runId)),
+          onApprovalRequired: async (t, a, d) => {
+            await requestToolApproval(app, runId, serverId, t, a, d);
+          },
+        }),
       });
     },
     { onerror: (err) => app.log.error({ err, serverId, runId }, 'mcp endpoint error') },
   );
 }
-
 export async function serverMcpResponse(request: Request, c: RequestContext, serverId: string): Promise<Response> {
   const row = await repo.servers.getServer(c.db, serverId);
-  const runId = request.headers.get('x-agentport-run-id');
-  const token = bearerToken(request.headers.get('authorization') ?? undefined);
-  const reject = (): never => {
-    c.responseHeaders.set('WWW-Authenticate', 'Bearer realm="agentport-mcp"');
-    fail('UNAUTHORIZED', INVALID_BEARER_TOKEN_MESSAGE);
-  };
+  const [runId, token] = [
+    request.headers.get('x-agentport-run-id'),
+    bearerToken(request.headers.get('authorization') ?? undefined),
+  ];
+  const reject = (): never => (
+    c.responseHeaders.set('WWW-Authenticate', 'Bearer realm="agentport-mcp"'),
+    fail('UNAUTHORIZED', INVALID_BEARER_TOKEN_MESSAGE)
+  );
   if (row?.kind === 'knowledge' || row?.kind === 'data_domain') {
     if (runId === null || !(await validRunToken(c, runId, serverId, token))) return reject();
     const base = { db: c.db, serverId, runId, secretKey: c.config.APP_SECRET_KEY };

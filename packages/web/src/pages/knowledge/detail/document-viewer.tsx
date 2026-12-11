@@ -4,28 +4,28 @@ import { useEffect, useState } from 'react';
 
 import { CodeBlock } from '../../../components/code-block.js';
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
+import { DialogShell } from '../../../components/dialog-shell.js';
+import { FilterSelect } from '../../../components/filter-select.js';
 import { KnowledgeImage, stripImageReferences } from '../../../components/knowledge/knowledge-citations.js';
 import {
   documentStatusLabel,
   documentStatusTone,
-  focusOf,
   isAudioMimeType,
   locatorLabel,
-  ModalDialog,
-  QueryView,
-  SimpleSelect,
   toastMut,
   TreeItemButton,
   versionLabel,
-} from '../../../components/knowledge/knowledge-shared.js';
+} from '../../../components/knowledge/knowledge-common.js';
 import { Markdown } from '../../../components/markdown.js';
 import { PageSection } from '../../../components/page.js';
 import { ReaderToolbar } from '../../../components/reader-toolbar.js';
-import { EmptyState, LoadingState } from '../../../components/states.js';
+import { EmptyState, ErrorState, LoadingState } from '../../../components/states.js';
 import { StatusBadge } from '../../../components/status-badge.js';
 import { Button } from '../../../components/ui/button.js';
+import { Dialog } from '../../../components/ui/dialog.js';
 import { api, type KnowledgeChunk } from '../../../lib/api.js';
 import { cn } from '../../../lib/cn.js';
+import { focusOf, guardedOpenChange, useDialogClose } from '../../../lib/dialog-guard.js';
 import { formatRelative } from '../../../lib/format.js';
 import { knowledgeJobErrorText } from '../../../lib/knowledge-errors.js';
 import {
@@ -45,27 +45,12 @@ import {
 import { toastError, toastSuccess } from '../../../lib/toast.js';
 import { ChunkDialog, DocumentDiffDialog, ManualDraftDialog, versionOptions } from './document-viewer-dialogs.js';
 
-const imgRole = (c: KnowledgeChunk) =>
-  c.metadata?.imageRole === 'ocr'
-    ? 'OCR'
-    : c.metadata?.imageRole === 'caption'
-      ? '图片描述'
-      : c.metadata?.imageRole === 'vector'
-        ? '图片向量'
-        : null;
+const IMG_ROLE = { ocr: 'OCR', caption: '图片描述', vector: '图片向量' } as const;
 const chunkLoc = (c: KnowledgeChunk) =>
   locatorLabel(c.locator) ??
   (c.pageFrom !== null ? `第 ${c.pageFrom}${c.pageTo && c.pageTo !== c.pageFrom ? `–${c.pageTo}` : ''} 页` : null);
 
-export function DocumentViewer({
-  document: doc,
-  documents,
-  canManage,
-  canPublish,
-  onSelect,
-  onClose,
-  onEdit,
-}: {
+export function DocumentViewer(p: {
   document: KnowledgeDocument;
   documents: KnowledgeDocument[];
   canManage: boolean;
@@ -74,6 +59,7 @@ export function DocumentViewer({
   onClose: () => void;
   onEdit: () => void;
 }) {
+  const doc = p.document;
   const { versions } = useKnowledgeDocumentVersions(doc.id);
   const curVerId = versions.find((v) => v.isCurrent)?.id ?? doc.currentVersionId;
   const [selVerId, setSelVerId] = useState<string | null>(null);
@@ -103,13 +89,12 @@ export function DocumentViewer({
   const [sub, setSub] = useState<
     | { kind: 'chunk'; chunk?: KnowledgeChunk }
     | { kind: 'delChunk'; chunk: KnowledgeChunk }
-    | { kind: 'manual' }
-    | { kind: 'rollback' }
+    | { kind: 'manual' | 'rollback' }
     | { kind: 'diff'; trigger: HTMLElement | null }
     | null
   >(null);
 
-  const chunkItems = chunks.data?.pages.flatMap((p) => p.items) ?? [];
+  const chunkItems = chunks.data?.pages.flatMap((pg) => pg.items) ?? [];
   const identity = doc.sourcePath ?? details.data?.originalFilename ?? doc.title;
   const isDraft = selVer?.metadata.publication === 'draft';
   const manual = doc.contentKind === 'document' && doc.sourceType === 'manual';
@@ -117,6 +102,8 @@ export function DocumentViewer({
   const audioMeta = selVer ? knowledgeAudioMetadataSchema.safeParse(selVer.metadata.audio) : null;
   const audioNoTime = audio && selVer !== undefined && (audioMeta?.success !== true || !audioMeta.data.segments.length);
   const sumBusy = doc.summaryStatus === 'pending' || doc.summaryStatus === 'generating';
+  const busy = toggle.isPending || remove.isPending;
+  const dialog = useDialogClose(p.onClose);
 
   useEffect(() => {
     if (!tagJobId || !isTerminalKnowledgeJob(tagJob.data?.status)) return;
@@ -127,383 +114,378 @@ export function DocumentViewer({
 
   return (
     <>
-      <ModalDialog
-        title={doc.title}
-        className="max-h-[85dvh] max-w-275 sm:max-w-275"
-        pending={toggle.isPending || remove.isPending}
-        onClose={onClose}
+      <Dialog
+        open={dialog.open}
+        onOpenChangeComplete={dialog.onOpenChangeComplete}
+        onOpenChange={guardedOpenChange(busy, dialog.close)}
       >
-        <div
-          className={cn(
-            'grid min-w-0 gap-5 md:items-start',
-            sidebar ? 'md:grid-cols-[320px_minmax(0,1fr)]' : 'md:grid-cols-1',
-          )}
-        >
-          {sidebar && (
-            <nav
-              id="knowledge-document-files"
-              aria-label="知识文档"
-              className="flex min-w-0 flex-col gap-0.5 md:sticky md:top-0 md:max-h-[calc(85dvh-9rem)] md:overflow-y-auto"
-            >
-              {!documents.length && <EmptyState variant="filter" scale="inline" title="当前筛选没有文档" />}
-              {documents.map((it) => (
-                <TreeItemButton
-                  key={it.id}
-                  active={it.id === doc.id}
-                  className="w-full flex-col gap-0.5"
-                  onClick={() => onSelect(it)}
-                >
-                  <span className="truncate" title={it.title}>
-                    {it.title}
-                  </span>
-                  <span className="truncate text-xs">{documentStatusLabel[it.status]}</span>
-                </TreeItemButton>
-              ))}
-            </nav>
-          )}
-          <div className="flex min-w-0 flex-col gap-4">
-            <div className="flex min-w-0 items-start gap-1">
-              <Button
-                variant="muted"
-                size="icon"
-                aria-label={sidebar ? '收起文件列表' : '展开文件列表'}
-                title={sidebar ? '收起文件列表' : '展开文件列表'}
-                aria-expanded={sidebar}
-                aria-controls="knowledge-document-files"
-                onClick={() => setSidebar((o) => !o)}
-                className="hidden shrink-0 md:inline-flex"
+        <DialogShell title={doc.title} className="max-h-[85dvh] max-w-275 sm:max-w-275" closeDisabled={busy}>
+          <div
+            className={cn(
+              'grid min-w-0 gap-5 md:items-start',
+              sidebar ? 'md:grid-cols-[320px_minmax(0,1fr)]' : 'md:grid-cols-1',
+            )}
+          >
+            {sidebar && (
+              <nav
+                id="knowledge-document-files"
+                aria-label="知识文档"
+                className="flex min-w-0 flex-col gap-0.5 md:sticky md:top-0 md:max-h-[calc(85dvh-9rem)] md:overflow-y-auto"
               >
-                <PanelLeftDashed />
-              </Button>
-              <div className="min-w-0 flex-1">
-                <ReaderToolbar
-                  identity={
-                    <span className="block truncate" title={identity}>
-                      {identity}
+                {!p.documents.length && <EmptyState variant="filter" scale="inline" title="当前筛选没有文档" />}
+                {p.documents.map((it) => (
+                  <TreeItemButton
+                    key={it.id}
+                    active={it.id === doc.id}
+                    className="w-full flex-col gap-0.5"
+                    onClick={() => p.onSelect(it)}
+                  >
+                    <span className="truncate" title={it.title}>
+                      {it.title}
                     </span>
-                  }
-                  meta={
-                    <>
-                      <StatusBadge tone={documentStatusTone[doc.status]}>{documentStatusLabel[doc.status]}</StatusBadge>
-                      {selVer && <span>{versionLabel(selVer)}</span>}
-                      {audioNoTime && <span>无时码</span>}
-                      <span>{doc.mimeType}</span>
-                      <span>{formatRelative(doc.updatedAt)}</span>
-                    </>
-                  }
-                  {...(verId && markdown.data !== undefined ? { mode, onModeChange: setMode } : {})}
-                  {...(markdown.data !== undefined
-                    ? { copy: { value: markdown.data, label: `复制 ${doc.title}` } }
-                    : {})}
-                  {...(verId
-                    ? {
-                        download: {
-                          href: api.knowledgeOriginalUrl(verId),
-                          label: audio ? '下载音频原件' : '下载原件',
-                          text: '下载原件',
-                        },
-                      }
-                    : {})}
-                  actions={
-                    <>
-                      {versions.length > 0 && (
-                        <SimpleSelect
-                          ariaLabel="选择文档版本"
-                          value={verId ?? versions[0]?.id ?? ''}
-                          options={versionOptions(versions)}
-                          onValueChange={setSelVerId}
-                          className="w-44"
-                        />
-                      )}
-                      {versions.length > 1 && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={(e) => setSub({ kind: 'diff', trigger: e.currentTarget })}
-                        >
-                          <GitCompare data-icon="inline-start" aria-hidden="true" /> 对比版本
-                        </Button>
-                      )}
-                      {manual && canManage && (
-                        <Button variant="outline" size="sm" onClick={() => setSub({ kind: 'manual' })}>
-                          编辑正文
-                        </Button>
-                      )}
-                      {selVer &&
-                        !isCurrent &&
-                        canPublish &&
-                        (isDraft ? (
-                          <Button
-                            size="sm"
-                            disabled={publish.isPending}
-                            aria-busy={publish.isPending}
-                            onClick={() =>
-                              publish.mutate(
-                                {
-                                  documentId: doc.id,
-                                  versionId: selVer.id,
-                                  expectedVersionId: curVerId,
-                                },
-                                toastMut('草稿已发布', () => setSelVerId(null)),
-                              )
-                            }
-                          >
-                            发布草稿
-                          </Button>
-                        ) : (
+                    <span className="truncate text-xs">{documentStatusLabel[it.status]}</span>
+                  </TreeItemButton>
+                ))}
+              </nav>
+            )}
+            <div className="flex min-w-0 flex-col gap-4">
+              <div className="flex min-w-0 items-start gap-1">
+                <Button
+                  variant="muted"
+                  size="icon"
+                  aria-label={sidebar ? '收起文件列表' : '展开文件列表'}
+                  title={sidebar ? '收起文件列表' : '展开文件列表'}
+                  aria-expanded={sidebar}
+                  aria-controls="knowledge-document-files"
+                  onClick={() => setSidebar((o) => !o)}
+                  className="hidden shrink-0 md:inline-flex"
+                >
+                  <PanelLeftDashed />
+                </Button>
+                <div className="min-w-0 flex-1">
+                  <ReaderToolbar
+                    identity={
+                      <span className="block truncate" title={identity}>
+                        {identity}
+                      </span>
+                    }
+                    meta={
+                      <>
+                        <StatusBadge tone={documentStatusTone[doc.status]}>
+                          {documentStatusLabel[doc.status]}
+                        </StatusBadge>
+                        {selVer && <span>{versionLabel(selVer)}</span>}
+                        {audioNoTime && <span>无时码</span>}
+                        <span>{doc.mimeType}</span>
+                        <span>{formatRelative(doc.updatedAt)}</span>
+                      </>
+                    }
+                    {...(verId && markdown.data !== undefined ? { mode, onModeChange: setMode } : {})}
+                    {...(markdown.data !== undefined
+                      ? { copy: { value: markdown.data, label: `复制 ${doc.title}` } }
+                      : {})}
+                    {...(verId
+                      ? {
+                          download: {
+                            href: api.knowledgeOriginalUrl(verId),
+                            label: audio ? '下载音频原件' : '下载原件',
+                            text: '下载原件',
+                          },
+                        }
+                      : {})}
+                    actions={
+                      <>
+                        {versions.length > 0 && (
+                          <FilterSelect
+                            label="选择文档版本"
+                            value={verId ?? versions[0]?.id ?? ''}
+                            options={versionOptions(versions)}
+                            onValueChange={setSelVerId}
+                            className="w-44"
+                          />
+                        )}
+                        {versions.length > 1 && (
                           <Button
                             variant="outline"
                             size="sm"
-                            disabled={rollback.isPending}
-                            onClick={() => setSub({ kind: 'rollback' })}
+                            onClick={(e) => setSub({ kind: 'diff', trigger: e.currentTarget })}
                           >
-                            设为当前版本
+                            <GitCompare data-icon="inline-start" aria-hidden="true" /> 对比版本
                           </Button>
-                        ))}
-                      {canManage && (
-                        <Button variant="outline" size="sm" onClick={onEdit}>
-                          编辑属性
-                        </Button>
-                      )}
-                    </>
-                  }
-                />
-              </div>
-            </div>
-            {doc.sourceUrl && (
-              <a
-                href={doc.sourceUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="w-fit text-xs underline underline-offset-2"
-              >
-                查看来源
-              </a>
-            )}
-            <PageSection title="标签">
-              {doc.tags.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {doc.tags.map((t) => (
-                    <span key={t} className="rounded-full bg-hover px-2 py-0.5 text-xs text-muted-foreground">
-                      {t}
-                    </span>
-                  ))}
+                        )}
+                        {manual && p.canManage && (
+                          <Button variant="outline" size="sm" onClick={() => setSub({ kind: 'manual' })}>
+                            编辑正文
+                          </Button>
+                        )}
+                        {selVer &&
+                          !isCurrent &&
+                          p.canPublish &&
+                          (isDraft ? (
+                            <Button
+                              size="sm"
+                              disabled={publish.isPending}
+                              aria-busy={publish.isPending}
+                              onClick={() =>
+                                publish.mutate(
+                                  { documentId: doc.id, versionId: selVer.id, expectedVersionId: curVerId },
+                                  toastMut('草稿已发布', () => setSelVerId(null)),
+                                )
+                              }
+                            >
+                              发布草稿
+                            </Button>
+                          ) : (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={rollback.isPending}
+                              onClick={() => setSub({ kind: 'rollback' })}
+                            >
+                              设为当前版本
+                            </Button>
+                          ))}
+                        {p.canManage && (
+                          <Button variant="outline" size="sm" onClick={p.onEdit}>
+                            编辑属性
+                          </Button>
+                        )}
+                      </>
+                    }
+                  />
                 </div>
-              ) : (
-                <EmptyState variant="idle" scale="inline" icon={<Tags aria-hidden="true" />} title="暂无标签" />
-              )}
-              {canManage && doc.status !== 'disabled' && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={tagBusy}
-                  aria-busy={tagBusy}
-                  onClick={() =>
-                    genTags.mutate(doc.id, {
-                      onSuccess: (d) => setTagJobId(d.jobId),
-                      onError: toastError,
-                    })
-                  }
+              </div>
+              {doc.sourceUrl && (
+                <a
+                  href={doc.sourceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="w-fit text-xs underline underline-offset-2"
                 >
-                  {tagBusy ? '生成中…' : doc.tags.length > 0 ? '重新生成标签' : 'AI 生成标签'}
-                </Button>
+                  查看来源
+                </a>
               )}
-            </PageSection>
-            {isCurrent && verId && verId === doc.currentVersionId && (
-              <PageSection title="摘要">
-                {sumBusy && <LoadingState rows={2} />}
-                {doc.summary && <p className="whitespace-pre-wrap text-sm">{doc.summary}</p>}
-                {doc.summaryStatus === 'failed' && (
-                  <p role="alert" className="text-sm text-danger">
-                    {doc.summaryError ?? '摘要生成失败'}
-                  </p>
+              <PageSection title="标签">
+                {doc.tags.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {doc.tags.map((t) => (
+                      <span key={t} className="rounded-full bg-hover px-2 py-0.5 text-xs text-muted-foreground">
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState variant="idle" scale="inline" icon={<Tags aria-hidden="true" />} title="暂无标签" />
                 )}
-                {!doc.summary && !sumBusy && doc.summaryStatus !== 'failed' && (
+                {p.canManage && doc.status !== 'disabled' && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={tagBusy}
+                    aria-busy={tagBusy}
+                    onClick={() =>
+                      genTags.mutate(doc.id, { onSuccess: (d) => setTagJobId(d.jobId), onError: toastError })
+                    }
+                  >
+                    {tagBusy ? '生成中…' : doc.tags.length > 0 ? '重新生成标签' : 'AI 生成标签'}
+                  </Button>
+                )}
+              </PageSection>
+              {isCurrent && verId && verId === doc.currentVersionId && (
+                <PageSection title="摘要">
+                  {sumBusy && <LoadingState rows={2} />}
+                  {doc.summary && <p className="whitespace-pre-wrap text-sm">{doc.summary}</p>}
+                  {doc.summaryStatus === 'failed' && (
+                    <p role="alert" className="text-sm text-danger">
+                      {doc.summaryError ?? '摘要生成失败'}
+                    </p>
+                  )}
+                  {!doc.summary && !sumBusy && doc.summaryStatus !== 'failed' && (
+                    <EmptyState
+                      variant="idle"
+                      scale="inline"
+                      icon={<FileText aria-hidden="true" />}
+                      title="尚未生成摘要"
+                    />
+                  )}
+                  <div className="flex flex-wrap items-center gap-3">
+                    {p.canManage && doc.status !== 'disabled' && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={genSummary.isPending || sumBusy}
+                        aria-busy={genSummary.isPending || sumBusy}
+                        onClick={() => genSummary.mutate(doc.id, toastMut('已提交摘要生成'))}
+                      >
+                        {sumBusy
+                          ? '生成中…'
+                          : doc.summaryStatus === 'ready'
+                            ? '重新生成'
+                            : doc.summaryStatus === 'failed'
+                              ? '重试'
+                              : '生成摘要'}
+                      </Button>
+                    )}
+                    {doc.summaryGeneratedAt && (
+                      <span className="text-xs text-muted-foreground">
+                        生成于 {formatRelative(doc.summaryGeneratedAt)}
+                      </span>
+                    )}
+                  </div>
+                </PageSection>
+              )}
+              <PageSection title="解析正文" divided={false}>
+                {!verId ? (
                   <EmptyState
                     variant="idle"
                     scale="inline"
                     icon={<FileText aria-hidden="true" />}
-                    title="尚未生成摘要"
+                    title="尚未完成解析"
                   />
-                )}
-                <div className="flex flex-wrap items-center gap-3">
-                  {canManage && doc.status !== 'disabled' && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={genSummary.isPending || sumBusy}
-                      aria-busy={genSummary.isPending || sumBusy}
-                      onClick={() => genSummary.mutate(doc.id, toastMut('已提交摘要生成'))}
-                    >
-                      {sumBusy
-                        ? '生成中…'
-                        : doc.summaryStatus === 'ready'
-                          ? '重新生成'
-                          : doc.summaryStatus === 'failed'
-                            ? '重试'
-                            : '生成摘要'}
-                    </Button>
-                  )}
-                  {doc.summaryGeneratedAt && (
-                    <span className="text-xs text-muted-foreground">
-                      生成于 {formatRelative(doc.summaryGeneratedAt)}
-                    </span>
-                  )}
-                </div>
-              </PageSection>
-            )}
-            <PageSection title="解析正文" divided={false}>
-              <QueryView
-                pending={Boolean(verId && markdown.isPending)}
-                error={verId && markdown.isError ? markdown.error : null}
-                onRetry={() => void markdown.refetch()}
-                empty={!verId}
-                emptyProps={{
-                  variant: 'idle',
-                  scale: 'inline',
-                  icon: <FileText aria-hidden="true" />,
-                  title: '尚未完成解析',
-                }}
-              >
-                {markdown.data &&
-                  (mode === 'read' ? (
+                ) : markdown.isPending ? (
+                  <LoadingState rows={3} />
+                ) : markdown.isError ? (
+                  <ErrorState error={markdown.error} onRetry={() => void markdown.refetch()} />
+                ) : markdown.data ? (
+                  mode === 'read' ? (
                     <Markdown text={stripImageReferences(markdown.data)} />
                   ) : (
                     <CodeBlock code={markdown.data} lineNumbers maxHeight="60vh" copyable={false} />
-                  ))}
-              </QueryView>
-            </PageSection>
-            {verId && (
-              <PageSection title="图片">
-                <QueryView
-                  pending={details.isPending}
-                  error={details.isError ? details.error : null}
-                  onRetry={() => void details.refetch()}
-                  rows={2}
-                  empty={details.isSuccess && !images.length}
-                  emptyProps={{
-                    variant: 'idle',
-                    scale: 'inline',
-                    icon: <Image aria-hidden="true" />,
-                    title: '未提取到图片',
-                  }}
-                >
-                  <ul className="grid gap-3 sm:grid-cols-2">
-                    {images.map((img) => (
-                      <li key={img.name} className="flex min-w-0 flex-col gap-1">
-                        <KnowledgeImage
-                          versionId={verId}
-                          name={img.name}
-                          alt={`第 ${img.page} 页的图片 ${img.name}`}
-                          className="max-h-64 w-full rounded-card border border-line object-contain"
-                        />
-                        <span className="truncate text-xs text-muted-foreground">
-                          第 {img.page} 页 · {img.name}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </QueryView>
+                  )
+                ) : null}
               </PageSection>
-            )}
-            <PageSection title="分块">
-              {verId && !isCurrent && (
-                <p className="text-sm text-muted-foreground">历史版本只读；切回当前版本后可编辑分块。</p>
+              {verId && (
+                <PageSection title="图片">
+                  {details.isPending ? (
+                    <LoadingState rows={2} />
+                  ) : details.isError ? (
+                    <ErrorState error={details.error} onRetry={() => void details.refetch()} />
+                  ) : !images.length ? (
+                    <EmptyState
+                      variant="idle"
+                      scale="inline"
+                      icon={<Image aria-hidden="true" />}
+                      title="未提取到图片"
+                    />
+                  ) : (
+                    <ul className="grid gap-3 sm:grid-cols-2">
+                      {images.map((img) => (
+                        <li key={img.name} className="flex min-w-0 flex-col gap-1">
+                          <KnowledgeImage
+                            versionId={verId}
+                            name={img.name}
+                            alt={`第 ${img.page} 页的图片 ${img.name}`}
+                            className="max-h-64 w-full rounded-card border border-line object-contain"
+                          />
+                          <span className="truncate text-xs text-muted-foreground">
+                            第 {img.page} 页 · {img.name}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </PageSection>
               )}
-              {verId && isCurrent && canManage && (
-                <Button variant="outline" size="sm" className="self-start" onClick={() => setSub({ kind: 'chunk' })}>
-                  <Plus data-icon="inline-start" aria-hidden="true" /> 新增分块
-                </Button>
-              )}
-              <QueryView
-                pending={Boolean(verId && chunks.isPending)}
-                error={verId && chunks.isError ? chunks.error : null}
-                onRetry={() => void chunks.refetch()}
-                empty={!verId || (chunks.isSuccess && !chunkItems.length)}
-                emptyProps={{
-                  variant: 'idle',
-                  scale: 'inline',
-                  icon: <Layers aria-hidden="true" />,
-                  title: '尚未切分分块',
-                }}
-              >
-                <ul className="flex flex-col">
-                  {chunkItems.map((c, i) => {
-                    const loc = chunkLoc(c);
-                    const lbl = imgRole(c) ?? c.kind;
-                    return (
-                      <li key={c.id} className="flex min-w-0 items-start gap-3 border-b py-3 last:border-b-0">
-                        <span className="w-6 shrink-0 pt-0.5 text-right font-mono text-2xs text-muted-foreground">
-                          {i + 1}
-                        </span>
-                        <div className="flex min-w-0 flex-1 flex-col gap-1">
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            {c.heading && (
-                              <span className="min-w-0 truncate text-xs font-medium text-fg">{c.heading}</span>
-                            )}
-                            {c.editedByUser && <StatusBadge tone="warn">人工编辑</StatusBadge>}
-                            {!c.enabled && <StatusBadge tone="outline">已停用</StatusBadge>}
-                            <span className="text-2xs text-muted-foreground">{loc ? `${lbl} · ${loc}` : lbl}</span>
+              <PageSection title="分块">
+                {verId && !isCurrent && (
+                  <p className="text-sm text-muted-foreground">历史版本只读；切回当前版本后可编辑分块。</p>
+                )}
+                {verId && isCurrent && p.canManage && (
+                  <Button variant="outline" size="sm" className="self-start" onClick={() => setSub({ kind: 'chunk' })}>
+                    <Plus data-icon="inline-start" aria-hidden="true" /> 新增分块
+                  </Button>
+                )}
+                {!verId ? (
+                  <EmptyState variant="idle" scale="inline" icon={<Layers aria-hidden="true" />} title="尚未切分分块" />
+                ) : chunks.isPending ? (
+                  <LoadingState rows={3} />
+                ) : chunks.isError ? (
+                  <ErrorState error={chunks.error} onRetry={() => void chunks.refetch()} />
+                ) : !chunkItems.length ? (
+                  <EmptyState variant="idle" scale="inline" icon={<Layers aria-hidden="true" />} title="尚未切分分块" />
+                ) : (
+                  <ul className="flex flex-col">
+                    {chunkItems.map((c, i) => {
+                      const loc = chunkLoc(c);
+                      const role = c.metadata?.imageRole;
+                      const lbl =
+                        (typeof role === 'string' && role in IMG_ROLE
+                          ? IMG_ROLE[role as keyof typeof IMG_ROLE]
+                          : null) ?? c.kind;
+                      return (
+                        <li key={c.id} className="flex min-w-0 items-start gap-3 border-b py-3 last:border-b-0">
+                          <span className="w-6 shrink-0 pt-0.5 text-right font-mono text-2xs text-muted-foreground">
+                            {i + 1}
+                          </span>
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                              {c.heading && (
+                                <span className="min-w-0 truncate text-xs font-medium text-fg">{c.heading}</span>
+                              )}
+                              {c.editedByUser && <StatusBadge tone="warn">人工编辑</StatusBadge>}
+                              {!c.enabled && <StatusBadge tone="outline">已停用</StatusBadge>}
+                              <span className="text-2xs text-muted-foreground">{loc ? `${lbl} · ${loc}` : lbl}</span>
+                            </div>
+                            <p className="line-clamp-3 text-sm text-muted-foreground">{c.content}</p>
                           </div>
-                          <p className="line-clamp-3 text-sm text-muted-foreground">{c.content}</p>
-                        </div>
-                        {canManage && (
-                          <div className="flex shrink-0 items-center gap-1">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              aria-label={`${c.enabled ? '停用' : '启用'}分块 ${i + 1}`}
-                              disabled={toggle.isPending || !isCurrent}
-                              onClick={() =>
-                                toggle.mutate(
-                                  { chunkId: c.id, patch: { enabled: !c.enabled } },
-                                  toastMut(c.enabled ? '分块已停用' : '分块已启用'),
-                                )
-                              }
-                            >
-                              {c.enabled ? '停用' : '启用'}
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={`编辑分块 ${i + 1}`}
-                              disabled={!isCurrent}
-                              onClick={() => setSub({ kind: 'chunk', chunk: c })}
-                            >
-                              <Pencil />
-                            </Button>
-                            <Button
-                              variant="destructive"
-                              size="icon-sm"
-                              aria-label={`删除分块 ${i + 1}`}
-                              disabled={remove.isPending || !isCurrent}
-                              onClick={() => setSub({ kind: 'delChunk', chunk: c })}
-                            >
-                              <Trash2 />
-                            </Button>
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </QueryView>
-              {chunks.hasNextPage && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="self-start"
-                  disabled={chunks.isFetchingNextPage}
-                  aria-busy={chunks.isFetchingNextPage}
-                  onClick={() => void chunks.fetchNextPage()}
-                >
-                  {chunks.isFetchingNextPage ? '加载中…' : '加载更多分块'}
-                </Button>
-              )}
-            </PageSection>
+                          {p.canManage && (
+                            <div className="flex shrink-0 items-center gap-1">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-label={`${c.enabled ? '停用' : '启用'}分块 ${i + 1}`}
+                                disabled={toggle.isPending || !isCurrent}
+                                onClick={() =>
+                                  toggle.mutate(
+                                    { chunkId: c.id, patch: { enabled: !c.enabled } },
+                                    toastMut(c.enabled ? '分块已停用' : '分块已启用'),
+                                  )
+                                }
+                              >
+                                {c.enabled ? '停用' : '启用'}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`编辑分块 ${i + 1}`}
+                                disabled={!isCurrent}
+                                onClick={() => setSub({ kind: 'chunk', chunk: c })}
+                              >
+                                <Pencil />
+                              </Button>
+                              <Button
+                                variant="destructive"
+                                size="icon-sm"
+                                aria-label={`删除分块 ${i + 1}`}
+                                disabled={remove.isPending || !isCurrent}
+                                onClick={() => setSub({ kind: 'delChunk', chunk: c })}
+                              >
+                                <Trash2 />
+                              </Button>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {chunks.hasNextPage && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="self-start"
+                    disabled={chunks.isFetchingNextPage}
+                    aria-busy={chunks.isFetchingNextPage}
+                    onClick={() => void chunks.fetchNextPage()}
+                  >
+                    {chunks.isFetchingNextPage ? '加载中…' : '加载更多分块'}
+                  </Button>
+                )}
+              </PageSection>
+            </div>
           </div>
-        </div>
-      </ModalDialog>
+        </DialogShell>
+      </Dialog>
       {sub?.kind === 'chunk' && (
         <ChunkDialog
           baseId={doc.baseId}
@@ -537,11 +519,7 @@ export function DocumentViewer({
         onClose={() => setSub(null)}
         onConfirm={async () => {
           if (!selVer) return;
-          await rollback.mutateAsync({
-            documentId: doc.id,
-            versionId: selVer.id,
-            expectedVersionId: curVerId,
-          });
+          await rollback.mutateAsync({ documentId: doc.id, versionId: selVer.id, expectedVersionId: curVerId });
           toastSuccess('已切换当前版本');
           setSelVerId(null);
           setSub(null);

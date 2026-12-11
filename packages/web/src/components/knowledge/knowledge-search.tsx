@@ -21,13 +21,13 @@ import { useZodForm } from '../../lib/use-zod-form.js';
 import { SwitchField, TextareaField } from '../form-dialog.js';
 import { PageNote } from '../page.js';
 import { SearchInput } from '../search-input.js';
-import { EmptyState } from '../states.js';
+import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { FieldError, FieldGroup } from '../ui/field.js';
 import { defined } from '../ui/part-class.js';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover.js';
-import { TableCell, TableRow } from '../ui/table.js';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table.js';
 import {
   citationFromHit,
   citationPageLabel,
@@ -42,10 +42,8 @@ import {
   keyedEntries,
   locatorLabel,
   NumericStepField,
-  QueryView,
   scoreKindLabel,
-  SimpleTable,
-} from './knowledge-shared.js';
+} from './knowledge-common.js';
 
 type FaqRetrievalOptions = {
   onlyRecommended?: boolean | undefined;
@@ -63,6 +61,16 @@ type KnowledgeSearchState = FaqRetrievalOptions & {
 };
 
 const ALL_KINDS: KnowledgeContentKind[] = ['document', 'faq', 'wiki'];
+const DIAG_COLS = ['关键词', '向量', 'RRF', '重排'] as const;
+const EVAL_HEADERS: readonly [string, boolean][] = [
+  ['查询', false],
+  ['命中', false],
+  ['Recall@K', true],
+  ['MRR', true],
+  ['分块 Recall@K', true],
+  ['耗时', true],
+  ['警告', false],
+];
 
 export const FaqRetrievalControls = ({
   idPrefix,
@@ -316,43 +324,47 @@ export function KnowledgeSearchResults({
             </dl>
             {d.candidates.length > 0 && (
               <div className="max-h-64 overflow-y-auto">
-                <SimpleTable
-                  label="检索诊断候选"
-                  size="xs"
-                  headers={[
-                    {
-                      label: '候选',
-                      scope: 'col',
-                      className: 'h-auto px-0 py-1 pr-2 text-2xs font-normal',
-                    },
-                    ...['关键词', '向量', 'RRF', '重排'].map((h, i) => ({
-                      label: h,
-                      scope: 'col' as const,
-                      className: `h-auto px-0 py-1 ${i < 3 ? 'pr-2 ' : ''}text-right text-2xs font-normal`,
-                    })),
-                  ]}
-                >
-                  {d.candidates.map((c) => (
-                    <TableRow key={c.chunkId} hover="none">
-                      <TableCell className="max-w-0 truncate px-0 py-1 pr-2 font-mono">{c.chunkId}</TableCell>
-                      {(
-                        [
-                          ['kw', c.scores.keyword?.toFixed(3) ?? '—', true],
-                          ['vec', c.scores.vector?.toFixed(3) ?? '—', true],
-                          ['rrf', c.scores.rrf.toFixed(4), true],
-                          ['rr', c.scores.rerank?.toFixed(3) ?? '—', false],
-                        ] as const
-                      ).map(([k, v, pad]) => (
-                        <TableCell
-                          key={k}
-                          className={`px-0 py-1 ${pad ? 'pr-2 ' : ''}text-right font-mono tabular-nums`}
+                <Table aria-label="检索诊断候选" size="xs">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead scope="col" className="h-auto px-0 py-1 pr-2 text-2xs font-normal">
+                        候选
+                      </TableHead>
+                      {DIAG_COLS.map((h, i) => (
+                        <TableHead
+                          key={h}
+                          scope="col"
+                          className={`h-auto px-0 py-1 ${i < 3 ? 'pr-2 ' : ''}text-right text-2xs font-normal`}
                         >
-                          {v}
-                        </TableCell>
+                          {h}
+                        </TableHead>
                       ))}
                     </TableRow>
-                  ))}
-                </SimpleTable>
+                  </TableHeader>
+                  <TableBody>
+                    {d.candidates.map((c) => {
+                      const vals = [
+                        c.scores.keyword?.toFixed(3) ?? '—',
+                        c.scores.vector?.toFixed(3) ?? '—',
+                        c.scores.rrf.toFixed(4),
+                        c.scores.rerank?.toFixed(3) ?? '—',
+                      ];
+                      return (
+                        <TableRow key={c.chunkId} hover="none">
+                          <TableCell className="max-w-0 truncate px-0 py-1 pr-2 font-mono">{c.chunkId}</TableCell>
+                          {DIAG_COLS.map((h, i) => (
+                            <TableCell
+                              key={h}
+                              className={`px-0 py-1 ${i < 3 ? 'pr-2 ' : ''}text-right font-mono tabular-nums`}
+                            >
+                              {vals[i]}
+                            </TableCell>
+                          ))}
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
               </div>
             )}
           </div>
@@ -465,21 +477,21 @@ export function SearchTab({
           诊断
         </span>
       </div>
-      <QueryView
-        pending={terms !== '' && result.isPending}
-        error={terms !== '' && result.isError ? result.error : null}
-        onRetry={() => void result.refetch()}
-        empty={terms === ''}
-        emptyProps={{
-          variant: 'idle',
-          scale: 'section',
-          icon: <Search aria-hidden="true" />,
-          title: '输入问题测试知识库召回',
-          description: '将按当前分块与向量配置返回匹配片段与得分。',
-        }}
-      >
-        {result.data && <KnowledgeSearchResults result={result.data} emptyTitle="没有匹配的分块" />}
-      </QueryView>
+      {terms === '' ? (
+        <EmptyState
+          variant="idle"
+          scale="section"
+          icon={<Search aria-hidden="true" />}
+          title="输入问题测试知识库召回"
+          description="将按当前分块与向量配置返回匹配片段与得分。"
+        />
+      ) : result.isPending ? (
+        <LoadingState />
+      ) : result.isError ? (
+        <ErrorState error={result.error} onRetry={() => void result.refetch()} />
+      ) : (
+        result.data && <KnowledgeSearchResults result={result.data} emptyTitle="没有匹配的分块" />
+      )}
     </div>
   );
 }
@@ -500,7 +512,7 @@ const targetsSchema = z
   .max(50);
 const chunksSchema = z.array(z.string().min(1)).max(100);
 const evalSchema = z.object({
-  query: z.string().trim().min(1, '请填写查询内容').max(500, '查询不能超过 500 字'),
+  query: z.string().trim().min(1).max(500),
   targets: z
     .string()
     .refine(
@@ -614,53 +626,53 @@ export function KnowledgeEvaluations({ baseId, canExecute }: { baseId: string; c
         </div>
       </form>
       {report && (
-        <SimpleTable
-          label="检索评估结果"
-          headers={[
-            { label: '查询' },
-            { label: '命中' },
-            { label: 'Recall@K', className: 'text-right' },
-            { label: 'MRR', className: 'text-right' },
-            { label: '分块 Recall@K', className: 'text-right' },
-            { label: '耗时', className: 'text-right' },
-            { label: '警告' },
-          ]}
-        >
-          {[
-            ...report.results.map((r) => ({
-              key: r.q,
-              cells: [
-                ['q', r.q, false],
-                ['hit', r.hit ? '命中' : '未命中', false],
-                ['r', pct(r.recallAtK), true],
-                ['mrr', r.reciprocalRank.toFixed(3), true],
-                ['cr', pct(r.chunkRecallAtK), true],
-                ['ms', `${r.elapsedMs} ms`, true],
-                ['w', `${r.degraded ? '检索降级 ' : ''}${r.warnings.map((w) => w.message).join('；') || '—'}`, false],
-              ] as const,
-            })),
-            {
-              key: '__total__',
-              cells: [
-                ['q', '总体', false],
-                ['hit', '—', false],
-                ['r', pct(report.recallAtK), true],
-                ['mrr', report.mrr.toFixed(3), true],
-                ['cr', pct(report.chunkRecallAtK), true],
-                ['ms', '—', true],
-                ['w', '—', false],
-              ] as const,
-            },
-          ].map((row) => (
-            <TableRow key={row.key} hover="none">
-              {row.cells.map(([k, v, num]) => (
-                <TableCell key={k} className={num ? 'text-right font-mono tabular-nums' : undefined}>
-                  {v}
-                </TableCell>
+        <Table aria-label="检索评估结果">
+          <TableHeader>
+            <TableRow>
+              {EVAL_HEADERS.map(([label, num]) => (
+                <TableHead key={label} className={num ? 'text-right' : undefined}>
+                  {label}
+                </TableHead>
               ))}
             </TableRow>
-          ))}
-        </SimpleTable>
+          </TableHeader>
+          <TableBody>
+            {[
+              ...report.results.map((r) => ({
+                key: r.q,
+                cells: [
+                  r.q,
+                  r.hit ? '命中' : '未命中',
+                  pct(r.recallAtK),
+                  r.reciprocalRank.toFixed(3),
+                  pct(r.chunkRecallAtK),
+                  `${r.elapsedMs} ms`,
+                  `${r.degraded ? '检索降级 ' : ''}${r.warnings.map((w) => w.message).join('；') || '—'}`,
+                ],
+              })),
+              {
+                key: '__total__',
+                cells: [
+                  '总体',
+                  '—',
+                  pct(report.recallAtK),
+                  report.mrr.toFixed(3),
+                  pct(report.chunkRecallAtK),
+                  '—',
+                  '—',
+                ],
+              },
+            ].map((row) => (
+              <TableRow key={row.key} hover="none">
+                {EVAL_HEADERS.map(([label, num], i) => (
+                  <TableCell key={label} className={num ? 'text-right font-mono tabular-nums' : undefined}>
+                    {row.cells[i]}
+                  </TableCell>
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
     </div>
   );

@@ -4,11 +4,12 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import * as S from '@agentport/shared';
 import type { HookCallback, HookPermissionDecision } from '@anthropic-ai/claude-agent-sdk';
 
-export const PERSONAL_MEMORY_FILE = `${S.USER_CONTAINER_DIR}/${S.PERSONAL_MEMORY_FILENAME}`;
+const PERSONAL_FILE = `${S.USER_CONTAINER_DIR}/${S.PERSONAL_MEMORY_FILENAME}`;
+const SKILLS_DIR = `${S.WORKSPACE_CONTAINER_DIR}/.claude/skills`;
+const PLUGINS_DIR = `${S.WORKSPACE_CONTAINER_DIR}/.claude/plugins`;
 const MEM_TOOLS = new Set(['Read', 'Write', 'Edit']);
 const FILE_TOOLS = new Set([...MEM_TOOLS, 'Glob', 'Grep', 'NotebookEdit']);
-const SLUG_RE = /^[a-z0-9][a-z0-9_-]*$/;
-const SKILL_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const [SLUG_RE, SKILL_RE] = [/^[a-z0-9][a-z0-9_-]*$/, /^[A-Za-z0-9][A-Za-z0-9_-]*$/];
 const FILE_DENY = 'File tools are limited to native memory, this run’s outputs, and skill reference Markdown.';
 const PERSONAL_LIMIT = `个人偏好最多 ${S.PERSONAL_MEMORY_MAX_CHARS} 个字符，本轮未启动`;
 
@@ -24,31 +25,21 @@ const allow = () => decide('allow');
 const inside = (p: string) => p.length > 0 && p !== '..' && !p.startsWith(`..${sep}`) && !isAbsolute(p);
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 
-export function createPersonalMemoryHook(
-  file = PERSONAL_MEMORY_FILE,
-  onError: (msg: string) => void = () => {},
-): HookCallback {
-  const fail = (reason: string) => {
-    onError(reason);
-    return { decision: 'block' as const, reason };
-  };
+function personalMemoryHook(onError: (msg: string) => void): HookCallback {
+  const fail = (reason: string) => (onError(reason), { decision: 'block' as const, reason });
   return async (input) => {
     if (input.hook_event_name !== 'UserPromptSubmit') return {};
-    const info = await lstat(file).catch((e: NodeJS.ErrnoException) => e);
+    const info = await lstat(PERSONAL_FILE).catch((e: NodeJS.ErrnoException) => e);
     if (info instanceof Error) return info.code === 'ENOENT' ? {} : fail(`个人记忆读取失败：${S.errorText(info)}`);
-    if (info.isSymbolicLink() || !info.isFile()) return fail(`个人记忆必须是普通文件：${file}`);
+    if (info.isSymbolicLink() || !info.isFile()) return fail(`个人记忆必须是普通文件：${PERSONAL_FILE}`);
     if (info.size > S.PERSONAL_MEMORY_MAX_BYTES) return fail(PERSONAL_LIMIT);
-    const content = await Bun.file(file)
+    const content = await Bun.file(PERSONAL_FILE)
       .text()
       .catch((e: unknown) => e);
     if (typeof content !== 'string') return fail(`个人记忆读取失败：${S.errorText(content)}`);
     if (Array.from(content).length > S.PERSONAL_MEMORY_MAX_CHARS) return fail(PERSONAL_LIMIT);
     if (!content.trim()) return {};
-    const hookSpecificOutput = {
-      hookEventName: 'UserPromptSubmit' as const,
-      additionalContext: content,
-    };
-    return { hookSpecificOutput };
+    return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit' as const, additionalContext: content } };
   };
 }
 
@@ -63,8 +54,7 @@ async function verifyRealPath(base: string, local: string, isWrite: boolean, wri
       const entry = await lstat(cur).catch((e: NodeJS.ErrnoException) => e);
       if (entry instanceof Error) return entry.code === 'ENOENT' && isWrite && writable;
       if (entry.isSymbolicLink() || (await realpath(cur)) !== cur) return false;
-      const ok = i === parts.length - 1 ? entry.isFile() && entry.nlink === 1 : entry.isDirectory();
-      if (!ok) return false;
+      if (!(i === parts.length - 1 ? entry.isFile() && entry.nlink === 1 : entry.isDirectory())) return false;
     }
     return true;
   } catch {
@@ -72,57 +62,36 @@ async function verifyRealPath(base: string, local: string, isWrite: boolean, wri
   }
 }
 
-type BoundaryOpts = {
-  memoryDir: string;
-  subAgentSlugs?: ReadonlySet<string>;
-  memoryWritable?: boolean;
-} & Partial<Record<'skillsDir' | 'pluginsDir' | 'outputsDir' | 'inputsDir' | 'projectMemoryDir', string>>;
-
-export function createFileBoundaryHook(opts: BoundaryOpts): HookCallback {
-  const skillsDir = opts.skillsDir ?? `${S.WORKSPACE_CONTAINER_DIR}/.claude/skills`;
-  const pluginsDir = opts.pluginsDir ?? `${S.WORKSPACE_CONTAINER_DIR}/.claude/plugins`;
-  const outputsDir = opts.outputsDir ?? S.OUTPUTS_CONTAINER_DIR;
-  const inputsDir = opts.inputsDir ?? S.INPUTS_CONTAINER_DIR;
-  const projDir = opts.projectMemoryDir ?? S.SUBAGENT_MEMORY_CONTAINER_DIR;
-  const slugs = opts.subAgentSlugs ?? new Set<string>();
-  const memWrite = opts.memoryWritable ?? true;
-
+function fileBoundaryHook(slugs: ReadonlySet<string>, memWrite: boolean): HookCallback {
   return async (input) => {
     if (input.hook_event_name !== 'PreToolUse' || !FILE_TOOLS.has(input.tool_name)) return {};
     if (!MEM_TOOLS.has(input.tool_name)) return deny();
     const path = isObj(input.tool_input) ? input.tool_input.file_path : null;
-    if (
-      typeof path !== 'string' ||
-      !isAbsolute(path) ||
-      path.includes('\0') ||
-      path.split(sep).some((p) => p === '..' || p === '.')
-    )
-      return deny();
+    if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) return deny();
+    if (path.split(sep).some((p) => p === '..' || p === '.')) return deny();
     const [isRead, isMd] = [input.tool_name === 'Read', path.endsWith('.md')];
-    let base: string;
-    let writable = false;
+    let [base, writable] = ['', false];
     if (input.agent_id !== undefined) {
       const slug = input.agent_type ?? '';
-      base = join(projDir, slug);
+      base = join(S.SUBAGENT_MEMORY_CONTAINER_DIR, slug);
       if (!slugs.has(slug) || !isMd || !inside(relative(base, path))) return deny();
       if (!memWrite && !isRead) return deny('当前策略不允许运行期写入子智能体记忆，请把建议写进最终回复。');
       writable = memWrite;
-    } else if (inside(relative(inputsDir, path))) {
+    } else if (inside(relative(S.INPUTS_CONTAINER_DIR, path))) {
       if (!isRead) return deny();
-      base = inputsDir;
-    } else if (inside(relative(opts.memoryDir, path))) {
+      base = S.INPUTS_CONTAINER_DIR;
+    } else if (inside(relative(S.MEMORY_CONTAINER_DIR, path))) {
       if (!isMd || (!memWrite && !isRead)) return deny();
-      base = opts.memoryDir;
-      writable = memWrite;
-    } else if (inside(relative(outputsDir, path))) {
-      [base, writable] = [outputsDir, true];
+      [base, writable] = [S.MEMORY_CONTAINER_DIR, memWrite];
+    } else if (inside(relative(S.OUTPUTS_CONTAINER_DIR, path))) {
+      [base, writable] = [S.OUTPUTS_CONTAINER_DIR, true];
     } else {
-      const [pSlug, seg, sName] = relative(pluginsDir, path).split(sep);
+      const [pSlug, seg, sName] = relative(PLUGINS_DIR, path).split(sep);
       const inPlugin = isRead && isMd && SLUG_RE.test(pSlug ?? '') && seg === 'skills' && SKILL_RE.test(sName ?? '');
-      const [slug, kind, ...rest] = relative(skillsDir, path).split(sep);
+      const [slug, kind, ...rest] = relative(SKILLS_DIR, path).split(sep);
       const inSkill = isRead && isMd && kind === 'references' && rest.length > 0 && SLUG_RE.test(slug ?? '');
       if (!inPlugin && !inSkill) return deny();
-      base = inPlugin ? pluginsDir : skillsDir;
+      base = inPlugin ? PLUGINS_DIR : SKILLS_DIR;
     }
     const local = relative(base, path);
     if (!inside(local)) return deny();
@@ -130,19 +99,17 @@ export function createFileBoundaryHook(opts: BoundaryOpts): HookCallback {
   };
 }
 
-export function createSubAgentBoundaryHook(b: {
-  servers: Set<string>;
-  skills: Set<string>;
-  pluginSkills?: Set<string>;
-  subAgents: Map<string, { servers: Set<string>; skills: Set<string> }>;
-}): HookCallback {
-  const allServers = new Set([...b.servers, ...[...b.subAgents.values()].flatMap((s) => [...s.servers])]);
-  const plugins = new Set(
-    [...(b.pluginSkills ?? [])].filter((n) => n.includes(':')).map((n) => n.slice(0, n.indexOf(':'))),
+function subAgentBoundaryHook(task: S.SandboxTask, pluginServers: string[], pluginSkills: string[]): HookCallback {
+  const servers = new Set([...task.mcpServers, ...pluginServers]);
+  const skills = new Set(task.skills);
+  const subAgents = new Map(
+    task.subAgents.map((s) => [s.slug, { servers: new Set(s.servers), skills: new Set(s.skills) }]),
   );
+  const allServers = new Set([...servers, ...task.subAgents.flatMap((s) => s.servers)]);
+  const plugins = new Set(pluginSkills.flatMap((n) => (n.includes(':') ? [n.slice(0, n.indexOf(':'))] : [])));
   return async (input) => {
     if (input.hook_event_name !== 'PreToolUse') return {};
-    const sub = input.agent_id === undefined ? null : b.subAgents.get(input.agent_type ?? '');
+    const sub = input.agent_id === undefined ? null : subAgents.get(input.agent_type ?? '');
     if (input.agent_id !== undefined && sub === undefined) return {};
     if (input.tool_name === 'Skill') {
       const raw = isObj(input.tool_input) ? input.tool_input.skill : null;
@@ -151,7 +118,7 @@ export function createSubAgentBoundaryHook(b: {
       const c = skill.indexOf(':');
       if (c > 0 && plugins.has(skill.slice(0, c)))
         return sub ? deny(`Skill ${skill} comes from a plugin, which is not bound to sub-agents.`) : allow();
-      const ok = sub?.skills ?? b.skills;
+      const ok = sub?.skills ?? skills;
       return ok.has(skill) || (c > 0 && ok.has(skill.slice(0, c)))
         ? allow()
         : deny(`Skill ${skill} is not bound to this agent.`);
@@ -161,22 +128,11 @@ export function createSubAgentBoundaryHook(b: {
     for (const n of allServers)
       if (input.tool_name.startsWith(`mcp__${n}__`) && (!server || n.length > server.length)) server = n;
     if (!server) return {};
-    return (sub?.servers ?? b.servers).has(server) ? allow() : deny(`MCP server ${server} is not bound to this agent.`);
+    return (sub?.servers ?? servers).has(server) ? allow() : deny(`MCP server ${server} is not bound to this agent.`);
   };
 }
 
-const abortableSleep = (ms: number, sig: AbortSignal) =>
-  new Promise<void>((res) => {
-    if (sig.aborted) return res();
-    const done = () => res();
-    sig.addEventListener('abort', done, { once: true });
-    void Bun.sleep(ms).then(() => {
-      sig.removeEventListener('abort', done);
-      res();
-    });
-  });
-
-export function createApprovalHook(task: S.SandboxTask, workspaceDir: string, runSignal: AbortSignal): HookCallback {
+function approvalHook(task: S.SandboxTask, runSignal: AbortSignal): HookCallback {
   const tools = new Map(task.mcpApprovalTools.map((t) => [`mcp__${t.server}__${t.tool}`, t]));
   const fail = (msg: string) => deny(`工具审批${msg}，调用未执行。`);
   return async (input, _id, options) => {
@@ -185,7 +141,7 @@ export function createApprovalHook(task: S.SandboxTask, workspaceDir: string, ru
     if (!tool) return {};
     const sig = AbortSignal.any([options.signal, runSignal, AbortSignal.timeout(S.MCP_APPROVAL_WAIT_MS)]);
     if (sig.aborted) return deny('运行已取消，工具调用未执行。');
-    const cfg: unknown = JSON.parse(await Bun.file(join(workspaceDir, '.mcp.json')).text());
+    const cfg: unknown = JSON.parse(await Bun.file(join(S.WORKSPACE_CONTAINER_DIR, '.mcp.json')).text());
     if (!isObj(cfg) || !isObj(cfg.mcpServers)) return deny('无法读取平台工具审批连接。');
     const entry: unknown = Reflect.get(cfg.mcpServers, tool.server);
     if (!isObj(entry)) return deny('平台工具审批连接缺失。');
@@ -195,8 +151,8 @@ export function createApprovalHook(task: S.SandboxTask, workspaceDir: string, ru
     const runId = headers.get(S.APPROVAL_RUN_ID_HEADER);
     const url = new URL(conn.url);
     const suffix = serverId === undefined ? '' : S.mcpEndpointPath(serverId);
-    const hasAuth = Boolean(runId && headers.get('authorization')?.startsWith('Bearer '));
-    if (serverId === undefined || !url.pathname.endsWith(suffix) || !hasAuth || !runId)
+    const authed = Boolean(runId && headers.get('authorization')?.startsWith('Bearer '));
+    if (serverId === undefined || !url.pathname.endsWith(suffix) || !authed || !runId)
       return deny('平台工具审批凭证缺失。');
     url.pathname = `${url.pathname.slice(0, -suffix.length)}${S.toolApprovalPath(serverId, runId, tool.tool)}`;
     url.search = url.hash = '';
@@ -208,24 +164,19 @@ export function createApprovalHook(task: S.SandboxTask, workspaceDir: string, ru
       let [delay, responded] = [2_000, false];
       const bump = () => ([delay, backoff] = [backoff, Math.min(backoff * 2, 5_000)]);
       try {
-        url.search = '';
-        if (approvalId) url.searchParams.set('approvalId', approvalId);
-        const body = approvalId ? {} : { body: JSON.stringify(input.tool_input) };
+        url.search = approvalId ? `?approvalId=${encodeURIComponent(approvalId)}` : '';
         const res = await fetch(url, {
           method: approvalId ? 'GET' : 'PUT',
           headers,
-          ...body,
+          ...(approvalId ? {} : { body: JSON.stringify(input.tool_input) }),
           redirect: 'error',
           signal: AbortSignal.any([sig, AbortSignal.timeout(5_000)]),
         });
         [responded, failures] = [true, 0];
         if ([401, 403, 404, 409].includes(res.status)) return fail('授权已失效');
-        if (res.status === 429) {
-          const ra = res.headers.get('retry-after') ?? '';
-          const [sec, at] = [Number(ra), Date.parse(ra)];
-          const ms = ra && Number.isFinite(sec) ? sec * 1_000 : Number.isFinite(at) ? at - Date.now() : backoff;
-          delay = Math.max(2_000, ms);
-        } else if (res.ok) {
+        if (res.status === 429)
+          delay = S.parseRetryAfterMs(res.headers.get('retry-after'), { minMs: 2_000 }) ?? backoff;
+        else if (res.ok) {
           const st = S.toolApprovalResponseSchema.parse(await res.json());
           if (sig.aborted) break;
           if (approvalId && st.approvalId !== approvalId) return fail('身份不一致');
@@ -244,8 +195,32 @@ export function createApprovalHook(task: S.SandboxTask, workspaceDir: string, ru
       }
       if (Date.now() >= expiresAt) return fail('已过期');
       if (!sig.aborted && failures >= 3) return fail('服务不可达');
-      await abortableSleep(Math.min(delay, Math.max(0, expiresAt - Date.now())), sig);
+      await S.sleepAborted(Math.min(delay, Math.max(0, expiresAt - Date.now())), sig).catch(() => {});
     }
     return fail('等待已取消或超时');
   };
+}
+
+export function buildSandboxHooks(
+  task: S.SandboxTask,
+  pluginServers: string[],
+  pluginSkills: string[],
+  memWrite: boolean,
+  signal: AbortSignal,
+  log: (m: string) => void,
+) {
+  const pre: HookCallback[] = [
+    fileBoundaryHook(new Set(task.subAgents.map((s) => s.slug)), memWrite),
+    subAgentBoundaryHook(task, pluginServers, pluginSkills),
+  ];
+  const approval = {
+    matcher: 'mcp__.*',
+    timeout: S.MCP_APPROVAL_HOOK_TIMEOUT_SECONDS,
+    onFailure: 'block' as const,
+    hooks: [approvalHook(task, signal)],
+  };
+  const prompt = task.memoryPolicy.injectPersonalMemory
+    ? { UserPromptSubmit: [{ hooks: [personalMemoryHook(log)] }] }
+    : {};
+  return { PreToolUse: [{ hooks: pre }, approval], ...prompt };
 }

@@ -4,14 +4,13 @@ import { evaluateSloStatuses, type QueueSnapshot } from '@agentport/shared';
 
 import type { Config } from '../../config.js';
 import { requireUser } from '../../http/access.js';
-import { domainAudit } from '../../http/audit.js';
+import { auditedMutation } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
 import { getQueues } from '../../queue/catalog.js';
 import { jobCounts } from '../../queue/metrics.js';
 
 const os = routerFor(observabilityContract);
-const audit = domainAudit('observability');
 let queueCache: { at: number; rows: QueueSnapshot[] } | undefined;
 
 async function queueSnapshots(redisUrl: string, nodeEnv: Config['NODE_ENV'], log: RequestContext['log']) {
@@ -22,15 +21,7 @@ async function queueSnapshots(redisUrl: string, nodeEnv: Config['NODE_ENV'], log
         return { name: q.name, ...(await jobCounts(q)) };
       } catch (err) {
         log.warn({ err, queue: q.name }, 'observability queue snapshot failed');
-        return {
-          name: q.name,
-          waiting: 0,
-          active: 0,
-          completed: 0,
-          failed: 0,
-          delayed: 0,
-          oldestWaitingMs: null,
-        };
+        return { name: q.name, waiting: 0, active: 0, completed: 0, failed: 0, delayed: 0, oldestWaitingMs: null };
       }
     }),
   );
@@ -84,10 +75,10 @@ export const observabilityRouter = os.router({
         });
       }
       return {
-        window: { minutes: windowMinutes, since: since.toISOString() },
+        window: { minutes: windowMinutes, since },
         sloWindowMinutes: slo.windowMinutes,
         sloEnabled: slo.enabled,
-        generatedAt: now.toISOString(),
+        generatedAt: now,
         runs: {
           ...runs,
           successRate: runs.finished > 0 ? runs.succeeded / runs.finished : 0,
@@ -96,8 +87,7 @@ export const observabilityRouter = os.router({
         queues,
         providers: providerRows.map((r) => {
           const s = statsById.get(r.id);
-          const requests = s?.requests ?? 0;
-          const errors = s?.errors ?? 0;
+          const [requests, errors] = [s?.requests ?? 0, s?.errors ?? 0];
           return {
             providerId: r.id,
             name: r.name,
@@ -108,7 +98,7 @@ export const observabilityRouter = os.router({
             errorRate: requests > 0 ? errors / requests : 0,
             costUsd: s?.costUsd ?? 0,
             lastError: r.lastError,
-            lastErrorAt: r.lastErrorAt?.toISOString() ?? null,
+            lastErrorAt: r.lastErrorAt,
           };
         }),
         slo: sloStatuses,
@@ -118,10 +108,10 @@ export const observabilityRouter = os.router({
   ),
   slo: {
     get: os.slo.get.handler(({ context: c }) => repo.governance.getSloSettings(c.db)),
-    update: os.slo.update.handler(async ({ input: { body }, context: c }) => {
-      const row = await repo.governance.updateSloSettings(c.db, body, requireUser(c).businessId);
-      await audit(c, 'slo.updated', 'platform', body);
-      return row;
-    }),
+    update: os.slo.update.handler(({ input: { body }, context: c }) =>
+      auditedMutation(c, { domain: 'observability', action: 'slo.updated', target: 'platform', input: body }, () =>
+        repo.governance.updateSloSettings(c.db, body, requireUser(c).businessId),
+      ),
+    ),
   },
 });

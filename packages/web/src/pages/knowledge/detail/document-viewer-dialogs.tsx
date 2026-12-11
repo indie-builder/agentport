@@ -4,22 +4,18 @@ import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
-import {
-  DialogActions,
-  LField,
-  LineDiffColumns,
-  ModalDialog,
-  QueryView,
-  SimpleSelect,
-  versionLabel,
-} from '../../../components/knowledge/knowledge-shared.js';
+import { DialogShell } from '../../../components/dialog-shell.js';
+import { DraftGuardDialogs, useDraftGuard } from '../../../components/draft-guard.js';
+import { FilterSelect } from '../../../components/filter-select.js';
+import { FormDialog, FormField, TextareaField } from '../../../components/form-dialog.js';
+import { LineDiffColumns, versionLabel } from '../../../components/knowledge/knowledge-common.js';
 import { SourceEditor } from '../../../components/source-editor.js';
-import { ErrorState } from '../../../components/states.js';
+import { EmptyState, ErrorState, LoadingState } from '../../../components/states.js';
 import { Button } from '../../../components/ui/button.js';
-import { FieldError, FieldGroup } from '../../../components/ui/field.js';
-import { Input } from '../../../components/ui/input.js';
-import { Textarea } from '../../../components/ui/textarea.js';
+import { Dialog } from '../../../components/ui/dialog.js';
+import { Field, FieldError, FieldGroup, FieldLabel } from '../../../components/ui/field.js';
 import { errorMessage, type KnowledgeChunk, type KnowledgeManualDraft } from '../../../lib/api.js';
+import { guardedOpenChange, useDialogClose } from '../../../lib/dialog-guard.js';
 import { knowledgeJobErrorText } from '../../../lib/knowledge-errors.js';
 import {
   isTerminalKnowledgeJob,
@@ -31,79 +27,80 @@ import {
   useUpdateKnowledgeChunk,
 } from '../../../lib/queries.js';
 import { toastSuccess } from '../../../lib/toast.js';
-import { useZodForm } from '../../../lib/use-zod-form.js';
 
 export const versionOptions = (vs: KnowledgeDocumentVersion[]) =>
   vs.map((v) => ({ value: v.id, label: `${versionLabel(v)}${v.isCurrent ? ' · 当前' : ''}` }));
 
-export function DocumentDiffDialog({
-  documentId,
-  versions,
-  selectedVersionId,
-  finalFocus,
-  onClose,
-}: {
+export function DocumentDiffDialog(p: {
   documentId: string;
   versions: KnowledgeDocumentVersion[];
   selectedVersionId: string | null;
   finalFocus: () => HTMLElement | null;
   onClose: () => void;
 }) {
+  const dialog = useDialogClose(p.onClose);
   const idx = Math.max(
-    versions.findIndex((v) => v.id === selectedVersionId),
+    p.versions.findIndex((v) => v.id === p.selectedVersionId),
     0,
   );
-  const [fromId, setFromId] = useState(versions[idx + 1]?.id ?? versions[idx - 1]?.id ?? versions[0]?.id ?? '');
-  const [toId, setToId] = useState(versions[idx]?.id ?? '');
+  const [fromId, setFromId] = useState(p.versions[idx + 1]?.id ?? p.versions[idx - 1]?.id ?? p.versions[0]?.id ?? '');
+  const [toId, setToId] = useState(p.versions[idx]?.id ?? '');
   const ready = fromId !== '' && toId !== '' && fromId !== toId;
-  const diff = useKnowledgeDocumentDiff(documentId, { fromVersionId: fromId, toVersionId: toId }, ready);
-  const opts = versionOptions(versions);
+  const diff = useKnowledgeDocumentDiff(p.documentId, { fromVersionId: fromId, toVersionId: toId }, ready);
+  const opts = versionOptions(p.versions);
+
   return (
-    <ModalDialog title="对比版本" className="max-w-215 sm:max-w-215" finalFocus={finalFocus} onClose={onClose}>
-      <div className="flex min-w-0 flex-col gap-4">
-        <FieldGroup className="grid gap-3 sm:grid-cols-2">
-          <LField id="diff-from" label="对比基准">
-            <SimpleSelect id="diff-from" value={fromId} options={opts} onValueChange={setFromId} />
-          </LField>
-          <LField id="diff-to" label="目标">
-            <SimpleSelect id="diff-to" value={toId} options={opts} onValueChange={setToId} />
-          </LField>
-        </FieldGroup>
-        <QueryView
-          pending={ready && diff.isPending}
-          error={ready && diff.isError ? diff.error : null}
-          onRetry={() => void diff.refetch()}
-          empty={!ready || (diff.data !== undefined && !diff.data.addedLines.length && !diff.data.removedLines.length)}
-          emptyProps={{
-            variant: 'idle',
-            scale: 'inline',
-            icon: <GitCompare aria-hidden="true" />,
-            title: !ready ? '请选择两个不同的版本' : '两个版本无差异',
-          }}
-        >
-          {diff.data && (
+    <Dialog
+      open={dialog.open}
+      onOpenChangeComplete={dialog.onOpenChangeComplete}
+      onOpenChange={guardedOpenChange(false, dialog.close)}
+    >
+      <DialogShell title="对比版本" className="max-w-215 sm:max-w-215" finalFocus={p.finalFocus}>
+        <div className="flex min-w-0 flex-col gap-4">
+          <FieldGroup className="grid gap-3 sm:grid-cols-2">
+            <Field className="gap-1.5">
+              <FieldLabel>对比基准</FieldLabel>
+              <FilterSelect
+                label="对比基准"
+                value={fromId}
+                options={opts}
+                onValueChange={setFromId}
+                className="w-full"
+              />
+            </Field>
+            <Field className="gap-1.5">
+              <FieldLabel>目标</FieldLabel>
+              <FilterSelect label="目标" value={toId} options={opts} onValueChange={setToId} className="w-full" />
+            </Field>
+          </FieldGroup>
+          {ready && diff.isPending ? (
+            <LoadingState rows={3} />
+          ) : ready && diff.isError ? (
+            <ErrorState error={diff.error} onRetry={() => void diff.refetch()} />
+          ) : !ready || (diff.data && !diff.data.addedLines.length && !diff.data.removedLines.length) ? (
+            <EmptyState
+              variant="idle"
+              scale="inline"
+              icon={<GitCompare aria-hidden="true" />}
+              title={!ready ? '请选择两个不同的版本' : '两个版本无差异'}
+            />
+          ) : diff.data ? (
             <LineDiffColumns
               addedLines={diff.data.addedLines}
               removedLines={diff.data.removedLines}
               addedLabel={`新增 ${diff.data.addedLines.length} 行`}
               removedLabel={`删除 ${diff.data.removedLines.length} 行`}
             />
-          )}
-        </QueryView>
-      </div>
-    </ModalDialog>
+          ) : null}
+        </div>
+      </DialogShell>
+    </Dialog>
   );
 }
 
-const chunkSchema = z.object({ heading: z.string(), content: z.string() });
-export function ChunkDialog({
-  baseId,
-  documentId,
-  versionId,
-  chunk,
-  onClose,
-  onReload,
-}: {
+const chunkSchema = z.object({ heading: z.string(), content: z.string().trim().min(1) });
+
+export function ChunkDialog(p: {
   baseId: string;
   documentId: string;
   versionId: string | null;
@@ -111,131 +108,116 @@ export function ChunkDialog({
   onClose: () => void;
   onReload: () => Promise<void>;
 }) {
-  const update = useUpdateKnowledgeChunk(baseId, documentId, versionId);
-  const create = useCreateKnowledgeChunk(baseId, documentId, versionId);
-  const creating = !chunk;
-  const form = useZodForm(chunkSchema, {
-    defaultValues: { heading: chunk?.heading ?? '', content: chunk?.content ?? '' },
-  });
-  const [error, setError] = useState<string | null>(null);
+  const update = useUpdateKnowledgeChunk(p.baseId, p.documentId, p.versionId);
+  const create = useCreateKnowledgeChunk(p.baseId, p.documentId, p.versionId);
+  const creating = !p.chunk;
+  const [hasErr, setHasErr] = useState(false);
   const [confirmReload, setConfirmReload] = useState(false);
   const [reloadErr, setReloadErr] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
-  const pending = update.isPending || create.isPending || reloading;
+  const readOnlyDialog = useDialogClose(p.onClose);
 
-  if (chunk?.metadata?.imageRole === 'vector') {
+  if (p.chunk?.metadata?.imageRole === 'vector') {
     return (
-      <ModalDialog title="编辑分块" onClose={onClose}>
-        {({ close }) => (
-          <div className="flex flex-col gap-4">
-            <p className="text-sm text-muted-foreground">图片向量分块只能启停，正文和图片定位由图片处理生成。</p>
+      <Dialog
+        open={readOnlyDialog.open}
+        onOpenChangeComplete={readOnlyDialog.onOpenChangeComplete}
+        onOpenChange={guardedOpenChange(false, readOnlyDialog.close)}
+      >
+        <DialogShell
+          title="编辑分块"
+          footer={
             <div className="flex justify-end">
-              <Button variant="outline" onClick={close}>
+              <Button variant="outline" onClick={readOnlyDialog.close}>
                 关闭
               </Button>
             </div>
-          </div>
-        )}
-      </ModalDialog>
+          }
+        >
+          <p className="text-sm text-muted-foreground">图片向量分块只能启停，正文和图片定位由图片处理生成。</p>
+        </DialogShell>
+      </Dialog>
     );
   }
 
+  const reload = async () => {
+    setReloadErr(null);
+    setReloading(true);
+    try {
+      await p.onReload();
+      p.onClose();
+    } finally {
+      setReloading(false);
+    }
+  };
+
   return (
-    <ModalDialog
-      title={creating ? '新增分块' : '编辑分块'}
-      pending={pending}
-      dirty={form.formState.isDirty}
-      draft="分块正文草稿会丢失。"
-      onClose={onClose}
-    >
-      {({ close, finish }) => {
-        const reload = async () => {
-          setReloadErr(null);
-          setReloading(true);
+    <>
+      <FormDialog
+        title={creating ? '新增分块' : '编辑分块'}
+        onClose={p.onClose}
+        schema={chunkSchema}
+        draft="分块正文草稿会丢失。"
+        pending={reloading}
+        defaultValues={{ heading: p.chunk?.heading ?? '', content: p.chunk?.content ?? '' }}
+        onSubmit={async (v) => {
+          setHasErr(false);
+          const patch = { content: v.content, heading: v.heading.trim() || null };
           try {
-            await onReload();
-            finish(onClose);
-          } finally {
-            setReloading(false);
+            if (p.chunk) await update.mutateAsync({ chunkId: p.chunk.id, patch });
+            else await create.mutateAsync(patch);
+            toastSuccess(creating ? '分块已新增，正在补建向量' : '分块已保存，正在补建向量');
+          } catch (err) {
+            setHasErr(true);
+            throw err;
           }
-        };
-        return (
+        }}
+      >
+        {(form, { pending, dirty }) => (
           <>
-            <form
-              className="flex flex-col gap-4"
-              onSubmit={form.handleSubmit((v) => {
-                setError(null);
-                const patch = { content: v.content.trim(), heading: v.heading.trim() || null };
-                const h = {
-                  onSuccess: () => {
-                    toastSuccess(creating ? '分块已新增，正在补建向量' : '分块已保存，正在补建向量');
-                    finish();
-                  },
-                  onError: (r: unknown) => setError(errorMessage(r)),
-                };
-                if (chunk) update.mutate({ chunkId: chunk.id, patch }, h);
-                else create.mutate(patch, h);
-              })}
-            >
-              <LField id="chunk-h" label="标题">
-                <Input id="chunk-h" {...form.register('heading')} disabled={pending} />
-              </LField>
-              <LField id="chunk-c" label="正文" err={error}>
-                <Textarea
-                  id="chunk-c"
-                  {...form.register('content')}
-                  rows={10}
+            <FormField control={form.control} name="heading" label="标题" disabled={pending} />
+            <TextareaField control={form.control} name="content" label="正文" rows={10} required disabled={pending} />
+            {hasErr && (
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
                   disabled={pending}
-                  aria-invalid={error !== null}
-                />
-              </LField>
-              <DialogActions
-                onCancel={close}
-                pending={pending}
-                disabled={!form.watch('content').trim()}
-                submitLabel={pending ? '保存中…' : '保存'}
-                extra={
-                  error ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={pending}
-                      onClick={() => {
-                        if (form.formState.isDirty) {
-                          setConfirmReload(true);
-                          setReloadErr(null);
-                        } else {
-                          void reload().catch((r) => setError(errorMessage(r)));
-                        }
-                      }}
-                    >
-                      重新加载
-                    </Button>
-                  ) : undefined
-                }
-              />
-            </form>
-            <ConfirmDialog
-              open={confirmReload}
-              onClose={() => {
-                setConfirmReload(false);
-                setReloadErr(null);
-              }}
-              title="放弃未保存的更改？"
-              description="重新加载会用服务端版本覆盖当前草稿。"
-              confirmLabel="放弃并重新加载"
-              confirmDisabled={pending}
-              onConfirm={async () => {
-                if (!pending) await reload();
-              }}
-              onError={(e) => setReloadErr(errorMessage(e))}
-            >
-              {reloadErr && <FieldError>{reloadErr}</FieldError>}
-            </ConfirmDialog>
+                  onClick={() => {
+                    if (dirty) {
+                      setConfirmReload(true);
+                      setReloadErr(null);
+                    } else {
+                      void reload().catch((r) => setReloadErr(errorMessage(r)));
+                    }
+                  }}
+                >
+                  重新加载
+                </Button>
+              </div>
+            )}
           </>
-        );
-      }}
-    </ModalDialog>
+        )}
+      </FormDialog>
+      <ConfirmDialog
+        open={confirmReload}
+        onClose={() => {
+          setConfirmReload(false);
+          setReloadErr(null);
+        }}
+        title="放弃未保存的更改？"
+        description="重新加载会用服务端版本覆盖当前草稿。"
+        confirmLabel="放弃并重新加载"
+        confirmDisabled={reloading}
+        onConfirm={async () => {
+          if (!reloading) await reload();
+        }}
+        onError={(e) => setReloadErr(errorMessage(e))}
+      >
+        {reloadErr && <FieldError>{reloadErr}</FieldError>}
+      </ConfirmDialog>
+    </>
   );
 }
 
@@ -246,19 +228,9 @@ const DRAFT_BTN: Record<string, string> = {
   saving: '保存中…',
 };
 
-export function ManualDraftDialog({
-  baseId,
-  documentId,
-  title,
-  onClose,
-}: {
-  baseId: string;
-  documentId: string;
-  title: string;
-  onClose: () => void;
-}) {
-  const manual = useKnowledgeDocumentManual(documentId);
-  const save = useSaveKnowledgeDocumentManual(baseId);
+export function ManualDraftDialog(p: { baseId: string; documentId: string; title: string; onClose: () => void }) {
+  const manual = useKnowledgeDocumentManual(p.documentId);
+  const save = useSaveKnowledgeDocumentManual(p.baseId);
   const [content, setContent] = useState('');
   const [initial, setInitial] = useState<KnowledgeManualDraft | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
@@ -267,7 +239,7 @@ export function ManualDraftDialog({
   const settledRef = useRef<string | null>(null);
   const fresh = manual.isSuccess && manual.isFetchedAfterMount;
   const trackedId = jobId ?? (fresh ? (manual.data?.pendingJobId ?? null) : null);
-  const job = useKnowledgeDocumentJob(baseId, documentId, trackedId);
+  const job = useKnowledgeDocumentJob(p.baseId, p.documentId, trackedId);
   const phase = save.isPending
     ? 'saving'
     : !fresh
@@ -289,7 +261,8 @@ export function ManualDraftDialog({
                 : 'queued';
   const pending = phase === 'saving';
   const canSave = phase === 'editing' && !trackedId;
-  const finishRef = useRef<() => void>(() => {});
+  const dialog = useDialogClose(p.onClose);
+  const guard = useDraftGuard(saved !== null && content !== saved, pending, dialog.close);
 
   useEffect(() => {
     if (!fresh || !manual.data || initial) return;
@@ -305,80 +278,77 @@ export function ManualDraftDialog({
     setJobId(null);
     if (job.data?.status === 'succeeded') {
       toastSuccess('草稿已解析，可在版本列表发布');
-      finishRef.current();
+      guard.finish();
     } else {
       const r = knowledgeJobErrorText(job.data?.error);
       setError(r ? `草稿已保存，解析失败：${r}` : '草稿已保存，但解析未完成，请重试');
     }
-  }, [trackedId, job.data, jobId]);
+  }, [trackedId, job.data, jobId, guard]);
 
   return (
-    <ModalDialog
-      title={`编辑正文 · ${title}`}
-      pending={pending}
-      dirty={saved !== null && content !== saved}
-      draft="正文草稿会丢失。"
-      onClose={onClose}
-    >
-      {({ close, finish }) => {
-        finishRef.current = finish;
-        return (
-          <>
-            <QueryView
-              pending={manual.isPending}
-              error={manual.isError ? manual.error : null}
-              onRetry={() => void manual.refetch()}
-              rows={4}
+    <>
+      <Dialog
+        open={dialog.open}
+        onOpenChangeComplete={dialog.onOpenChangeComplete}
+        onOpenChange={guardedOpenChange(pending, guard.close)}
+      >
+        <DialogShell title={`编辑正文 · ${p.title}`} closeDisabled={pending}>
+          {manual.isPending ? (
+            <LoadingState rows={4} />
+          ) : manual.isError ? (
+            <ErrorState error={manual.error} onRetry={() => void manual.refetch()} />
+          ) : manual.data ? (
+            <form
+              className="flex flex-col gap-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!canSave || !initial || !content.trim()) return;
+                setError(null);
+                save.mutate(
+                  { documentId: p.documentId, content, expectedVersionId: initial.versionId },
+                  {
+                    onSuccess: (d) => {
+                      setJobId(d.jobId);
+                      setSaved(content);
+                    },
+                    onError: (r) => setError(errorMessage(r)),
+                  },
+                );
+              }}
             >
-              {manual.data && (
-                <form
-                  className="flex flex-col gap-4"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!canSave || !initial || !content.trim()) return;
-                    setError(null);
-                    save.mutate(
-                      { documentId, content, expectedVersionId: initial.versionId },
-                      {
-                        onSuccess: (d) => {
-                          setJobId(d.jobId);
-                          setSaved(content);
-                        },
-                        onError: (r) => setError(errorMessage(r)),
-                      },
-                    );
-                  }}
-                >
-                  <p className="text-xs text-muted-foreground">
-                    {manual.data.status === 'draft' ? '未发布草稿' : '已发布版本'}
-                  </p>
-                  <LField id="manual-draft" label="正文（Markdown）" err={error}>
-                    <SourceEditor
-                      id="manual-draft"
-                      aria-label="正文（Markdown）"
-                      aria-invalid={error !== null}
-                      value={content}
-                      onChange={setContent}
-                      language="markdown"
-                      disabled={!canSave}
-                      className="min-h-56"
-                    />
-                  </LField>
-                  <DialogActions
-                    onCancel={close}
-                    pending={pending}
-                    disabled={!canSave || !content.trim()}
-                    submitLabel={DRAFT_BTN[phase] ?? '保存草稿'}
-                  />
-                </form>
-              )}
-            </QueryView>
-            {phase === 'job-error' && (
-              <ErrorState error={job.error} onRetry={() => void job.refetch()} title="草稿已保存，解析状态查询失败" />
-            )}
-          </>
-        );
-      }}
-    </ModalDialog>
+              <p className="text-xs text-muted-foreground">
+                {manual.data.status === 'draft' ? '未发布草稿' : '已发布版本'}
+              </p>
+              <Field className="gap-1.5" data-invalid={Boolean(error) || undefined}>
+                <FieldLabel htmlFor="manual-draft">正文（Markdown）</FieldLabel>
+                <SourceEditor
+                  id="manual-draft"
+                  aria-label="正文（Markdown）"
+                  aria-invalid={error !== null}
+                  value={content}
+                  onChange={setContent}
+                  language="markdown"
+                  disabled={!canSave}
+                  className="min-h-56"
+                />
+                {error && <FieldError>{error}</FieldError>}
+              </Field>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={guard.close} disabled={pending}>
+                  取消
+                </Button>
+                <Button type="submit" disabled={pending || !canSave || !content.trim()} aria-busy={pending}>
+                  {DRAFT_BTN[phase] ?? '保存草稿'}
+                </Button>
+              </div>
+            </form>
+          ) : null}
+          {phase === 'job-error' && (
+            <ErrorState error={job.error} onRetry={() => void job.refetch()} title="草稿已保存，解析状态查询失败" />
+          )}
+        </DialogShell>
+      </Dialog>
+      <DraftGuardDialogs guard={guard} draft="正文草稿会丢失。" pending={pending} />
+    </>
   );
 }

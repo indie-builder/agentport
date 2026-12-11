@@ -1,13 +1,6 @@
 import { fail, notFound } from '@agentport/core';
 import { type Database, plugins as pluginsTable, repo as allRepo, schema } from '@agentport/db';
-import type { Agent, AgentDefinition, AgentInput, PermissionId, ResourceKind } from '@agentport/shared';
-import {
-  AGENT_ROLES,
-  maskUrlCredentials,
-  SUB_AGENT_DUPLICATE_MESSAGE,
-  SUB_AGENT_MISSING_MESSAGE,
-  SUB_AGENT_SELF_MESSAGE,
-} from '@agentport/shared';
+import * as S from '@agentport/shared';
 import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 
 import {
@@ -17,9 +10,9 @@ import {
   requireUser,
   resourceAccessFilter,
 } from '../../http/access.js';
-import { domainAudit } from '../../http/audit.js';
+import { auditedMutation, domainAudit } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';
-import { AppError, rethrowConflict } from '../../http/errors.js';
+import { AppError } from '../../http/errors.js';
 import { requireFound } from '../../http/orpc.js';
 import { requireRunQueueCapacity } from '../runs/capacity.js';
 import { enqueueRunOrRollback } from '../runs/enqueue.js';
@@ -28,11 +21,10 @@ import { toAgentConfigValues } from './write.js';
 
 const repo = allRepo.agents;
 export const auditAgent = domainAudit('agent');
-export const agentSlugConflictMessage = '该 slug 已被其他智能体占用，请换一个';
-export const agentReferenceConflict = {
-  code: 'INVALID_REFERENCE',
-  message: '引用的 MCP Server、技能或插件不存在，请刷新后重新选择',
-} as const;
+export const agentConflict = {
+  unique: '该 slug 已被其他智能体占用，请换一个',
+  reference: { code: 'INVALID_REFERENCE' as const, message: '引用的 MCP Server、技能或插件不存在，请刷新后重新选择' },
+};
 
 const BINDING_META = {
   server: ['servers.read', '连接器不存在，可能已被删除；请刷新后重新选择'],
@@ -40,6 +32,20 @@ const BINDING_META = {
   plugin: ['plugins.read', '插件不存在，可能已被删除；请刷新后重新选择'],
   runtime_environment: ['runtime_environments.read', '运行环境不存在，可能已被删除；请刷新后重新选择'],
 } as const;
+
+const authRead = (
+  ctx: RequestContext,
+  perm: S.PermissionId,
+  kind: S.ResourceKind,
+  r: { id: string; ownerBusinessId: string | null },
+  msg: string,
+) =>
+  authorizeResourceAccess(
+    ctx,
+    perm,
+    { kind, resourceId: r.id, ownerBusinessId: r.ownerBusinessId, level: 'read' },
+    msg,
+  );
 
 export async function authorizeBoundResources(
   ctx: RequestContext,
@@ -53,44 +59,30 @@ export async function authorizeBoundResources(
   const uniqServers = [...new Set(b.serverIds ?? [])];
   if (uniqServers.length) {
     const [, serverMsg] = BINDING_META.server;
+    const { servers: sT } = schema;
     const rows = await ctx.db
-      .select({
-        id: schema.servers.id,
-        kind: schema.servers.kind,
-        config: schema.servers.config,
-        ownerBusinessId: schema.servers.ownerBusinessId,
-      })
-      .from(schema.servers)
-      .where(inArray(schema.servers.id, uniqServers));
+      .select({ id: sT.id, kind: sT.kind, config: sT.config, ownerBusinessId: sT.ownerBusinessId })
+      .from(sT)
+      .where(inArray(sT.id, uniqServers));
     if (rows.length !== uniqServers.length) fail('INVALID_REFERENCE', serverMsg);
     for (const r of rows) {
-      if (r.kind === 'data_domain') {
-        const domId = typeof r.config.dataDomainId === 'string' ? r.config.dataDomainId : '';
-        const dom = domId ? await allRepo.platform.getDataDomain(ctx.db, domId) : null;
-        if (!dom) fail('INVALID_REFERENCE', serverMsg);
-        await authorizeResourceAccess(
+      if (r.kind === 'data_domain' || r.kind === 'knowledge') {
+        const isDd = r.kind === 'data_domain';
+        const refId = r.config[isDd ? 'dataDomainId' : 'knowledgeBaseId'];
+        const target =
+          typeof refId === 'string' && refId
+            ? await (isDd ? allRepo.platform.getDataDomain(ctx.db, refId) : allRepo.knowledge.getBase(ctx.db, refId))
+            : null;
+        if (!target) fail('INVALID_REFERENCE', serverMsg);
+        await authRead(
           ctx,
-          'data_domains.read',
-          { kind: 'data_domain', resourceId: dom.id, ownerBusinessId: dom.ownerBusinessId, level: 'read' },
-          serverMsg,
-        );
-      } else if (r.kind === 'knowledge') {
-        const kbId = typeof r.config.knowledgeBaseId === 'string' ? r.config.knowledgeBaseId : '';
-        const kb = kbId ? await allRepo.knowledge.getBase(ctx.db, kbId) : null;
-        if (!kb) fail('INVALID_REFERENCE', serverMsg);
-        await authorizeResourceAccess(
-          ctx,
-          'knowledge.read',
-          { kind: 'knowledge_base', resourceId: kb.id, ownerBusinessId: kb.ownerBusinessId, level: 'read' },
+          isDd ? 'data_domains.read' : 'knowledge.read',
+          isDd ? 'data_domain' : 'knowledge_base',
+          target,
           serverMsg,
         );
       } else {
-        await authorizeResourceAccess(
-          ctx,
-          'servers.read',
-          { kind: 'server', resourceId: r.id, ownerBusinessId: r.ownerBusinessId, level: 'read' },
-          serverMsg,
-        );
+        await authRead(ctx, 'servers.read', 'server', r, serverMsg);
       }
     }
   }
@@ -105,20 +97,14 @@ export async function authorizeBoundResources(
     const [perm, msg] = BINDING_META[kind];
     const rows = await repo.getResourceOwners(ctx.db, kind, uniq);
     if (rows.length !== uniq.length) fail(kind === 'runtime_environment' ? 'INVALID_INPUT' : 'INVALID_REFERENCE', msg);
-    for (const r of rows)
-      await authorizeResourceAccess(
-        ctx,
-        perm,
-        { kind, resourceId: r.id, ownerBusinessId: r.ownerBusinessId, level: 'read' },
-        msg,
-      );
+    for (const r of rows) await authRead(ctx, perm, kind, r, msg);
     if (kind === 'skill' && (await repo.getPublishedSkillIds(ctx.db, uniq)).size !== uniq.length)
       fail('INVALID_INPUT', '技能不可用或未发布，请刷新后重新选择');
   }
 }
 
 export const toWrite = (
-  input: Omit<AgentInput, 'serverIds' | 'skillIds' | 'subAgentIds' | 'pluginBindings'>,
+  input: Omit<S.AgentInput, 'serverIds' | 'skillIds' | 'subAgentIds' | 'pluginBindings'>,
   ownerBusinessId: string,
 ): allRepo.agents.AgentWrite => ({
   slug: input.slug,
@@ -128,10 +114,10 @@ export const toWrite = (
 });
 
 export async function validateSubAgents(db: Database, selfId: string | null, ids: string[]) {
-  if (new Set(ids).size !== ids.length) return SUB_AGENT_DUPLICATE_MESSAGE;
-  if (selfId !== null && ids.includes(selfId)) return SUB_AGENT_SELF_MESSAGE;
+  if (new Set(ids).size !== ids.length) return S.SUB_AGENT_DUPLICATE_MESSAGE;
+  if (selfId !== null && ids.includes(selfId)) return S.SUB_AGENT_SELF_MESSAGE;
   const rows = await repo.getAgentsByIds(db, ids);
-  if (rows.length !== ids.length) return SUB_AGENT_MISSING_MESSAGE;
+  if (rows.length !== ids.length) return S.SUB_AGENT_MISSING_MESSAGE;
   const rIds = rows.map((r) => r.id);
   const [nested, bindings, wfIds] = await Promise.all([
     repo.listAgentSubAgentIds(db, rIds),
@@ -158,7 +144,7 @@ export async function validateRuntimeEnvironment(db: Database, id: string | null
   return undefined;
 }
 
-export async function agentDetail(db: Database, row: allRepo.agents.AgentRow): Promise<Agent> {
+export async function agentDetail(db: Database, row: allRepo.agents.AgentRow): Promise<S.Agent> {
   const [sIds, skIds, subIds, pBinds, latest] = await Promise.all([
     repo.getAgentServerIds(db, row.id),
     repo.getAgentSkillIds(db, row.id),
@@ -172,8 +158,8 @@ export async function agentDetail(db: Database, row: allRepo.agents.AgentRow): P
   };
 }
 
-function toVersionDefinition(def: AgentDefinition): AgentDefinition {
-  const mask = (v: unknown) => (typeof v === 'string' ? maskUrlCredentials(v) : '');
+function toVersionDefinition(def: S.AgentDefinition): S.AgentDefinition {
+  const mask = (v: unknown) => (typeof v === 'string' ? S.maskUrlCredentials(v) : '');
   return {
     ...def,
     resources: {
@@ -205,21 +191,27 @@ export async function transferAgent(ctx: RequestContext, row: allRepo.agents.Age
     return fail('INVALID_INPUT', '新负责人需要具备「创建专家」权限');
   if (!(await allRepo.access.transferAgent(ctx.db, row.id, ownerId))) return notFound('agent');
   await auditAgent(ctx, 'transferred', row.id, ownerId);
-  const updated = await repo.getAgent(ctx.db, row.id);
-  return updated ? agentDetail(ctx.db, updated) : notFound('agent');
+  return agentDetail(ctx.db, requireFound(await repo.getAgent(ctx.db, row.id), 'agent'));
 }
 
-export async function restoreAgentVersion(
+const runRollback = (ctx: RequestContext, version: number, run: () => Promise<allRepo.agents.AgentRow | null>) =>
+  auditedMutation(
+    ctx,
+    { domain: 'agent', action: 'rolled_back', target: (r) => r.id, input: { version }, conflict: agentConflict },
+    async () => requireFound(await run(), 'agent'),
+  );
+
+export function restoreAgentVersion(
   ctx: RequestContext,
   cur: allRepo.agents.AgentRow,
-  target: { version: number; snapshot: Agent },
+  target: { version: number; snapshot: S.Agent },
 ) {
   const s = target.snapshot;
   const write: Partial<allRepo.agents.AgentWrite> = {
     slug: cur.slug,
     ...toAgentConfigValues({
       ...s,
-      role: AGENT_ROLES.some((r) => r === s.role) ? s.role : cur.role,
+      role: S.AGENT_ROLES.some((r) => r === s.role) ? s.role : cur.role,
       uiFormat: s.uiFormat ?? 'markdown',
       runtimeEnvironmentId: s.runtimeEnvironmentId ?? null,
       monthlyBudgetUsd:
@@ -232,8 +224,8 @@ export async function restoreAgentVersion(
     }),
     enabled: true,
   };
-  try {
-    const row = await repo.retryOnVersionConflict(() =>
+  return runRollback(ctx, target.version, () =>
+    repo.retryOnVersionConflict(() =>
       ctx.db.transaction(async (tx) => {
         const up = await repo.updateAgentTx(
           tx,
@@ -244,83 +236,81 @@ export async function restoreAgentVersion(
           `rollback to v${target.version}`,
           s.subAgentIds,
           undefined,
-          (s as { pluginBindings?: Agent['pluginBindings'] }).pluginBindings,
+          (s as { pluginBindings?: S.Agent['pluginBindings'] }).pluginBindings,
         );
         return up ? repo.markLatestPublishedTx(tx, cur.id) : null;
       }),
-    );
-    if (!row) return notFound('agent');
-    await auditAgent(ctx, 'rolled_back', row.id, { version: target.version });
-    return row;
-  } catch (err) {
-    rethrowConflict(err, agentSlugConflictMessage, agentReferenceConflict);
-  }
+    ),
+  );
 }
 
-const optAccessFilter = (ctx: RequestContext, perm: PermissionId, kind: ResourceKind) =>
-  hasPermission(ctx, perm) ? resourceAccessFilter(ctx, perm, kind, 'read') : Promise.resolve(null);
+export const publishAgentDefinitionRollback = (
+  ctx: RequestContext,
+  cur: allRepo.agents.AgentRow,
+  target: { version: number; definition: S.AgentDefinition },
+) =>
+  runRollback(ctx, target.version, () =>
+    repo.publishDefinition(ctx.db, cur.id, target.definition, `rollback to v${target.version}`),
+  );
 
 export async function loadAgentBindingOptions(ctx: RequestContext) {
   if (!hasPermission(ctx, 'agents.bindings.manage')) throw new AppError('FORBIDDEN', '没有管理专家资源绑定的权限');
-  const [sAcc, ddAcc, kbAcc, skAcc, pAcc, eAcc] = await Promise.all([
-    optAccessFilter(ctx, 'servers.read', 'server'),
-    optAccessFilter(ctx, 'data_domains.read', 'data_domain'),
-    optAccessFilter(ctx, 'knowledge.read', 'knowledge_base'),
-    optAccessFilter(ctx, 'skills.read', 'skill'),
-    optAccessFilter(ctx, 'plugins.read', 'plugin'),
-    optAccessFilter(ctx, 'runtime_environments.read', 'runtime_environment'),
-  ]);
   const rw = allRepo.access.resourceScopeWhere;
   const { dataDomains: ddT, knowledgeBases: kbT, servers: sT, skills: skT, runtimeEnvironments: eT } = schema;
+  const sCols = { id: sT.id, name: sT.name, kind: sT.kind };
+  const opt = async <T>(
+    perm: S.PermissionId,
+    kind: S.ResourceKind,
+    run: (a: S.ResourceAccessFilter) => Promise<T[]>,
+  ): Promise<T[]> => (hasPermission(ctx, perm) ? run(await resourceAccessFilter(ctx, perm, kind, 'read')) : []);
   const [plainServers, ddServers, kbServers, skills, plugins, envs] = await Promise.all([
-    sAcc
-      ? ctx.db
-          .select({ id: sT.id, name: sT.name, kind: sT.kind })
-          .from(sT)
-          .where(and(notInArray(sT.kind, ['knowledge', 'data_domain']), rw(sAcc, sT.id, sT.ownerBusinessId)))
-          .orderBy(sT.name)
-      : Promise.resolve([]),
-    ddAcc
-      ? ctx.db
-          .select({ id: sT.id, name: sT.name, kind: sT.kind })
-          .from(sT)
-          .innerJoin(ddT, sql`${sT.config}->>'dataDomainId' = ${ddT.id}`)
-          .where(and(eq(sT.kind, 'data_domain'), rw(ddAcc, ddT.id, ddT.ownerBusinessId)))
-          .orderBy(sT.name)
-      : Promise.resolve([]),
-    kbAcc
-      ? ctx.db
-          .select({ id: sT.id, name: sT.name, kind: sT.kind })
-          .from(sT)
-          .innerJoin(kbT, sql`${sT.config}->>'knowledgeBaseId' = ${kbT.id}`)
-          .where(and(eq(sT.kind, 'knowledge'), rw(kbAcc, kbT.id, kbT.ownerBusinessId)))
-          .orderBy(sT.name)
-      : Promise.resolve([]),
-    skAcc
-      ? ctx.db
-          .select({ id: skT.id, slug: skT.slug, name: skT.name, description: skT.description })
-          .from(skT)
-          .where(and(rw(skAcc, skT.id, skT.ownerBusinessId), eq(skT.status, 'published')))
-          .orderBy(skT.name)
-      : Promise.resolve([]),
-    pAcc
-      ? ctx.db
-          .select({ id: pluginsTable.id, slug: pluginsTable.slug, name: pluginsTable.name })
-          .from(pluginsTable)
-          .where(rw(pAcc, pluginsTable.id, pluginsTable.ownerBusinessId))
-          .orderBy(pluginsTable.name)
-      : Promise.resolve([]),
-    eAcc
-      ? ctx.db
-          .select({ id: eT.id, name: eT.name, onlineVersionId: eT.onlineVersionId })
-          .from(eT)
-          .where(rw(eAcc, eT.id, eT.ownerBusinessId))
-          .orderBy(eT.name)
-      : Promise.resolve([]),
+    opt('servers.read', 'server', (a) =>
+      ctx.db
+        .select(sCols)
+        .from(sT)
+        .where(and(notInArray(sT.kind, ['knowledge', 'data_domain']), rw(a, sT.id, sT.ownerBusinessId)))
+        .orderBy(sT.name),
+    ),
+    opt('data_domains.read', 'data_domain', (a) =>
+      ctx.db
+        .select(sCols)
+        .from(sT)
+        .innerJoin(ddT, sql`${sT.config}->>'dataDomainId' = ${ddT.id}`)
+        .where(and(eq(sT.kind, 'data_domain'), rw(a, ddT.id, ddT.ownerBusinessId)))
+        .orderBy(sT.name),
+    ),
+    opt('knowledge.read', 'knowledge_base', (a) =>
+      ctx.db
+        .select(sCols)
+        .from(sT)
+        .innerJoin(kbT, sql`${sT.config}->>'knowledgeBaseId' = ${kbT.id}`)
+        .where(and(eq(sT.kind, 'knowledge'), rw(a, kbT.id, kbT.ownerBusinessId)))
+        .orderBy(sT.name),
+    ),
+    opt('skills.read', 'skill', (a) =>
+      ctx.db
+        .select({ id: skT.id, slug: skT.slug, name: skT.name, description: skT.description })
+        .from(skT)
+        .where(and(rw(a, skT.id, skT.ownerBusinessId), eq(skT.status, 'published')))
+        .orderBy(skT.name),
+    ),
+    opt('plugins.read', 'plugin', (a) =>
+      ctx.db
+        .select({ id: pluginsTable.id, slug: pluginsTable.slug, name: pluginsTable.name })
+        .from(pluginsTable)
+        .where(rw(a, pluginsTable.id, pluginsTable.ownerBusinessId))
+        .orderBy(pluginsTable.name),
+    ),
+    opt('runtime_environments.read', 'runtime_environment', (a) =>
+      ctx.db
+        .select({ id: eT.id, name: eT.name, onlineVersionId: eT.onlineVersionId })
+        .from(eT)
+        .where(rw(a, eT.id, eT.ownerBusinessId))
+        .orderBy(eT.name),
+    ),
   ]);
-  const servers = [...plainServers, ...ddServers, ...kbServers].sort((a, b) => a.name.localeCompare(b.name));
   return {
-    servers,
+    servers: [...plainServers, ...ddServers, ...kbServers].sort((a, b) => a.name.localeCompare(b.name)),
     skills,
     plugins,
     runtimeEnvironments: envs.map(({ id, name, onlineVersionId }) => ({
@@ -334,7 +324,7 @@ export async function loadAgentBindingOptions(ctx: RequestContext) {
 export async function startAgentTrial(
   ctx: RequestContext,
   cur: allRepo.agents.AgentRow,
-  definition: AgentDefinition,
+  definition: S.AgentDefinition,
   submitted: string,
 ) {
   const { businessId } = requireUser(ctx);
@@ -383,7 +373,7 @@ const DEF_PERMS = [
   'agents.memory.read',
 ] as const;
 
-export const defResources = (d: AgentDefinition) => ({
+export const defResources = (d: S.AgentDefinition) => ({
   serverIds: d.resources.servers.map((s) => s.id),
   skillIds: d.resources.skills.map((s) => s.id),
   pluginIds: d.resources.plugins.map((p) => p.id),
@@ -418,21 +408,6 @@ export async function getAgentVersionDetail(
     snapshot: { ...row.snapshot, isDefault: cur.isDefault },
     definition: state === 'available' && row.definition ? toVersionDefinition(row.definition) : null,
     definitionState: state,
-    createdAt: row.createdAt.toISOString(),
+    createdAt: row.createdAt,
   };
-}
-
-export async function publishAgentDefinitionRollback(
-  ctx: RequestContext,
-  cur: allRepo.agents.AgentRow,
-  target: { version: number; definition: AgentDefinition },
-) {
-  const row = requireFound(
-    await repo
-      .publishDefinition(ctx.db, cur.id, target.definition, `rollback to v${target.version}`)
-      .catch((e) => rethrowConflict(e, agentSlugConflictMessage, agentReferenceConflict)),
-    'agent',
-  );
-  await auditAgent(ctx, 'rolled_back', row.id, { version: target.version });
-  return row;
 }

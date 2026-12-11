@@ -1,8 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { BookOpen, FileText, GitCompare, History, Link2, Network, Plus } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { KnowledgeWikiVersion } from '../../lib/api.js';
+import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
 import { formatDateTime, formatRelative } from '../../lib/format.js';
 import {
   knowledgeKeys,
@@ -21,24 +22,18 @@ import { toastError, toastSuccess } from '../../lib/toast.js';
 import { CodeBlock } from '../code-block.js';
 import { ConfirmDialog } from '../confirm-dialog.js';
 import { CursorListFooter } from '../cursor-list-footer.js';
+import { DialogShell } from '../dialog-shell.js';
 import { Markdown } from '../markdown.js';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../motion-collapsible.js';
 import { PageNote, PageSection } from '../page.js';
 import { ReaderToolbar } from '../reader-toolbar.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { StatusBadge } from '../status-badge.js';
 import { Button } from '../ui/button.js';
+import { Dialog } from '../ui/dialog.js';
+import { Field, FieldLabel } from '../ui/field.js';
 import { Input } from '../ui/input.js';
 import { Progress, ProgressIndicator, ProgressTrack, ProgressValue } from '../ui/progress.js';
-import {
-  ErrorText,
-  jobStatusLabel,
-  LField,
-  ModalDialog,
-  pageStatusLabel,
-  QueryView,
-  TreeItemButton,
-} from './knowledge-shared.js';
+import { Disclosure, jobStatusLabel, pageStatusLabel, TreeItemButton } from './knowledge-common.js';
 import {
   CreateWikiPageDialog,
   KnowledgeWikiGraph,
@@ -108,18 +103,13 @@ export function WikiTab({
             )}
           </div>
         </div>
-        <QueryView
-          pending={pages.isPending}
-          error={pages.isError && !pages.isFetchNextPageError ? pages.error : null}
-          onRetry={() => void pages.refetch()}
-          empty={Boolean(pages.data) && !pageItems.length}
-          emptyProps={{
-            variant: 'idle',
-            scale: 'inline',
-            icon: <BookOpen aria-hidden="true" />,
-            title: '还没有 Wiki 页面',
-          }}
-        >
+        {pages.isPending ? (
+          <LoadingState rows={3} />
+        ) : pages.isError && !pages.isFetchNextPageError ? (
+          <ErrorState error={pages.error} onRetry={() => void pages.refetch()} />
+        ) : pages.data && !pageItems.length ? (
+          <EmptyState variant="idle" scale="inline" icon={<BookOpen aria-hidden="true" />} title="还没有 Wiki 页面" />
+        ) : (
           <ul ref={listRef} className="flex flex-col">
             {wikiTreePages(pageItems).map(({ page, depth }) => (
               <li key={page.id}>
@@ -139,19 +129,17 @@ export function WikiTab({
               </li>
             ))}
           </ul>
-        </QueryView>
+        )}
         <CursorListFooter query={pages} autoDrain label="其余页面" className="justify-start" />
       </div>
       <div className="flex min-w-0 flex-col gap-4">
         {graphOpen ? (
-          <QueryView
-            pending={graph.isPending}
-            error={graph.isError ? graph.error : null}
-            errorTitle="图谱没有加载出来"
-            onRetry={() => void graph.refetch()}
-            rows={4}
-          >
-            {graph.data && (
+          graph.isPending ? (
+            <LoadingState rows={4} />
+          ) : graph.isError ? (
+            <ErrorState error={graph.error} title="图谱没有加载出来" onRetry={() => void graph.refetch()} />
+          ) : (
+            graph.data && (
               <KnowledgeWikiGraph
                 graph={graph.data}
                 onSelectPage={(id) => {
@@ -161,8 +149,8 @@ export function WikiTab({
                 }}
                 onCreatePage={caps.content ? () => setCreating(true) : undefined}
               />
-            )}
-          </QueryView>
+            )
+          )
         ) : pageId ? (
           <WikiPageEditor
             key={pageId}
@@ -178,13 +166,15 @@ export function WikiTab({
             scale="panel"
             icon={<BookOpen aria-hidden="true" />}
             title={pageItems.length === 0 ? '创建第一篇 Wiki 页面' : '选择左侧页面开始编辑'}
-            action={
-              caps.content ? (
-                <Button variant="outline" size="sm" onClick={() => setCreating(true)}>
-                  新建页面
-                </Button>
-              ) : undefined
-            }
+            {...(caps.content
+              ? {
+                  action: (
+                    <Button variant="outline" size="sm" onClick={() => setCreating(true)}>
+                      新建页面
+                    </Button>
+                  ),
+                }
+              : {})}
           />
         )}
       </div>
@@ -197,6 +187,21 @@ export function WikiTab({
         />
       )}
     </div>
+  );
+}
+
+function WikiPreviewDialog({ ver, onClose }: { ver: KnowledgeWikiVersion; onClose: () => void }) {
+  const dialog = useDialogClose(onClose);
+  return (
+    <Dialog
+      open={dialog.open}
+      onOpenChangeComplete={dialog.onOpenChangeComplete}
+      onOpenChange={guardedOpenChange(false, dialog.close)}
+    >
+      <DialogShell title={`预览 v${ver.version}`} className="max-w-215 sm:max-w-215">
+        <Markdown text={ver.markdown} />
+      </DialogShell>
+    </Dialog>
   );
 }
 
@@ -225,8 +230,7 @@ function WikiPageEditor({
   const [genJobId, setGenJobId] = useState<string | null>(null);
   const settledRef = useRef<string | null>(null);
   const [sub, setSub] = useState<
-    | { kind: 'publish' | 'rollback'; ver: KnowledgeWikiVersion }
-    | { kind: 'preview'; ver: KnowledgeWikiVersion }
+    | { kind: 'publish' | 'rollback' | 'preview'; ver: KnowledgeWikiVersion }
     | { kind: 'edit'; versionId: string | null; markdown: string }
     | { kind: 'organize' }
     | { kind: 'diff'; from: string; to: string }
@@ -244,6 +248,21 @@ function WikiPageEditor({
   const currentOutside = hasCurrent && !curVer && nextCursor != null;
   const genJob = genJobId ? jobs.data?.find((j) => j.id === genJobId) : undefined;
 
+  const fetchOlder = useCallback(
+    (cursor: string) =>
+      loadOlder.mutate(
+        { pageId, cursor },
+        {
+          onSuccess: (r) => {
+            setOlder((p) => [...p, ...r.items]);
+            setOlderCursor(r.nextCursor);
+          },
+          onError: toastError,
+        },
+      ),
+    [loadOlder, pageId],
+  );
+
   useEffect(() => {
     if (!genJob || !genJobId || settledRef.current === genJobId) return;
     if (genJob.status !== 'succeeded' && genJob.status !== 'failed' && genJob.status !== 'cancelled') return;
@@ -254,23 +273,14 @@ function WikiPageEditor({
   }, [baseId, client, genJob, genJobId, pageId]);
 
   useEffect(() => {
-    if (!currentOutside || !nextCursor || loadOlder.isPending || loadOlder.isError) return;
-    loadOlder.mutate(
-      { pageId, cursor: nextCursor },
-      {
-        onSuccess: (r) => {
-          setOlder((p) => [...p, ...r.items]);
-          setOlderCursor(r.nextCursor);
-        },
-        onError: toastError,
-      },
-    );
-  }, [currentOutside, loadOlder, nextCursor, pageId]);
+    if (currentOutside && nextCursor && !loadOlder.isPending && !loadOlder.isError) fetchOlder(nextCursor);
+  }, [currentOutside, fetchOlder, loadOlder.isError, loadOlder.isPending, nextCursor]);
 
   if (detail.isPending) return <LoadingState rows={4} />;
   if (!page) return detail.isError ? <ErrorState error={detail.error} onRetry={() => void detail.refetch()} /> : null;
 
   const confirmAct = sub?.kind === 'publish' || sub?.kind === 'rollback' ? sub : null;
+  const isPub = confirmAct?.kind === 'publish';
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -298,11 +308,7 @@ function WikiPageEditor({
           </>
         }
         {...(displayVer
-          ? {
-              mode,
-              onModeChange: setMode,
-              copy: { value: displayVer.markdown, label: `复制 ${page.title}` },
-            }
+          ? { mode, onModeChange: setMode, copy: { value: displayVer.markdown, label: `复制 ${page.title}` } }
           : {})}
         actions={
           <>
@@ -318,11 +324,7 @@ function WikiPageEditor({
                   onClick={() =>
                     setSub(
                       versions[0]
-                        ? {
-                            kind: 'edit',
-                            versionId: versions[0].id,
-                            markdown: versions[0].markdown,
-                          }
+                        ? { kind: 'edit', versionId: versions[0].id, markdown: versions[0].markdown }
                         : { kind: 'edit', versionId: null, markdown: '' },
                     )
                   }
@@ -375,7 +377,8 @@ function WikiPageEditor({
           }
         />
       )}
-      <LField id="wiki-instruction" label="生成指令">
+      <Field className="gap-1.5">
+        <FieldLabel htmlFor="wiki-instruction">生成指令</FieldLabel>
         <Input
           id="wiki-instruction"
           value={instruction}
@@ -383,7 +386,7 @@ function WikiPageEditor({
           onChange={(e) => setInstruction(e.target.value)}
           placeholder="可选，说明这次生成要补充什么"
         />
-      </LField>
+      </Field>
       {displayVer ? (
         mode === 'read' ? (
           <Markdown text={displayVer.markdown} />
@@ -393,7 +396,9 @@ function WikiPageEditor({
       ) : currentOutside ? (
         <LoadingState rows={3} />
       ) : hasCurrent ? (
-        <ErrorText size="xs">当前发布版本已不可读。</ErrorText>
+        <p role="alert" className="text-xs text-danger">
+          当前发布版本已不可读。
+        </p>
       ) : (
         <EmptyState variant="idle" scale="inline" icon={<FileText aria-hidden="true" />} title="还没有正文" />
       )}
@@ -454,18 +459,7 @@ function WikiPageEditor({
             className="self-start"
             disabled={loadOlder.isPending}
             aria-busy={loadOlder.isPending}
-            onClick={() =>
-              loadOlder.mutate(
-                { pageId, cursor: nextCursor },
-                {
-                  onSuccess: (r) => {
-                    setOlder((p) => [...p, ...r.items]);
-                    setOlderCursor(r.nextCursor);
-                  },
-                  onError: toastError,
-                },
-              )
-            }
+            onClick={() => fetchOlder(nextCursor)}
           >
             {loadOlder.isPending ? '加载中…' : '加载更早版本'}
           </Button>
@@ -473,31 +467,26 @@ function WikiPageEditor({
       </PageSection>
       <ConfirmDialog
         open={confirmAct !== null}
-        title={confirmAct?.kind === 'publish' ? '发布 Wiki 版本' : '回退 Wiki 版本'}
+        title={isPub ? '发布 Wiki 版本' : '回退 Wiki 版本'}
         description={
           confirmAct
-            ? confirmAct.kind === 'publish'
+            ? isPub
               ? `将 v${confirmAct.ver.version} 设为当前发布版本；当前版本与历史版本都保留。`
               : `将把 v${confirmAct.ver.version} 的内容复制成新的当前版本；历史版本保留。来源失效时不会回退。`
             : ''
         }
-        confirmLabel={confirmAct?.kind === 'publish' ? '发布' : '回退'}
+        confirmLabel={isPub ? '发布' : '回退'}
         confirmDisabled={pending}
-        tone={confirmAct?.kind === 'publish' ? 'default' : 'danger'}
+        tone={isPub ? 'default' : 'danger'}
         onClose={() => setSub(null)}
         onConfirm={async () => {
           if (!confirmAct) return;
-          if (confirmAct.kind === 'publish') await publish.mutateAsync({ pageId, versionId: confirmAct.ver.id });
-          else await rollback.mutateAsync({ pageId, versionId: confirmAct.ver.id });
+          await (isPub ? publish : rollback).mutateAsync({ pageId, versionId: confirmAct.ver.id });
           void client.invalidateQueries({ queryKey: knowledgeKeys.wikiLinks(pageId) });
-          toastSuccess(confirmAct.kind === 'publish' ? '已发布' : '已回退');
+          toastSuccess(isPub ? '已发布' : '已回退');
         }}
       />
-      {sub?.kind === 'preview' && (
-        <ModalDialog title={`预览 v${sub.ver.version}`} className="max-w-215 sm:max-w-215" onClose={() => setSub(null)}>
-          <Markdown text={sub.ver.markdown} />
-        </ModalDialog>
-      )}
+      {sub?.kind === 'preview' && <WikiPreviewDialog ver={sub.ver} onClose={() => setSub(null)} />}
       {sub?.kind === 'edit' && (
         <WikiMarkdownDialog
           baseId={baseId}
@@ -535,57 +524,50 @@ function WikiLinks({
   if (links.isError)
     return <ErrorState title="链接没有加载出来" error={links.error} onRetry={() => void links.refetch()} />;
   if (!links.data || (!links.data.outgoing.length && !links.data.incoming.length)) return null;
+  const groups = [
+    { label: '出链', items: links.data.outgoing.map((l) => ({ id: l.targetPageId, anchor: l.anchor })) },
+    { label: '入链', items: links.data.incoming.map((l) => ({ id: l.sourcePageId, anchor: l.anchor })) },
+  ];
   return (
-    <Collapsible className="rounded-item border border-line px-3 py-2">
-      <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-1 text-sm text-muted-foreground">
-        <Link2 className="size-3.5" aria-hidden="true" /> 链接
-      </CollapsibleTrigger>
-      <CollapsibleContent className="mt-2 flex flex-col gap-2">
-        <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">出链</span>
-          {!links.data.outgoing.length ? (
-            <span className="text-sm text-muted-foreground">无</span>
-          ) : (
-            links.data.outgoing.map((l) =>
-              l.targetPageId === null ? (
-                <span key={`m:${l.anchor ?? ''}`} className="text-sm text-muted-foreground">
-                  目标页不存在{l.anchor ? `#${l.anchor}` : ''}
-                </span>
-              ) : (
-                <Button
-                  key={`${l.targetPageId}:${l.anchor ?? ''}`}
-                  variant="ghost"
-                  size="sm"
-                  className="justify-start"
-                  onClick={() => onSelect(l.targetPageId ?? '')}
-                >
-                  {titleOf(l.targetPageId)}
-                  {l.anchor && <span className="text-muted-foreground">#{l.anchor}</span>}
-                </Button>
-              ),
-            )
-          )}
-        </div>
-        <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">入链</span>
-          {!links.data.incoming.length ? (
-            <span className="text-sm text-muted-foreground">无</span>
-          ) : (
-            links.data.incoming.map((l) => (
-              <Button
-                key={`${l.sourcePageId}:${l.anchor ?? ''}`}
-                variant="ghost"
-                size="sm"
-                className="justify-start"
-                onClick={() => onSelect(l.sourcePageId)}
-              >
-                {titleOf(l.sourcePageId)}
-                {l.anchor && <span className="text-muted-foreground">#{l.anchor}</span>}
-              </Button>
-            ))
-          )}
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
+    <Disclosure
+      label={
+        <>
+          <Link2 className="size-3.5" aria-hidden="true" /> 链接
+        </>
+      }
+      className="rounded-item border border-line px-3 py-2"
+      triggerClassName="text-sm"
+    >
+      <div className="mt-2 flex flex-col gap-2">
+        {groups.map((g) => (
+          <div key={g.label} className="flex flex-col gap-1">
+            <span className="text-xs text-muted-foreground">{g.label}</span>
+            {!g.items.length ? (
+              <span className="text-sm text-muted-foreground">无</span>
+            ) : (
+              g.items.map((l) => {
+                const targetId = l.id;
+                return targetId === null ? (
+                  <span key={`m:${l.anchor ?? ''}`} className="text-sm text-muted-foreground">
+                    目标页不存在{l.anchor ? `#${l.anchor}` : ''}
+                  </span>
+                ) : (
+                  <Button
+                    key={`${targetId}:${l.anchor ?? ''}`}
+                    variant="ghost"
+                    size="sm"
+                    className="justify-start"
+                    onClick={() => onSelect(targetId)}
+                  >
+                    {titleOf(targetId)}
+                    {l.anchor && <span className="text-muted-foreground">#{l.anchor}</span>}
+                  </Button>
+                );
+              })
+            )}
+          </div>
+        ))}
+      </div>
+    </Disclosure>
   );
 }

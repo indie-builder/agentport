@@ -5,17 +5,16 @@ import * as C from '@agentport/core';
 import { fail, notFound } from '@agentport/core';
 import { newId, repo } from '@agentport/db';
 
-import { accessFilter, authorize, authorizeObject, requireUser } from '../../http/access.js';
+import { accessFilter, authorize, requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import { withIdempotency } from '../../http/idempotency.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
-import { cursorOption, invalidCursor, mapPage, requireCursorPage } from '../../http/pagination.js';
-import { isoDates, omitIso, pickIso, toIso } from '../../lib/iso.js';
+import { cursorOption, invalidCursor, requireCursorPage } from '../../http/pagination.js';
 import * as O from '../../lib/outputs.js';
 import { authorizeRun } from '../runs/access.js';
-import { cancelAgentRun } from '../runs/cancel-run.js';
-import { terminalRunEvent } from '../runs/events.js';
+import { cancelAgentRun } from '../runs/enqueue.js';
+import { terminalRunEvent } from '../runs/stream.js';
 import * as A from './access.js';
 import { chatOpenuiRouter } from './openui.js';
 import * as U from './use-cases.js';
@@ -23,16 +22,7 @@ import * as U from './use-cases.js';
 const chat = repo.chat;
 const os = routerFor(chatContract);
 const [auditConv, auditRun] = [domainAudit('conversation'), domainAudit('agent.run')];
-const CONV_KEYS = ['id', 'agentId', 'title', 'createdAt'] as const;
-const MSG_OMIT = ['senderBusinessId', 'sdkMessageUuid', 'channelMessageId', 'searchText'] as const;
 const RM_OPT = { recursive: true, force: true };
-
-const runDeps = (c: Ctx): U.StartRunDependencies => {
-  const { db, client, config, log, requestId } = c;
-  const auth: U.StartRunDependencies['authorize'] = (p, r, m) =>
-    m === undefined ? authorize(c, p, r) : authorizeObject(c, p, r, m);
-  return { db, client, config, log, requestId, authorize: auth };
-};
 
 async function copyBranchFiles(
   c: Ctx,
@@ -50,15 +40,14 @@ async function copyBranchFiles(
     } catch (err) {
       c.log.warn({ err, conversationId: tid }, reason);
       const onErr = (e: unknown) => {
-        const msg = 'branch rollback deletion failed; keeping runtime files';
-        c.log.warn({ err: e, conversationId: tid }, msg);
+        c.log.warn({ err: e, conversationId: tid }, 'branch rollback deletion failed; keeping runtime files');
         return null;
       };
       if ((await U.deleteCreatedConversation(c, tid, uid).catch(onErr)) !== null) {
         const drop = { root, slug, conversationId: tid };
         await rm(C.sdkSessionDir(root, slug, tid), RM_OPT).catch(() => {});
         await C.removeConversationOutputs(drop).catch(() => {});
-        O.invalidateWorkspaceOutputsCache(drop.root, drop.slug, drop.conversationId);
+        O.invalidateWorkspaceOutputsCache(root, slug, tid);
         await C.removeConversationInputs(drop).catch(() => {});
       }
       fail('CONFLICT', errMsg);
@@ -86,20 +75,14 @@ const chatMainRouter = {
     const payload = body.attachments
       ? {
           ...body,
-          attachments: body.attachments.map((a) => ({
-            filename: a.filename,
-            sha256: C.sha256Hex(a.dataBase64),
-          })),
+          attachments: body.attachments.map((a) => ({ filename: a.filename, sha256: C.sha256Hex(a.dataBase64) })),
         }
       : body;
     const res = await withIdempotency<Awaited<ReturnType<typeof U.startRun>>, U.StartRunRecovery>(
       c,
       { scope: 'chat.start', actor: user.businessId, payload },
       ({ recovery, checkpoint }) =>
-        U.startRun(user, body, runDeps(c), {
-          ...(recovery ? { recovery } : {}),
-          onAdmitted: checkpoint,
-        }),
+        U.startRun(user, body, c, { ...(recovery && { recovery }), onAdmitted: checkpoint }),
     );
     return res === null ? { status: 204 as const, body: undefined } : { status: 202 as const, body: res };
   }),
@@ -108,42 +91,44 @@ const chatMainRouter = {
     const body = await withIdempotency(
       c,
       { scope: 'chat.regenerate', actor: user.businessId, payload: { conversationId: i.params.conversationId } },
-      () => U.regenerateLastRun(user, i.params.conversationId, runDeps(c)),
+      () => U.regenerateLastRun(user, i.params.conversationId, c),
     );
     return { status: 202 as const, body };
   }),
   searchConversations: os.searchConversations.handler(async ({ input: i, context: c }) => {
     const { cursor, ...rest } = i.query;
-    const access = accessFilter(c, 'conversations.read');
-    const bef = cursor ? { before: cursor } : {};
-    const res = await chat.searchConversations(c.db, { ...rest, ...bef, access });
-    if (!res) invalidCursor();
-    return { items: res.items.map((x) => isoDates(x)), nextCursor: res.nextBefore };
+    const opts = { ...rest, ...(cursor && { before: cursor }), access: accessFilter(c, 'conversations.read') };
+    const res = (await chat.searchConversations(c.db, opts)) ?? invalidCursor();
+    return { items: res.items, nextCursor: res.nextBefore };
   }),
   conversation: os.conversation.handler(async ({ input: i, context: c }) => {
     const conv = await A.loadReadableConversation(c, i.params.id);
-    const page = await chat.listMessagePage(c.db, conv.id, i.query);
-    const { items, nextCursor } = requireCursorPage(page);
-    const msgs = items.reverse();
-    const runIds = [...new Set(msgs.flatMap((m) => (m.runId ? [m.runId] : [])))];
+    const { items, nextCursor } = requireCursorPage(await chat.listMessagePage(c.db, conv.id, i.query));
+    const messages = items.reverse();
+    const runIds = [...new Set(messages.flatMap((m) => (m.runId ? [m.runId] : [])))];
     const runMetrics = (await chat.listRunMetrics(c.db, runIds)).map((r) => {
-      const { id: runId, status, turns, latencyMs: durationMs, error } = r;
+      const { id: runId, status, turns, latencyMs: durationMs, error, endedAt } = r;
       const [inp, out] = [r.inputTokens, r.outputTokens];
       const tokens = inp === null && out === null ? null : (inp ?? 0) + (out ?? 0);
-      const [costUsd, endedAt] = [r.costUsd === null ? null : Number(r.costUsd), toIso(r.endedAt)];
-      return { runId, status, turns, durationMs, tokens, costUsd, error, endedAt };
+      return {
+        runId,
+        status,
+        turns,
+        durationMs,
+        tokens,
+        costUsd: r.costUsd === null ? null : Number(r.costUsd),
+        error,
+        endedAt,
+      };
     });
-    const conversation = pickIso(conv, CONV_KEYS);
-    const messages = msgs.map((m) => omitIso(m, MSG_OMIT));
-    return { conversation, messages, runMetrics, nextCursor };
+    return { conversation: conv, messages, runMetrics, nextCursor };
   }),
   renameConversation: os.renameConversation.handler(async ({ input: i, context: c }) => {
     await A.loadWritableConversation(c, i.params.id);
-    const access = accessFilter(c, 'conversations.update');
-    const opts = { id: i.params.id, title: i.body.title, access };
+    const opts = { id: i.params.id, title: i.body.title, access: accessFilter(c, 'conversations.update') };
     const conv = requireFound(await chat.renameConversation(c.db, opts), 'conversation');
     await auditConv(c, 'renamed', conv.id, { fields: ['title'] });
-    return pickIso(conv, CONV_KEYS);
+    return conv;
   }),
   cancelRun: os.cancelRun.handler(async ({ input: { params: p }, context: c }) => {
     const run = await authorizeRun(c, p.runId, 'runs.cancel');
@@ -161,15 +146,17 @@ const chatMainRouter = {
     const res = await chat.branchConversation(c.db, { id, conversationId, subject, ...fm });
     if (!res) notFound('conversation', '会话或分支点不存在，可能已被删除；请刷新后重试');
     await copyBranchFiles(c, uid, conversationId, res);
-    const info = { source: conversationId, fromMessageId: fromMessageId ?? null };
-    await auditConv(c, 'branched', res.conversation.id, info);
-    return pickIso(res.conversation, [...CONV_KEYS, 'parentId', 'branchOfMessageId']);
+    await auditConv(c, 'branched', res.conversation.id, {
+      source: conversationId,
+      fromMessageId: fromMessageId ?? null,
+    });
+    return res.conversation;
   }),
   listConversations: os.listConversations.handler(async ({ input: { query: q }, context: c }) => {
-    const [access, limit] = [accessFilter(c, 'conversations.read'), q.limit];
-    const f = { ...(q.agentId && { agentId: q.agentId }), ...cursorOption(q.cursor) };
-    const page = await chat.listConversations(c.db, { ...f, limit, access });
-    return mapPage(page, (r) => isoDates(r, { lastMessage: r.lastMessage && isoDates(r.lastMessage) }));
+    const f = { ...(q.agentId && { agentId: q.agentId }), ...cursorOption(q.cursor), limit: q.limit };
+    return requireCursorPage(
+      await chat.listConversations(c.db, { ...f, access: accessFilter(c, 'conversations.read') }),
+    );
   }),
   listOutputs: os.listOutputs.handler(async ({ input: i, context: c }) =>
     A.listConvOutputs(c, await A.loadReadableConversation(c, i.params.id), i.query),
@@ -194,14 +181,13 @@ export function createChatRouter(options?: { sessionCleanupTimeoutMs?: number | 
       const [root, slug, id] = [c.config.WORKSPACES_DIR, del.agentSlug, del.id];
       const warn = (msg: string) => (err: unknown) => c.log.warn({ err, conversationId: id }, msg);
       const dir = { root, slug, conversationId: id };
-      const drop = [
+      await Promise.all([
         rm(C.sdkSessionDir(root, slug, id), RM_OPT).catch(warn('sdk session cleanup failed')),
         rm(C.sessionSandboxDir(root, slug, id), RM_OPT).catch(warn('session sandbox cleanup failed')),
         C.removeConversationOutputs(dir).catch(warn('output cleanup failed')),
-        Promise.resolve(O.invalidateWorkspaceOutputsCache(dir.root, dir.slug, dir.conversationId)),
+        Promise.resolve(O.invalidateWorkspaceOutputsCache(root, slug, id)),
         C.removeConversationInputs(dir).catch(warn('input cleanup failed')),
-      ];
-      await Promise.all(drop);
+      ]);
       await auditConv(c, 'deleted', i.params.id, { fields: [] });
       return undefined;
     }),

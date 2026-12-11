@@ -5,24 +5,16 @@ import { Plus } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 
-import { CrudCollection } from '../../components/crud-collection.js';
-import type { DataColumn } from '../../components/data-table.js';
-import { FormDialog } from '../../components/form-dialog.js';
-import { RequiredMark } from '../../components/required-mark.js';
+import { col, CrudCollection, mkChip } from '../../components/crud-collection.js';
+import { FormDialog, FormField, TextareaField } from '../../components/form-dialog.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
-import { Field, FieldError, FieldLabel } from '../../components/ui/field.js';
-import { Input } from '../../components/ui/input.js';
-import { Textarea } from '../../components/ui/textarea.js';
 import { can } from '../../lib/access.js';
 import { formatRelative, shortId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 
-const envSchema = z.object({
-  name: z.string().trim().min(1, '不能为空，请填写后再创建'),
-  dockerfile: z.string(),
-});
+const envSchema = z.object({ name: z.string().trim().min(1), dockerfile: z.string() });
 const defaultBadge = (e: S.RuntimeEnvironment) =>
   e.isDefault && e.name !== S.DEFAULT_RUNTIME_ENVIRONMENT_NAME ? <Badge variant="secondary">默认</Badge> : null;
 
@@ -37,11 +29,7 @@ export function RuntimeEnvironmentsPage() {
   const createRef = useRef<HTMLButtonElement>(null);
   const q = search.q ?? '';
   const patch = (p: Partial<typeof search>) =>
-    void navigate({
-      to: '/runtime-environments',
-      search: (cur) => ({ ...cur, ...p }),
-      replace: true,
-    });
+    void navigate({ to: '/runtime-environments', search: (cur) => ({ ...cur, ...p }), replace: true });
   const clearQ = () => patch({ q: undefined });
   const openEnv = (environmentId: string, ignoreBlocker = false) =>
     void navigate({
@@ -70,39 +58,35 @@ export function RuntimeEnvironmentsPage() {
     </Link>
   );
 
-  const columns: DataColumn<S.RuntimeEnvironment>[] = [
-    {
-      id: 'name',
-      header: '名称',
-      locked: true,
-      width: 'minmax(220px,2fr)',
-      sortValue: (e) => e.name,
-      cell: (e) => (
+  const columns = [
+    col<S.RuntimeEnvironment>(
+      'name',
+      '名称',
+      (e) => (
         <div className="flex min-w-0 items-center gap-2">
           {envLink(e)}
           {defaultBadge(e)}
         </div>
       ),
-    },
-    {
-      id: 'onlineVersion',
-      header: '线上版本',
-      width: 'minmax(140px,1fr)',
-      sortValue: (e) => e.onlineVersionId,
-      cell: (e) =>
+      { locked: true, width: 'minmax(220px,2fr)', sortValue: (e) => e.name },
+    ),
+    col<S.RuntimeEnvironment>(
+      'onlineVersion',
+      '线上版本',
+      (e) =>
         e.onlineVersionId ? (
           <code className="font-mono text-xs text-muted-foreground">{shortId(e.onlineVersionId)}</code>
         ) : (
           <span className="text-muted-foreground">未发布</span>
         ),
-    },
-    {
-      id: 'updatedAt',
-      header: '更新时间',
-      width: 'minmax(120px,1fr)',
-      sortValue: (e) => Date.parse(e.updatedAt),
-      cell: (e) => <span className="text-muted-foreground">{formatRelative(e.updatedAt)}</span>,
-    },
+      { width: 'minmax(140px,1fr)', sortValue: (e) => e.onlineVersionId },
+    ),
+    col<S.RuntimeEnvironment>(
+      'updatedAt',
+      '更新时间',
+      (e) => <span className="text-muted-foreground">{formatRelative(e.updatedAt)}</span>,
+      { width: 'minmax(120px,1fr)', sortValue: (e) => Date.parse(e.updatedAt) },
+    ),
   ];
 
   const createBtn = canCreate ? (
@@ -129,7 +113,7 @@ export function RuntimeEnvironmentsPage() {
       search={q}
       onSearchChange={(v) => patch({ q: v || undefined })}
       searchPlaceholder="搜索运行环境"
-      filterChips={q.trim() ? [{ key: 'q', label: '关键词', value: q.trim(), onRemove: clearQ }] : undefined}
+      filterChips={mkChip('q', '关键词', q.trim(), clearQ)}
       onClearFilters={clearQ}
       status={envs.isPending ? 'pending' : envs.isError ? 'error' : 'success'}
       error={envs.error}
@@ -175,41 +159,19 @@ export function RuntimeEnvironmentsPage() {
               openEnv(env.id, true);
             }}
           >
-            {(f, { pending }) => {
-              const err = f.formState.errors.name?.message;
-              return (
-                <>
-                  <Field data-invalid={Boolean(err)}>
-                    <FieldLabel htmlFor="runtime-environment-name">
-                      名称
-                      <RequiredMark />
-                    </FieldLabel>
-                    <Input
-                      id="runtime-environment-name"
-                      {...f.register('name')}
-                      maxLength={64}
-                      autoComplete="off"
-                      disabled={pending}
-                      aria-required="true"
-                      aria-invalid={Boolean(err)}
-                      aria-describedby={err ? 'runtime-environment-name-error' : undefined}
-                    />
-                    <FieldError id="runtime-environment-name-error">{err}</FieldError>
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="runtime-environment-dockerfile">Dockerfile</FieldLabel>
-                    <Textarea
-                      id="runtime-environment-dockerfile"
-                      {...f.register('dockerfile')}
-                      rows={14}
-                      spellCheck={false}
-                      disabled={pending}
-                      className="font-mono text-xs leading-5"
-                    />
-                  </Field>
-                </>
-              );
-            }}
+            {(f, { pending }) => (
+              <>
+                <FormField control={f.control} name="name" label="名称" required disabled={pending} />
+                <TextareaField
+                  control={f.control}
+                  name="dockerfile"
+                  label="Dockerfile"
+                  rows={14}
+                  mono
+                  disabled={pending}
+                />
+              </>
+            )}
           </FormDialog>
         )
       }

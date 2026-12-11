@@ -10,39 +10,38 @@ import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 import { INVALID_CRON_MESSAGE, isSchedulableCron } from '../../lib/cron.js';
-import { isoDates, omitIso, pickIso, toIso } from '../../lib/iso.js';
 import { getScheduleQueue } from '../../queue/schedule.js';
 import { enqueueRunOrRollback } from '../runs/enqueue.js';
 import { enforceContentPolicy } from '../security/policy-gate.js';
 
-const os = routerFor(opsContract);
-const ops = repo.ops;
-const SCH_NF = '定时任务不存在';
-const SCH_AG_NF = '智能体不存在，无法创建定时任务';
-const SCH_RUN_NF = '运行记录不存在';
-const SCH_DUP = '任务已触发或已停用，请刷新后重试';
-const AG_NF = '智能体不存在';
-const RET_KS = ['runDays', 'messageDays', 'agentVersions', 'updatedAt', 'updatedBy'] as const;
+const [os, ops] = [routerFor(opsContract), repo.ops];
+const [SCH_NF, SCH_AG_NF, SCH_RUN_NF, SCH_DUP, AG_NF] = [
+  '定时任务不存在',
+  '智能体不存在，无法创建定时任务',
+  '运行记录不存在',
+  '任务已触发或已停用，请刷新后重试',
+  '智能体不存在',
+];
 const R_CFL: Record<string, string> = {
   agent_disabled: '智能体已停用，无法重试',
   budget_exceeded: '智能体本月预算已用尽，无法重试',
   duplicate: SCH_DUP,
 };
 type SchLike = Awaited<ReturnType<typeof ops.createSchedule>> & { agentName?: string | null };
-const toSch = (r: SchLike, nextDueAt: string | null = null) => {
-  const description = S.describeScheduleCron(r.cron);
-  const ex = { agentName: r.agentName ?? null, description, nextDueAt };
-  return omitIso(r, ['createdBy', 'executeAsBusinessId'], ex);
-};
+const toSch = (r: SchLike, nextDueAt: Date | null = null) => ({
+  ...r,
+  agentName: r.agentName ?? null,
+  description: S.describeScheduleCron(r.cron),
+  nextDueAt,
+});
 const schQ = (c: Ctx) => getScheduleQueue(c.config.REDIS_URL, c.config.NODE_ENV);
 const nextOf = async (q: Pick<Queue<S.ScheduleTriggerJob>, 'getJobScheduler'>, id: string) => {
   const e = await q.getJobScheduler(id);
-  return e?.next === undefined ? null : new Date(e.next).toISOString();
+  return e?.next === undefined ? null : new Date(e.next);
 };
 const aud = (c: Ctx, action: string, target: string, input?: unknown, err?: true) => {
   const a1 = { actor: actorOf(c), action, target, ...(input !== undefined && { input }) };
-  const status = err ? ('error' as const) : ('ok' as const);
-  return repo.audit.writeAudit(c.db, c.log, { ...a1, status, requestId: c.requestId });
+  return repo.audit.writeAudit(c.db, c.log, { ...a1, status: err ? 'error' : 'ok', requestId: c.requestId });
 };
 async function syncSch<T>(c: Ctx, id: string, fn: () => Promise<T>) {
   try {
@@ -53,8 +52,12 @@ async function syncSch<T>(c: Ctx, id: string, fn: () => Promise<T>) {
     return undefined;
   }
 }
-type SchSync = { id: string; enabled: boolean; cron: string; timezone: string };
-const syncRow = (c: Ctx, r: SchSync, upsert: boolean, rmOff: boolean) =>
+const syncRow = (
+  c: Ctx,
+  r: { id: string; enabled: boolean; cron: string; timezone: string },
+  upsert: boolean,
+  rmOff: boolean,
+) =>
   syncSch(c, r.id, async () => {
     const q = schQ(c);
     if (!r.enabled) {
@@ -80,23 +83,22 @@ async function reqSch(c: Ctx, id: string, manage: boolean) {
 export const opsRouter = os.router({
   attention: os.attention.handler(async ({ context: c }) => {
     const [ap, fl] = await Promise.all([ops.listPendingApprovals(c.db), ops.listRecentFailedRuns(c.db, 20)]);
-    const approvals = ap.map((a) => isoDates(a, { kind: 'approval' as const, createdAt: toIso(a.createdAt) ?? '' }));
-    const failedRuns = fl.map((f) => isoDates(f, { kind: 'failed_run' as const }));
+    const approvals = ap.map((a) => ({ ...a, kind: 'approval' as const, createdAt: a.createdAt ?? '' }));
+    const failedRuns = fl.map((f) => ({ ...f, kind: 'failed_run' as const }));
     return { approvals, failedRuns, total: approvals.length + failedRuns.length };
   }),
-  retention: os.retention.handler(async ({ context: c }) => {
-    const r = await ops.getRetentionSettings(c.db);
-    return r ? pickIso(r, RET_KS) : { ...S.RETENTION_DEFAULTS, updatedAt: null, updatedBy: null };
-  }),
+  retention: os.retention.handler(
+    async ({ context: c }) =>
+      (await ops.getRetentionSettings(c.db)) ?? { ...S.RETENTION_DEFAULTS, updatedAt: null, updatedBy: null },
+  ),
   updateRetention: os.updateRetention.handler(async ({ input: { body: b }, context: c }) => {
     const r = await ops.upsertRetentionSettings(c.db, b, requireUser(c).businessId);
     await aud(c, 'ops.retention.updated', 'retention', b);
-    return pickIso(r, RET_KS);
+    return r;
   }),
   schedules: {
     list: os.schedules.list.handler(async ({ input: { query: q }, context: c }) => {
-      const access = accessFilter(c, 'schedules.read');
-      const o = { access, limit: q.limit, ...cursorOption(q.cursor) };
+      const o = { access: accessFilter(c, 'schedules.read'), limit: q.limit, ...cursorOption(q.cursor) };
       const page = requireCursorPage(await ops.listSchedules(c.db, o));
       const sq = schQ(c);
       const mapR = async (r: (typeof page.items)[number]) => toSch(r, await nextOf(sq, r.id));
@@ -105,39 +107,28 @@ export const opsRouter = os.router({
     create: os.schedules.create.handler(async ({ input: { body: b }, context: c }) => {
       chkCron(b.cron, b.timezone);
       const ag = schema.agents;
-      const cols = { id: ag.id, name: ag.name };
-      const [a] = await c.db.select(cols).from(ag).where(eq(ag.id, b.agentId)).limit(1);
+      const [a] = await c.db.select({ id: ag.id, name: ag.name }).from(ag).where(eq(ag.id, b.agentId)).limit(1);
       if (!a) notFound('agent', SCH_AG_NF);
       await authAg(c, a.id, SCH_AG_NF, true);
       const uid = requireUser(c).businessId;
       const r = await ops.createSchedule(c.db, { ...b, createdBy: uid, executeAsBusinessId: uid });
       await aud(c, 'schedule.created', r.id, { agentId: r.agentId, cron: r.cron });
-      const due = r.enabled ? await syncRow(c, r, true, false) : null;
-      return toSch({ ...r, agentName: a.name }, due);
+      return toSch({ ...r, agentName: a.name }, r.enabled ? await syncRow(c, r, true, false) : null);
     }),
     update: os.schedules.update.handler(async ({ input: { params: p, body: b }, context: c }) => {
       const cur = await reqSch(c, p.id, true);
       chkCron(b.cron ?? cur.cron, b.timezone ?? cur.timezone);
-      const { name, timezone, missedPolicy, cron, prompt, enabled } = b;
-      const patch = {
-        ...(name !== undefined && { name }),
-        ...(timezone !== undefined && { timezone }),
-        ...(missedPolicy !== undefined && { missedPolicy }),
-        ...(cron !== undefined && { cron }),
-        ...(prompt !== undefined && { prompt }),
-        ...(enabled !== undefined && { enabled }),
-      };
-      const r =
-        (await ops.updateSchedule(c.db, p.id, patch, b.expectedUpdatedAt)) ??
-        fail('CONFLICT_STALE', '该定时任务已被修改，请刷新后重试');
+      const { expectedUpdatedAt, ...fields } = b;
+      const patch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+      const stale = '该定时任务已被修改，请刷新后重试';
+      const r = (await ops.updateSchedule(c.db, p.id, patch, expectedUpdatedAt)) ?? fail('CONFLICT_STALE', stale);
       await aud(c, 'schedule.updated', r.id, Object.keys(b));
       const chg = !cur.enabled || cur.cron !== r.cron || cur.timezone !== r.timezone;
       return toSch(r, await syncRow(c, r, chg, true));
     }),
-    runs: os.schedules.runs.handler(async ({ input: i, context: c }) => {
-      const s = await reqSch(c, i.params.id, false);
-      return (await ops.listScheduleRuns(c.db, s.id, i.query.limit)).map((r) => isoDates(r));
-    }),
+    runs: os.schedules.runs.handler(async ({ input: i, context: c }) =>
+      ops.listScheduleRuns(c.db, (await reqSch(c, i.params.id, false)).id, i.query.limit),
+    ),
     retry: os.schedules.retry.handler(async ({ input: { params: p }, context: c }) => {
       const s = await reqSch(c, p.id, true);
       const prev = (await ops.getScheduleRun(c.db, s.id, p.runId)) ?? fail('NOT_FOUND', SCH_RUN_NF);
@@ -149,32 +140,34 @@ export const opsRouter = os.router({
         data: text,
         binding: { scheduleId: s.id, previousRunId: prev.id, prompt: text },
       });
-      const [actor, origin, sourceKind] = [actorOf(c), 'schedule' as const, 'run_prompt' as const];
-      const p1 = { db, log, requestId, actor, agentId: s.agentId, origin, sourceKind };
-      const p2 = { anthropicBaseUrl: c.config.ANTHROPIC_BASE_URL, sourceId: `schedule:${s.id}` };
-      const texts: [string, ...string[]] = [s.prompt];
-      const pol = await enforceContentPolicy({ ...p1, ...p2, texts, payload });
+      const p1 = { db, log, requestId, actor: actorOf(c), agentId: s.agentId, origin: 'schedule' as const };
+      const p2 = { sourceKind: 'run_prompt' as const, anthropicBaseUrl: c.config.ANTHROPIC_BASE_URL };
+      const pol = await enforceContentPolicy({
+        ...p1,
+        ...p2,
+        sourceId: `schedule:${s.id}`,
+        texts: [s.prompt],
+        payload,
+      });
       const [runId, conversationId] = [newId('run'), newId('conversation')];
+      const c1 = { scheduleId: s.id, previousRunId: prev.id, runId, conversationId, messageId: newId('message') };
       const ap = pol.approvalId !== null ? { consumePolicyApprovalId: pol.approvalId } : {};
-      const c1 = { scheduleId: s.id, previousRunId: prev.id, runId, conversationId };
-      const c2 = { messageId: newId('message'), prompt: pol.payload, ...ap };
-      const claimed = await ops.claimScheduleRetry(db, { ...c1, ...c2 });
+      const claimed = await ops.claimScheduleRetry(db, { ...c1, prompt: pol.payload, ...ap });
       if (typeof claimed === 'string' && R_CFL[claimed]) fail('CONFLICT', R_CFL[claimed]);
       const meta = { runId, previousRunId: prev.id };
       const onRolledBack = async () => {
-        const body = `定时任务「${s.name}」重试入队失败，请稍后重试`;
         const n1 = { businessId: s.executeAsBusinessId, scheduleId: s.id, runId, title: '定时任务重试失败' };
         const onE = (err: unknown) => log.warn({ err, scheduleId: s.id, runId }, 'schedule notification failed');
+        const body = `定时任务「${s.name}」重试入队失败，请稍后重试`;
         await repo.notifications.createScheduleFailedNotification(db, { ...n1, body }).catch(onE);
         await aud(c, 'schedule.retry_failed', s.id, meta, true);
       };
+      const enq = { runId, agentId: s.agentId, conversationId, prompt: pol.payload };
       const onEnqueueError = (err: unknown) =>
         log.warn({ err, runId, scheduleId: s.id }, 'schedule retry enqueue failed');
-      const enq = { runId, agentId: s.agentId, conversationId, prompt: pol.payload };
-      const errM = '重试入队失败，请稍后重试';
-      await enqueueRunOrRollback(c, enq, { errorMessage: errM, onEnqueueError, onRolledBack });
+      await enqueueRunOrRollback(c, enq, { errorMessage: '重试入队失败，请稍后重试', onEnqueueError, onRolledBack });
       await aud(c, 'schedule.retried', s.id, meta);
-      return isoDates((await ops.getScheduleRun(db, s.id, runId)) ?? fail('NOT_FOUND', SCH_RUN_NF));
+      return (await ops.getScheduleRun(db, s.id, runId)) ?? fail('NOT_FOUND', SCH_RUN_NF);
     }),
     remove: os.schedules.remove.handler(async ({ input: i, context: c }) => {
       await reqSch(c, i.params.id, true);
@@ -190,9 +183,14 @@ export const opsRouter = os.router({
     await authorizeObject(c, 'agents.read', { agentId: a.id }, AG_NF);
     const { agg, daily } = await ops.agentStats(c.db, p.id, S.utcWindowStart(q.days));
     const rnd = (v: unknown) => (v === null ? null : Math.round(Number(v)));
-    const errorRate = agg.runCount > 0 ? agg.failed / agg.runCount : 0;
     const [latencyP50, latencyP99] = [rnd(agg.latencyP50), rnd(agg.latencyP99)];
-    const ex = { agentId: p.id, errorRate, latencyP50, latencyP99, daily };
-    return omitIso(agg, ['latencyP50', 'latencyP99'], ex);
+    return {
+      ...agg,
+      agentId: p.id,
+      errorRate: agg.runCount > 0 ? agg.failed / agg.runCount : 0,
+      latencyP50,
+      latencyP99,
+      daily,
+    };
   }),
 });

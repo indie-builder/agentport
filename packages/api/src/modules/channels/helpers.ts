@@ -14,24 +14,15 @@ export const sub = (c: Ctx) => ({ businessId: requireUser(c).businessId });
 export const pubChMsg = (l: Logger, id: string, m: ChannelMessage, f: Record<string, unknown> = {}) =>
   publishChannelEventSafely(l, id, channelMessageCreatedEvent(id, m), f);
 export async function auditChRead(c: Ctx, ch: { id: string; createdBy: string }) {
-  const { grants } = requireUser(c);
-  if (!grants.some((x) => x.permissionId === 'conversations.read' && x.scope === 'platform')) return;
-  await authorize(c, 'conversations.read', {
-    objectId: ch.id,
-    createdBy: ch.createdBy,
-    privateContent: true,
-  });
+  if (!requireUser(c).grants.some((x) => x.permissionId === 'conversations.read' && x.scope === 'platform')) return;
+  await authorize(c, 'conversations.read', { objectId: ch.id, createdBy: ch.createdBy, privateContent: true });
 }
-export async function memberRun(c: Ctx, p: RunRef) {
-  const uid = requireUser(c).businessId;
-  const r = await repo.channels.getChannelRunForMember(c.db, uid, p.id, p.runId);
-  return r ?? fail('NOT_FOUND', E.RUN_NOT_IN_CHANNEL_MESSAGE);
-}
-export async function runConv(c: Ctx, runId: string) {
-  return (await repo.runs.getRunDetail(c.db, runId)) ?? fail('NOT_FOUND', E.RUN_NOT_FOUND_MESSAGE);
-}
+export const memberRun = async (c: Ctx, p: RunRef) =>
+  (await repo.channels.getChannelRunForMember(c.db, requireUser(c).businessId, p.id, p.runId)) ??
+  fail('NOT_FOUND', E.RUN_NOT_IN_CHANNEL_MESSAGE);
+export const runConv = async (c: Ctx, runId: string) =>
+  (await repo.runs.getRunDetail(c.db, runId)) ?? fail('NOT_FOUND', E.RUN_NOT_FOUND_MESSAGE);
 export async function readChOutput(c: Ctx, p: RunRef, path: string) {
   await memberRun(c, p);
-  const { conversation } = await runConv(c, p.runId);
-  return readConvOutput(c, conversation, p.runId, path, 'channel');
+  return readConvOutput(c, (await runConv(c, p.runId)).conversation, p.runId, path, 'channel');
 }

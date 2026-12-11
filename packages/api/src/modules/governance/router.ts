@@ -3,25 +3,21 @@ import { repo } from '@agentport/db';
 
 import { requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
-import type { RequestContext } from '../../http/context.js';
+import type { RequestContext as Ctx } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 
-const os = routerFor(governanceContract);
-const g = repo.governance;
-const audit = domainAudit('governance');
-
-async function aud<T>(c: RequestContext, act: string, tgt: string, res: T, body?: unknown) {
+const [os, g, audit] = [routerFor(governanceContract), repo.governance, domainAudit('governance')];
+async function aud<T>(c: Ctx, act: string, tgt: string, res: T, body?: unknown) {
   await audit(c, act, tgt, body);
   return res;
 }
-
 const gKey = (x: { resourceKind: string; resourceId: string; businessId: string }) =>
   `${x.resourceKind}:${x.resourceId}:${x.businessId}`;
 const sPage = (q: { q?: string | undefined; cursor?: string | undefined; limit: number }) => ({
   ...(q.q !== undefined && { q: q.q }),
-  ...cursorOption(q.cursor),
   limit: q.limit,
+  ...cursorOption(q.cursor),
 });
 
 export const governanceRouter = os.router({

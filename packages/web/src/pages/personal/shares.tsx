@@ -5,8 +5,7 @@ import { FileText, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 
 import { CopyButton } from '../../components/copy-button.js';
-import { CrudCollection } from '../../components/crud-collection.js';
-import type { DataColumn } from '../../components/data-table.js';
+import { col, CrudCollection } from '../../components/crud-collection.js';
 import { PageNote, PageToolbar } from '../../components/page.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import type { ListView } from '../../components/view-toggle.js';
@@ -89,75 +88,16 @@ const Actions = (p: {
 };
 
 export function PersonalSharesPage() {
-  const me = useQuery(Q.meQuery);
+  const canOpen = can(useQuery(Q.meQuery).data, 'conversations.read');
   const s = useSearch({ from: '/_shell/personal/shares' });
   const nav = useNavigate({ from: '/personal/shares' });
-  const cursor = s.cursor ?? null;
-  const view: ListView = s.view ?? 'cards';
+  const [cursor, view] = [s.cursor ?? null, s.view ?? ('cards' as ListView)];
   const shares = Q.usePersonalOutputShares(cursor);
   const revoke = Q.useRevokePersonalOutputShare();
   const [target, setTarget] = useState<PersonalOutputShare | null>(null);
-  const canOpen = can(me.data, 'conversations.read');
   const go = (p: { view?: ListView; cursor?: string | undefined }) =>
     void nav({ to: '/personal/shares', search: (c) => ({ ...c, ...p }) });
-
-  const columns: DataColumn<PersonalOutputShare>[] = [
-    {
-      id: 'file',
-      header: '文件',
-      locked: true,
-      width: 'minmax(150px,1.4fr)',
-      cell: (x) => (
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <span className="break-words text-base text-fg" title={x.path}>
-            {baseName(x.path)}
-          </span>
-          {baseName(x.path) !== x.path && (
-            <span className="break-all font-mono text-xs text-muted-foreground">{x.path}</span>
-          )}
-        </div>
-      ),
-    },
-    {
-      id: 'conversation',
-      header: '来源会话',
-      width: 'minmax(140px,1fr)',
-      cell: (x) => <SourceCell share={x} canOpen={canOpen} />,
-    },
-    {
-      id: 'createdAt',
-      header: '分享于',
-      width: '96px',
-      cell: (x) => (
-        <span className="block text-xs text-muted-foreground" title={x.createdAt}>
-          {formatDateTime(x.createdAt)}
-        </span>
-      ),
-    },
-    {
-      id: 'actions',
-      header: '操作',
-      align: 'end',
-      width: 'minmax(270px,auto)',
-      cell: (x) => <Actions share={x} pending={revoke.isPending} onRevoke={setTarget} className="justify-end" />,
-    },
-  ];
-
   const next = shares.data?.nextCursor;
-  const confirm = target
-    ? {
-        open: true,
-        title: '撤销这次分享？',
-        description: `「${baseName(target.path)}」的公开链接会立即失效，已打开的人也无法再访问。`,
-        confirmLabel: '撤销分享',
-        onClose: () => setTarget(null),
-        onConfirm: async () => {
-          await revoke.mutateAsync(target.id);
-          setTarget(null);
-          toastSuccess('分享已撤销');
-        },
-      }
-    : null;
 
   return (
     <CrudCollection
@@ -165,7 +105,42 @@ export function PersonalSharesPage() {
       tableLabel="我的会话分享"
       rows={shares.data?.items ?? []}
       rowKey={(x) => x.id}
-      columns={columns}
+      columns={[
+        col<PersonalOutputShare>(
+          'file',
+          '文件',
+          (x) => (
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="break-words text-base text-fg" title={x.path}>
+                {baseName(x.path)}
+              </span>
+              {baseName(x.path) !== x.path && (
+                <span className="break-all font-mono text-xs text-muted-foreground">{x.path}</span>
+              )}
+            </div>
+          ),
+          { locked: true, width: 'minmax(150px,1.4fr)' },
+        ),
+        col<PersonalOutputShare>('conversation', '来源会话', (x) => <SourceCell share={x} canOpen={canOpen} />, {
+          width: 'minmax(140px,1fr)',
+        }),
+        col<PersonalOutputShare>(
+          'createdAt',
+          '分享于',
+          (x) => (
+            <span className="block text-xs text-muted-foreground" title={x.createdAt}>
+              {formatDateTime(x.createdAt)}
+            </span>
+          ),
+          { width: '96px' },
+        ),
+        col<PersonalOutputShare>(
+          'actions',
+          '操作',
+          (x) => <Actions share={x} pending={revoke.isPending} onRevoke={setTarget} className="justify-end" />,
+          { align: 'end', width: 'minmax(270px,auto)' },
+        ),
+      ]}
       view={view}
       onViewChange={(v) => go({ view: v })}
       status={shares.isPending ? 'pending' : shares.isError && !shares.data ? 'error' : 'success'}
@@ -216,10 +191,7 @@ export function PersonalSharesPage() {
           </span>
         ),
         subtitle: (x) => (baseName(x.path) === x.path ? undefined : x.path),
-        rows: (x) => [
-          { label: '分享于', value: formatDateTime(x.createdAt), title: x.createdAt },
-          { label: '来源会话', value: <SourceCell share={x} canOpen={canOpen} /> },
-        ],
+        actions: () => null,
         footer: (x) => (
           <Actions
             share={x}
@@ -229,7 +201,20 @@ export function PersonalSharesPage() {
           />
         ),
       }}
-      confirm={confirm}
+      confirm={
+        target && {
+          open: true,
+          title: '撤销这次分享？',
+          description: `「${baseName(target.path)}」的公开链接会立即失效，已打开的人也无法再访问。`,
+          confirmLabel: '撤销分享',
+          onClose: () => setTarget(null),
+          onConfirm: async () => {
+            await revoke.mutateAsync(target.id);
+            setTarget(null);
+            toastSuccess('分享已撤销');
+          },
+        }
+      }
       extra={
         cursor || next ? (
           <PageToolbar>

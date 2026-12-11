@@ -3,35 +3,11 @@ import { type FocusEventHandler, type Ref, useRef, useState } from 'react';
 
 import { cn } from '../../lib/cn.js';
 import { Button } from '../ui/button.js';
-import {
-  Combobox,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxTrigger,
-} from '../ui/combobox.js';
+import * as Cmb from '../ui/combobox.js';
 import { defined } from '../ui/part-class.js';
 import { AgentAvatar, type AgentDisplay } from './agent-avatar.js';
 
-export function AgentPicker({
-  agent,
-  agentId,
-  agentOptions,
-  onSwitchAgent,
-  triggerVariant = 'ghost',
-  placeholder = '选择专家',
-  triggerClassName,
-  triggerAriaLabel,
-  disabled,
-  triggerId,
-  triggerRef,
-  onBlur,
-  ariaInvalid,
-  ariaDescribedby,
-  truncated,
-}: {
+export function AgentPicker(p: {
   agent: AgentDisplay | null;
   agentId?: string | null;
   agentOptions: Array<{ value: string; label: string; agent?: AgentDisplay }>;
@@ -48,39 +24,25 @@ export function AgentPicker({
   ariaDescribedby?: string | undefined;
   truncated?: boolean | undefined;
 }) {
+  const { agent, agentOptions, triggerVariant = 'ghost', placeholder = '选择专家' } = p;
   const [button, setButton] = useState<HTMLButtonElement | null>(null);
   const [query, setQuery] = useState('');
   const restore = useRef(false);
   const items = agentOptions.map((o) => ({ value: o, label: o.label }));
-  const selected = agentOptions.find((o) => o.value === agentId) ?? null;
-  const labelText = agent?.name ?? selected?.label ?? placeholder;
+  const selected = agentOptions.find((o) => o.value === p.agentId) ?? null;
   const shared = {
-    ...defined({ ref: triggerRef, onBlur, disabled }),
-    id: triggerId,
-    'aria-invalid': ariaInvalid,
-    'aria-describedby': ariaDescribedby,
+    ...defined({ ref: p.triggerRef, onBlur: p.onBlur, disabled: p.disabled }),
+    id: p.triggerId,
+    'aria-invalid': p.ariaInvalid,
+    'aria-describedby': p.ariaDescribedby,
   };
-  const triggerBody = (
-    <>
-      {agent ? (
-        <AgentAvatar agent={agent} className="size-5" />
-      ) : (
-        <Bot className="size-4 text-muted-foreground" aria-hidden="true" />
-      )}
-      <span
-        className={cn('min-w-0 flex-1 truncate text-left', triggerVariant !== 'field' && 'text-sm font-normal text-fg')}
-      >
-        {labelText}
-      </span>
-    </>
-  );
 
   return (
-    <Combobox
-      disabled={disabled ?? false}
+    <Cmb.Combobox
+      disabled={p.disabled ?? false}
       items={items}
       value={selected}
-      onValueChange={(next) => next && onSwitchAgent(next.value)}
+      onValueChange={(next) => next && p.onSwitchAgent(next.value)}
       query={query}
       onQueryChange={setQuery}
       onOpenChange={(open, details) => {
@@ -97,44 +59,56 @@ export function AgentPicker({
         `${o.label} ${o.agent?.role ?? ''} ${o.agent?.slug ?? ''}`.toLowerCase().includes(q.trim().toLowerCase())
       }
     >
-      <ComboboxTrigger
+      <Cmb.ComboboxTrigger
         ref={setButton}
         {...(triggerVariant === 'field'
-          ? { variant: 'field' as const, ...defined({ className: triggerClassName }) }
+          ? { variant: 'field' as const, ...defined({ className: p.triggerClassName }) }
           : {})}
         render={
           triggerVariant === 'field' ? (
-            <button type="button" {...shared} aria-label={triggerAriaLabel ?? placeholder} />
+            <button type="button" {...shared} aria-label={p.triggerAriaLabel ?? placeholder} />
           ) : (
             <Button
               variant="ghost"
               size="nav"
               {...shared}
-              aria-label={triggerAriaLabel ?? (agent ? `选择专家：${agent.name}` : placeholder)}
+              aria-label={p.triggerAriaLabel ?? (agent ? `选择专家：${agent.name}` : placeholder)}
               title="切换专家"
-              className={cn('w-full min-w-0 justify-start', triggerClassName)}
+              className={cn('w-full min-w-0 justify-start', p.triggerClassName)}
             />
           )
         }
       >
-        {triggerBody}
-      </ComboboxTrigger>
-      <ComboboxContent anchor={button} className="min-w-64">
-        <ComboboxInput
+        {agent ? (
+          <AgentAvatar agent={agent} className="size-5" />
+        ) : (
+          <Bot className="size-4 text-muted-foreground" aria-hidden="true" />
+        )}
+        <span
+          className={cn(
+            'min-w-0 flex-1 truncate text-left',
+            triggerVariant !== 'field' && 'text-sm font-normal text-fg',
+          )}
+        >
+          {agent?.name ?? selected?.label ?? placeholder}
+        </span>
+      </Cmb.ComboboxTrigger>
+      <Cmb.ComboboxContent anchor={button} className="min-w-64">
+        <Cmb.ComboboxInput
           autoFocus
           variant="surface"
           aria-label="搜索专家"
           placeholder="搜索名称、角色或 Slug…"
           className="m-1 mb-0 w-[calc(100%---spacing(2))]"
         />
-        {truncated && (
+        {p.truncated && (
           <p className="px-2 pb-1 text-xs text-muted-foreground">最多加载 500 个可访问专家，更多请到找专家页浏览</p>
         )}
-        <ComboboxEmpty>没有匹配的专家</ComboboxEmpty>
-        <ComboboxList>
+        <Cmb.ComboboxEmpty>没有匹配的专家</Cmb.ComboboxEmpty>
+        <Cmb.ComboboxList>
           {(state) =>
             (state.items as typeof items).map(({ value: o, label }) => (
-              <ComboboxItem key={o.value} value={o} label={label} size="lg">
+              <Cmb.ComboboxItem key={o.value} value={o} label={label} size="lg">
                 {o.agent ? (
                   <AgentAvatar agent={o.agent} className="size-6" />
                 ) : (
@@ -150,11 +124,11 @@ export function AgentPicker({
                     </span>
                   )}
                 </span>
-              </ComboboxItem>
+              </Cmb.ComboboxItem>
             ))
           }
-        </ComboboxList>
-      </ComboboxContent>
-    </Combobox>
+        </Cmb.ComboboxList>
+      </Cmb.ComboboxContent>
+    </Cmb.Combobox>
   );
 }

@@ -3,17 +3,14 @@ import { isRecord } from '@agentport/core/record';
 import { errorText } from '@agentport/shared';
 
 import * as K from './connector-kit.js';
-import { assertCanonicalSegments, isSafeSegment, trimSlash } from './source-paths.js';
 
-const DAV = 'DAV:';
-const OC = 'http://owncloud.org/ns';
+const [DAV, OC] = ['DAV:', 'http://owncloud.org/ns'];
 const PROPFIND_BODY =
   '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">' +
   '<d:prop><d:resourcetype/><d:getetag/><d:getlastmodified/><d:getcontentlength/><d:getcontenttype/><oc:id/></d:prop></d:propfind>';
 
 type Ns = ReadonlyMap<string, string>;
 type XmlEl = { uri: string | undefined; local: string; value: unknown; ns: Ns };
-
 const xmlText = (v: unknown) =>
   typeof v === 'string' ? v : isRecord(v) && typeof v['#text'] === 'string' ? v['#text'] : undefined;
 
@@ -30,8 +27,7 @@ function childrenOf(value: unknown, parent: Ns): XmlEl[] {
         let scoped: Map<string, string> | undefined;
         for (const [k, v] of Object.entries(item)) {
           if (k !== '@xmlns' && !k.startsWith('@xmlns:')) continue;
-          scoped ??= new Map(parent);
-          scoped.set(k === '@xmlns' ? '' : k.slice(7), xmlText(v) ?? '');
+          (scoped ??= new Map(parent)).set(k === '@xmlns' ? '' : k.slice(7), xmlText(v) ?? '');
         }
         if (scoped) ns = scoped;
       }
@@ -50,25 +46,23 @@ function parseResponse(el: XmlEl) {
   if (!href) throw new Error('nextcloud DAV response has no href');
   let [collection, rtSeen, ok] = [false, false, false];
   let [etag, modified, contentType, id]: Array<string | undefined> = [undefined, undefined, undefined, undefined];
-  let size: number | undefined;
-  let failed: Error | undefined;
+  let [size, failed]: [number | undefined, Error | undefined] = [undefined, undefined];
 
   for (const ps of kids) {
     if (ps.uri !== DAV || ps.local !== 'propstat') continue;
     const parts = childrenOf(ps.value, ps.ns);
-    const st = xmlText(findEl(parts, DAV, 'status')?.value);
-    const m = st ? /^HTTP\/\d(?:\.\d)?\s+(\d{3})/.exec(st.trim()) : null;
-    const code = m ? Number(m[1]) : undefined;
-    const prop = findEl(parts, DAV, 'prop');
+    const m = /^HTTP\/\d(?:\.\d)?\s+(\d{3})/.exec(xmlText(findEl(parts, DAV, 'status')?.value)?.trim() ?? '');
+    const [code, prop] = [m ? Number(m[1]) : undefined, findEl(parts, DAV, 'prop')];
     if (code === 200) {
       ok = true;
       if (!prop) continue;
       const props = childrenOf(prop.value, prop.ns);
       const rt = findEl(props, DAV, 'resourcetype');
-      if (rt) {
-        rtSeen = true;
-        collection = childrenOf(rt.value, rt.ns).some((e) => e.uri === DAV && e.local === 'collection');
-      }
+      if (rt)
+        [rtSeen, collection] = [
+          true,
+          childrenOf(rt.value, rt.ns).some((e) => e.uri === DAV && e.local === 'collection'),
+        ];
       etag = propVal(props, DAV, 'getetag') || etag;
       const len = propVal(props, DAV, 'getcontentlength');
       if (len && /^\d+$/.test(len)) size = Number(len);
@@ -127,29 +121,31 @@ function parseMultistatus(raw: string): DavResult[] {
 
 async function authenticate(config: K.SourceConfig, signal?: AbortSignal) {
   const username = K.reqVal(config.settings.username, 'nextcloud username is required');
-  if (!isSafeSegment(username)) throw new Error(`nextcloud username is not a single path segment: ${username}`);
+  if (!K.isSafeSegment(username)) throw new Error(`nextcloud username is not a single path segment: ${username}`);
   const rawPath = K.reqVal(config.settings.path, 'nextcloud path is required');
   if (!rawPath.startsWith('/')) throw new Error(`nextcloud path must be absolute inside the files root: ${rawPath}`);
   let relative = '';
   if (rawPath !== '/') {
-    const segs = trimSlash(rawPath).slice(1).split('/');
-    assertCanonicalSegments(segs, `nextcloud path is not a canonical files-root path: ${rawPath}`);
+    const segs = K.trimSlash(rawPath).slice(1).split('/');
+    K.assertCanonicalSegments(segs, `nextcloud path is not a canonical files-root path: ${rawPath}`);
     relative = segs.join('/');
   }
   const net = K.netOpts(config);
   const { site, base } = await K.validateSiteUrl(config.url, net, 'nextcloud base URL');
   if (site.pathname.includes('/remote.php'))
     throw new Error('nextcloud base URL must be the instance root, not a DAV URL');
-  const token = K.reqVal(config.credentials.appPassword, 'nextcloud credentials.appPassword is required');
-  const authHdr = `Basic ${Buffer.from(`${username}:${token}`, 'utf8').toString('base64')}`;
+  const authHdr = K.basicAuth(
+    username,
+    K.reqVal(config.credentials.appPassword, 'nextcloud credentials.appPassword is required'),
+  );
   const davRoot = `${base}/remote.php/dav/files/${K.enc(username)}`;
-  const davRootPath = new URL(davRoot).pathname.replace(/\/*$/, '/');
+  const davBase = new URL(davRoot);
   return {
     relative,
-    origin: site.origin,
     authHdr,
     davRoot,
-    davRootPath,
+    davBase,
+    davRootPath: davBase.pathname.replace(/\/*$/, '/'),
     http: K.createClient(base, { authorization: authHdr }, net, signal),
   };
 }
@@ -158,29 +154,18 @@ type Auth = Awaited<ReturnType<typeof authenticate>>;
 const davUrl = (a: Auth, rel: string) => `${a.davRoot}${rel ? `/${K.encodeSegments(rel)}` : ''}`;
 
 async function propfind(a: Auth, rel: string, depth: '0' | '1', itemFailure = false) {
-  const headers = {
-    authorization: a.authHdr,
-    depth,
-    'content-type': 'text/xml; charset=utf-8',
-    accept: 'application/xml',
-  };
-  const opts = {
-    method: 'PROPFIND' as const,
+  const res = await a.http.raw(davUrl(a, rel), {
+    method: 'PROPFIND',
     body: PROPFIND_BODY,
-    headers,
-    authFailure: itemFailure ? ('item' as const) : ('source' as const),
-  };
-  return parseMultistatus(
-    (await K.readBytesCapped(await a.http.raw(davUrl(a, rel), opts), 'nextcloud propfind')).toString('utf8'),
-  );
+    headers: { authorization: a.authHdr, depth, 'content-type': 'text/xml; charset=utf-8', accept: 'application/xml' },
+    authFailure: itemFailure ? 'item' : 'source',
+  });
+  return parseMultistatus((await K.readBytesCapped(res, 'nextcloud propfind')).toString('utf8'));
 }
 
 function relFromHref(href: string, a: Auth, reqUrl: string, current: string) {
   if (/%2f|%5c/i.test(href)) throw new Error('nextcloud DAV href contains an encoded slash');
-  const url = new URL(href, reqUrl);
-  if (url.origin !== a.origin) throw new Error('nextcloud DAV href left the instance origin');
-  if (url.username || url.password) throw new Error('nextcloud DAV href contains credentials');
-  if (!url.pathname.startsWith(a.davRootPath)) throw new Error('nextcloud DAV href left the current user DAV root');
+  const url = K.checkOriginCtx(new URL(href, reqUrl).href, a.davBase, 'nextcloud DAV href');
   const decoded: string[] = [];
   for (const seg of url.pathname.slice(a.davRootPath.length).split('/').filter(Boolean)) {
     let val: string;
@@ -189,7 +174,7 @@ function relFromHref(href: string, a: Auth, reqUrl: string, current: string) {
     } catch {
       throw new Error('nextcloud DAV href has an invalid percent-encoding');
     }
-    if (!isSafeSegment(val)) throw new Error('nextcloud DAV href has an unsafe path segment');
+    if (!K.isSafeSegment(val)) throw new Error('nextcloud DAV href has an unsafe path segment');
     decoded.push(val);
   }
   const rel = decoded.join('/');
@@ -231,18 +216,20 @@ async function revalidate(a: Auth, rel: string, listed: DavEntry) {
   throw K.itemErr('nextcloud file has no comparable validator', 'fetch_failed', true);
 }
 
-export async function readNextcloud({ config, cursor, signal, col }: K.ReadCtx): Promise<K.SourceSnapshot> {
-  const prev = K.parseCursor(cursor);
+const requireDir = async (a: Auth, rel: string, depth: '0' | '1', msg: string) => {
+  const layer = await propfind(a, rel, depth);
+  if (!requireSelf(layer, a, rel).collection) throw new Error(msg);
+  return layer;
+};
+
+export async function readNextcloud({ config, signal, col }: K.ReadCtx): Promise<void> {
   const auth = await authenticate(config, signal);
   signal?.throwIfAborted();
-  if (!requireSelf(await propfind(auth, auth.relative, '0'), auth, auth.relative).collection)
-    throw new Error('nextcloud range path is not a directory');
-  const visited = new Set<string>();
-  const pathId = (p: string) => `nextcloud:path:${sha256Hex(p).slice(0, 16)}`;
+  await requireDir(auth, auth.relative, '0', 'nextcloud range path is not a directory');
+  const [seenDir, pathId] = [K.once(), (p: string) => `nextcloud:path:${sha256Hex(p).slice(0, 16)}`];
 
   const walk = async (rel: string): Promise<void> => {
-    if (visited.has(rel)) return;
-    visited.add(rel);
+    if (!seenDir(rel)) return;
     signal?.throwIfAborted();
     const isRoot = rel === auth.relative;
     let results: DavResult[];
@@ -251,32 +238,27 @@ export async function readNextcloud({ config, cursor, signal, col }: K.ReadCtx):
     } catch (err) {
       if (isRoot) throw err;
       signal?.throwIfAborted();
-      col.fail(`nextcloud:dir:${sha256Hex(rel).slice(0, 16)}`, rel, err);
-      return;
+      return col.fail(`nextcloud:dir:${sha256Hex(rel).slice(0, 16)}`, rel, err);
     }
     if (!requireSelf(results, auth, rel).collection) throw new Error('nextcloud directory stopped being a collection');
-    const reqUrl = davUrl(auth, rel);
-    const seen = new Set<string>();
+    const [reqUrl, seen] = [davUrl(auth, rel), K.once()];
     for (const r of results) {
       signal?.throwIfAborted();
       if (!r.ok) {
-        if (r.href === undefined) {
-          col.fail(pathId(rel), rel, r.error);
-          continue;
+        if (r.href === undefined) col.fail(pathId(rel), rel, r.error);
+        else {
+          const child = relFromHref(r.href, auth, reqUrl, rel);
+          if (child === rel) throw r.error;
+          col.fail(pathId(child), child, r.error);
         }
-        const child = relFromHref(r.href, auth, reqUrl, rel);
-        if (child === rel) throw r.error;
-        col.fail(pathId(child), child, r.error);
         continue;
       }
-      const entry = r.entry;
-      const child = relFromHref(entry.href, auth, reqUrl, rel);
+      const [entry, child] = [r.entry, relFromHref(r.entry.href, auth, reqUrl, rel)];
       if (child === rel) continue;
-      if (seen.has(child)) {
+      if (!seen(child)) {
         col.failRaw(pathId(child), child, 'invalid_response', `duplicate DAV response for ${child}`);
         continue;
       }
-      seen.add(child);
       if (entry.collection) {
         await walk(child);
         continue;
@@ -288,27 +270,19 @@ export async function readNextcloud({ config, cursor, signal, col }: K.ReadCtx):
       }
       const baseName = child.slice(child.lastIndexOf('/') + 1);
       const mime = K.mimeOf(baseName, entry.contentType);
-      const ext = K.extDot(baseName) ? '' : K.extForMime(mime);
-      const title = ext ? `${baseName}.${ext}` : baseName;
+      const title = K.ensureFileExt(baseName, mime);
       if (!mime) {
         col.failRaw(extId, title, 'unsupported_type', `unsupported file type ${K.extDot(title) || '(none)'}`);
         continue;
       }
       const ifMatch = strongEtag(entry.etag);
       await col.guard(extId, title, signal, async () => {
-        const headers = {
-          authorization: auth.authHdr,
-          ...(ifMatch ? { 'if-match': ifMatch } : {}),
-        };
-        const res = await auth.http.raw(davUrl(auth, child), { headers, authFailure: 'item' });
+        const res = await auth.http.raw(davUrl(auth, child), {
+          headers: { authorization: auth.authHdr, ...(ifMatch ? { 'if-match': ifMatch } : {}) },
+          authFailure: 'item',
+        });
         const bytes = await K.readBytesCapped(res, 'nextcloud file');
-        if (!bytes.length) throw K.itemErr('nextcloud file downloaded 0 bytes', 'fetch_failed', true);
-        if (bytes.length !== entry.size)
-          throw K.itemErr(
-            `nextcloud file size mismatch: listed ${entry.size}, downloaded ${bytes.length}`,
-            'fetch_failed',
-            true,
-          );
+        K.checkBytes(bytes, 'nextcloud file', entry.size);
         const resEtag = res.headers.get('etag') ?? undefined;
         if (entry.etag && resEtag && stripWeak(entry.etag) !== stripWeak(resEtag))
           throw K.itemErr('nextcloud download ETag differs from the listing', 'fetch_failed', true);
@@ -320,17 +294,14 @@ export async function readNextcloud({ config, cursor, signal, col }: K.ReadCtx):
     }
   };
   await walk(auth.relative);
-  return col.snapshot(prev);
 }
 
 export async function probeNextcloud(config: K.SourceConfig, signal?: AbortSignal): Promise<void> {
   const auth = await authenticate(config, signal);
   signal?.throwIfAborted();
-  if (!requireSelf(await propfind(auth, auth.relative, '0'), auth, auth.relative).collection)
-    throw new Error('nextcloud range path is not a directory');
-  const layer = await propfind(auth, auth.relative, '1');
-  if (!requireSelf(layer, auth, auth.relative).collection)
-    throw new Error('nextcloud directory stopped being a collection');
-  const failed = layer.find((r) => !r.ok);
+  await requireDir(auth, auth.relative, '0', 'nextcloud range path is not a directory');
+  const failed = (await requireDir(auth, auth.relative, '1', 'nextcloud directory stopped being a collection')).find(
+    (r) => !r.ok,
+  );
   if (failed && !failed.ok) throw failed.error;
 }

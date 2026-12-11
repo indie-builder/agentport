@@ -20,7 +20,6 @@ export class ToolCallError extends Error {
     super(msg);
   }
 }
-
 export async function guardTool(fn: () => Promise<Mcp.CallToolResult>): Promise<Mcp.CallToolResult> {
   try {
     return await fn();
@@ -30,7 +29,6 @@ export async function guardTool(fn: () => Promise<Mcp.CallToolResult>): Promise<
     return err.resource === undefined ? res : { ...res, structuredContent: { resource: err.resource } };
   }
 }
-
 export const mcpServerHandler = (
   name: string,
   configure: (s: Mcp.McpServer) => void | Promise<void>,
@@ -41,7 +39,6 @@ export const mcpServerHandler = (
     await configure(s);
     return s;
   }, onerror && { onerror });
-
 export const registerMcpTool = <S extends Mcp.StandardSchemaWithJSON>(
   server: Mcp.McpServer,
   name: string,
@@ -62,7 +59,6 @@ async function raceAbort<T>(sig: AbortSignal, fn: () => Promise<T>, reason = () 
     sig.removeEventListener('abort', onAbort);
   }
 }
-
 export async function runTimed(
   signals: readonly (AbortSignal | undefined)[],
   ms: number,
@@ -77,17 +73,14 @@ export async function runTimed(
     return toolError(code, msg);
   }
 }
-
 export const withTimeout = <T>(p: Promise<T>, ms: number, label: string) =>
   raceAbort(
     AbortSignal.timeout(ms),
     () => p,
     () => new Error(`${label} timed out after ${ms}ms`),
   );
-
 export const sleepAbort = (ms: number, sig?: AbortSignal) =>
   sig ? raceAbort(sig, () => Bun.sleep(ms)) : Bun.sleep(ms);
-
 export function watchRunActive(reqSig: AbortSignal, isRunActive?: () => Promise<boolean>) {
   const ac = new AbortController();
   if (!isRunActive) return { signal: ac.signal, stop: () => {} };
@@ -100,16 +93,12 @@ export function watchRunActive(reqSig: AbortSignal, isRunActive?: () => Promise<
         (ok) => ok || ac.abort(),
         () => ac.abort(),
       )
-      .finally(() => {
-        busy = false;
-      });
+      .finally(() => (busy = false));
   }, 50);
   timer.unref?.();
   return { signal: ac.signal, stop: () => clearInterval(timer) };
 }
-
 export type WrenErrPayload = { ok: false; error: string; code?: string | undefined; phase?: string | null | undefined };
-
 export function unwrapWrenResult<T extends { ok: true }>(
   res: { kind: 'ok'; data: T | WrenErrPayload } | { kind: 'unavailable'; error: string },
   code: string,
@@ -122,11 +111,9 @@ export function unwrapWrenResult<T extends { ok: true }>(
   }
   return { ok: true, data: res.data };
 }
-
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 export const toApiTool = (row: repo.servers.ApiToolRow): ApiTool =>
   isoDates(row, { method: row.method as ApiTool['method'] });
-
 export async function toApiServer(row: repo.servers.ServerRow, key: string): Promise<Server> {
   const sec = row.secretsEncrypted ? await decryptSecrets(row.secretsEncrypted, key) : {};
   const c = row.config;

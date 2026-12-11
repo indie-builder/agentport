@@ -13,7 +13,6 @@ const optModel = z
   .string()
   .optional()
   .transform((v) => v?.trim() || undefined);
-
 const { NODE_ENV, LOG_LEVEL, REDIS_URL } = S.commonEnvSchema.shape;
 const s = S.serviceEnvShape;
 
@@ -97,13 +96,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 }
 
 const { version }: { version: string } = await Bun.file(new URL('../../../package.json', import.meta.url)).json();
-
 export const createWorkerLogger = (c: Pick<Config, 'LOG_LEVEL' | 'NODE_ENV'>): Logger =>
   createServiceLogger({ service: 'worker', env: c.NODE_ENV, version, level: c.LOG_LEVEL });
-
 export const toDockerHostUrl = (v: string) =>
   v.replace(/\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0)(?=[:/]|$)/, '//host.docker.internal');
-
 export const modelProxyUpstream = (base: string | undefined, inContainer = existsSync('/.dockerenv')) => {
   const v = base ?? ANTHROPIC_DEFAULT_BASE_URL;
   return inContainer ? toDockerHostUrl(v) : v;
@@ -117,9 +113,7 @@ export function sdkEnv(cwd: string, baseUrl: string | undefined): Record<string,
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
   };
-  for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'] as const) {
-    if (process.env[k]) env[k] = process.env[k];
-  }
+  for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'] as const) if (process.env[k]) env[k] = process.env[k];
   if (baseUrl) env.ANTHROPIC_BASE_URL = modelProxyUpstream(baseUrl);
   return env;
 }

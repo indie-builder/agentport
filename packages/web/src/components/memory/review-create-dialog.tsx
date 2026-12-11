@@ -31,6 +31,7 @@ import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { buttonVariants } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { Field, FieldError, FieldTitle } from '../ui/field.js';
+import { toMd } from './memory-panel.js';
 
 const MAX_INSTR = 4000;
 const MAX_SRC = 10;
@@ -41,10 +42,6 @@ const TARGET_OPTS = [
   { value: 'agent_rule', label: '专家规则' },
 ] as const;
 
-const mdName = (v: string) => {
-  const t = v.trim();
-  return t.endsWith('.md') ? t : `${t}.md`;
-};
 const fmtTimeout = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} 分钟` : `${Math.round(ms / 1000)} 秒`);
 const ensureOpt = (list: { value: string; label: string }[], cur: string) =>
   list.some((o) => o.value === cur) ? list : [{ value: cur, label: cur }, ...list];
@@ -63,7 +60,7 @@ const createSchema = z
       .array(z.object({ conversationId: z.string(), title: z.string(), agentId: z.string() }))
       .min(1, '至少选择一段来源会话。')
       .max(MAX_SRC, `最多选择 ${MAX_SRC} 段来源会话。`),
-    instruction: z.string().max(MAX_INSTR, `最多 ${MAX_INSTR} 个字符，请精简后再提交。`),
+    instruction: z.string().max(MAX_INSTR),
   })
   .superRefine((v, ctx) => {
     const add = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
@@ -76,57 +73,68 @@ const createSchema = z
     }
     if (v.targetKind === 'agent_memory') {
       const raw = v.memoryChoice === NEW_KEY ? v.newMemoryName : v.memoryChoice;
-      const r = raw.trim() ? memoryFileNameSchema.safeParse(mdName(raw)) : null;
+      const r = raw.trim() ? memoryFileNameSchema.safeParse(toMd(raw)) : null;
       if (v.memoryChoice === NEW_KEY && !v.newMemoryName.trim()) add('newMemoryName', '填写新主题文件名。');
       else if (r && !r.success) add('newMemoryName', r.error.issues[0]?.message ?? '记忆文件名格式不正确');
     }
   });
 
 type CreateValues = z.infer<typeof createSchema>;
-type CreateForm = UseFormReturn<CreateValues, unknown, CreateValues>;
 type CreateProps = {
   agents: AgentSummary[];
   defaultAgentId: string | null;
   seed: MemoryReview | null;
-  canUseAgents: boolean;
-  canUseMem: boolean;
-  canUseRule: boolean;
-  canReadMem: boolean;
-  canReadRule: boolean;
+  perms: { useAgents: boolean; readMem: boolean; writeMem: boolean; readRule: boolean; writeRule: boolean };
   onClose: () => void;
   finalFocus: () => HTMLElement | null;
 };
 
-function CreateFields({ form, pending, p }: { form: CreateForm; pending: boolean; p: CreateProps }) {
+function CreateFields({
+  form,
+  pending,
+  p,
+}: {
+  form: UseFormReturn<CreateValues, unknown, CreateValues>;
+  pending: boolean;
+  p: CreateProps;
+}) {
   const v = form.watch();
   const convs = usePersonalConversations(v.sourceExpertId || null);
   const rules = useQuery({
     ...agentRulesQuery(v.targetAgentId),
-    enabled: v.targetKind === 'agent_rule' && Boolean(v.targetAgentId) && p.canReadRule,
+    enabled: v.targetKind === 'agent_rule' && Boolean(v.targetAgentId) && p.perms.readRule,
   });
   const memory = useQuery({
     ...agentMemoryQuery(v.targetAgentId),
-    enabled: v.targetKind === 'agent_memory' && Boolean(v.targetAgentId) && p.canReadMem,
+    enabled: v.targetKind === 'agent_memory' && Boolean(v.targetAgentId) && p.perms.readMem,
   });
   const truncated = useAgentsTruncated().data ?? false;
   const enabled = p.agents.filter((a) => a.enabled);
   const agentOpts = enabled.map((a) => ({ value: a.id, label: a.name, agent: a }));
   const targetOpts = TARGET_OPTS.filter(
-    (o) => o.value === 'personal' || (o.value === 'agent_memory' ? p.canUseMem : p.canUseRule),
+    (o) =>
+      o.value === 'personal' ||
+      (o.value === 'agent_memory' ? p.perms.readMem && p.perms.writeMem : p.perms.readRule && p.perms.writeRule),
   );
-  const ruleOpts = ensureOpt(
-    [...(rules.data ?? []).map((r) => ({ value: r.slug, label: r.slug })), { value: NEW_KEY, label: '新规则…' }],
-    v.ruleChoice,
-  );
-  const memOpts = ensureOpt(
-    [
-      ...[INDEX_FILE_NAME, ...(memory.data?.files ?? []).map((f) => f.name).filter((n) => n !== INDEX_FILE_NAME)].map(
-        (n) => ({ value: n, label: n }),
-      ),
-      { value: NEW_KEY, label: '新主题…' },
-    ],
-    v.memoryChoice,
-  );
+  const isRule = v.targetKind === 'agent_rule';
+  const subOpts = isRule
+    ? ensureOpt(
+        [...(rules.data ?? []).map((r) => ({ value: r.slug, label: r.slug })), { value: NEW_KEY, label: '新规则…' }],
+        v.ruleChoice,
+      )
+    : ensureOpt(
+        [
+          ...[
+            INDEX_FILE_NAME,
+            ...(memory.data?.files ?? []).map((f) => f.name).filter((n) => n !== INDEX_FILE_NAME),
+          ].map((n) => ({
+            value: n,
+            label: n,
+          })),
+          { value: NEW_KEY, label: '新主题…' },
+        ],
+        v.memoryChoice,
+      );
   const modelAgent = p.agents.find((a) => a.id === v.modelAgentId);
   const srcErr = form.formState.errors.sources?.message;
 
@@ -184,11 +192,10 @@ function CreateFields({ form, pending, p }: { form: CreateForm; pending: boolean
           label="来源专家"
           className="w-full sm:w-56"
           onValueChange={(n) => {
-            if (n !== v.sourceExpertId) {
-              form.setValue('sourceExpertId', n, { shouldDirty: true });
-              setSources([]);
-              form.clearErrors('sources');
-            }
+            if (n === v.sourceExpertId) return;
+            form.setValue('sourceExpertId', n, { shouldDirty: true });
+            setSources([]);
+            form.clearErrors('sources');
           }}
         />
         {v.sources.length > 0 && (
@@ -268,7 +275,7 @@ function CreateFields({ form, pending, p }: { form: CreateForm; pending: boolean
         </Field>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
-        {agentField('modelAgentId', '执行专家', pending || !p.canUseAgents)}
+        {agentField('modelAgentId', '执行专家', pending || !p.perms.useAgents)}
         <SelectField control={form.control} name="targetKind" label="目标" options={targetOpts} disabled={pending} />
       </div>
       {v.targetKind !== 'personal' && (
@@ -280,48 +287,26 @@ function CreateFields({ form, pending, p }: { form: CreateForm; pending: boolean
             form.setValue('newMemoryName', '', { shouldDirty: true });
             form.clearErrors(['newRuleSlug', 'newMemoryName']);
           })}
-          {v.targetKind === 'agent_rule' ? (
-            <div className="flex flex-col gap-2">
-              <SelectField
+          <div className="flex flex-col gap-2">
+            <SelectField
+              control={form.control}
+              name={isRule ? 'ruleChoice' : 'memoryChoice'}
+              label={isRule ? '规则' : '记忆文件'}
+              options={subOpts}
+              disabled={pending}
+            />
+            {!isRule && memory.isError && <ErrorState error={memory.error} onRetry={() => void memory.refetch()} />}
+            {(isRule ? v.ruleChoice : v.memoryChoice) === NEW_KEY && (
+              <FormField
                 control={form.control}
-                name="ruleChoice"
-                label="规则"
-                options={ruleOpts}
+                name={isRule ? 'newRuleSlug' : 'newMemoryName'}
+                label={isRule ? '新规则 slug' : '新主题文件名'}
+                placeholder={isRule ? '如 memory-review' : '如 deployment.md'}
+                mono
                 disabled={pending}
               />
-              {v.ruleChoice === NEW_KEY && (
-                <FormField
-                  control={form.control}
-                  name="newRuleSlug"
-                  label="新规则 slug"
-                  placeholder="如 memory-review"
-                  mono
-                  disabled={pending}
-                />
-              )}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2">
-              <SelectField
-                control={form.control}
-                name="memoryChoice"
-                label="记忆文件"
-                options={memOpts}
-                disabled={pending}
-              />
-              {memory.isError && <ErrorState error={memory.error} onRetry={() => void memory.refetch()} />}
-              {v.memoryChoice === NEW_KEY && (
-                <FormField
-                  control={form.control}
-                  name="newMemoryName"
-                  label="新主题文件名"
-                  placeholder="如 deployment.md"
-                  mono
-                  disabled={pending}
-                />
-              )}
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
       <TextareaField
@@ -359,11 +344,7 @@ export function CreateReviewDialog(p: CreateProps) {
       memoryChoice: t?.kind === 'agent_memory' ? t.name : INDEX_FILE_NAME,
       newMemoryName: '',
       sourceExpertId: aid,
-      sources: (p.seed?.sources ?? []).map((s) => ({
-        conversationId: s.conversationId,
-        title: s.title,
-        agentId: aid,
-      })),
+      sources: (p.seed?.sources ?? []).map((s) => ({ conversationId: s.conversationId, title: s.title, agentId: aid })),
       instruction: '',
     };
   });
@@ -381,10 +362,10 @@ export function CreateReviewDialog(p: CreateProps) {
       defaultValues={defaults}
       submitLabel="生成提案"
       pendingLabel="提交中…"
-      submitDisabled={!p.canUseAgents}
+      submitDisabled={!p.perms.useAgents}
       draft="已填写的提案配置不会保留。"
       onSubmit={async (d) => {
-        if (!p.canUseAgents) return;
+        if (!p.perms.useAgents) return;
         const target: MemoryReviewTarget =
           d.targetKind === 'personal'
             ? { kind: 'personal' }
@@ -392,7 +373,7 @@ export function CreateReviewDialog(p: CreateProps) {
               ? {
                   kind: 'agent_memory',
                   agentId: d.targetAgentId,
-                  name: d.memoryChoice === NEW_KEY ? mdName(d.newMemoryName) : d.memoryChoice,
+                  name: d.memoryChoice === NEW_KEY ? toMd(d.newMemoryName) : d.memoryChoice,
                 }
               : {
                   kind: 'agent_rule',

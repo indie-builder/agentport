@@ -11,12 +11,11 @@ import {
 import { Queue, Worker } from 'bullmq';
 
 import { startIntervalTicker } from '../interval-ticker.js';
-import { createBullConnection } from '../queue-worker.js';
+import { openQueue } from '../queue-worker.js';
 import { startSingleFlight } from '../scheduling/single-flight.js';
 
 const SCHEDULER_ID_PREFIX = 'knowledge-sync:';
-const RECONCILE_MS = 5 * 60_000;
-const ENQUEUE_ATTEMPTS = 3;
+const [RECONCILE_MS, ENQUEUE_ATTEMPTS] = [5 * 60_000, 3];
 type Db = ReturnType<typeof createDb>['db'];
 
 async function processSyncTrigger(db: Db, logger: Logger, jobsQueue: Queue<KnowledgeJobQueuePayload>, data: unknown) {
@@ -66,27 +65,24 @@ async function syncSchedulers(db: Db, logger: Logger, queue: Queue<KnowledgeSync
     try {
       if (existing.has(id)) await queue.removeJobScheduler(id);
       stage = 'upsert';
-      const opts = {
-        attempts: 3,
-        backoff: { type: 'exponential', delay: 5_000 },
-        ...DEFAULT_JOB_RETENTION,
-      };
-      const entry = await queue.upsertJobScheduler(
-        id,
-        { pattern: cron, tz: 'UTC' },
-        { name: 'knowledge-sync', data: { sourceId }, opts },
-      );
-      if (!entry) throw new Error('scheduler upsert returned no entry');
+      const opts = { attempts: 3, backoff: { type: 'exponential', delay: 5_000 }, ...DEFAULT_JOB_RETENTION };
+      if (
+        !(await queue.upsertJobScheduler(
+          id,
+          { pattern: cron, tz: 'UTC' },
+          { name: 'knowledge-sync', data: { sourceId }, opts },
+        ))
+      )
+        throw new Error('scheduler upsert returned no entry');
     } catch (err) {
       logger.warn({ err, sourceId, stage, pattern: cron }, 'knowledge scheduler update failed');
     }
   }
-  for (const id of existing.keys()) {
-    if (desired.has(id)) continue;
-    await queue
-      .removeJobScheduler(id)
-      .catch((err: unknown) => logger.warn({ err, schedulerId: id }, 'knowledge scheduler removal failed'));
-  }
+  for (const id of existing.keys())
+    if (!desired.has(id))
+      await queue
+        .removeJobScheduler(id)
+        .catch((err: unknown) => logger.warn({ err, schedulerId: id }, 'knowledge scheduler removal failed'));
 }
 
 export function startKnowledgeScheduler(input: { db: Db; logger: Logger; redisUrl: string; prefix?: string }): {
@@ -94,46 +90,34 @@ export function startKnowledgeScheduler(input: { db: Db; logger: Logger; redisUr
   waitUntilReady: () => Promise<void>;
   close: () => Promise<void>;
 } {
-  const conn = createBullConnection(input.redisUrl);
-  const options = { connection: conn.connection, ...(input.prefix !== undefined ? { prefix: input.prefix } : {}) };
-  const queue = new Queue<KnowledgeSyncTriggerPayload>(KNOWLEDGE_SYNC_TRIGGERS_QUEUE, options);
+  const logQErr = (q: string) => (err: unknown) =>
+    logEvent(input.logger, 'queue error', { queue: q }, 'error', { err });
+  const qh = openQueue<KnowledgeSyncTriggerPayload>(input.redisUrl, KNOWLEDGE_SYNC_TRIGGERS_QUEUE, {
+    ...(input.prefix !== undefined ? { prefix: input.prefix } : {}),
+    onError: logQErr(KNOWLEDGE_SYNC_TRIGGERS_QUEUE),
+  });
+  const options = { connection: qh.connection, ...(input.prefix !== undefined ? { prefix: input.prefix } : {}) };
   const jobsQueue = new Queue<KnowledgeJobQueuePayload>(KNOWLEDGE_JOBS_QUEUE, options);
+  jobsQueue.on('error', logQErr(KNOWLEDGE_JOBS_QUEUE));
   const worker = new Worker<KnowledgeSyncTriggerPayload>(
     KNOWLEDGE_SYNC_TRIGGERS_QUEUE,
     (job) => processSyncTrigger(input.db, input.logger, jobsQueue, job.data),
     { ...options, concurrency: 1, autorun: false },
   );
-  worker.on('error', (err) =>
-    logEvent(input.logger, 'queue error', { queue: KNOWLEDGE_SYNC_TRIGGERS_QUEUE }, 'error', { err }),
-  );
+  worker.on('error', logQErr(KNOWLEDGE_SYNC_TRIGGERS_QUEUE));
   worker.on('failed', (job, err) => input.logger.error({ jobId: job?.id, err }, 'knowledge sync trigger failed'));
-  queue.on('error', (err) =>
-    logEvent(input.logger, 'queue error', { queue: KNOWLEDGE_SYNC_TRIGGERS_QUEUE }, 'error', { err }),
-  );
-  jobsQueue.on('error', (err) =>
-    logEvent(input.logger, 'queue error', { queue: KNOWLEDGE_JOBS_QUEUE }, 'error', { err }),
-  );
 
   let closed = false;
-  const ready = Promise.all([queue.waitUntilReady(), jobsQueue.waitUntilReady(), worker.waitUntilReady()]).then(
+  const ready = Promise.all([qh.queue.waitUntilReady(), jobsQueue.waitUntilReady(), worker.waitUntilReady()]).then(
     () => undefined,
   );
-  void ready.then(
-    () => {
-      if (!closed) {
-        worker
-          .run()
-          .catch((err: unknown) =>
-            logEvent(input.logger, 'queue error', { queue: KNOWLEDGE_SYNC_TRIGGERS_QUEUE }, 'error', { err }),
-          );
-      }
-    },
-    (err: unknown) => logEvent(input.logger, 'queue error', { queue: KNOWLEDGE_SYNC_TRIGGERS_QUEUE }, 'error', { err }),
-  );
+  void ready.then(() => {
+    if (!closed) worker.run().catch(logQErr(KNOWLEDGE_SYNC_TRIGGERS_QUEUE));
+  }, logQErr(KNOWLEDGE_SYNC_TRIGGERS_QUEUE));
 
   const syncTask = startSingleFlight(() =>
     ready
-      .then(() => syncSchedulers(input.db, input.logger, queue))
+      .then(() => syncSchedulers(input.db, input.logger, qh.queue))
       .catch((err: unknown) => input.logger.error({ err }, 'knowledge scheduler sync failed')),
   );
   const stopTicker = startIntervalTicker(syncTask.run, RECONCILE_MS);
@@ -144,10 +128,8 @@ export function startKnowledgeScheduler(input: { db: Db; logger: Logger; redisUr
       closed = true;
       await stopTicker();
       await syncTask.idle();
-      await worker.close().catch(() => undefined);
-      await jobsQueue.close().catch(() => undefined);
-      await queue.close().catch(() => undefined);
-      await conn.close();
+      await Promise.allSettled([worker.close(), jobsQueue.close()]);
+      await qh.close();
     },
   };
 }

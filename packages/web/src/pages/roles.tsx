@@ -21,6 +21,7 @@ import * as T from '../components/ui/table.js';
 import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group.js';
 import * as A from '../lib/access.js';
 import { ApiError, errorMessage, type Role, type RoleMatrix } from '../lib/api.js';
+import { useTriggerFocus } from '../lib/dialog-guard.js';
 import { useFormBlocker } from '../lib/form.js';
 import * as Q from '../lib/queries.js';
 import { toastSuccess } from '../lib/toast.js';
@@ -42,11 +43,10 @@ const formSchema = z
   .superRefine(({ roles }, ctx) => {
     const seen = new Map<string, number[]>();
     for (const [i, r] of roles.entries()) seen.set(r.name, [...(seen.get(r.name) ?? []), i]);
-    for (const idxs of seen.values()) {
+    for (const idxs of seen.values())
       if (idxs.length > 1)
         for (const i of idxs)
           ctx.addIssue({ code: 'custom', path: ['roles', i, 'name'], message: '角色名称不能重复。' });
-    }
   });
 
 type FormValues = z.input<typeof formSchema>;
@@ -189,8 +189,8 @@ export function RolesPage() {
   const adminGrants = React.useRef<Role['grants']>([]);
   const loadedRev = React.useRef<number | null>(null);
   const recentAction = React.useRef<Recent | null>(null);
-  const settingsTrigger = React.useRef<HTMLElement | null>(null);
   const newRoleBtn = React.useRef<HTMLButtonElement | null>(null);
+  const settingsFocus = useTriggerFocus(newRoleBtn);
   const lastModal = React.useRef<Exclude<Modal, null>>({ kind: 'reload' });
   const [expanded, setExpanded] = React.useState<Record<string, boolean>>({});
   const [conflict, setConflict] = React.useState<string | null>(null);
@@ -233,7 +233,7 @@ export function RolesPage() {
 
   const actions: Actions = {
     open(k, el) {
-      settingsTrigger.current = el;
+      settingsFocus.capture(el);
       patchSearch({ role: k }, false);
     },
     leaf(ri, leaf) {
@@ -356,17 +356,13 @@ export function RolesPage() {
   };
   const addRole = () => {
     append(
-      {
-        roleId: null,
-        systemKey: null,
-        name: `新角色 ${fields.length + 1}`,
-        scopes: S.PERMISSION_IDS.map(() => []),
-      },
+      { roleId: null, systemKey: null, name: `新角色 ${fields.length + 1}`, scopes: S.PERMISSION_IDS.map(() => []) },
       { shouldFocus: false },
     );
     setAddingRole(true);
     setConflict(null);
   };
+  const openSave = () => setModal({ kind: 'save', count: countChanged(getValues('roles'), baseline, perms) });
   const modalProps =
     m.kind === 'reload'
       ? {
@@ -386,7 +382,7 @@ export function RolesPage() {
         ? {
             title: '删除这个角色？',
             description: '保存后该角色及其实例分配会一并移除。系统管理员角色不能删除。',
-            finalFocus: () => (settingsTrigger.current?.isConnected ? settingsTrigger.current : newRoleBtn.current),
+            finalFocus: settingsFocus.finalFocus,
             onConfirm: async () => {
               const idx = fields.findIndex((r) => roleKey(r) === m.key);
               if (idx !== -1) remove(idx);
@@ -406,7 +402,6 @@ export function RolesPage() {
                 ? `保存后立即对拥有这些角色的所有成员生效；本次共 ${m.count} 项权限变更。`
                 : '保存后立即对拥有这些角色的所有成员生效。',
           };
-  const openSave = () => setModal({ kind: 'save', count: countChanged(getValues('roles'), baseline, perms) });
   const active = settingsRole && modal?.kind !== 'delete' ? { role: settingsRole, index: settingsIndex } : null;
 
   return (
@@ -487,7 +482,7 @@ export function RolesPage() {
         </P.PageBody>
         <RoleSettings
           active={active}
-          triggerRef={settingsTrigger}
+          triggerRef={settingsFocus.ref}
           onClose={() => patchSearch({ role: undefined })}
           onDelete={(key) => setModal({ kind: 'delete', key })}
         />
@@ -545,7 +540,6 @@ const PermissionMatrix = React.memo(function PermissionMatrix({
   onToggleRow: (id: string) => void;
 }) {
   const { searching } = useCtx();
-  const tip = searching ? SEARCH_TIP : undefined;
   return (
     <section className="min-h-0 min-w-0 flex-1 overflow-hidden rounded-card ring-1 ring-line [&>[data-slot=table-container]]:h-full [&>[data-slot=table-container]]:overflow-auto">
       <T.Table aria-label="角色权限矩阵">
@@ -563,7 +557,6 @@ const PermissionMatrix = React.memo(function PermissionMatrix({
           {rows.map((row) => {
             const open = row.kind === 'group' && row.open;
             const px = row.kind === 'group' ? row.depth * 16 : (row.depth - 1) * 16 + 32;
-            const headCls = `sticky left-0 z-10 h-10 bg-surface text-sm text-fg ${row.kind === 'group' ? 'font-medium' : 'font-normal'}`;
             return (
               <T.TableRow
                 key={row.id}
@@ -571,7 +564,11 @@ const PermissionMatrix = React.memo(function PermissionMatrix({
                 data-group={row.kind === 'group' ? row.group.key : undefined}
                 data-permission={row.kind === 'leaf' ? row.leaf.id : undefined}
               >
-                <T.TableHead scope="row" bordered className={headCls}>
+                <T.TableHead
+                  scope="row"
+                  bordered
+                  className={`sticky left-0 z-10 h-10 bg-surface text-sm text-fg ${row.kind === 'group' ? 'font-medium' : 'font-normal'}`}
+                >
                   <div
                     className="flex items-center pl-(--tree-indent)"
                     style={{ '--tree-indent': `${px}px` } as React.CSSProperties}
@@ -584,7 +581,7 @@ const PermissionMatrix = React.memo(function PermissionMatrix({
                           aria-label={`${open ? '收起' : '展开'} ${row.group.label}`}
                           aria-expanded={open}
                           disabled={searching}
-                          title={tip}
+                          title={searching ? SEARCH_TIP : undefined}
                           onClick={() => onToggleRow(row.id)}
                         >
                           {open ? <I.ChevronDown /> : <I.ChevronRight />}
@@ -687,12 +684,11 @@ const LeafCell = React.memo(function LeafCell({
   const { field } = RHF.useController({ control, name: `roles.${i}.scopes.${pi}` });
   const name = useRoleDisplayName(i, role.roleId);
   const kind = diffKind(baseline, role.roleId, pi, field.value);
-  const tip = kind ? `${name}：${leaf.label} 未保存，${CHANGE_LABELS[kind]}` : undefined;
   return cell(
     `${name}：${leaf.label}`,
     field.value.length > 0,
     !canManage || pending || role.systemKey === 'admin',
-    tip,
+    kind ? `${name}：${leaf.label} 未保存，${CHANGE_LABELS[kind]}` : undefined,
     () => act.current.leaf(i, leaf),
     { ref: field.ref, onBlur: field.onBlur },
   );
@@ -718,12 +714,11 @@ const GroupCell = React.memo(function GroupCell({
   const vis = A.groupLeafIds(group);
   const granted = vis.filter((id) => (scopes[ids.indexOf(id)]?.length ?? 0) > 0).length;
   const delta = ids.filter((id, pos) => diffKind(baseline, role.roleId, idxOf(id), scopes[pos] ?? NO_SCOPES)).length;
-  const tip = aggregate && delta > 0 ? `${name}：${group.label} 未保存：本组 ${delta} 项权限变化` : undefined;
   return cell(
     `${name}：${group.label}`,
     vis.length > 0 && granted === vis.length,
     !canManage || pending || role.systemKey === 'admin' || searching,
-    tip,
+    aggregate && delta > 0 ? `${name}：${group.label} 未保存：本组 ${delta} 项权限变化` : undefined,
     () => act.current.group(i, full),
     { indeterminate: granted > 0 && granted < vis.length },
   );
@@ -795,15 +790,8 @@ function RoleSettingsBody({ role, i, onDelete }: { role: RoleField; i: number; o
   }, [perms, scopes, needle]);
   const disabled = !canManage || pending;
   const key = roleKey(role);
-  const nameId = `role-name-${key}`;
-  const errId = `role-name-error-${key}`;
+  const [nameId, errId] = [`role-name-${key}`, `role-name-error-${key}`];
   const delLabel = `删除角色 ${displayName}`;
-  const badge =
-    granted.length > 0 ? (
-      <span className="text-xs tabular-nums text-muted-foreground">
-        {needle ? `显示 ${filtered.length} / ${granted.length} 项` : `共 ${granted.length} 项`}
-      </span>
-    ) : undefined;
   const emptySpec =
     granted.length === 0
       ? {
@@ -867,7 +855,16 @@ function RoleSettingsBody({ role, i, onDelete }: { role: RoleField; i: number; o
         </Field>
         {error && <FieldError id={errId}>{error}</FieldError>}
       </section>
-      <InspectorSection title="授权范围" badge={badge}>
+      <InspectorSection
+        title="授权范围"
+        badge={
+          granted.length > 0 ? (
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {needle ? `显示 ${filtered.length} / ${granted.length} 项` : `共 ${granted.length} 项`}
+            </span>
+          ) : undefined
+        }
+      >
         {(granted.length > 6 || scopeQuery.length > 0) && (
           <SearchInput label="筛选授权范围" placeholder="筛选已授权功能…" value={scopeQuery} onChange={setScopeQuery} />
         )}

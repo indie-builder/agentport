@@ -8,13 +8,6 @@ import { routerFor } from '../../http/orpc.js';
 
 const os = routerFor(overviewContract);
 const { agentRuns: R, agents: A, servers: S } = schema;
-const isoOrNull = (v: unknown): string | null => {
-  if (v == null) return null;
-  if (v instanceof Date) return v.toISOString();
-  if (typeof v !== 'string' && typeof v !== 'number') return null;
-  const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-};
 
 export const overviewRouter = os.router({
   snapshot: os.snapshot.handler(
@@ -28,14 +21,13 @@ export const overviewRouter = os.router({
       const access = accessFilter(c, 'overview.read');
       const own = !access.scopes.includes('platform');
       const runScope = own ? eq(R.initiatedBy, access.businessId) : undefined;
-      const agentScope = own ? eq(A.createdBy, access.businessId) : undefined;
       const inWin = sql`${R.startedAt} >= ${since}`;
       const isFail = inArray(R.status, [...FAILED_RUN_STATUSES]);
       const tok = sql`coalesce(${R.inputTokens},0)::bigint + coalesce(${R.outputTokens},0)::bigint`;
       const stats = c.db
         .select({
           agentId: R.agentId,
-          lastRunStartTime: sql<Date | null>`max(${R.startedAt})`.as('last_run_start_time'),
+          lastRunStartTime: sql<Date | string | null>`max(${R.startedAt})`.as('last_run_start_time'),
           runCount: sql<number>`count(${R.id})::int`.as('run_count'),
           totalCost: sql<number>`coalesce(sum(${R.costUsd}), 0)::float`.as('total_cost'),
           errorRate:
@@ -88,7 +80,7 @@ export const overviewRouter = os.router({
           })
           .from(A)
           .leftJoin(stats, eq(stats.agentId, A.id))
-          .where(and(eq(A.isDefault, false), agentScope))
+          .where(and(eq(A.isDefault, false), own ? eq(A.createdBy, access.businessId) : undefined))
           .orderBy(desc(stats.lastRunStartTime)),
         c.db
           .select({
@@ -124,16 +116,11 @@ export const overviewRouter = os.router({
         },
         agents: agentRows.map((r) => ({
           ...r,
-          createdAt: isoOrNull(r.createdAt),
-          lastRunStartTime: isoOrNull(r.lastRunStartTime),
+          lastRunStartTime: r.lastRunStartTime == null ? null : new Date(r.lastRunStartTime),
           latencyP50: r.latencyP50 === null ? null : Math.round(Number(r.latencyP50)),
           latencyP99: r.latencyP99 === null ? null : Math.round(Number(r.latencyP99)),
         })),
-        recent: recent.map((r) => ({
-          ...r,
-          startedAt: isoOrNull(r.startedAt),
-          endedAt: isoOrNull(r.endedAt),
-        })),
+        recent,
       };
     },
   ),

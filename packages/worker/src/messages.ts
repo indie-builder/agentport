@@ -1,168 +1,125 @@
 import { resolveOpenUiResponseDetailed } from '@agentport/core';
-import { type Database, type DbHandle, newId, repo, schema } from '@agentport/db';
+import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+
+import { defined } from './runner-client.js';
 
 export const MESSAGES_NOT_SAVED_ERROR = '消息未保存，产出未发布';
 export const MESSAGES_NOT_SAVED_MARKER = `；${MESSAGES_NOT_SAVED_ERROR}：`;
 
-export interface PersistedMessage {
+type AssistantContent = {
+  type: 'text';
+  text: string;
+  blockIndex?: number;
+  parentToolUseId?: string;
+  truncated?: boolean;
+};
+type MessageRow =
+  | { role: 'assistant'; content: AssistantContent; sdkMessageUuid?: string; streamBlockId?: string }
+  | { role: 'tool'; content: Record<string, unknown>; sdkMessageUuid?: string };
+type ToolMeta = { name?: string; input?: string; parent?: string; uuid?: string };
+type SavedMsg = {
   id: string;
   blockIndex: number;
   streamBlockId?: string;
   parentToolUseId?: string;
   uiFormat: 'markdown' | 'openui';
   uiProgram: string | null;
-}
-
-export type PersistedChannelMessage = typeof schema.channelMessages.$inferSelect;
-type MessageRow = {
-  role: S.ChatMessageRole;
-  content: unknown;
-  sdkMessageUuid?: string;
-  streamBlockId?: string;
 };
-
 const { agents: AG, conversations: CV, channels: CH, channelMessages: CM, agentRuns: AR, messages: MSG } = schema;
 
-function parseToolInput(raw: string | undefined): unknown {
+const parseToolInput = (raw?: string): unknown => {
   if (raw === undefined) return {};
   try {
     return JSON.parse(raw);
   } catch {
     return { raw };
   }
-}
+};
 
 function buildMessageRows(events: S.ChatEvent[]): MessageRow[] {
   const rows: MessageRow[] = [];
-  const [names, inputs, parents, uuids] = [
-    new Map<string, string>(),
-    new Map<string, string>(),
-    new Map<string, string>(),
-    new Map<string, string>(),
+  const [tools, questions, answered] = [
+    new Map<string, ToolMeta>(),
+    new Map<string, S.PublicRunQuestion>(),
+    new Set<string>(),
   ];
-  const questions = new Map<string, S.PublicRunQuestion>();
-  const answered = new Set<string>();
+  const metaOf = (id: string) => {
+    let m = tools.get(id);
+    if (!m) tools.set(id, (m = {}));
+    return m;
+  };
+  const toolRow = (content: Record<string, unknown>, u?: string): MessageRow => ({
+    role: 'tool',
+    content,
+    ...defined({ sdkMessageUuid: u }),
+  });
+  const toolUse = (
+    id: string,
+    name: string | null,
+    input: string | undefined,
+    extra: Record<string, unknown>,
+    u?: string,
+  ) => toolRow({ type: 'tool_use', id, name, input: parseToolInput(input), ...extra }, u);
   for (const e of events) if (e.type === 'question_updated') questions.set(e.question.toolUseId, e.question);
-
   for (const e of events) {
     if (e.type === 'assistant_text' && e.text.trim().length > 0) {
-      const streamBlockId = S.streamBlockIdOf(e);
+      const opt = defined({
+        blockIndex: e.blockIndex,
+        parentToolUseId: e.parentToolUseId,
+        truncated: e.truncated || undefined,
+      });
+      const content = { type: 'text' as const, text: S.redactSecrets(e.text), ...opt };
       rows.push({
         role: 'assistant',
-        content: {
-          type: 'text',
-          text: S.redactSecrets(e.text),
-          ...(e.blockIndex === undefined ? {} : { blockIndex: e.blockIndex }),
-          ...(e.parentToolUseId === undefined ? {} : { parentToolUseId: e.parentToolUseId }),
-          ...(e.truncated === true ? { truncated: true } : {}),
-        },
-        ...(e.sdkUuid === undefined ? {} : { sdkMessageUuid: e.sdkUuid }),
-        ...(streamBlockId === undefined ? {} : { streamBlockId }),
+        content,
+        ...defined({ sdkMessageUuid: e.sdkUuid, streamBlockId: S.streamBlockIdOf(e) }),
       });
     } else if (e.type === 'tool_start') {
-      names.set(e.toolUseId, e.name);
-      if (e.sdkUuid !== undefined) uuids.set(e.toolUseId, e.sdkUuid);
-      if (e.parentToolUseId !== undefined) parents.set(e.toolUseId, e.parentToolUseId);
+      const m = metaOf(e.toolUseId);
+      m.name = e.name;
+      if (e.sdkUuid !== undefined) m.uuid = e.sdkUuid;
+      if (e.parentToolUseId !== undefined) m.parent = e.parentToolUseId;
     } else if (e.type === 'tool_input') {
-      inputs.set(e.toolUseId, S.redactJson(e.json));
+      metaOf(e.toolUseId).input = S.redactJson(e.json);
     } else if (e.type === 'tool_result') {
-      answered.add(e.toolUseId);
-      const question = questions.get(e.toolUseId);
-      const parentToolUseId = e.parentToolUseId ?? parents.get(e.toolUseId);
-      const sdkMessageUuid = e.sdkUuid ?? uuids.get(e.toolUseId);
-      const extra = {
-        ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
-        ...(question === undefined ? {} : { question }),
+      const id = e.toolUseId;
+      answered.add(id);
+      const [m, q] = [tools.get(id), questions.get(id)];
+      const [name, p, u] = [m?.name ?? null, e.parentToolUseId ?? m?.parent, e.sdkUuid ?? m?.uuid];
+      const todos = e.todos?.map((t) => ({
+        content: S.redactSecrets(t.content),
+        activeForm: S.redactSecrets(t.activeForm),
+        status: t.status,
+      }));
+      const extra = defined({ parentToolUseId: p, question: q });
+      const resBody = {
+        type: 'tool_result',
+        toolUseId: id,
+        name,
+        content: S.redactSecrets(e.content),
+        ...defined({ todos }),
+        ...extra,
       };
-      const sdk = sdkMessageUuid === undefined ? {} : { sdkMessageUuid };
-      rows.push(
-        {
-          role: 'tool',
-          content: {
-            type: 'tool_use',
-            id: e.toolUseId,
-            name: names.get(e.toolUseId) ?? null,
-            input: parseToolInput(inputs.get(e.toolUseId)),
-            ...extra,
-          },
-          ...sdk,
-        },
-        {
-          role: 'tool',
-          content: {
-            type: 'tool_result',
-            toolUseId: e.toolUseId,
-            name: names.get(e.toolUseId) ?? null,
-            content: S.redactSecrets(e.content),
-            ...(e.todos === undefined
-              ? {}
-              : {
-                  todos: e.todos.map((t) => ({
-                    content: S.redactSecrets(t.content),
-                    activeForm: S.redactSecrets(t.activeForm),
-                    status: t.status,
-                  })),
-                }),
-            ...extra,
-          },
-          ...sdk,
-        },
-      );
+      rows.push(toolUse(id, name, m?.input, extra, u), toolRow(resBody, u));
     }
   }
-
-  for (const id of new Set([...names.keys(), ...questions.keys()])) {
-    if (answered.has(id)) continue;
-    const [question, parentToolUseId, sdkMessageUuid] = [questions.get(id), parents.get(id), uuids.get(id)];
-    rows.push({
-      role: 'tool',
-      content: {
-        type: 'tool_use',
+  for (const id of new Set([...tools.keys(), ...questions.keys()])) {
+    const [m, q] = [tools.get(id), questions.get(id)];
+    if (answered.has(id) || (m?.name === undefined && !q)) continue;
+    rows.push(
+      toolUse(
         id,
-        name: names.get(id) ?? (question ? 'AskUserQuestion' : null),
-        input: parseToolInput(inputs.get(id)),
-        ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
-        ...(question === undefined ? {} : { question }),
-      },
-      ...(sdkMessageUuid === undefined ? {} : { sdkMessageUuid }),
-    });
+        m?.name ?? (q ? 'AskUserQuestion' : null),
+        m?.input,
+        defined({ parentToolUseId: m?.parent, question: q }),
+        m?.uuid,
+      ),
+    );
   }
   return rows;
 }
-
-function canonicalPrograms(rows: MessageRow[], baseline: string, uiFormat: 'markdown' | 'openui') {
-  const programs = new Map<number, string | null>();
-  const diagnostics: ReturnType<typeof resolveOpenUiResponseDetailed>['diagnostics'] = [];
-  let prev = baseline;
-  for (const [index, row] of rows.entries()) {
-    if (row.role !== 'assistant') continue;
-    const c = row.content as { text?: unknown; parentToolUseId?: unknown; truncated?: unknown };
-    if (
-      uiFormat !== 'openui' ||
-      c.parentToolUseId !== undefined ||
-      c.truncated === true ||
-      typeof c.text !== 'string' ||
-      !S.hasOpenUiSegment(c.text)
-    ) {
-      programs.set(index, null);
-      continue;
-    }
-    const r = resolveOpenUiResponseDetailed(prev, c.text);
-    if (r.diagnostics.length) diagnostics.push(...r.diagnostics);
-    if (!r.usable || !r.text.trim()) {
-      programs.set(index, null);
-      continue;
-    }
-    programs.set(index, r.text);
-    prev = r.text;
-  }
-  return { programs, diagnostics };
-}
-
-const deleteRunOutputs = (tx: DbHandle, runId: string) =>
-  tx.delete(MSG).where(and(eq(MSG.runId, runId), ne(MSG.role, 'user')));
 
 export async function persistRunMessages(
   db: Database,
@@ -179,183 +136,131 @@ export async function persistRunMessages(
     replacesRunId?: string;
     logger?: { warn: (obj: Record<string, unknown>, msg: string) => void };
   },
-): Promise<{
-  written: boolean;
-  messages: PersistedMessage[];
-  channelMessage?: PersistedChannelMessage;
-}> {
-  const rows = buildMessageRows(input.events);
-  const uiFormat = input.uiFormat ?? 'markdown';
-  let openuiDiagnostics: ReturnType<typeof resolveOpenUiResponseDetailed>['diagnostics'] = [];
-
+) {
+  const { agentId, conversationId, runId, events, replacesRunId, uiFormat = 'markdown' } = input;
+  const { sdkSessionId, uuidMap, modelExecuted, projectChannelReply = true } = input;
+  const rows = buildMessageRows(events);
+  const openuiDiags: ReturnType<typeof resolveOpenUiResponseDetailed>['diagnostics'] = [];
   const result = await db.transaction(async (tx) => {
-    const [agent] = await tx.select({ id: AG.id }).from(AG).where(eq(AG.id, input.agentId)).limit(1).for('key share');
-    if (!agent) return { written: false, messages: [] };
-
-    const convWhere = and(eq(CV.id, input.conversationId), eq(CV.agentId, input.agentId));
-    const [lane] = await tx.select({ channelId: CV.channelId }).from(CV).where(convWhere).limit(1);
-    if (!lane) return { written: false, messages: [] };
-
-    if (lane.channelId !== null) {
-      const [ch] = await tx.select({ id: CH.id }).from(CH).where(eq(CH.id, lane.channelId)).limit(1).for('update');
-      if (!ch) return { written: false, messages: [] };
-    }
-    const [conv] = await tx
-      .select({ id: CV.id, channelId: CV.channelId })
-      .from(CV)
-      .where(convWhere)
-      .limit(1)
-      .for('update');
-    if (!conv || conv.channelId !== lane.channelId) return { written: false, messages: [] };
-
+    const reject = {
+      written: false,
+      messages: [] as SavedMsg[],
+      channelMessage: undefined as typeof CM.$inferSelect | undefined,
+    };
+    const delOut = (id: string) => tx.delete(MSG).where(and(eq(MSG.runId, id), ne(MSG.role, 'user')));
+    const has = async (q: Promise<unknown[]>) => (await q).length > 0;
+    if (!(await has(tx.select({ id: AG.id }).from(AG).where(eq(AG.id, agentId)).limit(1).for('key share'))))
+      return reject;
+    const convW = and(eq(CV.id, conversationId), eq(CV.agentId, agentId));
+    const [lane] = await tx.select({ chId: CV.channelId }).from(CV).where(convW).limit(1);
+    if (!lane) return reject;
+    const chId = lane.chId;
+    if (chId !== null && !(await has(tx.select({ id: CH.id }).from(CH).where(eq(CH.id, chId)).limit(1).for('update'))))
+      return reject;
+    const [conv] = await tx.select({ id: CV.id, chId: CV.channelId }).from(CV).where(convW).limit(1).for('update');
+    if (!conv || conv.chId !== chId) return reject;
+    const chCond = chId === null ? isNull(AR.channelId) : eq(AR.channelId, chId);
+    const runCond = [
+      eq(AR.id, runId),
+      eq(AR.conversationId, conversationId),
+      eq(AR.agentId, agentId),
+      eq(AR.status, 'running'),
+      chCond,
+    ];
     const [run] = await tx
-      .select({ id: AR.id, channelTriggerMessageId: AR.channelTriggerMessageId })
+      .select({ id: AR.id, tId: AR.channelTriggerMessageId })
       .from(AR)
-      .where(
-        and(
-          eq(AR.id, input.runId),
-          eq(AR.conversationId, input.conversationId),
-          eq(AR.agentId, input.agentId),
-          eq(AR.status, 'running'),
-          lane.channelId === null ? isNull(AR.channelId) : eq(AR.channelId, lane.channelId),
-        ),
-      )
+      .where(and(...runCond))
       .limit(1)
       .for('update');
-    if (!run) return { written: false, messages: [] };
+    if (!run) return reject;
 
-    const excluded = input.replacesRunId ? [input.runId, input.replacesRunId] : [input.runId];
-    const [prevRow] = await tx
-      .select({ uiProgram: MSG.uiProgram })
-      .from(MSG)
-      .where(
-        and(
-          eq(MSG.conversationId, input.conversationId),
-          eq(MSG.role, 'assistant'),
-          isNotNull(MSG.uiProgram),
-          ...excluded.map((id) => sql`${MSG.runId} is distinct from ${id}`),
-          sql`${MSG.content}->>'parentToolUseId' is null`,
-        ),
-      )
-      .orderBy(desc(MSG.createdAt), desc(MSG.id))
-      .limit(1);
-
-    await deleteRunOutputs(tx, input.runId);
-    if (input.replacesRunId !== undefined) {
-      await deleteRunOutputs(tx, input.replacesRunId);
+    let prev = '';
+    if (uiFormat === 'openui') {
+      const excl = (replacesRunId ? [runId, replacesRunId] : [runId]).map(
+        (id) => sql`${MSG.runId} is distinct from ${id}`,
+      );
+      const prevW = and(
+        eq(MSG.conversationId, conversationId),
+        eq(MSG.role, 'assistant'),
+        isNotNull(MSG.uiProgram),
+        ...excl,
+        sql`${MSG.content}->>'parentToolUseId' is null`,
+      );
+      const prevQ = tx.select({ p: MSG.uiProgram }).from(MSG).where(prevW);
+      const [r] = await prevQ.orderBy(desc(MSG.createdAt), desc(MSG.id)).limit(1);
+      prev = r?.p ?? '';
+    }
+    await delOut(runId);
+    if (replacesRunId !== undefined) {
+      await delOut(replacesRunId);
       await tx
         .update(MSG)
-        .set({ runId: input.runId })
-        .where(and(eq(MSG.runId, input.replacesRunId), eq(MSG.role, 'user')));
+        .set({ runId })
+        .where(and(eq(MSG.runId, replacesRunId), eq(MSG.role, 'user')));
     }
+    const entries = rows.map((row) => {
+      let uiProgram: string | null = null;
+      if (
+        uiFormat === 'openui' &&
+        row.role === 'assistant' &&
+        row.content.parentToolUseId === undefined &&
+        !row.content.truncated &&
+        S.hasOpenUiSegment(row.content.text)
+      ) {
+        const r = resolveOpenUiResponseDetailed(prev, row.content.text);
+        if (r.diagnostics.length) openuiDiags.push(...r.diagnostics);
+        if (r.usable && r.text.trim()) uiProgram = prev = r.text;
+      }
+      return { id: newId('message'), row, uiProgram };
+    });
+    const toRow = ({ id, row: { role, content, sdkMessageUuid }, uiProgram }: (typeof entries)[number]) => ({
+      id,
+      conversationId,
+      role,
+      content,
+      runId,
+      ...(role === 'assistant' ? { uiFormat, uiProgram } : {}),
+      ...defined({ sdkMessageUuid }),
+    });
+    await repo.chat.insertMessages(tx, entries.map(toRow));
 
-    const { programs, diagnostics } = canonicalPrograms(rows, prevRow?.uiProgram ?? '', uiFormat);
-    openuiDiagnostics = diagnostics;
-    const withIds = rows.map((row, index) => ({
-      row,
-      index,
-      id: newId('message'),
-      blockIndex:
-        typeof row.content === 'object' && row.content !== null
-          ? Number((row.content as Record<string, unknown>).blockIndex ?? 0)
-          : 0,
-    }));
-    await repo.chat.insertMessages(
-      tx,
-      withIds.map(({ row, index, id }) => ({
-        id,
-        conversationId: input.conversationId,
-        role: row.role,
-        content: row.content,
-        runId: input.runId,
-        ...(row.role === 'assistant' ? { uiFormat, uiProgram: programs.get(index) ?? null } : {}),
-        ...(row.sdkMessageUuid === undefined ? {} : { sdkMessageUuid: row.sdkMessageUuid }),
-      })),
-    );
-
-    let channelMessage: PersistedChannelMessage | undefined;
-    if (lane.channelId !== null && (input.projectChannelReply ?? true)) {
-      const blocks = withIds.filter(({ row }) => {
-        if (row.role !== 'assistant') return false;
-        const c = row.content as { text?: unknown; parentToolUseId?: unknown };
-        return c.parentToolUseId === undefined && typeof c.text === 'string';
-      });
+    let channelMessage: typeof CM.$inferSelect | undefined;
+    if (chId !== null && projectChannelReply) {
+      const blocks = entries.flatMap(({ id, row }) =>
+        row.role === 'assistant' && row.content.parentToolUseId === undefined ? [{ id, text: row.content.text }] : [],
+      );
       if (blocks.length) {
-        const body = blocks.map(({ row }) => (row.content as { text: string }).text).join('\n\n');
-        const sourceMessageId = blocks.at(-1)?.id ?? '';
-        const [existing] = await tx
+        const [body, sourceMessageId] = [blocks.map((b) => b.text).join('\n\n'), blocks.at(-1)?.id ?? ''];
+        const cmQ = tx
           .select({ id: CM.id })
           .from(CM)
-          .where(and(eq(CM.channelId, lane.channelId), eq(CM.runId, input.runId), eq(CM.kind, 'agent')))
-          .orderBy(desc(CM.createdAt), desc(CM.id))
-          .limit(1);
-        [channelMessage] = existing
-          ? await tx
-              .update(CM)
-              .set({ agentId: input.agentId, body, sourceMessageId })
-              .where(eq(CM.id, existing.id))
-              .returning()
-          : await tx
-              .insert(CM)
-              .values({
-                id: newId('channelMessage'),
-                channelId: lane.channelId,
-                kind: 'agent',
-                agentId: input.agentId,
-                runId: input.runId,
-                body,
-                sourceMessageId,
-              })
-              .returning();
-        if (channelMessage) await tx.update(CH).set({ updatedAt: new Date() }).where(eq(CH.id, lane.channelId));
+          .where(and(eq(CM.channelId, chId), eq(CM.runId, runId), eq(CM.kind, 'agent')));
+        const [ex] = await cmQ.orderBy(desc(CM.createdAt), desc(CM.id)).limit(1);
+        const cmId = newId('channelMessage');
+        const vals = { id: cmId, channelId: chId, kind: 'agent' as const, agentId, runId, body, sourceMessageId };
+        [channelMessage] = ex
+          ? await tx.update(CM).set({ agentId, body, sourceMessageId }).where(eq(CM.id, ex.id)).returning()
+          : await tx.insert(CM).values(vals).returning();
+        if (channelMessage) await tx.update(CH).set({ updatedAt: new Date() }).where(eq(CH.id, chId));
       }
     }
-
-    if (input.sdkSessionId !== undefined) {
-      await repo.chat.saveSdkState(tx, {
-        conversationId: input.conversationId,
-        sdkSessionId: input.sdkSessionId,
-        ...(input.uuidMap === undefined ? {} : { uuidMap: input.uuidMap }),
-      });
+    if (sdkSessionId !== undefined)
+      await repo.chat.saveSdkState(tx, { conversationId, sdkSessionId, ...defined({ uuidMap }) });
+    const used = modelExecuted === true || events.some((e) => e.type === 'tool_start' || e.type === 'tool_result');
+    if (chId !== null && run.tId !== null && used) {
+      const chCtx = { channelId: chId, agentId, conversationId, channelMessageId: run.tId };
+      await repo.chat.consumeChannelContext(tx, chCtx);
     }
-    if (
-      lane.channelId !== null &&
-      run.channelTriggerMessageId !== null &&
-      (input.modelExecuted === true || input.events.some((e) => e.type === 'tool_start' || e.type === 'tool_result'))
-    ) {
-      await repo.chat.consumeChannelContext(tx, {
-        channelId: lane.channelId,
-        agentId: input.agentId,
-        conversationId: input.conversationId,
-        channelMessageId: run.channelTriggerMessageId,
-      });
-    }
-    if (input.replacesRunId !== undefined) await tx.delete(AR).where(eq(AR.id, input.replacesRunId));
-
-    return {
-      written: true,
-      messages: withIds
-        .filter(({ row }) => row.role === 'assistant')
-        .map(({ row, index, id, blockIndex }) => {
-          const parent = (row.content as { parentToolUseId?: unknown }).parentToolUseId;
-          return {
-            id,
-            blockIndex,
-            ...(row.streamBlockId === undefined ? {} : { streamBlockId: row.streamBlockId }),
-            ...(typeof parent === 'string' ? { parentToolUseId: parent } : {}),
-            uiFormat,
-            uiProgram: programs.get(index) ?? null,
-          };
-        }),
-      ...(channelMessage === undefined ? {} : { channelMessage }),
-    };
+    if (replacesRunId !== undefined) await tx.delete(AR).where(eq(AR.id, replacesRunId));
+    const messages: SavedMsg[] = entries.flatMap(({ id, row, uiProgram }) => {
+      if (row.role !== 'assistant') return [];
+      const extra = defined({ streamBlockId: row.streamBlockId, parentToolUseId: row.content.parentToolUseId });
+      return [{ id, blockIndex: row.content.blockIndex ?? 0, ...extra, uiFormat, uiProgram }];
+    });
+    return { written: true, messages, channelMessage };
   });
-
-  if (result.written && openuiDiagnostics.length) {
-    input.logger?.warn(
-      { conversationId: input.conversationId, runId: input.runId, diagnostics: openuiDiagnostics },
-      'openui response resolution diagnostics',
-    );
-  }
+  if (result.written && openuiDiags.length)
+    input.logger?.warn({ conversationId, runId, diagnostics: openuiDiags }, 'openui response resolution diagnostics');
   return result;
 }
