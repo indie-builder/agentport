@@ -11,6 +11,7 @@ import {
   CarouselPrevious,
   CarouselViewport,
 } from '../../components/ui/carousel.js';
+import { Skeleton } from '../../components/ui/skeleton.js';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table.js';
 import { cn } from '../../lib/cn.js';
 
@@ -304,4 +305,116 @@ export function BlockCard({
   ) : (
     body
   );
+}
+
+const IMG_STYLES = {
+  reserved: {
+    wrap: 'aspect-[3/2] w-full overflow-hidden rounded-card bg-sunken',
+    fb: 'aspect-[3/2] w-full overflow-y-auto rounded-card bg-sunken p-3',
+    img: 'h-full w-full object-contain',
+    alt: 'text-xs',
+  },
+  preview: {
+    wrap: 'flex max-h-[65vh] w-full items-center justify-center overflow-hidden rounded-card bg-sunken',
+    fb: 'flex min-h-48 w-full items-center justify-center rounded-card bg-sunken p-4',
+    img: 'max-h-[65vh] w-auto max-w-full object-contain',
+    alt: 'text-sm',
+  },
+  thumb: {
+    wrap: '',
+    fb: 'flex aspect-square w-full items-center justify-center overflow-y-auto rounded-card bg-sunken p-3',
+    img: 'aspect-square w-full rounded-card object-cover',
+    alt: 'text-xs',
+  },
+} as const;
+
+export function SafeImage({
+  src,
+  alt,
+  variant,
+  className,
+  style,
+}: {
+  src: string;
+  alt: string;
+  variant: 'reserved' | 'block' | 'thumb' | 'preview' | 'icon';
+  className?: string;
+  style?: React.CSSProperties;
+}) {
+  const [failed, setFailed] = React.useState(false);
+  const [loaded, setLoaded] = React.useState(false);
+  const url = safeUrl(src);
+  if (failed || !url) {
+    if (variant === 'icon') {
+      return (
+        <div
+          role={alt ? 'img' : undefined}
+          aria-label={alt || undefined}
+          aria-hidden={alt ? undefined : true}
+          className={cn('shrink-0 rounded-icon bg-sunken', className)}
+          style={style}
+        />
+      );
+    }
+    if (variant === 'block')
+      return alt ? (
+        <p className="rounded-card bg-sunken p-3 text-center text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          {alt}
+        </p>
+      ) : null;
+    const s = IMG_STYLES[variant];
+    return (
+      <div className={s.fb}>
+        {alt ? (
+          <span className={cn('block text-center text-muted-foreground [overflow-wrap:anywhere]', s.alt)}>{alt}</span>
+        ) : null}
+      </div>
+    );
+  }
+  if (variant === 'icon') {
+    return (
+      <div className={cn('shrink-0 overflow-hidden rounded-icon bg-sunken', className)} style={style}>
+        <img
+          src={url}
+          alt={alt}
+          loading="lazy"
+          onError={() => setFailed(true)}
+          className="h-full w-full object-cover"
+        />
+      </div>
+    );
+  }
+  if (variant === 'block') {
+    return (
+      <div className="grid min-w-0 overflow-hidden rounded-card">
+        {!loaded ? (
+          <Skeleton
+            role="status"
+            aria-busy="true"
+            aria-label="图片加载中"
+            className="col-start-1 row-start-1 h-48 w-full rounded-card"
+          />
+        ) : null}
+        <img
+          src={url}
+          alt={alt}
+          loading="lazy"
+          onLoad={() => setLoaded(true)}
+          onError={() => setFailed(true)}
+          className="col-start-1 row-start-1 block h-auto w-full"
+        />
+      </div>
+    );
+  }
+  const s = IMG_STYLES[variant];
+  const img = (
+    <img
+      src={url}
+      alt={alt}
+      loading={variant === 'preview' ? undefined : 'lazy'}
+      onError={() => setFailed(true)}
+      className={s.img}
+    />
+  );
+  return s.wrap ? <div className={s.wrap}>{img}</div> : img;
 }

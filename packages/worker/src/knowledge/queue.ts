@@ -1,3 +1,4 @@
+import { logEvent, type Logger } from '@agentport/core/logger';
 import { repo } from '@agentport/db';
 import {
   KNOWLEDGE_JOB_TIMEOUT_MS,
@@ -6,11 +7,11 @@ import {
   knowledgeEnqueueOptions,
   type KnowledgeJobQueuePayload,
 } from '@agentport/shared';
-import { createBunRedisClient, DelayedError, type Job, Queue, Worker } from 'bullmq';
+import { DelayedError, type Job, Queue, Worker } from 'bullmq';
 import { RedisClient } from 'bun';
-import type { Logger } from 'pino';
 
 import type { Config } from '../config.js';
+import { createBullConnection } from '../queue-worker.js';
 import { netOpts } from './connector-kit.js';
 import {
   describeKnowledgeError,
@@ -64,10 +65,12 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
     parserUrl: config.parser?.url,
     parserKey: config.parser?.key,
   });
-  const connection = createBunRedisClient(new RedisClient(config.redisUrl));
-  const qOpts = { connection, ...(config.prefix !== undefined ? { prefix: config.prefix } : {}) };
+  const conn = createBullConnection(config.redisUrl);
+  const qOpts = { connection: conn.connection, ...(config.prefix !== undefined ? { prefix: config.prefix } : {}) };
   const followups = new Queue<KnowledgeJobQueuePayload>(KNOWLEDGE_JOBS_QUEUE, qOpts);
-  followups.on('error', (err) => config.logger.warn({ err }, 'knowledge follow-up enqueue error'));
+  followups.on('error', (err) =>
+    logEvent(config.logger, 'queue error', { queue: KNOWLEDGE_JOBS_QUEUE }, 'warn', { err }),
+  );
   const enqueue = async ({ jobIds }: { jobIds: string[] }) => {
     for (const jobId of jobIds) await followups.add('knowledge', { jobId }, knowledgeEnqueueOptions(jobId));
   };
@@ -210,8 +213,19 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
     },
     { ...qOpts, concurrency: 4, autorun: false },
   );
+  worker.on('error', (err) =>
+    logEvent(config.logger, 'queue error', { queue: KNOWLEDGE_JOBS_QUEUE }, 'error', { err }),
+  );
   worker.on('failed', (job, err) => config.logger.warn({ jobId: job?.id, err }, 'knowledge job failed'));
-  await worker.waitUntilReady();
+  try {
+    await Promise.all([followups.waitUntilReady(), worker.waitUntilReady()]);
+  } catch (err) {
+    await Promise.allSettled([worker.close(), followups.close()]);
+    await conn.close();
+    scanner.onclose = () => undefined;
+    scanner.close();
+    throw err;
+  }
   worker.run().catch((err: unknown) => config.logger.error({ err }, 'knowledge worker loop failed'));
 
   return {
@@ -220,7 +234,7 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
       for (const c of active) c.abort();
       await worker.close();
       await followups.close();
-      await connection.quit();
+      await conn.close();
       scanner.onclose = () => undefined;
       scanner.close();
     },

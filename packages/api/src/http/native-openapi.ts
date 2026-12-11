@@ -291,11 +291,12 @@ type Extra = {
 };
 
 const c409 = { ex: errs([409]) };
+const sseHdr = { params: [hp('Last-Event-ID', false)] };
 const zipEx = { body: zipReq, code: 201, ex: errs([409, 413, 415]) };
 const EXTRA: Record<string, Extra> = {
   healthLive: { root: true, ec: [] },
   healthReady: { root: true, ec: [], ex: { 503: jRaw(readyS) } },
-  healthMetrics: { root: true, ec: [] },
+  healthMetrics: { root: true, sec: [{ sessionCookie: [] }], ec: [] },
   exportAudit: c409,
   exportKnowledgePackage: c409,
   downloadKnowledgeDocuments: {
@@ -311,9 +312,12 @@ const EXTRA: Record<string, Extra> = {
     ex: errs([409, 413]),
   },
   conversationOutputContent: { ex: errs([413, 415]) },
+  chatRunEvents: sseHdr,
   downloadPublicOutputShare: { sec: [{ shareToken: [] }], ec: [404, 429, 500] },
   exportEvalCases: c409,
   exportEvalRun: c409,
+  channelEvents: sseHdr,
+  channelRunEvents: sseHdr,
   exportRuns: c409,
   importPluginZip: zipEx,
   importAgentZip: zipEx,
@@ -325,9 +329,9 @@ const EXTRA: Record<string, Extra> = {
     body: jReq('ExternalRunInput', externalRunInputSchema, extRunInputEx),
     code: 202,
     ex: { 200: accRunReplay },
-    ec: [400, 401, 403, 409, 413, 503],
+    ec: [400, 401, 403, 404, 409, 413, 429, 500, 503],
   },
-  getExternalRun: { sec: [{ apiToken: [] }], ec: [400, 401, 403, 404, 429, 500] },
+  getExternalRun: { sec: [{ apiToken: [] }], ec: [400, 401, 403, 404, 429, 500, 503] },
   receiveInboundWebhook: {
     sec: [],
     params: [
@@ -338,7 +342,7 @@ const EXTRA: Record<string, Extra> = {
     body: jReq('InboundWebhookPayload', inboundWebhookPayloadSchema, inboundWebhookEx),
     code: 202,
     ex: { 200: accRunReplay },
-    ec: [400, 401, 404, 409, 413, 500],
+    ec: [400, 401, 403, 404, 409, 413, 429, 500, 503],
   },
 };
 
@@ -400,7 +404,7 @@ export const nativeOpenAPIPaths: OpenAPI.PathsObject = Object.fromEntries(
     const op: OpenAPI.OperationObject = {
       operationId: id,
       ...(desc ? { description: desc } : {}),
-      ...(o.root ? {} : { security: o.sec ?? [{ sessionCookie: [] }] }),
+      ...(o.sec !== undefined ? { security: o.sec } : o.root ? {} : { security: [{ sessionCookie: [] }] }),
       ...(parameters.length ? { parameters } : {}),
       ...(o.body ? { requestBody: o.body } : {}),
       responses: {

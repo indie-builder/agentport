@@ -10,7 +10,7 @@ metadata:
 
 ## Project convention
 
-本项目是桌面 Web 浅色界面，UI 一律用 shadcn/ui + Base UI + Tailwind 4 现有 `@theme` token，视觉与布局数值以 `docs/DESIGN-SYSTEM.md` 为准（含信息表达检查清单 §10）。`unslop` 只做诊断与打磨：保持现有技术栈与组件来源，不新增依赖、不新建 app、不把项目控件换成上游示例的自绘实现；重设计不得改动 DESIGN-SYSTEM 的布局契约。涉及真实页面时按 `packages/web/CLAUDE.md` 执行。上游 `scripts/snapshot.mjs`、`scripts/story.mjs` 按内容与当次授权使用，不加入项目依赖；只处理已支持的桌面浅色主题，不套用移动端或未支持主题的规则。references/ 与 scripts/ 保持上游原样。
+本项目是桌面 Web 浅色界面，UI 一律用 `@ui-sdk/react` + `shadcn/ui` + Tailwind 4 现有 `@theme` token，动效采用 CSS transitions + WAAPI，视觉与布局数值以 `docs/DESIGN-SYSTEM.md` 为准（含信息表达检查清单 §10）。`unslop` 只做诊断与打磨：保持现有技术栈与组件来源，不新增依赖、不新建 app、不把项目控件换成上游示例的自绘实现；重设计不得改动 DESIGN-SYSTEM 的布局契约。涉及真实页面时按 `packages/web/AGENTS.md` 执行。上游 `scripts/snapshot.mjs`、`scripts/story.mjs` 按内容与当次授权使用，不加入项目依赖；只处理已支持的桌面浅色主题，不套用移动端或未支持主题的规则。references/ 与 scripts/ 保持上游原样。
 
 # Unslop
 

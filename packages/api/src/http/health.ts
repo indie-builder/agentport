@@ -1,8 +1,8 @@
+import type { Logger } from '@agentport/core/logger';
 import type { HealthMetrics } from '@agentport/shared';
 import { RedisClient, version } from 'bun';
 import { sql } from 'drizzle-orm';
 import type { Hono } from 'hono';
-import type { Logger } from 'pino';
 
 import { jobCounts } from '../queue/metrics.js';
 import { getKnowledgeQueue, getQueue } from '../queue/producer.js';

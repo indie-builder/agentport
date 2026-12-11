@@ -24,15 +24,12 @@
 
 重装或更新对应上游技能后，必须补回 `SKILL.md` 顶部中文 `Project convention`（必要时补上游根 `LICENSE`），其余 `references/` 保持上游原样：
 
-- **`shadcn`**：统一用 `bunx --bun shadcn@latest`；项目内命令从 worktree 根加 `-c packages/web`（`preset decode/url/open` 不加 `-c`）。
+- **`shadcn`**：`SKILL.md` 顶部 `Project convention` 与命令示例统一用 `bunx --bun shadcn@latest`；项目内命令从 worktree 根加 `-c packages/web`（`preset decode/url/open` 不加 `-c`）。
 - **`openui`**：收窄 `description`（仅在明确涉及 OpenUI/`@openuidev/*` 时触发）；UI 走 shadcn/ui-sdk + Tailwind 4 `@theme`，运行底座仅 Claude Agent SDK，不接 Gateway/Autofix。
-- **`better-auth-best-practices` / `drizzle-orm-patterns`**：认证以 `packages/api/src/modules/auth` 为准；主键用应用层 `newId(entity)` TypeID（例外见 [PROJECT-BRIEF §16.2](PROJECT-BRIEF.md#162-id-约定)），迁移只走 `bun run db:generate` + `db:migrate`。
-- **`react-hook-form` / `router-core` / `react-router` / `router-query` / `tanstack-query-best-practices`**：对准 React 19 + Vite SPA（`useZodForm`、`packages/web/src/router.tsx`、`lib/queries.ts`），不引入 TanStack Start/SSR 或 Radix。
-- **`zustand-5`**：移除上游 frontmatter `allowed-tools` 预授权行；仅用于跨组件非服务端交互状态（复用 `packages/web/src/lib/chat-store.ts`），原子 selector + `useShallow`。
-- **`effect-ts`**：跳过安装步骤，写前读 `packages/core/node_modules/effect/AGENTS.md`；Effect 只负责任务内取消/超时/资源释放/并发，共用契约在 `packages/core/src/runtime.ts`。
-- **`getting-started`（TanStack Table v9）**：收窄 `description`；`intent load` 改为直读 `packages/web/node_modules/@tanstack/react-table/skills/` 与同层 `../table-core`，复用 `data-table.tsx`。
-- **`docker-*` / `mcp-builder` / `vercel-composition-patterns` / `unslop` / `emilkowalski` 桌面技能 / `be-delusional`**：仅桌面 Web 浅色、沿用 Bun + Hono `/mcp/:serverId` + `packages/web/DESIGN.md` + `docs/DESIGN-SYSTEM.md` 既有边界与视觉令牌，不换栈、不建 `plans/`。
-- **`test-audit`**：后端统一 `bun:test`（`bun run test` / `test:sharded` → `scripts/test-backend.ts`，隔离 PG + 临时 Redis；已移除 Vitest/jsdom 前端单测），不审计 E2E，不加阻塞钩子。
+- **`better-auth-best-practices` / `drizzle-orm-patterns`**：认证以 `packages/api/src/modules/auth` + Hono 接线为准；主键用应用层 `newId(entity)` TypeID（例外见 [PROJECT-BRIEF §16.2](PROJECT-BRIEF.md#162-id-约定)），迁移只走 `bun run db:generate` + `db:migrate`。
+- **`react-hook-form` / `router-core` / `react-router` / `router-query` / `tanstack-query-best-practices`**：对准 React 19 + Vite SPA（`useZodForm`、`@ui-sdk/react` + `shadcn/ui`、`packages/web/src/router.tsx`、`lib/queries.ts`），版本以 `package.json` / `bun.lock` 为准，不引入 TanStack Start/SSR 或 Radix。
+- **`zustand-5`**：移除上游 frontmatter `allowed-tools` 预授权行；仅用于跨组件非服务端交互状态（复用 `packages/web/src/lib/chat-store.ts`），原子 selector + `useShallow`，版本以 `package.json` / `bun.lock` 为准。
+- **`docker-build-strategies` / `docker-compose-patterns` / `mcp-builder` / `vercel-composition-patterns` / `unslop` / `apple-design` / `break-ui` / `emil-design-eng`**：仅桌面 Web 浅色（`@ui-sdk/react` + `shadcn/ui`、Tailwind 4 `@theme`、CSS transitions + WAAPI，遵循 `packages/web/AGENTS.md` + `packages/web/DESIGN.md` + `docs/DESIGN-SYSTEM.md`），Docker 统一使用 `bun install --frozen-lockfile` 与根 `Dockerfile` 既有阶段，MCP 沿用 Hono `/mcp/:serverId`（`packages/api/src/modules/servers/mcp-endpoint.ts`）+ `packages/shared/src/agent.ts` + `packages/core/src/official-files.ts`，不换栈、不建 `plans/`。
 - **`ui-sdk`**：原样保留；用原生 `@ui-sdk/react/<component>` 直连，API 查阅 `packages/web/node_modules/@ui-sdk/*/docs/`。升级只改根 `package.json` `catalog` 精确 pin（`@ui-sdk/core` 与 `@ui-sdk/react` 同版本），升级前备份随包 `docs/` 对照 diff，升级后跑 `typecheck`、`build`、`ci:changed` 与 `visual:shots`（重点复测 experimental `agent`/折叠/表单隐藏字段）。
 
 ## pstack 项目适配

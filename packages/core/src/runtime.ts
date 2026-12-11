@@ -8,7 +8,6 @@ import {
   STREAM_TTL_SECONDS,
 } from '@agentport/shared';
 import * as Bun from 'bun';
-import { Effect } from 'effect';
 
 import { isRecord } from './record.js';
 
@@ -97,8 +96,52 @@ export class RunFailure {
 
 export const isRetryableFailure = (failure: RunFailure): boolean => failure.reason === 'infra';
 
-export function runProgram<A, E>(effect: Effect.Effect<A, E>, onError?: (e: E) => void) {
-  return Effect.runPromise(effect.pipe(Effect.tapError((e) => Effect.sync(() => onError?.(e)))));
+export interface ConcurrencyLimit {
+  <T>(fn: () => Promise<T>): Promise<T>;
+  readonly pendingCount: number;
+}
+
+export function createConcurrencyLimit(concurrency: number): ConcurrencyLimit {
+  if (!(Number.isInteger(concurrency) || concurrency === Number.POSITIVE_INFINITY) || concurrency < 1) {
+    throw new RangeError(`Expected concurrency to be >= 1, got ${concurrency}`);
+  }
+  let active = 0;
+  const queue: Array<() => void> = [];
+  const next = () => {
+    active -= 1;
+    const start = queue.shift();
+    if (start) {
+      active += 1;
+      start();
+    }
+  };
+  const run = <T>(fn: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const start = () => {
+        Promise.resolve()
+          .then(fn)
+          .then(
+            (value) => {
+              next();
+              resolve(value);
+            },
+            (err) => {
+              next();
+              reject(err);
+            },
+          );
+      };
+      if (active < concurrency) {
+        active += 1;
+        start();
+      } else {
+        queue.push(start);
+      }
+    });
+  return Object.defineProperty(run, 'pendingCount', {
+    get: () => queue.length,
+    enumerable: true,
+  }) as ConcurrencyLimit;
 }
 
 export const reviewAnchorMissingMessage = (anchor: 'from' | 'through'): string =>

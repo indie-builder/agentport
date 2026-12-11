@@ -117,6 +117,11 @@ async function editDocChunks(
         metadata: {},
         faq: null,
       },
+      audit: M.auditEntry(d, 'knowledge.document.chunks_edited', doc.id, {
+        baseId: doc.baseId,
+        versionId,
+        mutation: mutation.type,
+      }),
     });
   } catch (err) {
     try {
@@ -173,25 +178,30 @@ export async function updateDocument(
   if (tags !== undefined && norm(tags) !== norm(curTags)) fields.push('tags');
   if (tags !== undefined && patch.status === undefined && !fields.length) return M.documentWithTags(d, cur);
 
-  const row = await K.updateDocument(d.db, cur.id, {
-    ...patch,
-    ...(patch.status === 'disabled' && { disabledReason: 'manual' }),
-    ...(patch.status === 'ready' && { disabledReason: null }),
+  const row = await d.db.transaction(async (tx) => {
+    const updated = await K.updateDocument(tx, cur.id, {
+      ...patch,
+      ...(patch.status === 'disabled' && { disabledReason: 'manual' }),
+      ...(patch.status === 'ready' && { disabledReason: null }),
+    });
+    if (!updated) M.notFound('文档');
+    if (patch.status === 'disabled' && cur.status !== 'disabled') await K.markWikiStaleByDocumentsTx(tx, [updated.id]);
+    if (tags !== undefined && fields.includes('tags')) await K.reconcileDocumentTags(tx, updated.id, cur.baseId, tags);
+    if (fields.length) {
+      await M.writeAuditTx(tx, d, 'knowledge.document.updated', updated.id, {
+        baseId: updated.baseId,
+        fields,
+      });
+    }
+    return updated;
   });
-  if (!row) M.notFound('文档');
-  if (patch.status === 'disabled' && cur.status !== 'disabled') await K.markWikiStaleByDocument(d.db, row.id);
-  if (tags !== undefined && fields.includes('tags')) await K.reconcileDocumentTags(d.db, row.id, cur.baseId, tags);
-  if (fields.length) await M.auditKnowledge(d, 'knowledge.document.updated', row.id, { baseId: row.baseId, fields });
   return M.documentWithTags(d, row);
 }
 
 export async function deleteDocument(d: M.KnowledgeDeps, documentId: string) {
-  const row = await K.getDocument(d.db, documentId);
-  if (!row) M.notFound('文档');
-  const wikiPagesMarkedStale = await K.markWikiStaleByDocument(d.db, row.id);
-  await K.deleteDocument(d.db, row.id);
-  await M.auditKnowledge(d, 'knowledge.document.deleted', row.id, { wikiPagesMarkedStale });
-  return { wikiPagesMarkedStale };
+  const res = await K.deleteDocument(d.db, documentId, M.auditEntry(d, 'knowledge.document.deleted', documentId));
+  if (!res.deleted) M.notFound('文档');
+  return { wikiPagesMarkedStale: res.wikiPagesMarkedStale };
 }
 
 export async function reprocessDocument(d: M.KnowledgeDeps, documentId: string, confirmOverwrite: boolean) {
@@ -213,6 +223,7 @@ export async function reprocessDocument(d: M.KnowledgeDeps, documentId: string, 
     }
     const firstManual = row.sourceType === 'manual' && row.contentKind === 'document' && row.currentVersionId === null;
     if (firstManual && row.status !== 'failed') conf('文档正在首次入库，请稍后重试');
+    let created: Awaited<ReturnType<typeof M.createJob>>;
     if (firstManual) {
       const p = S.knowledgeIngestInputSnapshotSchema.safeParse({
         blobSha256: row.contentHash,
@@ -221,26 +232,28 @@ export async function reprocessDocument(d: M.KnowledgeDeps, documentId: string, 
         expectedCurrentVersionId: null,
       });
       if (!p.success) conf('文档缺少原始内容，无法重解析；请删除后重新上传');
-      return M.createJob(tx, {
+      created = await M.createJob(tx, {
         baseId: row.baseId,
         documentId: row.id,
         payload: { type: 'ingest', documentId: row.id, publish: 'draft', input: p.data },
       });
-    }
-    return M.createJob(tx, {
-      baseId: row.baseId,
-      documentId: row.id,
-      payload: {
-        type: 'reindex',
+    } else {
+      created = await M.createJob(tx, {
         baseId: row.baseId,
-        documentIds: [row.id],
-        chunksOnly: false,
-        confirmOverwriteManualChunks: confirmOverwrite,
-      },
-    });
+        documentId: row.id,
+        payload: {
+          type: 'reindex',
+          baseId: row.baseId,
+          documentIds: [row.id],
+          chunksOnly: false,
+          confirmOverwriteManualChunks: confirmOverwrite,
+        },
+      });
+    }
+    await M.writeAuditTx(tx, d, 'knowledge.document.reprocessed', row.id, { baseId: row.baseId });
+    return created;
   });
   await M.enqueueAfterCommit(d.log, job);
-  await M.auditKnowledge(d, 'knowledge.document.reprocessed', documentId, { baseId: job.baseId });
   return { jobId: job.id };
 }
 
@@ -341,32 +354,36 @@ export const baseDocHandlers = {
         }
         await repo.governance.assertKnowledgeDocumentQuota(d.db, base.id);
         const sha = await M.storeBlob(d.config.KNOWLEDGE_DIR, data);
-        const doc = await K.createDocument(d.db, {
-          baseId: base.id,
-          folderId,
-          title,
-          sourceType: 'upload',
-          sourceId: null,
-          sourceUrl: null,
-          sourcePath: null,
-          mimeType: audio?.mimeType ?? b.mimeType,
-          sizeBytes: data.length,
-          metadata: {
-            originalFilename: b.filename,
-            ...(b.relativePath !== undefined && { relativePath: b.relativePath }),
-          },
+        const { doc, job } = await d.db.transaction(async (tx) => {
+          const doc = await K.createDocument(tx, {
+            baseId: base.id,
+            folderId,
+            title,
+            sourceType: 'upload',
+            sourceId: null,
+            sourceUrl: null,
+            sourcePath: null,
+            mimeType: audio?.mimeType ?? b.mimeType,
+            sizeBytes: data.length,
+            contentHash: sha,
+            metadata: {
+              originalFilename: b.filename,
+              ...(b.relativePath !== undefined && { relativePath: b.relativePath }),
+            },
+          });
+          const job = await M.createJob(tx, {
+            baseId: base.id,
+            documentId: doc.id,
+            payload: { type: 'ingest', documentId: doc.id, publish: 'automatic' },
+          });
+          await M.writeAuditTx(tx, d, 'knowledge.document.uploaded', doc.id, {
+            filename: b.filename,
+            sizeBytes: data.length,
+          });
+          return { doc, job };
         });
-        await K.updateDocument(d.db, doc.id, { contentHash: sha });
-        const job = await M.enqueue(
-          d,
-          { type: 'ingest', documentId: doc.id, publish: 'automatic' },
-          { baseId: base.id, documentId: doc.id },
-        );
+        await M.enqueueAfterCommit(d.log, job);
         await repo.governance.notifyKnowledgeDocumentQuota(d.db, base.id);
-        await M.auditKnowledge(d, 'knowledge.document.uploaded', doc.id, {
-          filename: b.filename,
-          sizeBytes: data.length,
-        });
         return { documentId: doc.id, jobId: job.id };
       },
     );
@@ -490,6 +507,11 @@ export const documentHandlers = {
         documentId: doc.id,
         versionId: ver.id,
         expectedVersionId: input.body.expectedVersionId,
+        audit: M.auditEntry(d, 'knowledge.document.rolled_back', doc.id, {
+          baseId: doc.baseId,
+          versionId: ver.id,
+          previousVersionId: doc.currentVersionId,
+        }),
       }),
     );
   }),

@@ -1,8 +1,7 @@
-import { createServiceLogger, logEvent } from '@agentport/core/logger';
+import { createServiceLogger, logEvent, type Logger } from '@agentport/core/logger';
 import { SCHEDULE_TRIGGERS_QUEUE, type ScheduleTriggerJob } from '@agentport/shared';
 import { createBunRedisClient, Queue } from 'bullmq';
 import { RedisClient } from 'bun';
-import type { Logger } from 'pino';
 
 import type { Config } from '../config.js';
 

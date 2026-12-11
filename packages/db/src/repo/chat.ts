@@ -1283,17 +1283,18 @@ export const getMessageInConversation = async (db: Database, conversationId: str
       .limit(1),
   );
 
+const parseDef = (raw: AgentDefinition | string | null | undefined): AgentDefinition | null =>
+  typeof raw === 'string' ? (JSON.parse(raw) as AgentDefinition) : (raw ?? null);
+
 async function getRunDefSnapshot(db: Database, runId: string): Promise<AgentDefinition | null> {
-  const [run] = await db
-    .select(C.pickCols(ar, 'agentId', 'agentVersion', 'definitionSnapshot'))
-    .from(ar)
-    .where(eq(ar.id, runId))
-    .limit(1);
-  if (!run) return null;
-  if (run.definitionSnapshot !== null) return run.definitionSnapshot;
-  return run.agentVersion === null
-    ? null
-    : ((await getAgentVersion(db, run.agentId, run.agentVersion))?.definition ?? null);
+  const [row] = await db.execute<{ def: AgentDefinition | string | null }>(sql`
+    select coalesce(r.definition_snapshot, v.definition) as def
+    from ${ar} r
+    left join ${S.agentVersions} v on v.agent_id = r.agent_id and v.version = r.agent_version
+    where r.id = ${runId}
+    limit 1
+  `);
+  return parseDef(row?.def);
 }
 
 export async function getRunDefinitionSnapshotForMessage(
@@ -1303,26 +1304,30 @@ export async function getRunDefinitionSnapshotForMessage(
 ): Promise<AgentDefinition | null> {
   if (message.runId !== null) return getRunDefSnapshot(db, message.runId);
   if (message.sdkMessageUuid === null) return null;
-  let curId = conversationId;
-  const visited = new Set([conversationId]);
-  for (let depth = 0; depth < 16; depth += 1) {
-    const parentId = await C.val(db, cv, cv.parentId, eq(cv.id, curId));
-    if (!parentId || visited.has(parentId)) return null;
-    visited.add(parentId);
-    curId = parentId;
-    const runId = await C.val(
-      db,
-      msg,
-      msg.runId,
-      eq(msg.conversationId, curId),
-      eq(msg.sdkMessageUuid, message.sdkMessageUuid),
-      eq(msg.role, 'assistant'),
-      eq(msg.uiFormat, 'openui'),
-      isNotNull(msg.runId),
-    );
-    if (runId) return getRunDefSnapshot(db, runId);
-  }
-  return null;
+  const [row] = await db.execute<{ def: AgentDefinition | string | null }>(sql`
+    with recursive ancestors as (
+      select c.parent_id as id, 1 as depth, array[c.id, c.parent_id] as path
+      from ${cv} c
+      where c.id = ${conversationId} and c.parent_id is not null and c.parent_id <> c.id
+      union all
+      select p.parent_id as id, a.depth + 1, a.path || p.parent_id
+      from ancestors a
+      join ${cv} p on p.id = a.id
+      where a.depth < 16 and p.parent_id is not null and not (p.parent_id = any(a.path))
+    )
+    select coalesce(r.definition_snapshot, v.definition) as def
+    from ancestors a
+    join ${msg} m on m.conversation_id = a.id
+      and m.sdk_message_uuid = ${message.sdkMessageUuid}
+      and m.role = 'assistant'
+      and m.ui_format = 'openui'
+      and m.run_id is not null
+    join ${ar} r on r.id = m.run_id
+    left join ${S.agentVersions} v on v.agent_id = r.agent_id and v.version = r.agent_version
+    order by a.depth asc, m.id asc
+    limit 1
+  `);
+  return parseDef(row?.def);
 }
 
 export const patchMessageUiState = (

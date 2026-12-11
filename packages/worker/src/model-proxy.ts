@@ -1,8 +1,8 @@
 import * as core from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { assertServerEndpoint } from '@agentport/core/net-guard';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
-import type { Logger } from 'pino';
 import { z } from 'zod';
 
 import { type Config, modelProxyUpstream } from './config.js';
@@ -433,7 +433,7 @@ async function forwardAttempts(
   }
 }
 
-export async function startModelProxy(opts: StartProxyOpts): Promise<ModelProxy | null> {
+async function startModelProxy(opts: StartProxyOpts): Promise<ModelProxy | null> {
   const { logger, upstreamBaseUrl } = opts;
   const cred = opts.apiKey ?? opts.authToken;
   if (!cred && !opts.resolveProviders) return null;

@@ -234,7 +234,6 @@ export const dataDomainIdentities = pgTable(
   },
   (t) => [
     uniqueIndex('data_domain_identities_domain_business_idx').on(t.dataDomainId, t.businessId),
-    index('data_domain_identities_domain_idx').on(t.dataDomainId),
     check('data_domain_identities_business_check', sql`length(${t.businessId}) > 0`),
   ],
 );

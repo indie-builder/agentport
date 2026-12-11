@@ -43,6 +43,7 @@ import { type ListView, ViewToggle } from '../components/view-toggle.js';
 import { can } from '../lib/access.js';
 import { errorMessage } from '../lib/api.js';
 import { guardedOpenChange, useDialogClose } from '../lib/dialog-guard.js';
+import { applyProblemToForm } from '../lib/form.js';
 import { formatDateTime } from '../lib/format.js';
 import * as q from '../lib/queries.js';
 import { toastSuccess } from '../lib/toast.js';
@@ -126,6 +127,8 @@ const trunc = (text: string, cls = '') => (
     {text}
   </span>
 );
+const mkChip = (key: string, label: string, value: string | false, onRemove: () => void): EmptyFilterChip[] =>
+  value ? [{ key, label, value, onRemove }] : [];
 
 export function IntegrationsPage() {
   const me = useQuery(q.meQuery);
@@ -310,7 +313,9 @@ function TabList<T extends { id: string; name: string }>(p: {
   confirm: ComponentProps<typeof ConfirmDialog> | null;
 }) {
   const isFiltered = p.chips.length > 0;
-  const isFilteredEmpty = isFiltered && !p.query.isPending && p.allRows.length > 0 && p.rows.length === 0;
+  q.useDrainPages({ ...p.query, hasNextPage: isFiltered && p.query.hasNextPage });
+  const draining = isFiltered && p.query.hasNextPage && !p.query.isFetchNextPageError;
+  const isFilteredEmpty = isFiltered && !p.query.isPending && !draining && p.allRows.length > 0 && p.rows.length === 0;
   const full = p.query.data !== undefined && !p.query.hasNextPage;
 
   return (
@@ -343,7 +348,9 @@ function TabList<T extends { id: string; name: string }>(p: {
 
       <PageBody>
         <PageSection divided={false}>
-          {p.query.isPending && <LoadingState rows={4} layout={p.view === 'cards' ? 'cards' : 'rows'} />}
+          {(p.query.isPending || (draining && p.rows.length === 0)) && (
+            <LoadingState rows={4} layout={p.view === 'cards' ? 'cards' : 'rows'} />
+          )}
           {p.query.isError && <ErrorState error={p.query.error} onRetry={() => void p.query.refetch()} />}
           {Boolean(p.query.data) && p.allRows.length === 0 && <EmptyState {...p.empty} />}
           {isFilteredEmpty && (
@@ -410,7 +417,13 @@ function TabList<T extends { id: string; name: string }>(p: {
               ))}
             </ul>
           )}
-          <CursorListFooter className="pt-2" query={p.query} errorVariant="note" errorTitle={p.cursorErrorTitle} />
+          <CursorListFooter
+            className="pt-2"
+            query={p.query}
+            autoDrain={isFiltered}
+            errorVariant="note"
+            errorTitle={p.cursorErrorTitle}
+          />
         </PageSection>
       </PageBody>
 
@@ -462,26 +475,10 @@ function TokensTab(p: {
   );
 
   const chips: EmptyFilterChip[] = [
-    ...(p.query.trim()
-      ? [
-          {
-            key: 'q',
-            label: '关键词',
-            value: p.query.trim(),
-            onRemove: () => p.patch({ q: undefined }),
-          },
-        ]
-      : []),
-    ...(p.status !== 'all'
-      ? [
-          {
-            key: 'tokenStatus',
-            label: '状态',
-            value: p.status === 'active' ? '有效' : '已撤销',
-            onRemove: () => p.patch({ tokenStatus: undefined }),
-          },
-        ]
-      : []),
+    ...mkChip('q', '关键词', p.query.trim() || false, () => p.patch({ q: undefined })),
+    ...mkChip('tokenStatus', '状态', p.status !== 'all' && (p.status === 'active' ? '有效' : '已撤销'), () =>
+      p.patch({ tokenStatus: undefined }),
+    ),
   ];
 
   const columns: DataColumn<ApiToken>[] = [
@@ -723,36 +720,13 @@ function WebhooksTab(p: {
   );
 
   const chips: EmptyFilterChip[] = [
-    ...(p.query.trim()
-      ? [
-          {
-            key: 'q',
-            label: '关键词',
-            value: p.query.trim(),
-            onRemove: () => p.patch({ q: undefined }),
-          },
-        ]
-      : []),
-    ...(p.direction !== 'all'
-      ? [
-          {
-            key: 'direction',
-            label: '方向',
-            value: DIR_LABEL[p.direction],
-            onRemove: () => p.patch({ direction: undefined }),
-          },
-        ]
-      : []),
-    ...(p.status !== 'all'
-      ? [
-          {
-            key: 'webhookStatus',
-            label: '状态',
-            value: p.status === 'enabled' ? '已启用' : '已停用',
-            onRemove: () => p.patch({ webhookStatus: undefined }),
-          },
-        ]
-      : []),
+    ...mkChip('q', '关键词', p.query.trim() || false, () => p.patch({ q: undefined })),
+    ...mkChip('direction', '方向', p.direction !== 'all' && DIR_LABEL[p.direction], () =>
+      p.patch({ direction: undefined }),
+    ),
+    ...mkChip('webhookStatus', '状态', p.status !== 'all' && (p.status === 'enabled' ? '已启用' : '已停用'), () =>
+      p.patch({ webhookStatus: undefined }),
+    ),
   ];
 
   const columns: DataColumn<WebhookEndpoint>[] = [
@@ -1188,7 +1162,7 @@ function ApiTokenDialog({ onClose }: { onClose: () => void }) {
         create.reset();
         toastSuccess('令牌已创建');
       } catch (e) {
-        setError(errorMessage(e));
+        if (!applyProblemToForm(form, e)) setError(errorMessage(e));
       }
     },
     () => setError(null),
@@ -1270,9 +1244,10 @@ function WebhookDialog({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (prevDir.current === direction) return;
     prevDir.current = direction;
-    form.setValue('agentId', undefined, { shouldDirty: true });
-    form.setValue('url', undefined, { shouldDirty: true });
-    form.setValue('events', [], { shouldDirty: true });
+    form.reset(
+      { ...form.getValues(), agentId: undefined, url: undefined, events: [] },
+      { keepDefaultValues: true, keepFieldsRef: true, keepTouched: true },
+    );
   }, [direction, form]);
   const agentOpts = (agents.data ?? []).map((a) => ({ value: a.id, label: a.name }));
 
@@ -1296,7 +1271,7 @@ function WebhookDialog({ onClose }: { onClose: () => void }) {
         create.reset();
         toastSuccess('端点已创建');
       } catch (e) {
-        setError(errorMessage(e));
+        if (!applyProblemToForm(form, e)) setError(errorMessage(e));
       }
     },
     () => setError(null),

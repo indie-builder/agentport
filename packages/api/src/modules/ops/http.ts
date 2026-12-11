@@ -1,8 +1,8 @@
 import { createBullBoard } from '@bull-board/api';
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
 import { HonoAdapter } from '@bull-board/hono';
+import { serveStatic } from '@hono/bun';
 import { type Context, Hono } from 'hono';
-import { serveStatic } from 'hono/bun';
 
 import type { AppContext, HttpEnv } from '../../http/context.js';
 import { access } from '../../http/middleware.js';

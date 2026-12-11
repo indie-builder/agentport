@@ -27,7 +27,7 @@
 ### 1.2 状态与副作用库的职责边界
 
 - **前端状态**：服务端数据用 TanStack Query（`lib/queries.ts`）；URL 状态用 TanStack Router `validateSearch`；跨组件非服务端交互状态用 Zustand（复用 `lib/chat-store.ts`）；平台多字段表单用 RHF + `useZodForm`；生成式表单走 OpenUI 官方运行时；组件临时状态留本地。
-- **后端 Effect**：仅用于单任务/请求内的类型化错误、取消/超时、成对资源释放与有界并发（如 `runner-client.ts`、`scheduling/reconcile.ts`、`servers/test-connection.ts`）；公共契约在 `packages/core/src/runtime.ts`（`DbError` / `RunFailure` / `isRetryableFailure` / `runProgram`），对外保持 Promise 签名，不接管 Hono/oRPC/BullMQ/SessionSandboxes/SDK。
+- **后端异步与并发**：单任务/请求内的超时、取消、成对资源清理与有界并发统一使用原生 `async/await`（`Promise.withResolvers` / `try/finally` / `AbortController`）；公共运行时工具在 `packages/core/src/runtime.ts`（`DbError` / `RunFailure` / `isRetryableFailure` / `createConcurrencyLimit`），对外保持 Promise 签名，不引入额外副作用运行时，不接管 Hono/oRPC/BullMQ/SessionSandboxes/SDK。
 
 ### 1.3 API 组织与 HTTP 契约
 
@@ -86,7 +86,7 @@
 
 智能体 `uiFormat=openui` 时在 `CLAUDE.md` 生成区追加组件签名提示词，模型输出 `` ```openui-lang `` 围栏，浏览器经 `@openuidev/react-lang` `<Renderer>` 用 shadcn/ui-sdk 渲染。
 
-- **源码落点**：`packages/shared/src/openui/`（唯一手写 Zod/reactive 定义 `definitions.ts` + 自动抽取的 `meta.ts`）→ `packages/web/src/openui/library.tsx`（注入渲染器）→ `bun run openui:spec` 生成提交进仓的 `packages/core/src/generated/openui.spec.json` → `packages/core/src/openui.ts`（提示词生成与流结束段合并）→ `packages/db/src/repo/chat.ts`（工具目录与会话审批）→ `packages/api/src/modules/chat/openui.ts`（状态合并、动作回传、工具执行桥与 8h 会话级审批）。
+- **源码落点**：`packages/shared/src/openui/`（`@agentport/shared/openui` 子路径导出，含唯一手写 Zod/reactive 定义 `definitions.ts` 与自动抽取的 `meta.ts`）→ `packages/web/src/openui/library.tsx`（注入渲染器）→ `bun run openui:spec`（经 `scripts/generate-openui-meta.mjs` 与 `scripts/generate-openui-spec.mjs` 生成提交进仓的 `packages/core/src/generated/openui.spec.json`）→ `packages/core/src/openui.ts`（提示词生成与流结束段合并）→ `packages/db/src/repo/chat.ts`（工具目录与会话审批）→ `packages/api/src/modules/chat/openui.ts`（状态合并、动作回传、工具执行桥与 8h 会话级审批）。
 - **升级 SOP**：先 `bun run openui:check` → 升级根/core/web 对应包（`lang-core` 与 `react-lang` 须同版本，`react-ui` 仅开发期对照）→ 对照上游 `schema.ts` 更新 `definitions.ts`（勿从 JSON Schema 反编译，勿手改 `openui.spec.json`）→ `bun run openui:spec` → `bun run openui:check` + web `typecheck`/`build`/实屏验收。
 
 ## 6. 知识库运行时

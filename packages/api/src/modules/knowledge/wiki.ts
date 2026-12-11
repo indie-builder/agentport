@@ -64,7 +64,12 @@ const getVer = async (db: Database, pageId: string, versionId: string) =>
       .limit(1)
   )[0] ?? null;
 
-async function publishWithIndex(d: M.KnowledgeDeps, page: WikiPageRow, versionId: string) {
+async function publishWithIndex(
+  d: M.KnowledgeDeps,
+  page: WikiPageRow,
+  versionId: string,
+  audit?: { action: string; input?: unknown },
+) {
   const version = await getVer(d.db, page.id, versionId);
   if (!version) throw new AppError('NOT_FOUND', VERSION_NOT_IN_PAGE);
   const data = Buffer.from(version.markdown, 'utf8');
@@ -121,6 +126,13 @@ async function publishWithIndex(d: M.KnowledgeDeps, page: WikiPageRow, versionId
         versionMetadata: { wikiPageId: page.id, wikiVersionId: version.id },
       },
     });
+    await M.writeAuditTx(
+      tx,
+      d,
+      audit?.action ?? 'knowledge.wiki.published',
+      page.id,
+      audit?.input ?? { baseId: page.baseId, versionId: version.id },
+    );
     return { page: updated, jobId: job.id };
   });
   if (!committed) throw new AppError('NOT_FOUND', VERSION_NOT_IN_PAGE);
@@ -137,12 +149,19 @@ export const baseWikiHandlers = {
   createWikiPage: M.os.bases.createWikiPage.handler(async ({ input, context }) => {
     const base = await M.authBase(context, input.params.id, 'knowledge.content.manage');
     return M.withDates(
-      await K.createWikiPage(context.db, {
-        baseId: base.id,
-        slug: input.body.slug,
-        title: input.body.title,
-        ...M.defined({ parentId: input.body.parentId, position: input.body.position }),
-      }),
+      await K.createWikiPage(
+        context.db,
+        {
+          baseId: base.id,
+          slug: input.body.slug,
+          title: input.body.title,
+          ...M.defined({ parentId: input.body.parentId, position: input.body.position }),
+        },
+        M.auditEntry(M.depsOf(context), 'knowledge.wiki.created', undefined, {
+          baseId: base.id,
+          slug: input.body.slug,
+        }),
+      ),
     );
   }),
   wikiGraph: M.os.bases.wikiGraph.handler(async ({ input, context }) => {
@@ -177,9 +196,15 @@ export const wikiHandlers = {
   }),
   update: M.os.wiki.update.handler(async ({ input, context }) => {
     const page = await M.authWiki(context, input.params.pageId, 'knowledge.publish');
+    const d = M.depsOf(context);
     const b = input.body;
     const structure = M.defined({ title: b.title, parentId: b.parentId, position: b.position });
     const hasStruct = Object.keys(structure).length > 0;
+    const audit = M.auditEntry(d, 'knowledge.wiki.updated', page.id, {
+      baseId: page.baseId,
+      hasMarkdown: b.markdown !== undefined,
+      fields: Object.keys(structure),
+    });
     if (b.markdown !== undefined) {
       const [prev] = await context.db
         .select()
@@ -187,19 +212,29 @@ export const wikiHandlers = {
         .where(eq(WV.pageId, page.id))
         .orderBy(desc(WV.version))
         .limit(1);
-      await K.saveWikiDraft(context.db, page.id, {
-        markdown: b.markdown,
-        sourceChunkIds: prev?.sourceChunkIds ?? [],
-        model: 'manual',
-        generatedBy: 'manual',
-        ...M.defined({ expectedVersion: b.expectedVersion }),
-        ...(hasStruct && { structure }),
-      });
+      await K.saveWikiDraft(
+        context.db,
+        page.id,
+        {
+          markdown: b.markdown,
+          sourceChunkIds: prev?.sourceChunkIds ?? [],
+          model: 'manual',
+          generatedBy: 'manual',
+          ...M.defined({ expectedVersion: b.expectedVersion }),
+          ...(hasStruct && { structure }),
+        },
+        audit,
+      );
     } else if (hasStruct) {
-      await K.updateWikiPageStructure(context.db, page.id, {
-        ...structure,
-        ...M.defined({ expectedVersionId: b.expectedVersion }),
-      });
+      await K.updateWikiPageStructure(
+        context.db,
+        page.id,
+        {
+          ...structure,
+          ...M.defined({ expectedVersionId: b.expectedVersion }),
+        },
+        audit,
+      );
     }
     const updated = await K.getWikiPage(context.db, page.id);
     if (!updated) M.notFound('Wiki 页面');
@@ -262,6 +297,7 @@ export const wikiHandlers = {
   ),
   rollback: M.os.wiki.rollback.handler(async ({ input, context }) => {
     const page = await M.authWiki(context, input.params.pageId, 'knowledge.publish');
+    const d = M.depsOf(context);
     const src = await getVer(context.db, page.id, input.body.versionId);
     if (!src) throw new AppError('NOT_FOUND', VERSION_NOT_IN_PAGE);
     const draft = await K.saveWikiDraft(context.db, page.id, {
@@ -271,7 +307,10 @@ export const wikiHandlers = {
       generatedBy: src.generatedBy,
     });
     if (!draft) M.notFound('Wiki 页面');
-    await publishWithIndex(M.depsOf(context), page, draft.id);
+    await publishWithIndex(d, page, draft.id, {
+      action: 'knowledge.wiki.rolled_back',
+      input: { baseId: page.baseId, sourceVersionId: src.id, publishedVersionId: draft.id },
+    });
     return M.withCreated(draft);
   }),
 };

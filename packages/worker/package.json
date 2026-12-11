@@ -18,11 +18,8 @@
     "bullmq": "catalog:",
     "csv-parse": "catalog:",
     "drizzle-orm": "catalog:",
-    "effect": "catalog:",
     "feedsmith": "3.1.0",
     "mdast-util-from-markdown": "catalog:",
-    "p-limit": "catalog:",
-    "pino": "catalog:",
     "sharp": "0.35.6",
     "turndown": "7.2.5",
     "zod": "catalog:"

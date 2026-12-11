@@ -1,13 +1,12 @@
 import { chmod, cp, lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 import * as core from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { toWorkspaceInput } from '@agentport/core/workspace-input';
 import { type Database, idPrefixes, plugins as pluginsTable, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { inArray } from 'drizzle-orm';
-import pLimit from 'p-limit';
-import type { Logger } from 'pino';
 
 export const runWorkspaceDir = (root: string, slug: string, runId: string) => join(root, slug, runId);
 export const toHostWorkspacePath = (i: { workspacesDir: string; hostWorkspacesDir: string }, dir: string) =>
@@ -72,22 +71,70 @@ function expandStaticWorkspace(f: core.WorkspaceFiles) {
   return { entries, fileMap, desiredDirs, treeHash: treeHasher.digest('hex') };
 }
 
+async function atomicWriteWorkspaceFile(dst: string, content: string, mode: number): Promise<void> {
+  const tempPath = join(dirname(dst), `.${basename(dst)}.${crypto.randomUUID()}.tmp`);
+  let renamed = false;
+  try {
+    await writeFile(tempPath, content, { encoding: 'utf8', mode, flag: 'wx' });
+    await chmod(tempPath, mode);
+    await rename(tempPath, dst);
+    renamed = true;
+  } finally {
+    if (!renamed) await rm(tempPath, { force: true }).catch(() => undefined);
+  }
+}
+
 async function writeMcpJson(rootDir: string, content: string): Promise<void> {
   const mcpPath = join(rootDir, '.mcp.json');
   const existing = await lstat(mcpPath).catch(() => null);
   if (existing && (existing.isSymbolicLink() || !existing.isFile() || existing.nlink !== 1)) {
     throw new Error(`Session .mcp.json must be a regular file without links: ${mcpPath}`);
   }
-  const tempPath = join(rootDir, `.mcp.json.${crypto.randomUUID()}.tmp`);
-  let renamed = false;
-  try {
-    await writeFile(tempPath, content, { encoding: 'utf8', mode: core.WORKSPACE_FILE_MODE, flag: 'wx' });
-    await chmod(tempPath, core.WORKSPACE_FILE_MODE);
-    await rename(tempPath, mcpPath);
-    renamed = true;
-  } finally {
-    if (!renamed) await rm(tempPath, { force: true }).catch(() => undefined);
+  await atomicWriteWorkspaceFile(mcpPath, content, core.WORKSPACE_FILE_MODE);
+}
+
+async function isWarmCacheValid(
+  stableWs: string,
+  entries: ReadonlyArray<{ path: string; executable: boolean }>,
+  desiredDirs: ReadonlySet<string>,
+): Promise<boolean> {
+  const claudeDir = join(stableWs, '.claude');
+  const [wsInfo, memInfo] = await Promise.all([
+    lstat(stableWs).catch(() => null),
+    lstat(join(claudeDir, 'agent-memory')).catch(() => null),
+  ]);
+  if (!wsInfo || wsInfo.isSymbolicLink() || !wsInfo.isDirectory()) return false;
+  if (memInfo && (memInfo.isSymbolicLink() || !memInfo.isDirectory())) return false;
+
+  const limit = core.createConcurrencyLimit(WORKSPACE_IO_CONCURRENCY);
+  const [dirsOk, filesOk] = await Promise.all([
+    Promise.all(
+      [...desiredDirs].map((rel) =>
+        limit(async () => {
+          const info = await lstat(join(stableWs, rel)).catch(() => null);
+          return info !== null && !info.isSymbolicLink() && info.isDirectory();
+        }),
+      ),
+    ),
+    Promise.all(
+      entries.map((e) =>
+        limit(async () => {
+          const info = await lstat(join(stableWs, e.path)).catch(() => null);
+          const mode = e.executable ? core.WORKSPACE_DIR_MODE : core.WORKSPACE_FILE_MODE;
+          return (
+            info !== null && !info.isSymbolicLink() && info.isFile() && info.nlink === 1 && (info.mode & 0o777) === mode
+          );
+        }),
+      ),
+    ),
+  ]);
+  if (!dirsOk.every(Boolean) || !filesOk.every(Boolean)) return false;
+  if ((wsInfo.mode & 0o777) !== core.WORKSPACE_DIR_MODE) await chmod(stableWs, core.WORKSPACE_DIR_MODE);
+  const claudeInfo = await lstat(claudeDir).catch(() => null);
+  if (claudeInfo && (claudeInfo.mode & 0o777) !== core.WORKSPACE_DIR_MODE) {
+    await chmod(claudeDir, core.WORKSPACE_DIR_MODE);
   }
+  return true;
 }
 
 export async function syncWorkspaceToSession(stableWs: string, f: core.WorkspaceFiles): Promise<string> {
@@ -95,29 +142,9 @@ export async function syncWorkspaceToSession(stableWs: string, f: core.Workspace
   const cached = workspaceSyncCache.get(stableWs);
   const claudeDir = join(stableWs, '.claude');
   if (cached && cached.treeHash === treeHash) {
-    const [wsInfo, claudeInfo, claudeMdInfo, memInfo] = await Promise.all([
-      lstat(stableWs).catch(() => null),
-      lstat(claudeDir).catch(() => null),
-      lstat(join(stableWs, 'CLAUDE.md')).catch(() => null),
-      lstat(join(claudeDir, 'agent-memory')).catch(() => null),
-    ]);
-    if (
-      wsInfo &&
-      !wsInfo.isSymbolicLink() &&
-      wsInfo.isDirectory() &&
-      claudeInfo &&
-      !claudeInfo.isSymbolicLink() &&
-      claudeInfo.isDirectory() &&
-      claudeMdInfo &&
-      !claudeMdInfo.isSymbolicLink() &&
-      claudeMdInfo.isFile() &&
-      claudeMdInfo.nlink === 1 &&
-      (!memInfo || (!memInfo.isSymbolicLink() && memInfo.isDirectory()))
-    ) {
+    if (await isWarmCacheValid(stableWs, entries, desiredDirs)) {
       workspaceSyncCache.delete(stableWs);
       workspaceSyncCache.set(stableWs, cached);
-      if ((wsInfo.mode & 0o777) !== core.WORKSPACE_DIR_MODE) await chmod(stableWs, core.WORKSPACE_DIR_MODE);
-      if ((claudeInfo.mode & 0o777) !== core.WORKSPACE_DIR_MODE) await chmod(claudeDir, core.WORKSPACE_DIR_MODE);
       await writeMcpJson(stableWs, f.mcpJson);
       return treeHash;
     }
@@ -140,7 +167,7 @@ export async function syncWorkspaceToSession(stableWs: string, f: core.Workspace
       throw new Error(`Session memory mount must be a real directory: ${memDir}`);
     }
 
-    const limit = pLimit(WORKSPACE_IO_CONCURRENCY);
+    const limit = core.createConcurrencyLimit(WORKSPACE_IO_CONCURRENCY);
     const existingFiles = new Set<string>();
     const existingDirs = new Set<string>();
     const stalePaths = new Set<string>();
@@ -218,9 +245,7 @@ export async function syncWorkspaceToSession(stableWs: string, f: core.Workspace
           }
           const dst = join(stableWs, e.path);
           const mode = e.executable ? core.WORKSPACE_DIR_MODE : core.WORKSPACE_FILE_MODE;
-          if (existingFiles.has(e.path)) await rm(dst, { force: true });
-          await writeFile(dst, e.content, { encoding: 'utf8', mode, flag: 'wx' });
-          await chmod(dst, mode);
+          await atomicWriteWorkspaceFile(dst, e.content, mode);
         }),
       ),
     );
@@ -300,7 +325,7 @@ export async function ensureSessionWorkspace(
 }
 
 export async function refreshSessionDirectory(source: string, target: string, preserveMemoryMount = false) {
-  const limit = pLimit(WORKSPACE_IO_CONCURRENCY);
+  const limit = core.createConcurrencyLimit(WORKSPACE_IO_CONCURRENCY);
   const check = async (p: string): Promise<void> => {
     const info = await lstat(p);
     if (info.isSymbolicLink() || (!info.isDirectory() && (!info.isFile() || info.nlink !== 1))) {

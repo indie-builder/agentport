@@ -344,20 +344,20 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
         <Button
           size="sm"
           variant="outline"
-          aria-label={rawName ? `Reset ${rawName}` : 'Reset'}
+          aria-label={rawName ? `重置 ${rawName}` : '重置'}
           disabled={streaming || dirtyCount === 0}
           onClick={() => setDraft(null)}
         >
-          Reset
+          重置
         </Button>
         <Button
           size="sm"
           variant="outline"
-          aria-label={rawName ? `Save Changes ${rawName}` : 'Save Changes'}
+          aria-label={rawName ? `保存更改 ${rawName}` : '保存更改'}
           disabled={streaming || dirtyCount === 0}
           onClick={save}
         >
-          Save Changes
+          保存更改
         </Button>
       </div>
     </section>

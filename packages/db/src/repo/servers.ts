@@ -24,6 +24,7 @@ const {
   servers: sv,
   skillFiles: sf,
   skills: sk,
+  toolApprovalPolicies: tap,
 } = S;
 
 export type ServerRow = typeof sv.$inferSelect;
@@ -244,8 +245,15 @@ export const createApiTools = (db: Database, serverId: string, inputs: ApiToolIn
 export const updateApiTool = (db: Database, serverId: string, toolId: string, patch: ApiToolPatch) =>
   C.updateById(db, at, toolId, C.patchFields(patch), eq(at.serverId, serverId));
 
-export const deleteApiTool = (db: Database, serverId: string, toolId: string) =>
-  C.deleteById(db, at, toolId, eq(at.serverId, serverId));
+export function deleteApiTool(db: DbHandle, serverId: string, toolId: string) {
+  return db.transaction(async (tx) => {
+    const tool = await C.forUpd(tx, at, eq(at.id, toolId), eq(at.serverId, serverId));
+    if (!tool) return null;
+    const policies = await tx.select().from(tap).where(eq(tap.toolId, toolId)).orderBy(asc(tap.id));
+    const removed = await C.deleteById(tx, at, toolId, eq(at.serverId, serverId));
+    return removed ? { tool, policies } : null;
+  });
+}
 
 // ── Skills & Skill files ──────────────────────────────────────────────────────
 

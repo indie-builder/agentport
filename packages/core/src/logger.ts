@@ -1,6 +1,8 @@
 import type { ErrorCode } from '@agentport/shared';
 import pino, { type Logger } from 'pino';
 
+export type { Logger } from 'pino';
+
 const REDACT_KEYS = [
   'token',
   'apiKey',

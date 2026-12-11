@@ -13,7 +13,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Control, FieldPath, FieldValues } from 'react-hook-form';
 import { z } from 'zod';
 
@@ -43,7 +43,7 @@ import { can } from '../lib/access.js';
 import { type Account, ApiError, errorMessage } from '../lib/api.js';
 import { cn } from '../lib/cn.js';
 import { guardedOpenChange, useDialogClose } from '../lib/dialog-guard.js';
-import { withFieldMessages } from '../lib/form.js';
+import { applyProblemToForm, withFieldMessages } from '../lib/form.js';
 import { formatDate, formatDateTime, formatRelative } from '../lib/format.js';
 import * as q from '../lib/queries.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
@@ -167,21 +167,15 @@ export function AccountsPage() {
   };
 
   const [creating, setCreating] = useState(false);
-  const [inspected, setInspected] = useState<{
-    businessId: string;
-    snapshot: Account;
-    tab: InspectorTab;
-  } | null>(null);
-  const [confirmAct, setConfirmAct] = useState<{
-    kind: 'disable' | 'delete';
-    account: Account;
-  } | null>(null);
+  const [inspected, setInspected] = useState<{ businessId: string; snapshot: Account; tab: InspectorTab } | null>(null);
+  const [confirmAct, setConfirmAct] = useState<{ kind: 'disable' | 'delete'; account: Account } | null>(null);
   const remove = q.useDeleteAccount();
   const setStatus = q.useSetAccountStatus();
   const [rowMenu] = useState(() => createMenuController<Account>());
   const createRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLElement | null>(null);
   const inspRef = useRef<HTMLElement | null>(null);
+  const inspCloseRef = useRef<(() => void) | null>(null);
   const confirmRef = useRef<HTMLElement | null>(null);
 
   const total = accounts.data?.total ?? 0;
@@ -472,15 +466,13 @@ export function AccountsPage() {
               onConfirm: async () => {
                 const { kind, account } = confirmAct;
                 if (kind === 'disable') {
-                  await setStatus.mutateAsync({
-                    businessId: account.businessId,
-                    status: 'disabled',
-                  });
+                  await setStatus.mutateAsync({ businessId: account.businessId, status: 'disabled' });
                   toastSuccess(`已停用 ${account.name}`);
                 } else {
                   await remove.mutateAsync(account.businessId);
                   toastSuccess('已删除登录认证，业务授权仍保留');
-                  if (inspected?.businessId === account.businessId) setInspected(null);
+                  if (inspected?.businessId === account.businessId)
+                    (inspCloseRef.current ?? (() => setInspected(null)))();
                 }
               },
             }
@@ -531,7 +523,11 @@ export function AccountsPage() {
               finalFocus={() => (inspRef.current?.isConnected ? inspRef.current : null)}
               onToggleStatus={toggleStatus}
               onDelete={requestDelete}
-              onClosed={() => setInspected(null)}
+              closeRef={inspCloseRef}
+              onClosed={() => {
+                inspCloseRef.current = null;
+                setInspected(null);
+              }}
             />
           )}
           <DM.DropdownMenu controller={rowMenu}>
@@ -539,33 +535,23 @@ export function AccountsPage() {
               {(st) => {
                 const a = st.payload as Account | undefined;
                 if (!a) return null;
+                const item = (show: boolean, Icon: typeof Pencil, label: string, onSelect: () => void) =>
+                  show ? (
+                    <DM.DropdownMenuItem onSelect={onSelect}>
+                      <Icon aria-hidden="true" /> {label}
+                    </DM.DropdownMenuItem>
+                  ) : null;
                 return (
                   <>
                     <DM.DropdownMenuGroup>
-                      {canManage && (
-                        <DM.DropdownMenuItem onSelect={() => openInspector(a, 'profile', menuRef.current)}>
-                          <Pencil aria-hidden="true" /> 编辑资料
-                        </DM.DropdownMenuItem>
-                      )}
-                      {canManageRoles && (
-                        <DM.DropdownMenuItem onSelect={() => openInspector(a, 'roles', menuRef.current)}>
-                          <ShieldCheck aria-hidden="true" /> 分配角色
-                        </DM.DropdownMenuItem>
-                      )}
-                      {canManage && (
-                        <DM.DropdownMenuItem onSelect={() => openInspector(a, 'security', menuRef.current)}>
-                          <KeyRound aria-hidden="true" /> 重置密码
-                        </DM.DropdownMenuItem>
-                      )}
-                      {canManage && (
-                        <DM.DropdownMenuItem onSelect={() => toggleStatus(a, menuRef.current)}>
-                          {a.status === 'active' ? (
-                            <CirclePause aria-hidden="true" />
-                          ) : (
-                            <CirclePlay aria-hidden="true" />
-                          )}
-                          {a.status === 'active' ? '停用' : '启用'}
-                        </DM.DropdownMenuItem>
+                      {item(canManage, Pencil, '编辑资料', () => openInspector(a, 'profile', menuRef.current))}
+                      {item(canManageRoles, ShieldCheck, '分配角色', () => openInspector(a, 'roles', menuRef.current))}
+                      {item(canManage, KeyRound, '重置密码', () => openInspector(a, 'security', menuRef.current))}
+                      {item(
+                        canManage,
+                        a.status === 'active' ? CirclePause : CirclePlay,
+                        a.status === 'active' ? '停用' : '启用',
+                        () => toggleStatus(a, menuRef.current),
                       )}
                     </DM.DropdownMenuGroup>
                     {canManage && (
@@ -722,12 +708,16 @@ function AccountInspectorSheet(p: {
   finalFocus?: () => HTMLElement | null;
   onToggleStatus: (a: Account, el: HTMLElement) => void;
   onDelete: (a: Account, el: HTMLElement) => void;
+  closeRef: RefObject<(() => void) | null>;
   onClosed: () => void;
 }) {
-  const { account } = p;
+  const { account, closeRef } = p;
   const [tab, setTab] = useState<InspectorTab>(p.initialTab === 'security' && !p.canManage ? 'profile' : p.initialTab);
   const [pendingTab, setPendingTab] = useState<InspectorTab | null>(null);
   const dialog = useDialogClose(p.onClosed);
+  useEffect(() => {
+    closeRef.current = dialog.close;
+  }, [closeRef, dialog.close]);
   const update = q.useUpdateAccount();
   const saveRoles = q.useSetAccountRoles();
   const resetPwd = q.useResetAccountPassword();
@@ -749,6 +739,8 @@ function AccountInspectorSheet(p: {
         : p.canManage && savedTab !== 'security' && pwdForm.formState.isDirty;
   const pending = (update.isPending || saveRoles.isPending || resetPwd.isPending) && !savedTab;
   const guard = useDraftGuard(dirty, pending, dialog.close);
+  const applyProfErr = (err: unknown) => applyProblemToForm(profileForm, err);
+  const applyPwdErr = (err: unknown) => applyProblemToForm(pwdForm, err);
 
   const prevRef = useRef(account);
   useEffect(() => {
@@ -762,7 +754,12 @@ function AccountInspectorSheet(p: {
     }
   }, [account, profileForm]);
 
-  const runSave = async (kind: InspectorTab, fn: () => Promise<void>, msg: string) => {
+  const runSave = async (
+    kind: InspectorTab,
+    fn: () => Promise<void>,
+    msg: string,
+    onFieldErr?: (err: unknown) => boolean,
+  ) => {
     if (pending) return;
     setErrs((e) => ({ ...e, [kind]: undefined }));
     try {
@@ -771,7 +768,7 @@ function AccountInspectorSheet(p: {
       toastSuccess(msg);
       guard.finish();
     } catch (err) {
-      setErrs((e) => ({ ...e, [kind]: errorMessage(err) }));
+      if (!onFieldErr?.(err)) setErrs((e) => ({ ...e, [kind]: errorMessage(err) }));
     }
   };
 
@@ -876,16 +873,18 @@ function AccountInspectorSheet(p: {
                   void profileForm.handleSubmit((v) =>
                     runSave(
                       'profile',
-                      async () => {
-                        await update.mutateAsync({
-                          businessId: account.businessId,
-                          input: {
-                            ...(v.username === account.username ? {} : { username: v.username }),
-                            ...(v.name === account.name ? {} : { name: v.name }),
-                          },
-                        });
-                      },
+                      () =>
+                        update
+                          .mutateAsync({
+                            businessId: account.businessId,
+                            input: {
+                              ...(v.username === account.username ? {} : { username: v.username }),
+                              ...(v.name === account.name ? {} : { name: v.name }),
+                            },
+                          })
+                          .then(() => undefined),
                       '账户资料已更新',
+                      applyProfErr,
                     ),
                   )();
                 }}
@@ -913,15 +912,10 @@ function AccountInspectorSheet(p: {
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (rolesUnavailable)
-                    return setErrs((er) => ({
-                      ...er,
-                      roles: '角色目录没有加载出来，请重试后再保存。',
-                    }));
+                    return setErrs((er) => ({ ...er, roles: '角色目录没有加载出来，请重试后再保存。' }));
                   void runSave(
                     'roles',
-                    async () => {
-                      await saveRoles.mutateAsync({ businessId: account.businessId, roleIds });
-                    },
+                    () => saveRoles.mutateAsync({ businessId: account.businessId, roleIds }).then(() => undefined),
                     '角色已更新',
                   );
                 }}
@@ -969,13 +963,12 @@ function AccountInspectorSheet(p: {
                     void pwdForm.handleSubmit((v) =>
                       runSave(
                         'security',
-                        async () => {
-                          await resetPwd.mutateAsync({
-                            businessId: account.businessId,
-                            password: v.password,
-                          });
-                        },
+                        () =>
+                          resetPwd
+                            .mutateAsync({ businessId: account.businessId, password: v.password })
+                            .then(() => undefined),
                         '密码已重置',
+                        applyPwdErr,
                       ),
                     )();
                   }}
@@ -1108,7 +1101,7 @@ function CreateAccountDialog(p: {
         setRestoreMsg(err.message || '该业务 ID 存在历史记录。');
         return;
       }
-      setError(errorMessage(err));
+      if (!applyProblemToForm(form, err)) setError(errorMessage(err));
     }
   };
 

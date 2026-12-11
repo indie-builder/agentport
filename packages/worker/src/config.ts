@@ -2,9 +2,8 @@ import { existsSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 
 import { ANTHROPIC_DEFAULT_BASE_URL } from '@agentport/core';
-import { createServiceLogger } from '@agentport/core/logger';
+import { createServiceLogger, type Logger } from '@agentport/core/logger';
 import * as S from '@agentport/shared';
-import type { Logger } from 'pino';
 import { z } from 'zod';
 
 const repoRoot = Bun.fileURLToPath(new URL('../../../', import.meta.url));

@@ -117,7 +117,7 @@ async function decideApr(c: Ctx, p: { id: string; approvalId: string }, dec: 'ap
   const isApp = dec === 'approve';
   const fn = isApp ? ch.approveChannelApproval : ch.denyChannelApproval;
   const args = { channelId: p.id, approvalId: p.approvalId, businessId: uid(c) };
-  const raw = await fn(c.db, args, recheckRunApproval(c.log));
+  const raw = await fn(c.db, args, recheckRunApproval(c.log, c.config.APP_SECRET_KEY));
   const verb = isApp ? '批准' : '拒绝';
   const cf = { ...APR_CF, run_inactive: `运行已结束或尚未开始，无法${verb}；请刷新运行状态` };
   const [fb, nf] = [`当前频道角色无权${verb}该请求`, '审批请求不存在或不属于该频道'];

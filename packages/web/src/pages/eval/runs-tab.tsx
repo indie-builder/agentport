@@ -1,8 +1,7 @@
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { ChevronDown, Download, GitCompare, Play, Plus, Shuffle } from 'lucide-react';
-import { type RefObject, useState } from 'react';
-import { CartesianGrid, Line, LineChart, XAxis, YAxis } from 'recharts';
+import { lazy, type RefObject, Suspense, useState } from 'react';
 
 import { CodeBlock } from '../../components/code-block.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
@@ -11,7 +10,6 @@ import { EmptyState, ErrorState, LoadingState } from '../../components/states.js
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
 import { Card, CardContent } from '../../components/ui/card.js';
-import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from '../../components/ui/chart.js';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/ui/collapsible.js';
 import { Meter, MeterIndicator, MeterTrack } from '../../components/ui/meter.js';
 import { api, ApiError, type EvalCase, type EvalResult, type EvalRun } from '../../lib/api.js';
@@ -84,9 +82,7 @@ export const LabeledText = ({
   </div>
 );
 
-const CHART_CFG = {
-  ratePct: { label: '通过率', color: 'var(--color-chart-runs)' },
-} satisfies ChartConfig;
+const EvalTrendChart = lazy(() => import('./eval-trend-chart.js').then((m) => ({ default: m.EvalTrendChart })));
 const ROW_BTN =
   'flex w-full flex-col gap-1.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-150 ease-out-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
@@ -451,35 +447,9 @@ export function EvalRunsTab({ ctx, selectedRunId }: { ctx: EvalCtx; selectedRunI
               </div>
               {points.length >= 2 ? (
                 <div aria-hidden="true">
-                  <ChartContainer config={CHART_CFG} className="aspect-auto h-24 w-full">
-                    <LineChart
-                      accessibilityLayer={false}
-                      data={points}
-                      margin={{ top: 4, right: 6, bottom: 0, left: 0 }}
-                    >
-                      <CartesianGrid vertical={false} />
-                      <XAxis dataKey="label" hide />
-                      <YAxis
-                        domain={[0, 100]}
-                        ticks={[0, 50, 100]}
-                        allowDecimals={false}
-                        axisLine={false}
-                        tickLine={false}
-                        tickMargin={4}
-                        width={32}
-                        tickFormatter={(v: number) => `${v}%`}
-                      />
-                      <ChartTooltip cursor={false} content={<ChartTooltipContent indicator="line" />} />
-                      <Line
-                        dataKey="ratePct"
-                        type="monotone"
-                        stroke="var(--color-ratePct)"
-                        strokeWidth={1.5}
-                        dot={false}
-                        isAnimationActive={false}
-                      />
-                    </LineChart>
-                  </ChartContainer>
+                  <Suspense fallback={<div className="h-24 w-full" />}>
+                    <EvalTrendChart points={points} />
+                  </Suspense>
                 </div>
               ) : (
                 <div className="flex h-24 items-center justify-center text-xs text-muted-foreground">

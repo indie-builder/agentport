@@ -102,6 +102,7 @@ async function createBase(
     status?: S.KnowledgeBaseStatus | undefined;
     settings: S.KnowledgeBaseSettings;
   },
+  extraAudit?: { action: string; input: unknown },
 ) {
   await validateProfiles(d, input, input.settings);
   try {
@@ -114,14 +115,16 @@ async function createBase(
         slug: input.slug,
         ownerBusinessId: d.businessId,
       });
-      return K.createBase(tx, {
+      const created = await K.createBase(tx, {
         ...input,
         id: baseId,
         serverId: srv.id,
         ownerBusinessId: d.businessId,
       });
+      await M.writeAuditTx(tx, d, 'knowledge.base.created', created.id, { slug: created.slug });
+      if (extraAudit) await M.writeAuditTx(tx, d, extraAudit.action, created.id, extraAudit.input);
+      return created;
     });
-    await M.auditKnowledge(d, 'knowledge.base.created', row.id, { slug: row.slug });
     return toBase(row);
   } catch (err) {
     if (isPgCode(err, '23505')) conf('该 slug 已被占用，请换一个');
@@ -246,18 +249,22 @@ export const baseHandlers = {
       ['name', 'description', 'status', 'embeddingProfileId', 'rerankProfileId', 'asrProfileId'] as const
     ).filter((k) => rest[k] !== undefined && rest[k] !== cur[k]);
     if (sp !== undefined && JSON.stringify(cur.settings) !== JSON.stringify(settings)) fields.push('settings');
-    const row = await K.updateBase(d.db, cur.id, {
-      ...rest,
-      ...(sp !== undefined && { settings }),
-    });
+    const row = await K.updateBase(
+      d.db,
+      cur.id,
+      {
+        ...rest,
+        ...(sp !== undefined && { settings }),
+      },
+      fields.length ? M.auditEntry(d, 'knowledge.base.updated', cur.id, { fields }) : undefined,
+    );
     if (!row) M.notFound('知识库');
-    if (fields.length) await M.auditKnowledge(d, 'knowledge.base.updated', row.id, { fields });
     return toBase(row);
   }),
   remove: M.os.bases.remove.handler(async ({ input, context }) => {
     const row = await M.authBase(context, input.params.id, 'knowledge.delete');
     const d = M.depsOf(context);
-    const unbound = await d.db.transaction(async (tx) => {
+    await d.db.transaction(async (tx) => {
       const agents = await tx.execute<{ agent_id: string }>(
         sql`select agent_id from agent_servers where server_id = ${row.serverId}`,
       );
@@ -266,10 +273,9 @@ export const baseHandlers = {
         resourceId: row.id,
         serverId: row.serverId,
       });
-      return agents;
-    });
-    await M.auditKnowledge(d, 'knowledge.base.deleted', row.id, {
-      unboundAgents: unbound.map((e) => e.agent_id),
+      await M.writeAuditTx(tx, d, 'knowledge.base.deleted', row.id, {
+        unboundAgents: agents.map((e) => e.agent_id),
+      });
     });
   }),
   duplicate: M.os.bases.duplicate.handler(async ({ input, context }) => {
@@ -281,17 +287,16 @@ export const baseHandlers = {
       slug = suf('-copy');
       for (let i = 2; await K.baseSlugExists(d.db, slug); i += 1) slug = suf(`-${i}`);
     }
-    const row = await createBase(d, {
-      ...src,
-      slug,
-      name: input.body.name ?? `${src.name.slice(0, 117)} 副本`,
-      description: input.body.description ?? src.description,
-    });
-    await M.auditKnowledge(d, 'knowledge.base.duplicated', row.id, {
-      sourceId: src.id,
-      slug: row.slug,
-    });
-    return row;
+    return createBase(
+      d,
+      {
+        ...src,
+        slug,
+        name: input.body.name ?? `${src.name.slice(0, 117)} 副本`,
+        description: input.body.description ?? src.description,
+      },
+      { action: 'knowledge.base.duplicated', input: { sourceId: src.id, slug } },
+    );
   }),
   folders: M.os.bases.folders.handler(async ({ input, context }) => {
     const base = await M.authBase(context, input.params.id);
@@ -305,12 +310,16 @@ export const baseHandlers = {
     if (name.includes('/')) bad('文件夹名称不能包含 "/"');
     try {
       return M.withCreated(
-        await K.createFolder(context.db, {
-          baseId: base.id,
-          parentId: parent?.id ?? null,
-          name,
-          path: parent ? `${parent.path}/${name}` : `/${name}`,
-        }),
+        await K.createFolder(
+          context.db,
+          {
+            baseId: base.id,
+            parentId: parent?.id ?? null,
+            name,
+            path: parent ? `${parent.path}/${name}` : `/${name}`,
+          },
+          M.auditEntry(M.depsOf(context), 'knowledge.folder.created', undefined, { baseId: base.id, name }),
+        ),
       );
     } catch (err) {
       if (isPgCode(err, '23505')) conf('同级下已有同名文件夹');
@@ -325,24 +334,43 @@ export const baseHandlers = {
     const base = await M.authBase(context, input.params.id, 'knowledge.content.manage');
     const ex = await K.findTagByName(context.db, base.id, input.body.name);
     if (ex) return M.withCreated(ex);
-    const row = await K.upsertTag(context.db, base.id, input.body.name);
-    await M.auditKnowledge(M.depsOf(context), 'knowledge.tag.created', row.id, {
-      baseId: row.baseId,
-    });
+    const row = await K.upsertTag(
+      context.db,
+      base.id,
+      input.body.name,
+      M.auditEntry(M.depsOf(context), 'knowledge.tag.created', undefined, { baseId: base.id }),
+    );
     return M.withCreated(row);
   }),
 };
 
 export const folderHandlers = {
   remove: M.os.folders.remove.handler(async ({ input, context }) => {
-    await M.authFolder(context, input.params.folderId, 'knowledge.content.manage');
-    if (!(await K.deleteFolder(context.db, input.params.folderId))) M.notFound('文件夹');
+    const cur = await M.authFolder(context, input.params.folderId, 'knowledge.content.manage');
+    const del = await K.deleteFolder(
+      context.db,
+      cur.id,
+      M.auditEntry(M.depsOf(context), 'knowledge.folder.deleted', cur.id, {
+        baseId: cur.baseId,
+        path: cur.path,
+      }),
+    );
+    if (!del) M.notFound('文件夹');
   }),
   update: M.os.folders.update.handler(async ({ input, context }) => {
     const cur = await M.authFolder(context, input.params.folderId, 'knowledge.content.manage');
     if (input.body.name?.includes('/')) bad('文件夹名称不能包含 "/"');
     try {
-      return M.withCreated((await K.updateFolder(context.db, cur.id, input.body)) ?? cur);
+      const upd = await K.updateFolder(
+        context.db,
+        cur.id,
+        input.body,
+        M.auditEntry(M.depsOf(context), 'knowledge.folder.updated', cur.id, {
+          baseId: cur.baseId,
+          ...M.defined({ name: input.body.name, parentId: input.body.parentId }),
+        }),
+      );
+      return M.withCreated(upd ?? cur);
     } catch (err) {
       if (isPgCode(err, '23505')) conf('同级下已有同名文件夹');
       throw err;
@@ -352,14 +380,18 @@ export const folderHandlers = {
 
 export const tagHandlers = {
   update: M.os.tags.update.handler(async ({ input, context }) => {
-    await M.authTag(context, input.params.tagId, 'knowledge.content.manage');
+    const tag = await M.authTag(context, input.params.tagId, 'knowledge.content.manage');
     try {
-      const row = await K.updateTag(context.db, input.params.tagId, input.body.name);
+      const row = await K.updateTag(
+        context.db,
+        tag.id,
+        input.body.name,
+        M.auditEntry(M.depsOf(context), 'knowledge.tag.renamed', tag.id, {
+          name: input.body.name,
+          baseId: tag.baseId,
+        }),
+      );
       if (!row) M.notFound('标签');
-      await M.auditKnowledge(M.depsOf(context), 'knowledge.tag.renamed', row.id, {
-        name: row.name,
-        baseId: row.baseId,
-      });
       return M.withCreated(row);
     } catch (err) {
       if (isPgCode(err, '23505')) conf('同名标签已存在');
@@ -368,10 +400,12 @@ export const tagHandlers = {
   }),
   remove: M.os.tags.remove.handler(async ({ input, context }) => {
     const tag = await M.authTag(context, input.params.tagId, 'knowledge.content.manage');
-    if (!(await K.deleteTag(context.db, tag.id))) M.notFound('标签');
-    await M.auditKnowledge(M.depsOf(context), 'knowledge.tag.deleted', tag.id, {
-      baseId: tag.baseId,
-    });
+    const del = await K.deleteTag(
+      context.db,
+      tag.id,
+      M.auditEntry(M.depsOf(context), 'knowledge.tag.deleted', tag.id, { baseId: tag.baseId }),
+    );
+    if (!del) M.notFound('标签');
   }),
 };
 

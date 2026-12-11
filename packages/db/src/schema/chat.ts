@@ -262,7 +262,24 @@ export const agentRuns = pgTable(
       'agent_runs_subject_check',
       sql`(${t.subjectKind} = 'user' and ${t.initiatedBy} is not null and ${t.serviceId} is null) or (${t.subjectKind} = 'service' and ${t.initiatedBy} is null and ${t.serviceId} in (${sqlList(serviceIdSchema.options)}))`,
     ),
-    index('agent_runs_initiated_by_idx').on(t.initiatedBy),
+    index('agent_runs_unstarted_created_idx')
+      .on(t.createdAt)
+      .where(sql`${t.startedAt} is null`),
+    index('agent_runs_initiated_started_idx')
+      .on(t.initiatedBy, t.startedAt.desc().nullsLast(), t.id.desc().nullsFirst())
+      .where(sql`${t.initiatedBy} is not null`),
+    index('agent_runs_initiated_created_idx')
+      .on(t.initiatedBy, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst())
+      .where(sql`${t.initiatedBy} is not null`),
+    index('agent_runs_department_started_idx')
+      .on(t.departmentId, t.startedAt)
+      .where(sql`${t.departmentId} is not null`),
+    index('agent_runs_schedule_created_idx')
+      .on(t.scheduleId, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst())
+      .where(sql`${t.scheduleId} is not null`),
+    index('agent_runs_provider_idx')
+      .on(t.providerId)
+      .where(sql`${t.providerId} is not null`),
     index('agent_runs_initiated_agent_created_idx')
       .on(t.initiatedBy, t.agentId, t.createdAt.desc())
       .where(sql`${t.initiatedBy} is not null`),
@@ -457,9 +474,6 @@ export const approvalRequests = pgTable(
       .where(sql`${t.supersededAt} is null`),
     uniqueIndex('approval_requests_openui_idx')
       .on(t.conversationId, t.serverId, t.toolName, t.decisionHash)
-      .where(sql`${t.runId} is null`),
-    index('approval_requests_conversation_idx')
-      .on(t.conversationId)
       .where(sql`${t.runId} is null`),
   ],
 );

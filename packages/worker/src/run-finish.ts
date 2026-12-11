@@ -1,7 +1,7 @@
+import type { Logger } from '@agentport/core/logger';
 import { type Database, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, eq, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm';
-import type { Logger } from 'pino';
 
 import { clearRunCancel, publishChannelEventSafely, publishRun } from './runner-client.js';
 
@@ -109,7 +109,7 @@ export async function notifyRunTerminal(
     let schedRecipient: string | null = null;
     if (row.trigger === 'schedule' && row.scheduleId !== null) {
       const sched = await repo.ops.getSchedule(db, row.scheduleId);
-      schedRecipient = sched?.createdBy ?? row.initiatedBy;
+      schedRecipient = sched?.executeAsBusinessId ?? row.initiatedBy;
       if (schedRecipient) {
         await repo.notifications.createScheduleFailedNotification(db, {
           businessId: schedRecipient,

@@ -31,7 +31,7 @@ export async function requestToolApproval(
   const approval = await app.db.transaction(async (tx) => {
     const run = await repo.runs.lockRunForApproval(tx, runId);
     if (run?.status !== 'running' && run?.status !== 'queued') return null;
-    const tool = await getRunApprovalTool(tx, runId, serverId, toolName);
+    const tool = await getRunApprovalTool(tx, runId, serverId, toolName, app.config.APP_SECRET_KEY);
     if (!tool) return null;
     const decision = await evaluateLockedApproval(tx, runId, serverId, tool);
     if (decision?.effectiveMode !== 'ask' || decision.decisionHash !== expected.decisionHash) return null;
@@ -184,7 +184,12 @@ function handlerFor(app: AppContext, serverId: string, runId: string | null): Mc
         ...(runId === null
           ? {}
           : {
-              evaluateApproval: createApprovalEvaluator({ db: app.db, runId, serverId }),
+              evaluateApproval: createApprovalEvaluator({
+                db: app.db,
+                runId,
+                serverId,
+                secretKey: app.config.APP_SECRET_KEY,
+              }),
               isRunActive: async () =>
                 (await repo.runs.isRunActive(app.db, runId)) && !(await isRunCancelRequested(runId)),
               onApprovalRequired: async (toolName, args, decision) => {

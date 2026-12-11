@@ -1,4 +1,4 @@
-import { type ComponentType, lazy, Suspense } from 'react';
+import { Component, type ComponentType, lazy, type ReactNode, Suspense } from 'react';
 
 import { CARD_RENDERERS } from './cards.js';
 import { CONTENT_RENDERERS } from './content.js';
@@ -22,10 +22,32 @@ const CHART_NAMES = [
 type ChartName = (typeof CHART_NAMES)[number];
 
 let chartsPromise: Promise<typeof import('./charts.js')> | undefined;
-const loadCharts = () => (chartsPromise ??= import('./charts.js'));
+const loadCharts = () =>
+  (chartsPromise ??= import('./charts.js').catch((err) => {
+    chartsPromise = undefined;
+    throw err;
+  }));
 const CHART_FALLBACK = <div className="h-48 animate-pulse rounded-lg bg-sunken" />;
 
 const NULL: AnyRenderer = () => null;
+
+class ChartErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+  state = { hasError: false };
+  static getDerivedStateFromError = () => ({ hasError: true });
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          role="alert"
+          className="flex h-48 items-center justify-center rounded-card border border-line bg-sunken px-4 text-sm text-muted-foreground"
+        >
+          图表渲染失败
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const lazyChart = (name: ChartName): AnyRenderer => {
   const LazyChart = lazy<AnyRenderer>(async () => {
@@ -34,9 +56,11 @@ const lazyChart = (name: ChartName): AnyRenderer => {
   });
   return function LazyChartShell(props: RenderProps<never>) {
     return (
-      <Suspense fallback={CHART_FALLBACK}>
-        <LazyChart {...props} />
-      </Suspense>
+      <ChartErrorBoundary>
+        <Suspense fallback={CHART_FALLBACK}>
+          <LazyChart {...props} />
+        </Suspense>
+      </ChartErrorBoundary>
     );
   };
 };

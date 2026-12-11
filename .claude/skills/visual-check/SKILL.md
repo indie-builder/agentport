@@ -24,7 +24,7 @@ PG/Redis/应用服务、不把业务栈作为默认验收对象。
 - PostgreSQL 已运行（`bun run infra:up` 或 `docker compose ps` 能看到 `postgres`）。
 - 本机已有 `scripts/visual-shots.mjs` 钉住的 Redis 镜像：脚本用 `--pull=never`，不会自动拉取。
 - 首次或依赖改动后先构建 api 所需包：
-  `bun run --filter @agentport/shared --filter @agentport/db --filter @agentport/core build`
+  `bun run emit:dist`
 - 隔离模式默认占用 3000 / 5173 端口，要求空闲；可用环境变量 `VISUAL_API_PORT` / `VISUAL_WEB_PORT` 覆盖这两个端口（脚本不支持随机端口）。被占用时不得停其他会话或用户的服务，可复用已获授权的测试栈（`--base-url`）、换端口或另行隔离启动；脚本不会杀别人的进程。
 
 ## 用法
@@ -65,6 +65,5 @@ bun scripts/visual-shots.mjs --route /agents --base-url http://localhost:5173
 - 仅桌面视口；项目不做移动端适配。
 - 登录依赖 `.env` 管理员凭据；登录页变更时需同步脚本里的选择器。
 - 隔离模式依赖 Docker 与本机已缓存的 Redis 镜像；默认占用 3000 / 5173（可用 `VISUAL_API_PORT` / `VISUAL_WEB_PORT` 覆盖）。
-- `--seed dev-data` 较重且依赖沙箱/模型，失败只提示，不阻塞截图。
 - 自动打开仅 macOS（其他平台打印路径）。
 - 截图产物在 `.visual/`（已 gitignore），不要提交。

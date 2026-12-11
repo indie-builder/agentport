@@ -11,34 +11,54 @@ import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
 import * as C from './crud.js';
+import { assertKnowledgeDocumentQuota } from './governance.js';
 import {
+  auditInTx,
   clampDocumentTitle,
   disableDocumentsBySourceTx,
+  INSERT_CHUNK,
+  type KnowledgeAuditEntry,
+  type KnowledgeBaseRow,
+  type KnowledgeChunkRow,
   type KnowledgeDocumentRow,
   type KnowledgeJobRow,
+  type KnowledgeModelProfileRow,
   type KnowledgeSourceRangeRow,
   type KnowledgeSourceRow,
   type KnowledgeSyncItemRow,
   type KnowledgeSyncRunRow,
+  type KnowledgeVersionRow,
+  type KnowledgeWikiPageRow,
+  type KnowledgeWikiVersionRow,
   markWikiStaleByDocumentsTx,
   pageLimit,
   type PageOptions,
   rangeCoversPathSql,
+  runWithAudit,
   type SourceDocumentPatch,
   type SourceReadSnapshot,
   sourceSnapshotMatchesTx,
 } from './knowledge-bases.js';
+import { upsertManagedServer } from './servers.js';
 
 const {
   knowledgeBases: kb,
+  knowledgeChunks: kc,
   knowledgeDocuments: kd,
   knowledgeDocumentSourceRanges: kdsr,
+  knowledgeDocumentTags: kdt,
   knowledgeDocumentVersions: kdv,
+  knowledgeFolders: kf,
   knowledgeJobs: kj,
+  knowledgeModelProfiles: kmp,
   knowledgeSourceRanges: ksr,
   knowledgeSources: ks,
   knowledgeSyncItems: ksi,
   knowledgeSyncRuns: ksrn,
+  knowledgeTags: kt,
+  knowledgeWikiPages: kwp,
+  knowledgeWikiSources: kws,
+  knowledgeWikiVersions: kwv,
 } = S;
 
 type RangeInput = Pick<KnowledgeSourceRangeRow, 'kind' | 'externalId' | 'ref' | 'paths' | 'enabled'>;
@@ -106,10 +126,13 @@ export const createSource = (
     typeof ks.$inferInsert,
     'id' | 'status' | 'cursor' | 'lastSyncAt' | 'lastSyncStatus' | 'lastError' | 'createdAt' | 'updatedAt'
   > & { ranges: RangeInput[] },
+  audit?: KnowledgeAuditEntry,
 ) =>
   db.transaction(async (tx) => {
     const source = await C.insertOne(tx, ks, { id: newId('knowledgeSource'), ...fields });
-    return { source, ranges: await replaceRangesTx(tx, source.id, ranges) };
+    const savedRanges = await replaceRangesTx(tx, source.id, ranges);
+    await auditInTx(tx, audit && { target: source.id, ...audit });
+    return { source, ranges: savedRanges };
   });
 
 export const getSource = (db: Database, id: string) => C.getById(db, ks, id);
@@ -132,9 +155,16 @@ export const updateSource = (
       | 'lastError'
     >
   >,
-) => C.updateById(db, ks, id, C.patchFields(patch, { updatedAt: new Date() }));
+  audit?: KnowledgeAuditEntry,
+) =>
+  runWithAudit(
+    db,
+    audit,
+    (h) => C.updateById(h, ks, id, C.patchFields(patch, { updatedAt: new Date() })),
+    (row) => (row && audit ? { target: row.id, ...audit } : undefined),
+  );
 
-export const deleteSource = (db: Database, id: string, documents: 'keep' | 'delete') =>
+export const deleteSource = (db: Database, id: string, documents: 'keep' | 'delete', audit?: KnowledgeAuditEntry) =>
   db.transaction(async (tx) => {
     if (!(await C.forUpd(tx, ks, eq(ks.id, id)))) return null;
     const rows = await tx
@@ -148,6 +178,7 @@ export const deleteSource = (db: Database, id: string, documents: 'keep' | 'dele
     await markWikiStaleByDocumentsTx(tx, docIds);
     if (documents === 'delete' && docIds.length) await tx.delete(kd).where(inArray(kd.id, docIds));
     await tx.delete(ks).where(eq(ks.id, id));
+    await auditInTx(tx, audit && { target: id, ...audit });
     return { documents, affected: affected.length };
   });
 
@@ -167,6 +198,7 @@ export const replaceSourceScope = (
       ranges: RangeInput[];
     }
   >,
+  audit?: KnowledgeAuditEntry,
 ) =>
   db.transaction(async (tx) => {
     if (!(await C.forUpd(tx, ks, eq(ks.id, sourceId))))
@@ -209,6 +241,7 @@ export const replaceSourceScope = (
       disabledDocumentIds.push(d.id);
     }
     await markWikiStaleByDocumentsTx(tx, disabledDocumentIds);
+    await auditInTx(tx, audit && { target: source.id, ...audit });
     return { source, ranges, disabledDocumentIds };
   });
 
@@ -258,7 +291,7 @@ export const setDocumentSourceRanges = (
 
 // ── Sync Runs & Items ──
 
-export const createSyncJob = (db: Database, sourceId: string) =>
+export const createSyncJob = (db: Database, sourceId: string, audit?: KnowledgeAuditEntry) =>
   db.transaction(async (tx) => {
     await C.lockKnowledgeSyncSource(tx, sourceId);
     const src = await C.getById(tx, ks, sourceId);
@@ -283,6 +316,7 @@ export const createSyncJob = (db: Database, sourceId: string) =>
       status: 'queued',
       payload: { type: 'sync', sourceId, syncRunId: runId },
     });
+    await auditInTx(tx, audit && { target: sourceId, ...audit });
     return { status: 'created', job, run } as const;
   });
 
@@ -328,6 +362,7 @@ export const createDocumentRetryJob = (
     payload: KnowledgeJobPayload;
     faqDraftBinding?: { versionId: string; jobKey: 'indexingJobId' | 'faqImportJobId' } | null;
   },
+  audit?: KnowledgeAuditEntry,
 ) =>
   db.transaction(async (tx) => {
     if (i.baseId !== null) {
@@ -363,6 +398,7 @@ export const createDocumentRetryJob = (
       );
       if (!bound) throw new AppError('CONFLICT', '目标 FAQ 草稿已变化，请刷新后重试');
     }
+    await auditInTx(tx, audit && { target: i.documentId, ...audit });
     return created;
   });
 
@@ -545,3 +581,189 @@ export const finishJob = (db: Database, id: string, i: FinishJobInput) =>
       .where(eq(ks.id, sourceId));
     return row;
   });
+
+// ── Model Profiles & Package Import ──
+
+export const createModelProfile = (
+  db: DbHandle,
+  i: Omit<typeof kmp.$inferInsert, 'id' | 'createdAt' | 'updatedAt'>,
+  audit?: KnowledgeAuditEntry,
+) =>
+  runWithAudit(
+    db,
+    audit,
+    (h) => C.insertOne(h, kmp, { id: newId('knowledgeModelProfile'), ...i }),
+    (row) => audit && { target: row.id, ...audit },
+  );
+
+export const listModelProfiles = (db: Database) =>
+  db
+    .select({
+      ...C.pickCols(
+        kmp,
+        'id',
+        'kind',
+        'name',
+        'endpointUrl',
+        'model',
+        'dimensions',
+        'embeddingProtocol',
+        'imageInputEnabled',
+        'enabled',
+        'createdAt',
+        'updatedAt',
+      ),
+      hasSecret: sql<boolean>`${kmp.secretsEncrypted} is not null`,
+    })
+    .from(kmp)
+    .orderBy(asc(kmp.kind), asc(kmp.name));
+
+export const getModelProfileWithSecret = (db: Database, id: string) => C.getById(db, kmp, id);
+export const findModelProfileByName = (db: DbHandle, kind: KnowledgeModelProfileRow['kind'], name: string) =>
+  C.getOne(db, kmp, eq(kmp.kind, kind), eq(kmp.name, name));
+export const deleteModelProfile = (db: Database, id: string, audit?: KnowledgeAuditEntry) =>
+  runWithAudit(
+    db,
+    audit,
+    (h) => C.deleteById(h, kmp, id),
+    (ok) => (ok && audit ? { target: id, ...audit } : undefined),
+  );
+export const updateModelProfile = (
+  db: Database,
+  id: string,
+  patch: C.PatchOf<
+    Pick<
+      KnowledgeModelProfileRow,
+      | 'name'
+      | 'endpointUrl'
+      | 'model'
+      | 'dimensions'
+      | 'embeddingProtocol'
+      | 'imageInputEnabled'
+      | 'secretsEncrypted'
+      | 'enabled'
+    >
+  >,
+  audit?: KnowledgeAuditEntry,
+) =>
+  runWithAudit(
+    db,
+    audit,
+    (h) => C.updateById(h, kmp, id, C.patchFields(patch, { updatedAt: new Date() })),
+    (row) => (row && audit ? { target: row.id, ...audit } : undefined),
+  );
+
+type ImpDoc = Omit<
+  KnowledgeDocumentRow,
+  | 'baseId'
+  | 'sourceConnectionId'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'summary'
+  | 'summaryStatus'
+  | 'summaryVersionId'
+  | 'summaryGeneratedAt'
+  | 'summaryError'
+> & {
+  tagIds: string[];
+  versions: Array<
+    Omit<KnowledgeVersionRow, 'documentId' | 'embeddingProfileId' | 'createdAt'> & {
+      chunks: Array<
+        Omit<
+          KnowledgeChunkRow,
+          'baseId' | 'documentId' | 'versionId' | 'folderId' | 'embedding' | 'searchVector' | 'createdAt' | 'updatedAt'
+        >
+      >;
+    }
+  >;
+};
+
+type ImpWiki = Omit<KnowledgeWikiPageRow, 'baseId' | 'createdAt' | 'updatedAt'> & {
+  versions: Array<Omit<KnowledgeWikiVersionRow, 'pageId' | 'createdAt'>>;
+  sources: Array<{
+    documentId: string | null;
+    versionId: string | null;
+    chunkId: string | null;
+    stale: boolean;
+  }>;
+};
+
+export async function importKnowledgePackage(
+  db: Database,
+  i: {
+    baseId: string;
+    serverId: string;
+    ownerBusinessId: string | null;
+    base: Omit<KnowledgeBaseRow, 'id' | 'serverId' | 'ownerBusinessId' | 'createdAt' | 'updatedAt'>;
+    folders: Array<{ id: string; parentId: string | null; name: string; path: string }>;
+    tags: Array<{ id: string; name: string }>;
+    documents: ImpDoc[];
+    wikiPages: ImpWiki[];
+    audit?: KnowledgeAuditEntry;
+  },
+) {
+  await db.transaction(async (tx) => {
+    await upsertManagedServer(tx, {
+      kind: 'knowledge',
+      resourceId: i.baseId,
+      slug: i.base.slug,
+      ownerBusinessId: i.ownerBusinessId,
+      serverId: i.serverId,
+    });
+    await tx.insert(kb).values({
+      ...i.base,
+      id: i.baseId,
+      serverId: i.serverId,
+      ownerBusinessId: i.ownerBusinessId,
+    });
+    await assertKnowledgeDocumentQuota(tx, i.baseId, i.documents.length);
+    for (const f of [...i.folders].sort((a, b) => a.path.length - b.path.length)) {
+      await tx.insert(kf).values({ ...f, baseId: i.baseId });
+    }
+    if (i.tags.length) await tx.insert(kt).values(i.tags.map((t) => ({ ...t, baseId: i.baseId })));
+    for (const doc of i.documents) {
+      const { tagIds, versions, currentVersionId, ...cols } = doc;
+      await tx.insert(kd).values({ ...cols, baseId: i.baseId, sourceConnectionId: null, currentVersionId: null });
+      for (const ver of versions) {
+        const { chunks, parentVersionId: _, ...vCols } = ver;
+        await tx.insert(kdv).values({
+          ...vCols,
+          documentId: doc.id,
+          parentVersionId: null,
+          embeddingProfileId: i.base.embeddingProfileId,
+        });
+        await C.insertBatched(
+          tx,
+          kc,
+          chunks.map((c) => ({
+            ...c,
+            baseId: i.baseId,
+            documentId: doc.id,
+            versionId: ver.id,
+            folderId: doc.folderId,
+            embedding: null,
+          })),
+          INSERT_CHUNK,
+        );
+      }
+      for (const ver of versions) {
+        if (ver.parentVersionId !== null) {
+          await tx.update(kdv).set({ parentVersionId: ver.parentVersionId }).where(eq(kdv.id, ver.id));
+        }
+      }
+      if (currentVersionId !== null) await tx.update(kd).set({ currentVersionId }).where(eq(kd.id, doc.id));
+      if (tagIds.length) await tx.insert(kdt).values(tagIds.map((tagId) => ({ documentId: doc.id, tagId })));
+    }
+    for (const page of i.wikiPages) {
+      const { versions, sources, parentId: _, currentVersionId, ...pCols } = page;
+      await tx.insert(kwp).values({ ...pCols, baseId: i.baseId, parentId: null, currentVersionId: null });
+      for (const v of versions) await tx.insert(kwv).values({ ...v, pageId: page.id });
+      if (currentVersionId !== null) await tx.update(kwp).set({ currentVersionId }).where(eq(kwp.id, page.id));
+      if (sources.length) await tx.insert(kws).values(sources.map((s) => ({ ...s, pageId: page.id })));
+    }
+    for (const page of i.wikiPages) {
+      if (page.parentId !== null) await tx.update(kwp).set({ parentId: page.parentId }).where(eq(kwp.id, page.id));
+    }
+    await auditInTx(tx, i.audit && { target: i.baseId, ...i.audit });
+  });
+}

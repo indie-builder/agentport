@@ -13,15 +13,31 @@ const RELEASE_LOCK_LUA =
   "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
 const COMMIT_DONE_LUA =
   "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]); return 1 else return 0 end";
+const RENEW_LOCK_LUA =
+  "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('EXPIRE', KEYS[1], ARGV[2]) else return 0 end";
 
-type IdempotencyRecord<T> =
-  { state: 'in_progress'; requestHash: string; owner: string } | { state: 'done'; requestHash: string; value?: T };
+type IdempotencyRecord<T, R = never> =
+  | { state: 'in_progress'; requestHash: string; owner: string }
+  | { state: 'retry'; requestHash: string; recovery: R }
+  | { state: 'done'; requestHash: string; value?: T };
 
 export interface IdempotencyOptions {
   scope: string;
   actor: string;
   payload: unknown;
+  inProgressTtlSeconds?: number | undefined;
+  renewIntervalMs?: number | undefined;
 }
+
+export interface IdempotencyControl<R = never> {
+  recovery: R | undefined;
+  checkpoint: (recovery: R) => Promise<void>;
+}
+
+const logCommitFailure = (ctx: RequestContext, opts: IdempotencyOptions, err: unknown, msg: string) => {
+  const fn = typeof ctx.log.error === 'function' ? ctx.log.error.bind(ctx.log) : ctx.log.warn.bind(ctx.log);
+  fn({ err, scope: opts.scope }, msg);
+};
 
 type RedisEntry = {
   client: RedisClient;
@@ -85,39 +101,41 @@ export function readIdempotencyKey(ctx: RequestContext): string | undefined {
   return raw;
 }
 
-export async function withIdempotency<T>(
+export async function withIdempotency<T, R = never>(
   ctx: RequestContext,
   opts: IdempotencyOptions,
-  fn: () => Promise<T>,
+  fn: (control: IdempotencyControl<R>) => Promise<T>,
 ): Promise<T> {
   const key = readIdempotencyKey(ctx);
-  if (key === undefined) return fn();
+  if (key === undefined) return fn({ recovery: undefined, checkpoint: async () => undefined });
 
+  const lockTtl = opts.inProgressTtlSeconds ?? IN_PROGRESS_TTL_SECONDS;
+  const renewMs = opts.renewIntervalMs ?? Math.max(50, Math.floor((lockTtl * 1000) / 3));
   const requestHash = sha256Hex(canonicalJson(opts.payload));
   const redisKey = `http:idem:${opts.scope}:${opts.actor}:${sha256Hex(key)}`;
   const inProgress = JSON.stringify({
     state: 'in_progress',
     requestHash,
     owner: crypto.randomUUID(),
-  } satisfies IdempotencyRecord<T>);
+  } satisfies IdempotencyRecord<T, R>);
 
   let redis: RedisClient;
   let acquired: boolean;
   try {
     redis = await getRedis(ctx.config.REDIS_URL);
-    acquired = (await redis.send('SET', [redisKey, inProgress, 'EX', String(IN_PROGRESS_TTL_SECONDS), 'NX'])) !== null;
+    acquired = (await redis.send('SET', [redisKey, inProgress, 'EX', String(lockTtl), 'NX'])) !== null;
   } catch (err) {
     if (err instanceof AppError) throw err;
     throw new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { cause: err, retryable: true });
   }
 
+  let recovery: R | undefined;
   if (!acquired) {
     let raw: string | null;
     try {
       raw = await redis.get(redisKey);
       if (raw === null) {
-        acquired =
-          (await redis.send('SET', [redisKey, inProgress, 'EX', String(IN_PROGRESS_TTL_SECONDS), 'NX'])) !== null;
+        acquired = (await redis.send('SET', [redisKey, inProgress, 'EX', String(lockTtl), 'NX'])) !== null;
         if (!acquired) raw = await redis.get(redisKey);
       }
     } catch (err) {
@@ -126,32 +144,90 @@ export async function withIdempotency<T>(
 
     if (!acquired) {
       if (raw === null) fail('CONFLICT', IDEMPOTENCY_IN_PROGRESS_MESSAGE);
-      let existing: IdempotencyRecord<T>;
+      let existing: IdempotencyRecord<T, R>;
       try {
-        existing = JSON.parse(raw) as IdempotencyRecord<T>;
+        existing = JSON.parse(raw) as IdempotencyRecord<T, R>;
       } catch (err) {
         throw new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { cause: err, retryable: true });
       }
       if (existing.requestHash !== requestHash) fail('CONFLICT', IDEMPOTENCY_CONFLICT_MESSAGE);
       if (existing.state === 'in_progress') fail('CONFLICT', IDEMPOTENCY_IN_PROGRESS_MESSAGE);
-      ctx.responseHeaders.set('idempotency-replayed', 'true');
-      return existing.value as T;
+      if (existing.state === 'retry') {
+        let claimed: unknown;
+        try {
+          claimed = await evalRedis(ctx.config.REDIS_URL, COMMIT_DONE_LUA, redisKey, raw, inProgress, String(lockTtl));
+        } catch (err) {
+          throw new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { cause: err, retryable: true });
+        }
+        if (Number(claimed) !== 1) fail('CONFLICT', IDEMPOTENCY_IN_PROGRESS_MESSAGE);
+        recovery = existing.recovery;
+      } else {
+        ctx.responseHeaders.set('idempotency-replayed', 'true');
+        return existing.value as T;
+      }
     }
   }
 
+  let savedRecovery: R | undefined = recovery;
+  let stopped = false;
+  const renewState: { inflight: Promise<void> | null } = { inflight: null };
+  const renewTimer = setInterval(() => {
+    if (stopped || renewState.inflight !== null) return;
+    renewState.inflight = evalRedis(ctx.config.REDIS_URL, RENEW_LOCK_LUA, redisKey, inProgress, String(lockTtl))
+      .then((renewed) => {
+        if (Number(renewed) !== 1) {
+          stopped = true;
+          clearInterval(renewTimer);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        renewState.inflight = null;
+      });
+  }, renewMs);
+  renewTimer.unref?.();
+  const stopRenew = async () => {
+    stopped = true;
+    clearInterval(renewTimer);
+    if (renewState.inflight) await renewState.inflight;
+  };
+
   let result: T;
   try {
-    result = await fn();
+    result = await fn({
+      recovery,
+      checkpoint: async (next) => {
+        savedRecovery = next;
+      },
+    });
   } catch (err) {
-    await evalRedis(ctx.config.REDIS_URL, RELEASE_LOCK_LUA, redisKey, inProgress).catch(() => undefined);
+    await stopRenew();
+    if (savedRecovery !== undefined) {
+      const retryPayload = JSON.stringify({
+        state: 'retry',
+        requestHash,
+        recovery: savedRecovery,
+      } satisfies IdempotencyRecord<T, R>);
+      await evalRedis(
+        ctx.config.REDIS_URL,
+        COMMIT_DONE_LUA,
+        redisKey,
+        inProgress,
+        retryPayload,
+        String(COMPLETED_TTL_SECONDS),
+      ).catch((commitErr) => logCommitFailure(ctx, opts, commitErr, 'failed to persist idempotency retry checkpoint'));
+    } else {
+      await evalRedis(ctx.config.REDIS_URL, RELEASE_LOCK_LUA, redisKey, inProgress).catch(() => undefined);
+    }
     throw err;
   }
 
+  await stopRenew();
   const donePayload = JSON.stringify({
     state: 'done',
     requestHash,
     ...(result === undefined ? {} : { value: result }),
-  } satisfies IdempotencyRecord<T>);
+  } satisfies IdempotencyRecord<T, R>);
   try {
     await evalRedis(
       ctx.config.REDIS_URL,
@@ -162,8 +238,7 @@ export async function withIdempotency<T>(
       String(COMPLETED_TTL_SECONDS),
     );
   } catch (err) {
-    ctx.log.warn({ err, scope: opts.scope }, 'failed to persist idempotency result');
-    await evalRedis(ctx.config.REDIS_URL, RELEASE_LOCK_LUA, redisKey, inProgress).catch(() => undefined);
+    logCommitFailure(ctx, opts, err, 'failed to persist idempotency result; keeping in-progress lock until ttl expiry');
   }
   return result;
 }

@@ -3,7 +3,7 @@ name: react-hook-form
 description: React Hook Form performance optimization for client-side form validation using useForm, useWatch, useController, useFieldArray, the subscribe() API, and the Watch / FormStateSubscribe / FieldArray render-prop components. Covers RHF 7.82 additions including resetDefaultValues() and the disabled field-array option. This skill should be used when building client-side controlled forms with React Hook Form library. This skill does NOT cover React 19 Server Actions, useActionState, or server-side form handling (use react-19 skill for those).
 ---
 
-> **Project convention (applies to this file and the linked references):** Use the shared `useZodForm` wrapper from `packages/web/src/lib/use-zod-form.ts` (Zod resolver; submit-time validation, `onChange` revalidation) with the repo's Zod schemas instead of calling `useForm` directly. Form controls come from `components/ui/`, built on Base UI and shadcn/ui; use those with `useController`/`Controller` wiring. Do not add Radix or MUI, and ignore the MUI/Ant Design examples.
+> **Project convention (applies to this file and the linked references):** Use the shared `useZodForm` wrapper from `packages/web/src/lib/use-zod-form.ts` (Zod resolver; submit-time validation, `onChange` revalidation) with the repo's Zod schemas instead of calling `useForm` directly. Form controls come from `components/ui/`, built on `@ui-sdk/react` and `shadcn/ui`; use those with `useController`/`Controller` wiring (see `packages/web/AGENTS.md`). Do not add Radix or MUI, and ignore the MUI/Ant Design examples.
 
 # React Hook Form Best Practices by Community
 

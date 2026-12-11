@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import * as C from '@agentport/core';
@@ -200,51 +200,79 @@ async function writeFaqVer(
   d: M.KnowledgeDeps,
   p: {
     base: M.BaseRow;
-    doc: M.DocumentRow;
+    docId: string;
     faq: S.KnowledgeFaq;
     title: string;
     tags: string[] | undefined;
     parentId: string | null;
     action: string;
+    createDoc?: Omit<
+      Parameters<typeof K.createDocument>[1],
+      'baseId' | 'sourceType' | 'sourceId' | 'sourceUrl' | 'sourcePath' | 'contentKind'
+    >;
+    docPatch?: Parameters<typeof K.updateDocument>[2];
   },
 ) {
-  if (p.tags !== undefined)
-    await K.setDocumentTags(
-      d.db,
-      p.doc.id,
-      p.tags.length ? (await K.upsertTags(d.db, p.base.id, p.tags)).map((t) => t.id) : [],
-    );
-  const art = await buildArtifact(d, p.doc.id, p.faq, p.title);
-  const job = await d.db.transaction(async (tx) => {
-    const j = await M.createJob(tx, {
-      baseId: p.base.id,
-      documentId: p.doc.id,
-      payload: {
-        type: 'ingest',
-        documentId: p.doc.id,
-        publish: 'draft',
-        versionId: art.id,
-        input: {
-          blobSha256: art.blobSha256,
-          filename: art.originalFilename,
-          mimeType: art.mimeType,
-          expectedCurrentVersionId: p.parentId,
+  const art = await buildArtifact(d, p.docId, p.faq, p.title);
+  let job: Awaited<ReturnType<typeof M.createJob>>;
+  try {
+    job = await d.db.transaction(async (tx) => {
+      if (p.createDoc) {
+        await K.createDocument(tx, {
+          ...p.createDoc,
+          id: p.docId,
+          baseId: p.base.id,
+          sourceType: 'manual',
+          sourceId: null,
+          sourceUrl: null,
+          sourcePath: null,
+          contentKind: 'faq',
+        });
+      } else if (p.docPatch && Object.keys(p.docPatch).length) {
+        await K.updateDocument(tx, p.docId, p.docPatch);
+      }
+      if (p.tags !== undefined)
+        await K.setDocumentTags(
+          tx,
+          p.docId,
+          p.tags.length ? (await K.upsertTags(tx, p.base.id, p.tags)).map((t) => t.id) : [],
+        );
+      const j = await M.createJob(tx, {
+        baseId: p.base.id,
+        documentId: p.docId,
+        payload: {
+          type: 'ingest',
+          documentId: p.docId,
+          publish: 'draft',
+          versionId: art.id,
+          input: {
+            blobSha256: art.blobSha256,
+            filename: art.originalFilename,
+            mimeType: art.mimeType,
+            expectedCurrentVersionId: p.parentId,
+          },
         },
-      },
+      });
+      await K.createVersion(tx, {
+        ...art,
+        documentId: p.docId,
+        origin: 'faq',
+        parentVersionId: p.parentId,
+        metadata: { publication: 'draft', indexingJobId: j.id },
+        faq: p.faq,
+        embeddingProfileId: p.base.embeddingProfileId,
+      });
+      await M.writeAuditTx(tx, d, p.action, p.docId, { title: p.title, question: p.faq.question });
+      return j;
     });
-    await K.createVersion(tx, {
-      ...art,
-      documentId: p.doc.id,
-      origin: 'faq',
-      parentVersionId: p.parentId,
-      metadata: { publication: 'draft', indexingJobId: j.id },
-      faq: p.faq,
-      embeddingProfileId: p.base.embeddingProfileId,
-    });
-    return j;
-  });
+  } catch (err) {
+    const dir = p.createDoc
+      ? C.knowledgeDocumentDir(d.config.KNOWLEDGE_DIR, p.docId)
+      : C.knowledgeVersionDir(d.config.KNOWLEDGE_DIR, p.docId, art.id);
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    throw err;
+  }
   await M.enqueueAfterCommit(d.log, job);
-  await M.auditKnowledge(d, p.action, p.doc.id, { title: p.title, question: p.faq.question });
   return job.id;
 }
 
@@ -267,16 +295,22 @@ async function publishVer(d: M.KnowledgeDeps, doc: M.DocumentRow, verId: string,
   if (!cnt?.count) C.fail('CONFLICT', 'FAQ 草稿索引尚未就绪，完成后再发布');
   const upd = await K.setCurrentVersion(d.db, doc.id, verId, undefined, {
     expectedCurrentVersionId: expId,
+    audit: M.auditEntry(d, 'knowledge.faq.published', doc.id, { baseId: doc.baseId, versionId: verId }),
   });
   if (!upd) C.fail('CONFLICT', 'FAQ 已停用、批次草稿或版本不可发布，请刷新后重试');
   return upd;
 }
 
 async function setEnabled(d: M.KnowledgeDeps, doc: M.DocumentRow, enabled: boolean) {
-  const upd = await K.updateDocument(d.db, doc.id, {
-    status: enabled ? (doc.currentVersionId ? 'ready' : 'pending') : 'disabled',
-    disabledReason: enabled ? null : 'manual',
-  });
+  const upd = await K.updateDocument(
+    d.db,
+    doc.id,
+    {
+      status: enabled ? (doc.currentVersionId ? 'ready' : 'pending') : 'disabled',
+      disabledReason: enabled ? null : 'manual',
+    },
+    M.auditEntry(d, 'knowledge.faq.status_updated', doc.id, { baseId: doc.baseId, enabled }),
+  );
   if (!upd) C.fail('NOT_FOUND', 'FAQ 不存在，可能已被删除');
   return upd;
 }
@@ -331,36 +365,25 @@ export const baseFaqHandlers = {
     await assertNoConflict(d, base.id, cleaned.faq);
     const title = b.title ?? cleaned.faq.question.slice(0, 300);
     await repo.governance.assertKnowledgeDocumentQuota(d.db, base.id);
-    const doc = await K.createDocument(d.db, {
-      baseId: base.id,
-      folderId: b.folderId,
+    const docId = newId('knowledgeDocument');
+    const jobId = await writeFaqVer(d, {
+      base,
+      docId,
+      faq: cleaned.faq,
       title,
-      sourceType: 'manual',
-      sourceId: null,
-      sourceUrl: null,
-      sourcePath: null,
-      mimeType: 'application/json',
-      sizeBytes: Buffer.byteLength(JSON.stringify(cleaned.faq), 'utf8'),
-      contentKind: 'faq',
-      metadata: { originalFilename: `${title}.faq.json` },
-    });
-    let jobId: string;
-    try {
-      jobId = await writeFaqVer(d, {
-        base,
-        doc,
-        faq: cleaned.faq,
+      tags: b.tags,
+      parentId: null,
+      action: 'knowledge.faq.created',
+      createDoc: {
+        folderId: b.folderId,
         title,
-        tags: b.tags,
-        parentId: null,
-        action: 'knowledge.faq.created',
-      });
-    } catch (err) {
-      await K.deleteDocument(d.db, doc.id).catch(() => undefined);
-      throw err;
-    }
+        mimeType: 'application/json',
+        sizeBytes: Buffer.byteLength(JSON.stringify(cleaned.faq), 'utf8'),
+        metadata: { originalFilename: `${title}.faq.json` },
+      },
+    });
     await repo.governance.notifyKnowledgeDocumentQuota(d.db, base.id);
-    return { documentId: doc.id, jobId, ...(cleaned.issues.length && { issues: cleaned.issues }) };
+    return { documentId: docId, jobId, ...(cleaned.issues.length && { issues: cleaned.issues }) };
   }),
   faqBatch: M.os.bases.faqBatch.handler(async ({ input, context }) => {
     const b = input.body;
@@ -376,6 +399,10 @@ export const baseFaqHandlers = {
           baseId: base.id,
           importBatchId: b.importBatchId,
           items: b.items.map(reqPublishIds),
+          audit: M.auditEntry(d, 'knowledge.faq.batch_published', base.id, {
+            importBatchId: b.importBatchId,
+            count: b.items.length,
+          }),
         });
         return {
           status: 200,
@@ -413,7 +440,12 @@ export const baseFaqHandlers = {
             const p = reqPublishIds(item);
             docs.set(doc.id, await publishVer(d, doc, p.versionId, p.expectedVersionId));
           } else if (b.action === 'delete') {
-            if (!(await K.deleteDocument(d.db, doc.id))) {
+            const del = await K.deleteDocument(
+              d.db,
+              doc.id,
+              M.auditEntry(d, 'knowledge.faq.deleted', doc.id, { baseId: base.id }),
+            );
+            if (!del.deleted) {
               missing(doc.id);
               continue;
             }
@@ -513,6 +545,11 @@ export const baseFaqHandlers = {
         latestDraftVersionId: e.latestDraftVersionId,
         updatedAt: e.updatedAt,
       })),
+      audit: M.auditEntry(d, 'knowledge.faq.imported', base.id, {
+        importBatchId,
+        mode: b.mode,
+        counts: plan.counts,
+      }),
     });
     const jobs = new Map(saved.items.map((i) => [i.documentId, i]));
     await M.enqueueAfterCommit(
@@ -523,11 +560,6 @@ export const baseFaqHandlers = {
     const results = plan.results.map((r) => {
       const it = r.documentId ? jobs.get(r.documentId) : undefined;
       return it ? { ...r, expectedVersionId: it.expectedVersionId, jobId: it.jobId } : r;
-    });
-    await M.auditKnowledge(d, 'knowledge.faq.imported', base.id, {
-      importBatchId,
-      mode: b.mode,
-      counts: plan.counts,
     });
     return { status: 202, body: { ...res, committed: true, importBatchId, results } };
   }),
@@ -568,7 +600,12 @@ export const faqHandlers = {
   }),
   remove: M.os.faqs.remove.handler(async ({ input, context }) => {
     const doc = await authFaq(context, input.params.documentId, 'knowledge.content.manage');
-    await K.deleteDocument(context.db, doc.id);
+    const del = await K.deleteDocument(
+      context.db,
+      doc.id,
+      M.auditEntry(M.depsOf(context), 'knowledge.faq.deleted', doc.id, { baseId: doc.baseId }),
+    );
+    if (!del.deleted) M.notFound('FAQ');
   }),
   get: M.os.faqs.get.handler(async ({ input, context }) => {
     const doc = await authFaq(context, input.params.documentId);
@@ -596,17 +633,17 @@ export const faqHandlers = {
     await M.assertFolderInBase(d, base.id, b.folderId ?? doc.folderId);
     const cleaned = cleanFaq(b.faq);
     await assertNoConflict(d, base.id, cleaned.faq, doc.id);
+    const docPatch = M.defined({ title: b.title, folderId: b.folderId });
     const jobId = await writeFaqVer(d, {
       base,
-      doc,
+      docId: doc.id,
       faq: cleaned.faq,
       title: b.title ?? doc.title,
       tags: b.tags,
       parentId: b.expectedVersionId,
       action: 'knowledge.faq.updated',
+      ...(Object.keys(docPatch).length ? { docPatch } : {}),
     });
-    const patch = M.defined({ title: b.title, folderId: b.folderId });
-    if (Object.keys(patch).length) await K.updateDocument(d.db, doc.id, patch);
     return { documentId: doc.id, jobId, ...(cleaned.issues.length && { issues: cleaned.issues }) };
   }),
   publish: M.os.faqs.publish.handler(async ({ input, context }) => {

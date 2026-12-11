@@ -1,5 +1,4 @@
-import type { OpenUiKit } from '@agentport/shared';
-import { createOpenUiDefinitions, openUiPromptOptions } from '@agentport/shared';
+import { createOpenUiDefinitions, type OpenUiKit, openUiPromptOptions } from '@agentport/shared/openui';
 import {
   action,
   type ComponentRenderer,

@@ -1,3 +1,5 @@
+import type { McpJsonArtifactEntry, PreviewMcpJsonArtifactEntry } from '@agentport/shared';
+
 export { extractToolResult } from '@openuidev/lang-core';
 export * from './attachments.js';
 export * from './errors.js';
@@ -14,7 +16,15 @@ export {
 } from './knowledge-models.js';
 export * from './official-files.js';
 export { parseOpenApiDocument } from './openapi.js';
-export { declaredOpenUiTools, resolveOpenUiResponse, resolveOpenUiResponseDetailed } from './openui.js';
+import {
+  declaredOpenUiTools,
+  openuiSystemPrompt,
+  resolveOpenUiResponse,
+  resolveOpenUiResponseDetailed,
+} from './openui.js';
+import { renderWorkspace as renderWorkspaceBase, type WorkspaceFiles, type WorkspaceInput } from './workspace.js';
+
+export { declaredOpenUiTools, resolveOpenUiResponse, resolveOpenUiResponseDetailed };
 export * from './outputs.js';
 export * from './policies.js';
 export * from './runtime.js';
@@ -33,12 +43,21 @@ export {
   writeKnowledgeBlob,
   writePersonalMemoryProjection,
 } from './safe-fs.js';
+export function renderWorkspace<
+  TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArtifactEntry = McpJsonArtifactEntry,
+>(input: WorkspaceInput<TEntry>): WorkspaceFiles {
+  return renderWorkspaceBase(
+    input.agent.uiFormat === 'openui' && input.openuiPrompt === undefined
+      ? { ...input, openuiPrompt: openuiSystemPrompt(input.openuiTools) }
+      : input,
+  );
+}
+
 export {
   renderOutputStyleMd,
   renderRuleMd,
   renderSkillMd,
   renderSubAgentMd,
-  renderWorkspace,
   type SkillProvenance,
   unionById,
   type WorkspaceFiles,

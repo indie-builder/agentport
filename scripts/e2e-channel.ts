@@ -6,9 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createDb } from '../packages/db/src/client.js';
-import { type IsolatedRedis, startRedisContainer, stopRedisContainer } from '../packages/worker/test/global-setup.js';
-import { createIsolatedDatabase, type IsolatedDatabase } from '../packages/worker/test/isolated-db.js';
 import * as es from '../tests/support/execution-stack.js';
+import * as e2eInfra from './e2e-infra.js';
 import { loadTestEnv } from './test-env.js';
 
 const REPO = Bun.fileURLToPath(new URL('..', import.meta.url));
@@ -45,8 +44,8 @@ type ChildProc = Pick<Bun.Subprocess, 'pid' | 'exitCode' | 'signalCode' | 'exite
 let execContract: ReturnType<typeof es.parseExecutionContract> | undefined;
 let execSignalCode: number | undefined;
 let cleaningUp = false;
-let db: IsolatedDatabase | null = null;
-let redis: IsolatedRedis | null = null;
+let db: e2eInfra.IsolatedDatabase | null = null;
+let redis: e2eInfra.IsolatedRedis | null = null;
 let fake: FakeAnthropic | null = null;
 let apiProc: PipedProc | undefined;
 let workerProc: PipedProc | undefined;
@@ -779,7 +778,7 @@ async function cleanup() {
     if (redis) console.error(`保留临时 Redis：${redis.name} (${redis.url})`);
   } else {
     await db?.close().catch(() => undefined);
-    await stopRedisContainer(redis).catch(() => undefined);
+    await e2eInfra.stopRedisContainer(redis).catch(() => undefined);
   }
   if (runRoot && !keep && !imgErr) await rm(runRoot, { recursive: true, force: true }).catch(() => undefined);
   else if (runRoot) console.error(`保留临时目录：${runRoot}`);
@@ -1074,10 +1073,10 @@ async function main() {
   }
 
   logStep('启动隔离 PostgreSQL 与临时 Redis');
-  const isoDb = await createIsolatedDatabase('e2e_channel', adminDbUrl);
+  const isoDb = await e2eInfra.createIsolatedDatabase('e2e_channel', adminDbUrl);
   if (!isoDb) fail('PostgreSQL 不可用：无法创建临时库');
   db = isoDb;
-  const isoRedis = await startRedisContainer();
+  const isoRedis = await e2eInfra.startRedisContainer();
   if (!isoRedis) fail('Redis 不可用：无法创建临时容器');
   redis = isoRedis;
   client = createDb(isoDb.url).client;

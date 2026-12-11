@@ -3,11 +3,10 @@ import { resolve, sep } from 'node:path';
 
 import * as C from '@agentport/core';
 import { fail, notFound } from '@agentport/core';
-import { logEvent } from '@agentport/core/logger';
-import { type Database, newId, repo } from '@agentport/db';
+import { logEvent, type Logger } from '@agentport/core/logger';
+import { type Database, idSuffix, newId, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { SQL } from 'bun';
-import type { Logger } from 'pino';
 
 import type { Config } from '../../config.js';
 import { readWorkspaceOutput } from '../../lib/outputs.js';
@@ -82,9 +81,14 @@ const admitMeta = (
   ...(p.eventId !== null && { policyEventId: p.eventId }),
   ...(p.approvalId !== null && { consumePolicyApprovalId: p.approvalId }),
 });
-const auditReq = (d: Deps, actor: string, target: string, input: Rec) => {
+const auditReq = (d: Deps, actor: string, target: string, input: Rec, dedupeKey?: string) => {
   const b = { actor, action: 'agent.run.requested', target, status: 'ok' as const };
-  return repo.audit.writeAudit(d.db, d.log, { ...b, input, requestId: d.requestId });
+  return repo.audit.writeAudit(d.db, d.log, {
+    ...b,
+    input,
+    requestId: d.requestId,
+    ...(dedupeKey ? { dedupeKey } : {}),
+  });
 };
 const redactParts = (orig: Parts | undefined, pol: ActPol | undefined, text: string, red: readonly string[]) =>
   orig ? ([{ ...orig[0], text }, pol ? pol.apply(red) : orig[1]] as Parts) : undefined;
@@ -146,12 +150,48 @@ async function replayExternal(d: Deps, u: User, run: repo.chat.AgentRun, req: re
   return latest.status === 'queued' ? enq(latest, prompt) : done(latest);
 }
 
+export type StartRunRecovery = {
+  runId: string;
+  conversationId: string;
+  prompt?: string;
+  attachments?: S.MessageAttachment[];
+  auditInput?: Rec;
+};
+
+async function recoverAdmittedRun(u: User, d: Deps, recovery: StartRunRecovery) {
+  const run = await chat.getRun(d.db, recovery.runId);
+  if (!run) fail('CONFLICT', C.ORIGINAL_RUN_UNAVAILABLE_MESSAGE);
+  if (run.initiatedBy !== u.businessId) fail('FORBIDDEN', C.ORIGINAL_RUN_UNAVAILABLE_MESSAGE);
+  const out = {
+    runId: run.id,
+    conversationId: run.conversationId,
+    ...(recovery.attachments?.length && { attachments: recovery.attachments }),
+  };
+  if (run.status === 'queued' || repo.runs.isNeverStartedFailure(run)) {
+    const prompt = recovery.prompt ?? (await chat.getRunUserMessageText(d.db, run.id));
+    if (prompt === null) failRunEnqueue();
+    await enqueueRunJob(d, { runId: run.id, agentId: run.agentId, conversationId: run.conversationId, prompt });
+    logEvent(d.log, 'run enqueued', { runId: run.id, queue: S.RUNS_QUEUE });
+  }
+  await auditReq(
+    d,
+    u.businessId,
+    run.id,
+    recovery.auditInput ?? { agentId: run.agentId },
+    `aud_chatreq_${idSuffix(run.id)}`,
+  );
+  return out;
+}
+
 type StartOpts = {
   trigger?: 'chat' | 'event';
   auditInput?: Rec;
   externalRequest?: repo.chat.ExternalRequest;
+  recovery?: StartRunRecovery;
+  onAdmitted?: (recovery: StartRunRecovery) => Promise<void>;
 };
 export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: StartOpts) {
+  if (opts?.recovery) return recoverAdmittedRun(u, d, opts.recovery);
   const { openuiAction: act, attachments: atts, output: out, conversationId: cid } = body;
   const msg = body.message ?? '';
   if (atts !== undefined && act !== undefined) fail('INVALID_INPUT', '附件与生成式 UI 动作不能同时发送，请只保留一种');
@@ -164,13 +204,27 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
   const srcErr = act ? await UI.checkOpenUiActionSource(d.db, cid, act) : null;
   if (srcErr !== null) fail('INVALID_INPUT', srcErr);
   if (out !== undefined) await checkOutSel(d, cid, out);
+  const uid = u.businessId;
+  const extReq = opts?.externalRequest;
+  if (extReq !== undefined) {
+    const ex = await chat.findExternalRequestRun(d.db, extReq);
+    if (ex) {
+      if (ex.initiatedBy !== uid) {
+        await d.authorize(
+          'runs.read',
+          { objectId: ex.id, createdBy: ex.initiatedBy, privateContent: true },
+          C.ORIGINAL_RUN_UNAVAILABLE_MESSAGE,
+        );
+      }
+      return replayExternal(d, u, ex, extReq);
+    }
+  }
   const agent =
     body.agentId === undefined
       ? ((await repo.agents.getDefaultAgent(d.db)) ?? fail('SERVICE_UNAVAILABLE', '通用助手尚未初始化，请稍后重试'))
       : ((await repo.agents.getAgent(d.db, body.agentId)) ?? notFound('agent'));
   const agentId = agent.id;
   await verifyAgent(d, agent, S.CHAT_AGENT_DISABLED_MESSAGE);
-  const uid = u.businessId;
   const reqAgentConv = async (id: string) => {
     const conv = await chat.getConversation(d.db, id);
     if (!conv || conv.agentId !== agentId) notFound('conversation', S.CONVERSATION_NOT_IN_AGENT_MESSAGE);
@@ -180,11 +234,6 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
     await d.authorize('conversations.create', { createdBy: uid });
     if (opts?.trigger === 'event') await d.authorize('conversations.update', { createdBy: uid }, CONVERSATION_MISSING);
   } else await authConvUpd(d, await reqAgentConv(cid));
-  const extReq = opts?.externalRequest;
-  if (extReq !== undefined) {
-    const ex = await chat.findExternalRequestRun(d.db, extReq);
-    if (ex) return replayExternal(d, u, ex, extReq);
-  }
   await requireRunQueueCapacity();
   const uploads = (atts ?? []).map(C.decodeAttachmentInput).map((a) => ({
     a,
@@ -277,15 +326,22 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
   const { run, conversationId } = admitted;
   if (admitted.replayed === true)
     return extReq ? replayExternal(d, u, run, extReq) : { runId: run.id, conversationId, replayed: true as const };
-  await enqueueRunJob(d, { runId: run.id, agentId, conversationId, prompt: message }, { fresh: true });
-  logEvent(d.log, 'run enqueued', { runId: run.id, queue: S.RUNS_QUEUE });
   const aNames = written?.map((a) => a.filename);
   const attA = written ? { attachmentCount: written.length, attachmentNames: aNames } : {};
   const om = act?.messageId ? { openuiMessageId: act.messageId } : {};
   const ob = act?.blockKey ? { openuiBlockKey: act.blockKey } : {};
   const actA = act ? { openuiAction: act.type, ...om, ...ob } : {};
   const audIn = opts?.auditInput ?? { agentId, prompt: message, ...attA, ...actA };
-  await auditReq(d, uid, run.id, audIn);
+  await opts?.onAdmitted?.({
+    runId: run.id,
+    conversationId,
+    prompt: message,
+    ...(written?.length && { attachments: written }),
+    auditInput: audIn,
+  });
+  await enqueueRunJob(d, { runId: run.id, agentId, conversationId, prompt: message }, { fresh: true });
+  logEvent(d.log, 'run enqueued', { runId: run.id, queue: S.RUNS_QUEUE });
+  await auditReq(d, uid, run.id, audIn, `aud_chatreq_${idSuffix(run.id)}`);
   return { runId: run.id, conversationId, ...(written?.length && { attachments: written }) };
 }
 

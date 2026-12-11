@@ -39,10 +39,17 @@ export function createOpenAPIHandler(router: AnyRouter) {
         context.route = procedure['~orpc'].route.path ?? 'orpc';
         try {
           if (access.kind === 'public') {
+            await context.limitGlobal();
             if (metadata.rateLimit !== undefined) await context.limit(metadata.rateLimit, context.route ?? 'orpc');
             await enforceAccess(context, access);
           } else {
-            await enforceAccess(context, access);
+            try {
+              await enforceAccess(context, access);
+            } catch (error) {
+              await context.limitGlobal();
+              throw error;
+            }
+            await context.limitGlobal();
             if (metadata.rateLimit !== undefined) await context.limit(metadata.rateLimit, context.route ?? 'orpc');
           }
           return await opts.next();

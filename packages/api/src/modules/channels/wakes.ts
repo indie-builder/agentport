@@ -1,8 +1,8 @@
 import * as C from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { Queue } from 'bullmq';
-import type { Logger } from 'pino';
 
 import type { RequestContext as Ctx } from '../../http/context.js';
 import { AppError } from '../../http/errors.js';

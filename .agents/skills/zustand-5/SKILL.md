@@ -11,7 +11,7 @@ metadata:
   auto_invoke: "Using Zustand stores"
 ---
 
-> **Project convention（适用于本文件及关联引用）：** Zustand 5 只用于本项目跨组件、非服务端的共享客户端交互状态，按业务域复用现有 store（当前 `packages/web/src/lib/chat-store.ts`：流式展示投影与未发送草稿生命周期），不按页面并排新建同类 store。读取用原子 selector；组合对象或数组时保持引用稳定，按需使用 `useShallow`，不整 store 订阅。更新保持不可变。服务端状态用 TanStack Query，可导航状态用 TanStack Router，平台资源编辑表单用 `useZodForm`/RHF，生成式表单走 OpenUI 官方运行时，组件私有临时状态留本地 state。上游的直连 `fetch` 示例只作 store 写法参考，不据此另造服务端 cache；不引入 Immer、SSR 或新的持久化层（现有草稿持久化是既有实现）。版本以 `skills-lock.json` 与已安装 `zustand@5.0.16` 为准。
+> **Project convention（适用于本文件及关联引用）：** Zustand 5 只用于本项目跨组件、非服务端的共享客户端交互状态，按业务域复用现有 store（当前 `packages/web/src/lib/chat-store.ts`：流式展示投影与未发送草稿生命周期），不按页面并排新建同类 store。读取用原子 selector；组合对象或数组时保持引用稳定，按需使用 `useShallow`，不整 store 订阅。更新保持不可变。服务端状态用 TanStack Query，可导航状态用 TanStack Router，平台资源编辑表单用 `useZodForm`/RHF，生成式表单走 OpenUI 官方运行时，组件私有临时状态留本地 state。上游的直连 `fetch` 示例只作 store 写法参考，不据此另造服务端 cache；不引入 Immer、SSR 或新的持久化层（现有草稿持久化是既有实现）。版本以 `package.json` 与 `bun.lock` 中已安装版本为准。
 
 ## Basic Store
 

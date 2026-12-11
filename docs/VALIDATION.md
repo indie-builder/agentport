@@ -26,7 +26,7 @@
 | 前端 | `ApiError`（保留全部 Problem 字段） | `errorMessage()` / `describeError()` 按 `code` 分支，不解析文案；表单用 `applyProblemToForm` 剥离 `/body`/`/query`/`/params` 包装段 |
 
 - **wire 形状与错误目录**：`problemSchema`（`packages/shared/src/base.ts`）与 `ERROR_META`（`packages/shared/src/z.ts`）为唯一定义（含 HTTP 状态、默认 `retryable` 与排查 `hint`），完整目录见 `/api/openapi.json`（及公开外部契约 `/api/v1/openapi.json`）的 `ErrorCodeCatalog`。
-- **粒度与双友好**：不按实体拆 `*_NOT_FOUND`（已移除 `DOCUMENT_NOT_FOUND` / `WIKI_NOT_FOUND` 等实体化错误码），统一 `NOT_FOUND` + `resource` + `resourceId`。`message` 面向用户（5xx 固定 `Internal server error`，不泄堆栈/SQL）；智能体按 `code → resource/resourceId → retryable → requestId → hint` 消费。不新增平行错误信封（第三方 Bull Board `/api/ops/queues` 与 MCP JSON-RPC 为明确例外）。
+- **粒度与双友好**：不按实体拆 `*_NOT_FOUND`，统一 `NOT_FOUND` + `resource` + `resourceId`。`message` 面向用户（5xx 固定 `Internal server error`，不泄堆栈/SQL）；智能体按 `code → resource/resourceId → retryable → requestId → hint` 消费。不新增平行错误信封（第三方 Bull Board `/api/ops/queues` 与 MCP JSON-RPC 为明确例外）。
 
 ## 3. 分页契约
 

@@ -22,6 +22,20 @@
       "when": 1796533121516,
       "tag": "0002_curved_mystique",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796557040740,
+      "tag": "0003_even_captain_flint",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796561601782,
+      "tag": "0004_medical_selene",
+      "breakpoints": true
     }
   ]
 }

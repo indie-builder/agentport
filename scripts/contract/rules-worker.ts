@@ -1,13 +1,17 @@
 import type { Binding, NodePath } from '@babel/traverse';
 
-import { type AstNode, destructuredPropertyPath, staticMemberName } from './ast-utils.js';
+import { type AstNode, destructuredPropertyPath, resolvePackageRef, staticMemberName } from './ast-utils.js';
 import type { ContractContext, RuleModule } from './context.js';
 
 const WORKER_RULES = [
   'worker-single-composition-root',
   'worker-scheduler-setinterval',
   'worker-handrolled-single-flight',
+  'worker-no-process-env',
+  'worker-bun-serve-only-model-proxy',
 ] as const;
+
+const envExemptFiles = new Set(['packages/worker/src/config.ts', 'packages/worker/src/tmp.ts']);
 
 const compositionRoots = new Set(['packages/worker/src/index.ts', 'packages/worker/src/maintenance.ts']);
 const schedulerExact = new Set([
@@ -95,15 +99,43 @@ function matchesTarget(
   return false;
 }
 
+function isBunServeCall(ctx: ContractContext, callee: NodePath<AstNode | null>): boolean {
+  const calleePath = ctx.unwrapNodePath(callee);
+  if (
+    (calleePath.isMemberExpression() || calleePath.isOptionalMemberExpression()) &&
+    ctx.isMember(calleePath.node, 'serve') &&
+    ctx.isUnboundGlobalOrMember(calleePath.get('object'), 'Bun')
+  ) {
+    return true;
+  }
+  const ref = resolvePackageRef(calleePath);
+  return Boolean(
+    ref &&
+    ref.source === 'bun' &&
+    ((ref.path.length === 1 && ref.path[0] === 'serve') ||
+      (ref.path.length === 2 && ref.path[0] === 'default' && ref.path[1] === 'serve')),
+  );
+}
+
 export const workerRulesModule: RuleModule = {
   rules: WORKER_RULES,
   run(ctx) {
-    const [chkComp, chkInt, chkSf] = WORKER_RULES.map((r) => ctx.hasRule(r));
+    if (ctx.hasRule('worker-no-process-env')) {
+      const files = ctx.workerFiles.filter((f) => !envExemptFiles.has(ctx.rel(f)));
+      ctx.checkEnvAccess(files, null, (dp, line, src) =>
+        ctx.report(
+          'worker-no-process-env',
+          `${dp}:${line}: 禁止在 config.ts / tmp.ts 之外直接访问 ${src}.env（通过 packages/worker/src/config.ts 的 Config 注入依赖）`,
+        ),
+      );
+    }
+    const [chkComp, chkInt, chkSf, , chkServe] = WORKER_RULES.map((r) => ctx.hasRule(r));
     for (const file of ctx.workerFiles) {
       const dp = ctx.rel(file);
       const needComp = chkComp && !compositionRoots.has(dp);
       const needSched = isSchedulerFile(dp) && (chkInt || chkSf);
-      if (!needComp && !needSched) continue;
+      const needServe = chkServe && dp !== 'packages/worker/src/model-proxy.ts';
+      if (!needComp && !needSched && !needServe) continue;
 
       const stripped = ctx.readStripped(file);
       const runComp =
@@ -112,7 +144,9 @@ export const workerRulesModule: RuleModule = {
           (/\bnew\b/.test(stripped) && /\bDockerSandboxProvider\b/.test(stripped)));
       const runInt = needSched && chkInt && /\bsetInterval\b/.test(stripped);
       const runSf = needSched && chkSf && /\binFlight\b/.test(stripped);
-      if (!runComp && !runInt && !runSf) continue;
+      const runServe =
+        needServe && (/\bBun\b/.test(stripped) || /['"`]bun['"`]/.test(stripped)) && /\bserve\b/.test(stripped);
+      if (!runComp && !runInt && !runSf && !runServe) continue;
 
       const inFlight = new Map<Binding | string, Map<string, { hasNull: boolean; nonNullLine?: number }>>();
       const note = (root: Binding | string, pathKey: string, rhs: AstNode, line: number) => {
@@ -161,6 +195,12 @@ export const workerRulesModule: RuleModule = {
             ctx.report(
               'worker-scheduler-setinterval',
               `${dp}:${line}: 调度器直接调用 setInterval（改用 packages/worker/src/interval-ticker.ts 的 startIntervalTicker 管理定时与关停，双入口 sync 通过 packages/worker/src/scheduling/single-flight.ts 的 startSingleFlight 共用单飞守卫）`,
+            );
+          }
+          if (runServe && isBunServeCall(ctx, path.get('callee'))) {
+            ctx.report(
+              'worker-bun-serve-only-model-proxy',
+              `${dp}:${line}: worker 禁止在 model-proxy.ts 之外调用 Bun.serve()（仅 packages/worker/src/model-proxy.ts 允许起本地模型代理服务）`,
             );
           }
         },

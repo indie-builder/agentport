@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 const HARD_LIMIT = 3000;
 const DEFAULT_SRC_LIMIT = 800;
 const DEFAULT_TEST_LIMIT = 1500;
-const TEST_RE = /(?:^|\/)(?:test|tests)\/|\.(?:test|spec|e2e)\.[cm]?[jt]sx?$/;
+const TEST_RE = /(?:^|\/)tests\/|\.e2e\.(?:[jt]sx?|mjs)$/;
 const EXCLUDED_DIRS = ['packages/db/migrations/meta/', 'packages/core/src/generated/', 'scripts/baselines/'];
 const EXCLUDED_FILES = ['packages/web/src/routeTree.gen.ts', 'packages/web/src/lib/cn-tables.ts'];
 const EXTS = ['.ts', '.tsx', '.js', '.mjs', '.json'];

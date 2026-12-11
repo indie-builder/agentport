@@ -12,7 +12,6 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
-import { motion, useReducedMotion } from 'motion/react';
 import { type ComponentProps, memo, type ReactNode, useEffect, useState } from 'react';
 
 import { can } from '../../../lib/access.js';
@@ -129,7 +128,6 @@ export const ApprovalCard = memo(function ApprovalCard(p: {
   const { item } = p;
   const deciding = p.pending !== null || (p.denying ?? null) !== null;
   const isPending = item.waiting && item.approvedAt === null && item.deniedAt === null;
-  const reduce = useReducedMotion();
   const target = `${item.serverName ?? item.serverId} / ${item.toolName}`;
   const actions = [
     ...(p.onDeny
@@ -152,13 +150,10 @@ export const ApprovalCard = memo(function ApprovalCard(p: {
     },
   ];
   return (
-    <motion.div
+    <div
       role="alert"
-      initial={reduce ? false : { opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={reduce ? { duration: 0 } : { duration: 0.15, ease: 'easeOut' }}
       data-hover="shadow"
-      className="cds-card-surface flex flex-wrap items-center gap-2 rounded-card bg-surface px-3 py-2"
+      className="fade-in cds-card-surface flex flex-wrap items-center gap-2 rounded-card bg-surface px-3 py-2"
     >
       <CircleAlert className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
       {isPending && (
@@ -191,7 +186,7 @@ export const ApprovalCard = memo(function ApprovalCard(p: {
           ))}
         </div>
       )}
-    </motion.div>
+    </div>
   );
 });
 

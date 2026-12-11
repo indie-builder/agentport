@@ -1,13 +1,12 @@
-import { AppError, readCappedText } from '@agentport/core';
+import { AppError, createConcurrencyLimit, readCappedText } from '@agentport/core';
 import { assertServerEndpoint } from '@agentport/core/net-guard';
 import type { ApiTool } from '@agentport/shared';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
-import pLimit from 'p-limit';
 
 import type { createApprovalEvaluator } from '../runs/approval-policy.js';
 
-const execution = pLimit(4);
+const execution = createConcurrencyLimit(4);
 const MAX_PENDING_EXECUTIONS = 8;
 const runMcpExecution = <T>(task: () => Promise<T>): Promise<T> =>
   execution.pendingCount >= MAX_PENDING_EXECUTIONS
@@ -27,6 +26,7 @@ export interface GeneratedServerInput {
   headers: Record<string, string>;
   tools: ApiTool[];
   evaluateApproval?: (tool: ApiTool, baseUrl: string) => Promise<ApprovalEvaluation>;
+  recheckApproval?: (tool: ApiTool, baseUrl: string) => Promise<CallToolResult | string | null>;
   isRunActive?: () => Promise<boolean>;
   onApprovalRequired?: (toolName: string, args: Record<string, unknown>, decision: ApprovalEvaluation) => Promise<void>;
   onDenied?: (toolName: string, args: Record<string, unknown>, matchedRuleIds?: readonly string[]) => Promise<void>;
@@ -102,14 +102,35 @@ async function callUpstream(
       return cancelledResult(tool.name);
     const blocked = await recheckApproval?.();
     if (blocked) return blocked;
-    if ((recheckApproval && input.isRunActive && !(await input.isRunActive())) || signal.aborted)
-      return cancelledResult(tool.name);
+    if ((input.isRunActive && !(await input.isRunActive())) || signal.aborted) return cancelledResult(tool.name);
+    const runAbort = new AbortController();
+    const stopCheck =
+      input.isRunActive &&
+      (() => {
+        const isActive = input.isRunActive;
+        let checking = false;
+        const timer = setInterval(() => {
+          if (checking || runAbort.signal.aborted || signal.aborted) return;
+          checking = true;
+          void isActive()
+            .then((active) => {
+              if (!active) runAbort.abort();
+            })
+            .catch(() => runAbort.abort())
+            .finally(() => {
+              checking = false;
+            });
+        }, 50);
+        timer.unref?.();
+        return () => clearInterval(timer);
+      })();
     try {
       const res = await fetch(url, {
         ...init,
         redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+        signal: AbortSignal.any([signal, runAbort.signal, AbortSignal.timeout(30_000)]),
       });
+      if (signal.aborted || runAbort.signal.aborted) return cancelledResult(tool.name);
       const MAX_BODY = 1_048_576;
       let truncated = false;
       let text = await readCappedText(res, MAX_BODY, 'generated tool response', {
@@ -119,10 +140,13 @@ async function callUpstream(
         },
       });
       if (truncated) text = `${text}\n…[truncated at ${MAX_BODY} chars]`;
+      if (signal.aborted || runAbort.signal.aborted) return cancelledResult(tool.name);
       return res.ok ? { content: [{ type: 'text', text }] } : errResult(`upstream ${res.status}: ${text}`);
     } catch (err) {
-      if (signal.aborted) return cancelledResult(tool.name);
+      if (signal.aborted || runAbort.signal.aborted) return cancelledResult(tool.name);
       throw err;
+    } finally {
+      stopCheck?.();
     }
   });
 }
@@ -167,22 +191,25 @@ export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
         if (blocked) return blocked;
         const checked = input.checkOutbound ? await input.checkOutbound(tool.name, args) : { blocked: false, args };
         if (checked.blocked) return policyDeniedResult(tool.name);
-        const result = await callUpstream(
-          tool,
-          input,
-          checked.args,
-          signal,
-          evaluateApproval &&
-            (async () => {
-              const current = await evaluateApproval(tool, input.baseUrl);
-              if (current?.decisionHash !== decision?.decisionHash) {
-                return current.effectiveMode === 'deny'
-                  ? approvalGate(current)
-                  : errResult('工具审批判定已变更，调用未执行。');
+        const recheck =
+          evaluateApproval || input.recheckApproval
+            ? async (): Promise<CallToolResult | null> => {
+                if (evaluateApproval) {
+                  const current = await evaluateApproval(tool, input.baseUrl);
+                  if (current?.decisionHash !== decision?.decisionHash) {
+                    return current.effectiveMode === 'deny'
+                      ? approvalGate(current)
+                      : errResult('工具审批判定已变更，调用未执行。');
+                  }
+                  const gate = await approvalGate(current);
+                  if (gate) return gate;
+                }
+                if (!input.recheckApproval) return null;
+                const custom = await input.recheckApproval(tool, input.baseUrl);
+                return typeof custom === 'string' ? errResult(custom) : custom;
               }
-              return approvalGate(current);
-            }),
-        );
+            : undefined;
+        const result = await callUpstream(tool, input, checked.args, signal, recheck);
         if (!tool.outputSchema || result.isError) return result;
         const text = result.content?.find((item) => item.type === 'text')?.text ?? '';
         try {

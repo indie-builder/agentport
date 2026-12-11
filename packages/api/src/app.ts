@@ -3,6 +3,7 @@ import { createDb } from '@agentport/db';
 import { SESSION_CLEANUP_TIMEOUT_MS } from '@agentport/shared';
 import { Hono } from 'hono';
 import { requestId } from 'hono/request-id';
+import { matchedRoutes, routePath } from 'hono/route';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 
 import { type Config, resolveRuntimeFlags } from './config.js';
@@ -80,6 +81,7 @@ export async function buildApp(
       remoteAddress,
       startedAt: performance.now(),
       limit: (max, bucket) => security.limit(c, max, bucket),
+      limitGlobal: () => security.limitGlobal(c),
     };
     c.set('context', req);
     await next();
@@ -90,7 +92,10 @@ export async function buildApp(
     if (c.req.path.startsWith('/api/') && c.get('requestFailed') !== true) {
       const responseTime = Math.round(performance.now() - req.startedAt);
       const details = {
-        route: req.route ?? c.req.routePath,
+        route:
+          req.route ??
+          matchedRoutes(c).findLast((r) => r.path !== '/*' && r.path !== '/api/*')?.path ??
+          routePath(c, -1),
         statusCode: c.res.status,
         responseTime,
       };
@@ -107,7 +112,7 @@ export async function buildApp(
       req.log,
       'request failed',
       {
-        route: req.route ?? c.req.routePath,
+        route: req.route ?? routePath(c),
         statusCode: body.status,
         responseTime: Math.round(performance.now() - req.startedAt),
         code: body.code,
@@ -127,7 +132,6 @@ export async function buildApp(
     ),
   );
   for (const mw of security.middleware) app.use('*', mw);
-  app.use('/api/*', security.apiLimit);
   registerHealthHttp(app);
   let bootstrapRun: Promise<void> | undefined;
   const bootstrap = () => {

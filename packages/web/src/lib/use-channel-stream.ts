@@ -22,6 +22,7 @@ interface ChannelRunStream {
   items: ChatItem[];
 }
 
+const MAX_RUN_SSE_RETRIES = 3;
 const OUTCOME_TEXT: Record<TerminalRunStatus, string> = {
   succeeded: '',
   failed: '运行失败，未产生回复。',
@@ -40,6 +41,7 @@ export function useChannelStream(channelId: string) {
   streamsRef.current = streams;
   const cursorRef = useRef({ channelId: '', after: -1 });
   const runSources = useRef(new Map<string, EventSource>());
+  const terminalRunsRef = useRef(new Set<string>());
   const [deltaBatcher] = useState(() =>
     createFrameBatcher<{ runId: string; ev: TextDeltaEvent }>((batch) => {
       const byRun = new Map<string, TextDeltaEvent[]>();
@@ -68,6 +70,7 @@ export function useChannelStream(channelId: string) {
     deltaBatcher.clear();
     for (const s of runSources.current.values()) s.close();
     runSources.current.clear();
+    terminalRunsRef.current.clear();
   }, [deltaBatcher]);
 
   useEffect(() => {
@@ -146,8 +149,11 @@ export function useChannelStream(channelId: string) {
         runSources.current.delete(id);
       }
     }
+    for (const id of terminalRunsRef.current) {
+      if (!live.has(id)) terminalRunsRef.current.delete(id);
+    }
     for (const run of active) {
-      if (runSources.current.has(run.runId)) continue;
+      if (runSources.current.has(run.runId) || terminalRunsRef.current.has(run.runId)) continue;
       setStreams((p) =>
         p[run.runId]
           ? p
@@ -166,7 +172,30 @@ export function useChannelStream(channelId: string) {
         `/api/channels/${encodeURIComponent(channelId)}/runs/${encodeURIComponent(run.runId)}/events`,
       );
       runSources.current.set(run.runId, source);
+      let closed = false;
+      let retries = 0;
+      const closeRunSource = () => {
+        if (closed || runSources.current.get(run.runId) !== source) return;
+        closed = true;
+        runSources.current.delete(run.runId);
+        terminalRunsRef.current.add(run.runId);
+        deltaBatcher.flush();
+        source.close();
+        setStreams((p) => {
+          const cur = p[run.runId];
+          if (!cur || cur.status === 'done') return p;
+          return { ...p, [run.runId]: { ...cur, status: 'done' } };
+        });
+        void client.invalidateQueries({ queryKey: channelKeys.runs(channelId) });
+        void client.invalidateQueries({ queryKey: channelKeys.approvals(channelId) });
+      };
+      source.onopen = () => {
+        if (closed || runSources.current.get(run.runId) !== source) return;
+        retries = 0;
+      };
       source.onmessage = (msg) => {
+        if (closed || runSources.current.get(run.runId) !== source) return;
+        retries = 0;
         const ev = parseJsonAs(msg.data, chatEventSchema);
         if (!ev) return;
         if (ev.type === 'question_requested' || ev.type === 'question_updated' || ev.type === 'question_closed') {
@@ -180,6 +209,7 @@ export function useChannelStream(channelId: string) {
           return;
         }
         deltaBatcher.flush();
+        const terminal = ev.type === 'run_finished' || ev.type === 'error' || ev.type === 'run_unavailable';
         setStreams((p) => {
           const cur = p[run.runId];
           if (!cur) return p;
@@ -190,14 +220,20 @@ export function useChannelStream(channelId: string) {
             if (text) items = [...items, { kind: 'notice', tone: 'muted', text }];
             return { ...p, [run.runId]: { ...cur, items, status: 'done' } };
           }
-          return { ...p, [run.runId]: { ...cur, items } };
+          return {
+            ...p,
+            [run.runId]: { ...cur, items, ...(terminal ? { status: 'done' as const } : {}) },
+          };
         });
-        if (ev.type === 'run_finished') {
-          source.close();
-          runSources.current.delete(run.runId);
-          void client.invalidateQueries({ queryKey: channelKeys.runs(channelId) });
-          void client.invalidateQueries({ queryKey: channelKeys.approvals(channelId) });
+        if (terminal) closeRunSource();
+      };
+      source.onerror = () => {
+        if (closed || runSources.current.get(run.runId) !== source) return;
+        if (source.readyState === EventSource.CONNECTING && retries < MAX_RUN_SSE_RETRIES) {
+          retries += 1;
+          return;
         }
+        closeRunSource();
       };
     }
   }, [channelId, client, runs.data, deltaBatcher]);

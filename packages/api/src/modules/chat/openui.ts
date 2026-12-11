@@ -128,27 +128,73 @@ async function validateArgs(schema: Rec, args: Rec) {
     return `工具的参数定义是无效的 JSON Schema（${err instanceof Error ? err.message : '无法解析'}）`;
   }
 }
+async function loadBridgeServer(c: AppContext, serverId: string, snap?: S.AgentDefinitionServer) {
+  const key = c.config.APP_SECRET_KEY;
+  if (snap) {
+    const headers = snap.secretsEncrypted ? await C.decryptSecrets(snap.secretsEncrypted, key) : {};
+    return { kind: snap.kind, name: snap.name, url: str(snap.config.url), baseUrl: str(snap.config.baseUrl), headers };
+  }
+  return getServerWithSecrets(c.db, serverId, key);
+}
+type BridgeServer = NonNullable<Awaited<ReturnType<typeof loadBridgeServer>>>;
+const serverHeaders = (s: BridgeServer | null | undefined) =>
+  s && (s.kind === 'http' || s.kind === 'generated') ? s.headers : undefined;
+const bridgeConfigChanged = (a: BridgeServer, b: BridgeServer) =>
+  a.kind !== b.kind ||
+  a.name !== b.name ||
+  (a.kind === 'generated' &&
+    b.kind === 'generated' &&
+    (a.baseUrl !== b.baseUrl || !Bun.deepEquals(a.headers, b.headers, true))) ||
+  (a.kind === 'http' && b.kind === 'http' && (a.url !== b.url || !Bun.deepEquals(a.headers, b.headers, true)));
+
 async function callTool(
-  c: AppContext,
+  c: Ctx,
   t: ToolRow,
   args: Rec,
   agentId: string,
-  snap?: S.AgentDefinitionServer,
+  opts: {
+    conversationId: string;
+    blockKey: string;
+    expectedDecisionHash: string;
+    srv: BridgeServer;
+    snap?: S.AgentDefinitionServer;
+  },
 ): Promise<Mcp.CallToolResult> {
   const cfg = c.config;
-  const [key, nodeEnv, allow] = [cfg.APP_SECRET_KEY, cfg.NODE_ENV, cfg.GENERATED_PRIVATE_HOST_ALLOWLIST];
-  const loadSnap = async (s: S.AgentDefinitionServer) => {
-    const headers = s.secretsEncrypted ? await C.decryptSecrets(s.secretsEncrypted, key) : {};
-    const [url, baseUrl] = [str(s.config.url), str(s.config.baseUrl)];
-    return { kind: s.kind, name: s.name, url, baseUrl, headers };
-  };
-  const srv = snap ? await loadSnap(snap) : await getServerWithSecrets(c.db, t.serverId, key);
-  if (!srv) throw new AppError('NOT_FOUND', '该工具所属的连接已不存在；请让管理员重新绑定');
+  const [nodeEnv, allow] = [cfg.NODE_ENV, cfg.GENERATED_PRIVATE_HOST_ALLOWLIST];
+  const { conversationId: cid, blockKey, expectedDecisionHash, srv, snap } = opts;
   const bare = t.name.slice(`mcp__${t.serverName}__`.length);
   const client = new Mcp.Client({ name: 'agentport-openui', version: '0.1.0' });
   const checkOutbound = (n: string, a: Rec) => {
     const o = { db: c.db, agentId, runId: null, sourceId: `${t.serverId}/${n}`, args: a };
     return checkOutboundToolArgs(o);
+  };
+  const recheckApproval = async (): Promise<Mcp.CallToolResult | string | null> => {
+    let curTool: ToolRow | undefined = t;
+    let curHeaders = serverHeaders(srv);
+    if (!snap) {
+      const [liveCat, liveSrv] = await Promise.all([
+        chat.listOpenUiTools(c.db, agentId),
+        loadBridgeServer(c, t.serverId),
+      ]);
+      curTool = liveCat.find((e) => e.name === t.name);
+      if (!curTool || !liveSrv) return '该工具或所属连接已停用或解绑；请刷新后重试';
+      curHeaders = serverHeaders(liveSrv);
+      if (bridgeConfigChanged(srv, liveSrv)) return '连接配置已变更，调用未执行。';
+    }
+    const curDec = await evalPolicy(c, agentId, curTool, curHeaders);
+    if (curDec.effectiveMode === 'deny') {
+      const ids = curDec.matchedRules.map((r) => r.id);
+      const det = ids.length ? { detail: { matchedRuleIds: JSON.stringify(ids) } } : {};
+      await auditUi(c, 'openui.tool.denied', cid, { toolName: t.name, blockKey }, { status: 'denied', ...det });
+      return `禁止调用：${bare}。该工具被策略禁止调用，请联系管理员。`;
+    }
+    if (curDec.decisionHash !== expectedDecisionHash) return '工具审批判定已变更，调用未执行。';
+    if (curDec.effectiveMode === 'ask') {
+      const curApr = await chat.getOpenUiApproval(c.db, cid, t.serverId, t.name, curDec.decisionHash);
+      if (curApr?.approvedAt == null) return '工具审批已失效或过期；请重新申请批准后再试。';
+    }
+    return null;
   };
   let transport: Mcp.InMemoryTransport | Mcp.StreamableHTTPClientTransport;
   let closeExtra: (() => Promise<void>) | undefined;
@@ -159,7 +205,7 @@ async function callTool(
     if (!apiTools.length) throw new AppError('NOT_FOUND', '该工具已停用；请刷新后重试');
     const tools = apiTools.map((e) => (e.approvalMode === 'ask' ? { ...e, approvalMode: 'allow' as const } : e));
     const { name, baseUrl, headers } = srv;
-    const srvCfg = { name, baseUrl, headers, tools, nodeEnv, checkOutbound };
+    const srvCfg = { name, baseUrl, headers, tools, nodeEnv, checkOutbound, recheckApproval };
     const built = buildGeneratedServer({ ...srvCfg, privateHostAllowlist: allow });
     const [cs, ss] = Mcp.InMemoryTransport.createLinkedPair();
     await built.connect(ss);
@@ -170,6 +216,9 @@ async function callTool(
     await assertSafeUrl(srv.url, nodeEnv);
     const checked = await checkOutbound(bare, args);
     if (checked.blocked) throw new AppError('CONTENT_BLOCKED', C.CONTENT_BLOCKED_MESSAGE);
+    const blocked = await recheckApproval();
+    if (typeof blocked === 'string') return { isError: true, content: [{ type: 'text', text: blocked }] };
+    if (blocked) return blocked;
     [callArgs, timeout] = [checked.args, 5000];
     const requestInit = { headers: srv.headers, redirect: 'error' as const };
     transport = new Mcp.StreamableHTTPClientTransport(new URL(srv.url), { requestInit });
@@ -193,7 +242,7 @@ async function approvalRoles(c: Ctx, agentId: string): Promise<string[]> {
   if (rel.canUse || rel.canMaintain || rel.organizationVisible || rel.isDefault) roles.push('agent:user');
   return roles;
 }
-async function evalPolicy(c: Ctx, agentId: string, t: ToolRow) {
+async function evalPolicy(c: Ctx, agentId: string, t: ToolRow, headers?: Record<string, string>) {
   const roles = await approvalRoles(c, agentId);
   const { serverId, toolId = '', pathTemplate = '', paramsIn = '', baseUrl = '' } = t;
   const gen = t.kind === 'generated' && toolId && t.method && pathTemplate && paramsIn;
@@ -202,7 +251,8 @@ async function evalPolicy(c: Ctx, agentId: string, t: ToolRow) {
   const rules = m
     ? await repo.security.listEnabledToolPoliciesForTool(c.db, { ...sel, method: m })
     : await repo.security.listEnabledToolPoliciesForServer(c.db, { serverId, agentId });
-  return C.evaluateToolApproval(t.approvalMode, rules, { ...sel, baseUrl, paramsIn, roles });
+  const authDigest = headers ? C.outboundAuthDigest(headers) : null;
+  return C.evaluateToolApproval(t.approvalMode, rules, { ...sel, baseUrl, paramsIn, authDigest, roles });
 }
 type AuditEx = {
   status?: 'ok' | 'denied' | 'error';
@@ -255,7 +305,10 @@ export const chatOpenuiRouter = {
     if (!tool) return deny('该工具未绑定到当前智能体或已停用；请让管理员在智能体配置里绑定后再试');
     const invalid = await validateArgs(tool.inputSchema, args);
     if (invalid !== null) fail('INVALID_INPUT', `工具参数不合法：${invalid}`);
-    const dec = await evalPolicy(c, conv.agentId, tool);
+    const snapSrv = snap?.resources.servers.find((e) => e.id === tool.serverId);
+    const srv = await loadBridgeServer(c, tool.serverId, snapSrv);
+    if (!srv) throw new AppError('NOT_FOUND', '该工具所属的连接已不存在；请让管理员重新绑定');
+    const dec = await evalPolicy(c, conv.agentId, tool, serverHeaders(srv));
     if (dec.effectiveMode === 'deny') {
       const ids = dec.matchedRules.map((r) => r.id);
       return deny('该工具被策略禁止调用；请联系管理员', tool.name, ids);
@@ -273,16 +326,23 @@ export const chatOpenuiRouter = {
       const body: S.OpenUiToolResult = { status: 'approval_required', approvalId: pending.id };
       return { status: 202 as const, body };
     }
-    const snapSrv = snap?.resources.servers.find((e) => e.id === serverId);
     const t0 = Date.now();
     try {
-      const res = await callTool(c, tool, args, conv.agentId, snapSrv);
+      const callOpts = {
+        conversationId: cid,
+        blockKey,
+        expectedDecisionHash: dec.decisionHash,
+        srv,
+        ...(snapSrv ? { snap: snapSrv } : {}),
+      };
+      const res = await callTool(c, tool, args, conv.agentId, callOpts);
       const sc = res.structuredContent !== undefined ? { structuredContent: res.structuredContent } : {};
       const errOpt = res.isError !== undefined ? { isError: res.isError } : {};
       const out = { content: res.content, ...sc, ...errOpt };
+      const data = C.extractToolResult(out);
       const ex: AuditEx = { durationMs: Date.now() - t0 };
       await auditUi(c, 'openui.tool.called', cid, { toolName: name, blockKey }, ex);
-      return toolRes({ status: 'ok', data: C.extractToolResult(out) });
+      return toolRes({ status: 'ok', data });
     } catch (err) {
       const known = err instanceof AppError || (err instanceof Error && err.name === 'McpToolError');
       const error = known ? err.message : '工具调用失败';

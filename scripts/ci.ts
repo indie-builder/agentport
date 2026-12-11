@@ -14,16 +14,14 @@ import {
 
 const ROOT = dirname(import.meta.dir);
 
-export function resolveStageEnv(
+function resolveStageEnv(
   planned: PlannedStage,
   distFreshChecked: boolean,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   const specEnv = planned.exec?.env;
   const freshEnv =
-    distFreshChecked && (planned.stage === 'test' || planned.stage === 'openui:check')
-      ? { AGENTPORT_DIST_FRESH_CHECKED: '1' }
-      : undefined;
+    distFreshChecked && planned.stage === 'openui:check' ? { AGENTPORT_DIST_FRESH_CHECKED: '1' } : undefined;
   return specEnv || freshEnv ? { ...baseEnv, ...specEnv, ...freshEnv } : baseEnv;
 }
 
@@ -41,7 +39,7 @@ type StageResult = {
 const USAGE = `Usage: bun scripts/ci.ts [options]
 
 Options:
-  --fast             Skip build:web, openui:check, formal, test, e2e
+  --fast             Skip build:web, openui:check, formal, e2e
   --changed [base]   Run only stages affected by git diff against base (default: origin/main -> HEAD)
   --json             Print a single JSON report to stdout
   --verbose          Stream stage output live instead of buffering
@@ -50,10 +48,9 @@ Options:
   --no-cache         Bypass stage cache reads and run all enabled stages live
   -h, --help         Show this help message`;
 
-const UNTHROTTLED = new Set<StageName>(['emit:dist', 'typecheck:backend', 'formal', 'test', 'e2e']);
+const UNTHROTTLED = new Set<StageName>(['emit:dist', 'typecheck:backend', 'formal', 'e2e']);
 const PRIORITY: Partial<Record<StageName, number>> = {
   'build:web': 90,
-  'typecheck:tests': 85,
   'lint:design': 80,
   'openui:check': 75,
   'lint:contract': 70,

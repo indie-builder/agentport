@@ -2,7 +2,6 @@ import type { AgentSummary, OpenUiAction, OutputRef } from '@agentport/shared';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import * as RS from '@ui-sdk/react/resizable';
 import { Bot } from 'lucide-react';
-import { motion, useReducedMotion } from 'motion/react';
 import { type ComponentProps, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -11,7 +10,7 @@ import { MessagePane } from '../../components/chat/chat-thread/message-pane.js';
 import { RunFooter, RunReconciliation, runStatusText } from '../../components/chat/chat-thread/parts.js';
 import { ConversationOutputs, type OutputSelection } from '../../components/chat/conversation-outputs.js';
 import { ConversationSearch } from '../../components/chat/conversation-search.js';
-import { Page, PageHeader } from '../../components/page.js';
+import { Page, PageHeader, PageNote } from '../../components/page.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import { defined } from '../../components/ui/part-class.js';
@@ -19,6 +18,7 @@ import { Sheet, SheetContent, SheetTitle } from '../../components/ui/sheet.js';
 import { api, type ApprovalRequest } from '../../lib/api.js';
 import { mergeOlderHistory, titleFromDetail } from '../../lib/chat-state.js';
 import { isActivePhase, useChatStore } from '../../lib/chat-store.js';
+import { cn } from '../../lib/cn.js';
 import { useFormBlocker } from '../../lib/form.js';
 import * as Q from '../../lib/queries.js';
 import { readStorage, writeStorage } from '../../lib/storage.js';
@@ -41,10 +41,6 @@ import { WelcomeState, welcomeSuggestionsFor } from './welcome-state.js';
 const EMPTY_AGENTS: AgentSummary[] = [];
 const GENERAL_AGENT = '__general__';
 const HISTORY_WIDTH_KEY = 'agentport:chat-history-width';
-const WORKSPACE_TRANSITION = {
-  duration: 0.16,
-  ease: [0.22, 1, 0.36, 1] as [number, number, number, number],
-};
 
 const ChatThread = memo(function ChatThread(p: Omit<ComponentProps<typeof MessagePane>, 'items'>) {
   const items = useChatStore((s) => s.items);
@@ -109,6 +105,7 @@ export function ChatPage() {
   return (
     <ChatWorkspace
       agents={agents.data ?? EMPTY_AGENTS}
+      agentsReady={agents.isSuccess}
       agentId={activeAgentId}
       conversationId={conversationId}
       detail={detail}
@@ -125,6 +122,7 @@ export function ChatPage() {
 
 function ChatWorkspace(p: {
   agents: AgentSummary[];
+  agentsReady: boolean;
   agentId: string | null;
   conversationId: string | null;
   detail: ReturnType<typeof Q.useConversation>;
@@ -175,7 +173,6 @@ function ChatWorkspace(p: {
   const [searchState, setSearchState] = useState<{ trigger: HTMLElement; inSheet: boolean } | null>(null);
   const desktop = useMediaQuery(MEDIA_LG);
   const wide = useMediaQuery(MEDIA_XL);
-  const reduce = useReducedMotion();
 
   const conversations = Q.useConversations(historyAgentId);
   const outputs = Q.useConversationOutputs(conversationId);
@@ -239,14 +236,15 @@ function ChatWorkspace(p: {
   const sendRef = useRef(stream.send);
   sendRef.current = stream.send;
 
-  useEffect(
-    () => () => {
-      const s = useChatStore.getState();
-      s.resetConversation(null);
-      s.setHistoryOpen(false);
-    },
-    [],
-  );
+  useEffect(() => {
+    const s = useChatStore.getState();
+    if (s.pendingAttachments.length > 0) s.setPendingAttachments([]);
+    return () => {
+      const cur = useChatStore.getState();
+      cur.resetConversation(null);
+      cur.setHistoryOpen(false);
+    };
+  }, []);
   useEffect(() => {
     if (!running && !hasItems) composerRef.current?.focus();
   }, [running, hasItems]);
@@ -449,6 +447,7 @@ function ChatWorkspace(p: {
   }, [runId, cancelRun]);
 
   const hydrated = stream.hydratedRef.current === conversationId;
+  const agentUnavailable = Boolean(conversationId && agentId && !agent && p.agentsReady);
   const showWelcome = !hasItems && !running && !detail.isError && (conversationId === null || hydrated);
   const canShowWelcome = showWelcome && (agentId === null || agent !== null);
   const welcomeNode = useMemo(() => (canShowWelcome ? <WelcomeState agent={agent} /> : null), [canShowWelcome, agent]);
@@ -636,9 +635,31 @@ function ChatWorkspace(p: {
             ))}
           </div>
         )}
+        {agentUnavailable && (
+          <div className="mx-auto w-full max-w-220 shrink-0 px-6 pb-1">
+            <PageNote
+              title="当前专家不可用，无法继续发送消息"
+              description="该专家可能已归档、删除或不在可用列表中。"
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    resetWorkspace(null);
+                    void navigate({ to: '/chat', search: {}, replace: true });
+                  }}
+                >
+                  开始新对话
+                </Button>
+              }
+            />
+          </div>
+        )}
         <Composer
           agent={agent}
           enabled={agentId === null || agent !== null}
+          {...(agentUnavailable ? { placeholder: '所属专家不可用，无法继续发送' } : {})}
           send={stream.send}
           textareaRef={composerRef}
           welcome={showWelcome}
@@ -729,13 +750,13 @@ function ChatWorkspace(p: {
               <div className="flex h-full min-h-0">
                 <div className="relative min-w-0 flex-1">{column}</div>
                 {wide && (
-                  <motion.div
-                    initial={false}
-                    animate={{ width: workspaceOpen ? 400 : 0 }}
-                    transition={reduce ? { duration: 0 } : WORKSPACE_TRANSITION}
+                  <div
                     inert={!workspaceOpen}
                     aria-hidden={!workspaceOpen}
-                    className="h-full shrink-0 overflow-hidden"
+                    className={cn(
+                      'h-full shrink-0 overflow-hidden transition-[width] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+                      workspaceOpen ? 'w-[400px]' : 'w-0',
+                    )}
                   >
                     <ConversationOutputs
                       inline
@@ -744,7 +765,7 @@ function ChatWorkspace(p: {
                       onSelect={onSelectOutput}
                       onFeedback={attachOutputRef}
                     />
-                  </motion.div>
+                  </div>
                 )}
               </div>
             </RS.ResizablePanel>

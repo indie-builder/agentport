@@ -1,4 +1,3 @@
-import type { RowData } from '@tanstack/react-table';
 import type { ComponentProps, ReactNode, RefObject } from 'react';
 
 import type { RESOURCE_SECTIONS } from '../lib/access.js';
@@ -92,7 +91,7 @@ export type CrudCollectionProps<T> = {
 const GRID_CLS = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,288px),1fr))] gap-4 pt-1';
 const INTERACTIVE_SEL = 'button,a,input,select,textarea,[role="menuitem"]';
 
-export function CrudCollection<T extends RowData>(p: CrudCollectionProps<T>) {
+export function CrudCollection<T>(p: CrudCollectionProps<T>) {
   const view = p.view ?? 'table';
   const hasFilters = Boolean(p.search?.trim() || p.filterChips?.length);
   const count = p.count ?? (p.status === 'success' ? p.rows.length : undefined);

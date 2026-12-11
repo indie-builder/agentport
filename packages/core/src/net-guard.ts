@@ -32,7 +32,7 @@ export function isLoopbackAddress(ip: string): boolean {
   return isIP(address) ? ipaddr.process(address).range() === 'loopback' : address.toLowerCase() === 'localhost';
 }
 
-async function assertSafeUrlInternal(raw: string, nodeEnv: string | undefined, allowDevLocal: boolean): Promise<void> {
+function parseValidHttpUrl(raw: string): URL {
   let url: URL;
   try {
     url = new URL(raw);
@@ -41,6 +41,10 @@ async function assertSafeUrlInternal(raw: string, nodeEnv: string | undefined, a
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') fail('INVALID_URL', HTTP_URL_ONLY_MESSAGE);
   if (url.username || url.password) fail('INVALID_URL', URL_CREDENTIALS_MESSAGE);
+  return url;
+}
+
+async function assertSafeUrlInternal(url: URL, nodeEnv: string | undefined, allowDevLocal: boolean): Promise<void> {
   const host = url.hostname.replace(/^\[|\]$/g, '');
   if (allowDevLocal && nodeEnv === 'development' && LOCAL_HOSTS.has(host.toLowerCase())) return;
   let addresses: string[];
@@ -59,7 +63,7 @@ async function assertSafeUrlInternal(raw: string, nodeEnv: string | undefined, a
 }
 
 export async function assertSafeUrl(raw: string, nodeEnv: string | undefined = process.env.NODE_ENV): Promise<void> {
-  await assertSafeUrlInternal(raw, nodeEnv, true);
+  await assertSafeUrlInternal(parseValidHttpUrl(raw), nodeEnv, true);
 }
 
 function parseAllowlistEntry(raw: string): { host: string; port: string | null } {
@@ -87,14 +91,9 @@ export async function assertServerEndpoint(
   raw: string,
   opts: { nodeEnv: string | undefined; allowlist: string; allowDevLocal?: boolean },
 ): Promise<void> {
+  const url = parseValidHttpUrl(raw);
   const allowDevLocal = opts.allowDevLocal ?? true;
   const nodeEnv = opts.nodeEnv ?? process.env.NODE_ENV;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return assertSafeUrlInternal(raw, nodeEnv, allowDevLocal);
-  }
   const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   const port = url.port || defaultPort(url.protocol);
   const allowed = opts.allowlist
@@ -103,5 +102,5 @@ export async function assertServerEndpoint(
     .filter(Boolean)
     .map(parseAllowlistEntry);
   if (allowed.some((e) => e.host === host && (e.port === null || e.port === port))) return;
-  await assertSafeUrlInternal(raw, nodeEnv, allowDevLocal);
+  await assertSafeUrlInternal(url, nodeEnv, allowDevLocal);
 }

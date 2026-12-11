@@ -1,9 +1,13 @@
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 const root = resolve(import.meta.dir, '..');
 const pkgAgents = [...new Bun.Glob('packages/*/AGENTS.md').scanSync({ cwd: root })].sort();
 const docsFiles = [...new Bun.Glob('docs/*.md').scanSync({ cwd: root })].sort();
+const playbooksRoot = resolve(root, '.agents/playbooks');
+const playbookFiles = existsSync(playbooksRoot)
+  ? [...new Bun.Glob('.agents/playbooks/*.md').scanSync({ cwd: root })].sort()
+  : [];
 const skillsRoot = resolve(root, '.claude/skills');
 const projectSkills = existsSync(skillsRoot)
   ? readdirSync(skillsRoot)
@@ -14,8 +18,8 @@ const projectSkills = existsSync(skillsRoot)
       .sort()
       .map((name) => `.claude/skills/${name}/SKILL.md`)
   : [];
-const docSources = ['AGENTS.md', 'README.md', ...docsFiles, ...pkgAgents, ...projectSkills];
-const historical = /^docs\/(?:PITFALLS|CAPABILITY-GAP)\.md$/;
+const docSources = ['AGENTS.md', 'README.md', ...docsFiles, ...pkgAgents, ...projectSkills, ...playbookFiles];
+const historical = /^docs\/PITFALLS\.md$/;
 const sources = docSources.filter((s) => !historical.test(s));
 
 const slug = (t) =>
@@ -70,7 +74,16 @@ for (const [src, limit] of agentsLimits) {
     failures.push(`[docs-check] ${src}: ${bytes} bytes 超过上限 ${limit} bytes -> 请将详细参考下沉到 docs/`);
 }
 
+for (const claudeRel of ['CLAUDE.md', ...pkgAgents.map((s) => s.replace(/AGENTS\.md$/, 'CLAUDE.md'))]) {
+  const abs = resolve(root, claudeRel);
+  const st = lstatSync(abs, { throwIfNoEntry: false });
+  if (!st || !st.isSymbolicLink() || readlinkSync(abs) !== 'AGENTS.md') {
+    failures.push(`[docs-check] ${claudeRel}: 必须是指向 AGENTS.md 的符号链接`);
+  }
+}
+
 const readmeLinkedTargets = new Set();
+const agentsLinkedTargets = new Set();
 for (const source of sources) {
   const file = resolve(root, source);
   const found = [];
@@ -110,6 +123,7 @@ for (const source of sources) {
       continue;
     }
     if (source === 'docs/README.md') readmeLinkedTargets.add(target);
+    if (source === 'AGENTS.md') agentsLinkedTargets.add(target);
     if (frag) {
       anchors += 1;
       if (!statSync(target).isFile() || !(await anchorsOf(target)).includes(frag)) fail(`锚点不存在 #${frag}`);
@@ -122,7 +136,13 @@ for (const doc of docsFiles) {
     failures.push(`[docs-check] docs/README.md: 未链接 ${doc} -> docs/ 下所有文档须从 docs/README.md 可达`);
   }
 }
+for (const pkgAgent of pkgAgents) {
+  if (!agentsLinkedTargets.has(resolve(root, pkgAgent))) {
+    failures.push(`[docs-check] AGENTS.md: 未链接 ${pkgAgent} -> 模块规则表须覆盖所有 packages/*/AGENTS.md`);
+  }
+}
 
+const INLINE_PATH_RE = /^(?:packages|scripts|tests|docs|formal)\/\S+$/;
 const shellLangs = new Set(['bash', 'sh', 'zsh', 'shell', 'console']);
 const sectionTitles = [],
   indexRows = [];
@@ -166,10 +186,13 @@ for (const source of docSources) {
     }
     for (const m of line.matchAll(/`([^`]+)`/g)) {
       const cand = m[1];
-      if (/^(?:packages|scripts|tests)\/\S+$/.test(cand) && !/[*?[\]{}<>]/.test(cand)) {
+      if (INLINE_PATH_RE.test(cand) && !/[*?[\]{}<>]/.test(cand)) {
         const ctx = line.slice(Math.max(0, m.index - 80), m.index + m[0].length + 80);
-        const bare = cand.replace(/:\d+(?:-\d+)?$/, '');
-        if (!/已删除|旧版|删除重复/.test(ctx) && !bare.split('/').some((s) => s === 'dist' || s === 'node_modules')) {
+        const bare = cand.replace(/#.*$/, '').replace(/:\d+(?:-\d+)?$/, '');
+        if (
+          !/已删除|旧版|删除重复|不指向/.test(ctx) &&
+          !bare.split('/').some((s) => s === 'dist' || s === 'node_modules')
+        ) {
           paths += 1;
           if (!existsSync(resolve(root, bare)))
             failures.push(`[docs-check] ${source}:${i + 1}: ${cand} -> 行内路径不存在`);

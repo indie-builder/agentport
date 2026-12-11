@@ -115,6 +115,7 @@ export function registerRoutes(
   app.use('/api/*', (c, next) => (c.get('bodyLimitApplied') === true ? next() : apiBodyLimit(c, next)));
   app.all('/api/*', async (c) => {
     const result = await handler.handle(c.req.raw, { prefix: '/api', context: c.get('context') });
+    await c.get('context').limitGlobal();
     return result.matched ? result.response : c.notFound();
   });
 }

@@ -20,8 +20,26 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 now_ts() { date +%Y%m%d-%H%M%S; }
 file_bytes() { wc -c <"$1" | tr -d ' '; }
 workspace_file_count() { find "$1" -type f | wc -l | tr -d ' '; }
-dir_total_bytes() { find "$1" -type f -exec cat {} + 2>/dev/null | wc -c | tr -d ' '; }
-chmod_tree() { find "$1" -type d -exec chmod 700 {} \; && find "$1" -type f -exec chmod 600 {} \;; }
+dir_total_bytes() {
+  if command -v bun >/dev/null 2>&1; then
+    DIR="$1" bun -e '
+const fs=require("node:fs"),p=require("node:path");
+let total=0n;
+const walk=d=>{
+  for(const e of fs.readdirSync(d,{withFileTypes:true})){
+    const full=p.join(d,e.name);
+    if(e.isDirectory()) walk(full);
+    else if(e.isFile()) total+=BigInt(fs.lstatSync(full).size);
+  }
+};
+walk(process.env.DIR);
+process.stdout.write(total.toString());
+'
+  else
+    find "$1" -type f -exec cat {} + 2>/dev/null | wc -c | tr -d ' '
+  fi
+}
+chmod_tree() { find "$1" -type d -exec chmod 700 {} \; && find "$1" -type f \( -perm -0100 -exec chmod 700 {} \; -o -exec chmod 600 {} \; \); }
 compose() { docker compose -f "$ROOT/docker-compose.yml" "$@"; }
 compose_available() { command -v docker >/dev/null 2>&1 && compose version >/dev/null 2>&1; }
 
@@ -32,9 +50,35 @@ sha256_file() {
 }
 
 workspaces_sha256() {
+  if command -v bun >/dev/null 2>&1; then
+    DIR="$1" bun -e '
+const fs=require("node:fs"),p=require("node:path");
+const root=process.env.DIR,files=[];
+const walk=(d,pre)=>{
+  for(const e of fs.readdirSync(d,{withFileTypes:true})){
+    const rel=pre?`${pre}/${e.name}`:e.name,full=p.join(d,e.name);
+    if(e.isDirectory()) walk(full,rel);
+    else if(e.isFile()) files.push(rel);
+  }
+};
+walk(root,"");
+files.sort((a,b)=>Buffer.compare(Buffer.from(a),Buffer.from(b)));
+const h=new Bun.CryptoHasher("sha256"),buf=Buffer.allocUnsafe(65536);
+for(const rel of files){
+  h.update(rel); h.update("\0");
+  const fd=fs.openSync(p.join(root,rel),"r");
+  try{
+    for(let n;(n=fs.readSync(fd,buf,0,buf.length,null))>0;) h.update(buf.subarray(0,n));
+  }finally{fs.closeSync(fd);}
+  h.update("\0");
+}
+process.stdout.write(h.digest("hex"));
+'
+    return
+  fi
   local tmp sum
   tmp="$(mktemp "${TMPDIR:-/tmp}/ws-sha.XXXXXX")"
-  (cd "$1" && find . -type f -print0 | sort -z | while IFS= read -r -d '' f; do printf '%s\0' "${f#./}"; cat "$f"; printf '\0'; done) >"$tmp"
+  (cd "$1" && LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' f; do printf '%s\0' "${f#./}"; cat "$f"; printf '\0'; done) >"$tmp"
   sum="$(sha256_file "$tmp")"; rm -f "$tmp"; printf '%s' "$sum"
 }
 
@@ -170,7 +214,11 @@ knowledge_file_count() {
 _swap_script() {
   cat <<'SH'
 set -eu; umask 077
-staging="$ROOT/.restore-staging-$TS"; holding="$ROOT/.restore-holding-$TS"; ok=0
+staging="$ROOT/.restore-staging-$TS"; holding="$ROOT/.restore-holding-$TS"; ok=0; owner=''
+if [ "$(id -u)" = 0 ]; then
+  owner="$(stat -c '%u:%g' "$ROOT" 2>/dev/null || stat -f '%u:%g' "$ROOT" 2>/dev/null || true)"
+  case "$owner" in ''|0:0) owner='1000:1000' ;; esac
+fi
 fail() {
   ok=1; echo "workspace swap failed: $1" >&2; kept=''
   if [ -f "$staging/.swapped" ]; then
@@ -189,13 +237,14 @@ fail() {
 }
 trap '[ "$ok" = 1 ] || fail "aborted"' EXIT
 rm -rf "$staging" "$holding"; mkdir -p "$staging" "$holding"; cp -a "$SRC"/. "$staging"/
-find "$staging" -type d -exec chmod 700 {} \;; find "$staging" -type f -exec chmod 600 {} \;
+find "$staging" -type d -exec chmod 700 {} \;; find "$staging" -type f \( -perm -0100 -exec chmod 700 {} \; -o -exec chmod 600 {} \; \)
+[ -z "$owner" ] || { chown "$owner" "$ROOT"; chown -R "$owner" "$staging"; }
 for old in "$ROOT"/*; do [ -e "$old" ] || continue; name=${old##*/}; case "$name" in .restore-*) continue ;; esac; mv "$old" "$holding/$name"; done
 for new in "$staging"/*; do [ -e "$new" ] || continue; name=${new##*/}; mv "$new" "$ROOT/$name"; printf '%s\n' "$name" >>"$staging/.swapped"; done
 for old in "$holding"/*; do
   [ -d "$old" ] || continue; name=${old##*/}; has_run=0
   for run in "$old"/run_*; do [ -e "$run" ] && { has_run=1; break; }; done; [ "$has_run" = 1 ] || continue
-  [ -e "$ROOT/$name" ] || { mkdir -p "$ROOT/$name"; printf '%s\n' "$name" >>"$staging/.swapped"; }
+  [ -e "$ROOT/$name" ] || { mkdir -p "$ROOT/$name"; [ -z "$owner" ] || chown "$owner" "$ROOT/$name"; printf '%s\n' "$name" >>"$staging/.swapped"; }
   for run in "$old"/run_*; do [ -e "$run" ] && mv "$run" "$ROOT/$name/${run##*/}"; done
 done
 rm -rf "$staging" "$holding"; ok=1

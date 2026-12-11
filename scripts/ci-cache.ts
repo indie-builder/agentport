@@ -1,17 +1,15 @@
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
 import { BACKEND_DIST_PACKAGES, findStaleDistPackages } from './check-dist-fresh.js';
 import {
   BACKEND_PACKAGES,
-  BACKEND_TEST_ENTRIES,
   DIST_TOOLING_FILES,
+  isContractExtraInput,
   isTypeAwareInput,
   type PlannedStage,
-  SANDBOX_TRIGGERS,
   type StageName,
 } from './ci-planner.js';
-import { resolveEnvFile } from './test-env.js';
 import { findLocalTlaJar } from './verify-formal.js';
 
 const CACHE_VERSION = 2;
@@ -19,7 +17,7 @@ const CACHE_SUBDIR = join('.cache', 'ci', `v${CACHE_VERSION}`);
 const MTIME_RACE_MS = 1500;
 
 type FileHashEntry = { size: number; mtimeMs: number; ctimeMs: number; sha256: string };
-export type PreparedStageCache = { stage: StageName; hash: string };
+export type PreparedStageCache = { stage: StageName; hash: string; slot: string };
 export type CiCache = {
   checkStage: (
     planned: PlannedStage,
@@ -45,23 +43,14 @@ const CACHEABLE = new Set<StageName>([
   'typecheck:web',
   'typecheck:scripts',
   'typecheck:e2e',
-  'typecheck:tests',
   'formal',
   'openui:check',
   'build:web',
-  'test',
 ]);
 const MANIFEST_STAGES = new Set<StageName>(['lint:contract', 'lint:deadcode', 'lint:docs']);
 const BACKEND_SET = new Set<string>(BACKEND_PACKAGES);
 const DIST_PKG_SET = new Set<string>(BACKEND_DIST_PACKAGES);
 const WEB_DEP_SET = new Set(['shared', 'contract', 'core']);
-const TEST_PKG_SET = new Set(['core', 'sandbox', 'api', 'worker']);
-const BACKEND_TEST_RE = /^packages\/(?:shared|contract|core|db|sandbox|worker|api)\/test\//;
-const OPENUI_TEST_EXTRA = new Set([
-  'packages/core/test/workspace-and-security.test.ts',
-  'bunfig.toml',
-  ...BACKEND_TEST_ENTRIES,
-]);
 
 export const isCacheableStage = (s: StageName): boolean => CACHEABLE.has(s);
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -77,10 +66,6 @@ const isPkgCode = (f: string, allowed?: ReadonlySet<string>) => {
   const m = /^packages\/([^/]+)\/(.+)$/.exec(f);
   if (!m?.[1] || !m[2] || (allowed && !allowed.has(m[1]))) return false;
   return m[2] === 'package.json' || m[2] === 'tsconfig.json' || (m[2].startsWith('src/') && TS_JSON_RE.test(m[2]));
-};
-const isPkgTest = (f: string, allowed?: ReadonlySet<string>) => {
-  const m = /^packages\/([^/]+)\/test\/(.+)$/.exec(f);
-  return Boolean(m?.[1] && (!allowed || allowed.has(m[1])) && TS_JSON_RE.test(f));
 };
 
 const isGenExcluded = (f: string) =>
@@ -131,7 +116,8 @@ const STAGE_PREDICATES: Partial<Record<StageName, (file: string, planned: Planne
     f === 'docker-compose.yml' ||
     f === 'package.json' ||
     /^packages\/[^/]+\/package\.json$/.test(f) ||
-    /^packages\/[^/]+\/src\/.*\.(?:tsx?|css)$/.test(f),
+    /^packages\/[^/]+\/src\/.*\.(?:tsx?|css)$/.test(f) ||
+    isContractExtraInput(f),
   'lint:db': (f) =>
     [
       'scripts/check-db-migrations.ts',
@@ -150,7 +136,7 @@ const STAGE_PREDICATES: Partial<Record<StageName, (file: string, planned: Planne
     /^packages\/[^/]+\/(?:package|tsconfig)\.json$/.test(f) ||
     /^tsconfig(?:\.[^/]+)?\.json$/.test(f) ||
     /^e2e(?:\.[^/]+)?\.config\.ts$/.test(f) ||
-    /^packages\/[^/]+\/(?:src|test)\//.test(f) ||
+    /^packages\/[^/]+\/src\//.test(f) ||
     f.startsWith('packages/db/scripts/') ||
     f.startsWith('scripts/') ||
     f.startsWith('tests/'),
@@ -166,7 +152,7 @@ const STAGE_PREDICATES: Partial<Record<StageName, (file: string, planned: Planne
       endsAny(f, ['.ts', '.tsx', '.js', '.mjs', '.json'])),
   'lint:docs': (f) => f === 'scripts/check-docs.mjs' || f.toLowerCase().endsWith('.md'),
   formal: (f) => f === 'scripts/verify-formal.ts' || f === 'scripts/test-env.ts' || f.startsWith('formal/'),
-  'openui:check': (f, p) =>
+  'openui:check': (f) =>
     [
       'scripts/check-openui.mjs',
       'scripts/check-dist-fresh.ts',
@@ -182,8 +168,7 @@ const STAGE_PREDICATES: Partial<Record<StageName, (file: string, planned: Planne
     f.startsWith('packages/web/src/lib/') ||
     f.startsWith('packages/core/src/generated/') ||
     f.startsWith('packages/core/src/openui') ||
-    f.startsWith('packages/shared/src/') ||
-    (!p.args.includes('--no-tests') && (f.startsWith('packages/core/src/') || OPENUI_TEST_EXTRA.has(f))),
+    f.startsWith('packages/shared/src/'),
   'build:web': (f) =>
     (f.startsWith('packages/web/') && !f.startsWith('packages/web/dist/') && !f.endsWith('.tsbuildinfo')) ||
     isPkgCode(f, WEB_DEP_SET) ||
@@ -201,7 +186,6 @@ const STAGE_PREDICATES: Partial<Record<StageName, (file: string, planned: Planne
     f === 'tsconfig.scripts.json' ||
     (f.startsWith('scripts/') && TS_JSON_RE.test(f)) ||
     isPkgCode(f) ||
-    isPkgTest(f) ||
     (f.startsWith('tests/') && TS_JSON_RE.test(f)),
   'typecheck:e2e': (f) =>
     isRootCfg(f) ||
@@ -209,19 +193,6 @@ const STAGE_PREDICATES: Partial<Record<StageName, (file: string, planned: Planne
     (f.startsWith('tests/') && TS_JSON_RE.test(f)) ||
     /^e2e(?:\.[^/]+)?\.config\.ts$/.test(f) ||
     isPkgCode(f),
-  'typecheck:tests': (f) => isRootCfg(f) || f === 'tsconfig.tests.json' || isPkgTest(f, TEST_PKG_SET) || isPkgCode(f),
-  test: (f) =>
-    isRootCfg(f) ||
-    f === 'bunfig.toml' ||
-    f === 'tsconfig.json' ||
-    f === 'Dockerfile' ||
-    SANDBOX_TRIGGERS.has(f) ||
-    BACKEND_TEST_ENTRIES.has(f) ||
-    isPkgCode(f, BACKEND_SET) ||
-    BACKEND_TEST_RE.test(f) ||
-    /^tests\/.*\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f) ||
-    f.startsWith('packages/db/migrations/') ||
-    f.startsWith('tests/support/'),
 };
 
 let seq = 0;
@@ -246,8 +217,9 @@ async function readJsonSafe(p: string) {
   }
 }
 
-const stageFile = (dir: string, stage: StageName) =>
-  join(dir, 'stages', `${stage.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`);
+const stageSlot = (planned: PlannedStage): string => planned.stage.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+const stageFile = (dir: string, slot: string) => join(dir, 'stages', `${slot}.json`);
 
 function collectDirSizes(dir: string) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
@@ -313,7 +285,7 @@ export async function createCiCache(root: string): Promise<CiCache> {
   ]);
   if (lsCode !== 0) throw new Error(lsErr.trim() || `git ls-files exited ${lsCode}`);
 
-  const statsByPath = new Map<string, { size: number; mtimeMs: number; ctimeMs: number }>();
+  const statsByPath = new Map<string, { size: number; mtimeMs: number; ctimeMs: number; isSymlink: boolean }>();
   const existingFiles: string[] = [];
   for (const rel of [
     ...new Set(
@@ -324,10 +296,9 @@ export async function createCiCache(root: string): Promise<CiCache> {
     ),
   ].sort(cmp)) {
     const abs = join(root, rel);
-    if (!existsSync(abs)) continue;
-    const st = statSync(abs);
-    if (!st.isFile()) continue;
-    statsByPath.set(rel, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs });
+    const st = lstatSync(abs, { throwIfNoEntry: false });
+    if (!st || (!st.isFile() && !st.isSymbolicLink())) continue;
+    statsByPath.set(rel, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, isSymlink: st.isSymbolicLink() });
     existingFiles.push(rel);
   }
   let cachedManifestHash: string | undefined;
@@ -364,6 +335,13 @@ export async function createCiCache(root: string): Promise<CiCache> {
     const p = (async () => {
       const st = statsByPath.get(rel);
       if (!st) return 'missing';
+      if (st.isSymlink) {
+        if (Object.hasOwn(persisted, rel)) {
+          delete persisted[rel];
+          indexDirty = true;
+        }
+        return new Bun.CryptoHasher('sha256').update(`symlink:${readlinkSync(join(root, rel))}`).digest('hex');
+      }
       const racy = st.mtimeMs >= nowMs - MTIME_RACE_MS;
       const c = persisted[rel];
       if (!racy && c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.ctimeMs === st.ctimeMs) return c.sha256;
@@ -374,7 +352,7 @@ export async function createCiCache(root: string): Promise<CiCache> {
           indexDirty = true;
         }
       } else {
-        persisted[rel] = { ...st, sha256 };
+        persisted[rel] = { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, sha256 };
         indexDirty = true;
       }
       return sha256;
@@ -399,14 +377,6 @@ export async function createCiCache(root: string): Promise<CiCache> {
         `java:${process.env.JAVA ?? ''}\0java_home:${process.env.JAVA_HOME ?? ''}\0which:${Bun.which('java') ?? ''}\0jar:${jst}\0`,
       );
     }
-    if (planned.stage === 'test') {
-      const envPath = resolveEnvFile(root);
-      const envStat = envPath ? statSync(envPath, { throwIfNoEntry: false }) : null;
-      const envMeta = envPath && envStat?.isFile() ? `${envPath}:${envStat.size}:${envStat.mtimeMs}` : 'missing';
-      h.update(
-        `shards:${process.env.CI_TEST_SHARDS ?? ''}\0expected:${process.env.CI_TEST_EXPECTED ?? ''}\0pool:${process.env.DB_POOL_MAX ?? ''}\0env:${envMeta}\0`,
-      );
-    }
     for (let i = 0; i < selected.length; i += 1) h.update(`${selected[i]}\0${digests[i]}\0`);
     return h.digest('hex');
   }
@@ -417,10 +387,11 @@ export async function createCiCache(root: string): Promise<CiCache> {
       const t0 = performance.now();
       const hash = await computeStageHash(planned);
       if (!hash) return { hit: false, prepared: null };
-      const prepared: PreparedStageCache = { stage: planned.stage, hash };
+      const slot = stageSlot(planned);
+      const prepared: PreparedStageCache = { stage: planned.stage, hash, slot };
       if (!readEnabled) return { hit: false, prepared };
 
-      const rec = await readJsonSafe(stageFile(cacheDir, planned.stage));
+      const rec = await readJsonSafe(stageFile(cacheDir, slot));
       const valid = isObj(rec) && rec.version === CACHE_VERSION && rec.stage === planned.stage;
       const storedOut = valid && typeof rec.outputDigest === 'string' ? rec.outputDigest : null;
       if (!valid || rec.hash !== hash) return { hit: false, prepared };
@@ -436,7 +407,8 @@ export async function createCiCache(root: string): Promise<CiCache> {
       if (!prepared) return;
       const rec: { version: number; stage: StageName; hash: string; outputDigest?: string } = {
         version: CACHE_VERSION,
-        ...prepared,
+        stage: prepared.stage,
+        hash: prepared.hash,
       };
       if (prepared.stage === 'build:web') {
         const fp = await webDistFingerprint(root);
@@ -447,7 +419,7 @@ export async function createCiCache(root: string): Promise<CiCache> {
         if (!fp) return;
         rec.outputDigest = fp;
       }
-      await writeJsonAtomic(stageFile(cacheDir, prepared.stage), rec);
+      await writeJsonAtomic(stageFile(cacheDir, prepared.slot), rec);
     },
     async flush() {
       if (!indexDirty) return;

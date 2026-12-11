@@ -1,35 +1,11 @@
 {
   "version": 2,
   "skills": {
-    "animate": {
-      "source": "emilkowalski/skills",
-      "sourceType": "github",
-      "skillPath": "skills/animate/SKILL.md",
-      "computedHash": ""
-    },
-    "animation-performance": {
-      "source": "emilkowalski/skills",
-      "sourceType": "github",
-      "skillPath": "skills/animation-performance/SKILL.md",
-      "computedHash": ""
-    },
-    "animation-vocabulary": {
-      "source": "emilkowalski/skills",
-      "sourceType": "github",
-      "skillPath": "skills/animation-vocabulary/SKILL.md",
-      "computedHash": ""
-    },
     "api-and-interface-design": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/api-and-interface-design/SKILL.md",
       "computedHash": "e0b01afd4e2e445ec31d1b083bd0b81a9d1665d5a7f961a1bf57e521625fef27"
-    },
-    "api-error-design": {
-      "source": "samber/developer-platform-skills",
-      "sourceType": "github",
-      "skillPath": "skills/api-error-design/SKILL.md",
-      "computedHash": "1553c05921de444c2b44a9827edc5566dd5fa3a32cef6a43475d73959b172aad"
     },
     "api-integration-surface-strategy": {
       "source": "samber/developer-platform-skills",
@@ -62,12 +38,6 @@
       "skillPath": "skills/break-ui/SKILL.md",
       "computedHash": ""
     },
-    "cli-interface-design": {
-      "source": "samber/developer-platform-skills",
-      "sourceType": "github",
-      "skillPath": "skills/cli-interface-design/SKILL.md",
-      "computedHash": "cb480633adbbb9bf54d3dcfcfe2b80a3f7063c5ba93941dba430dc052a63e75b"
-    },
     "docker-build-strategies": {
       "source": "docker/skills",
       "sourceType": "github",
@@ -86,23 +56,10 @@
       "skillPath": "plugins/developer-kit-typescript/skills/drizzle-orm-patterns/SKILL.md",
       "computedHash": ""
     },
-    "effect-ts": {
-      "source": "effect-ts/skills",
-      "ref": "155c50c911f9c99c294ef8a4461981c5bbe6453e",
-      "sourceType": "github",
-      "skillPath": "skills/effect-ts/SKILL.md",
-      "computedHash": ""
-    },
     "emil-design-eng": {
       "source": "emilkowalski/skills",
       "sourceType": "github",
       "skillPath": "skills/emil-design-eng/SKILL.md",
-      "computedHash": ""
-    },
-    "find-animation-opportunities": {
-      "source": "emilkowalski/skills",
-      "sourceType": "github",
-      "skillPath": "skills/find-animation-opportunities/SKILL.md",
       "computedHash": ""
     },
     "frontend-design": {
@@ -110,19 +67,6 @@
       "sourceType": "github",
       "skillPath": "skills/frontend-design/SKILL.md",
       "computedHash": "83485963700bcf11d5bf78118facb301676b69d918fee2e45a95e7f1a2840f6c"
-    },
-    "getting-started": {
-      "source": "tanstack/table",
-      "ref": "c14e0221b1e656c7bb35e7b3d4cdf188719a3599",
-      "sourceType": "github",
-      "skillPath": "packages/react-table/skills/getting-started/SKILL.md",
-      "computedHash": ""
-    },
-    "improve-animations": {
-      "source": "emilkowalski/skills",
-      "sourceType": "github",
-      "skillPath": "skills/improve-animations/SKILL.md",
-      "computedHash": ""
     },
     "mcp-builder": {
       "source": "anthropics/skills",
@@ -136,18 +80,6 @@
       "sourceType": "github",
       "skillPath": "skills/openui/SKILL.md",
       "computedHash": "81e1e5e3675587415f3a147d5ab0c9d602e7b1bfcfdd7ac77dd08aad0232cc2c"
-    },
-    "pick-ui-library": {
-      "source": "emilkowalski/skills",
-      "sourceType": "github",
-      "skillPath": "skills/pick-ui-library/SKILL.md",
-      "computedHash": ""
-    },
-    "prototype": {
-      "source": "emilkowalski/skills",
-      "sourceType": "github",
-      "skillPath": "skills/prototype/SKILL.md",
-      "computedHash": ""
     },
     "public-api-design-review": {
       "source": "samber/developer-platform-skills",
@@ -165,18 +97,6 @@
       "source": "tanstack/router",
       "sourceType": "github",
       "skillPath": "packages/react-router/skills/react-router/SKILL.md",
-      "computedHash": ""
-    },
-    "remove-animations": {
-      "source": "emilkowalski/skills",
-      "sourceType": "github",
-      "skillPath": "skills/remove-animations/SKILL.md",
-      "computedHash": ""
-    },
-    "review-animations": {
-      "source": "emilkowalski/skills",
-      "sourceType": "github",
-      "skillPath": "skills/review-animations/SKILL.md",
       "computedHash": ""
     },
     "router-core": {
@@ -215,18 +135,6 @@
       "skillPath": "skills/tanstack-query/SKILL.md",
       "computedHash": ""
     },
-    "test-audit": {
-      "source": "mblode/agent-skills",
-      "sourceType": "github",
-      "skillPath": "skills/test-audit/SKILL.md",
-      "computedHash": ""
-    },
-    "test-driven-development": {
-      "source": "obra/superpowers",
-      "sourceType": "github",
-      "skillPath": "skills/test-driven-development/SKILL.md",
-      "computedHash": "2782702b2cf69ace085ed30d067b6f8bfd2d777ad51770fc5bdae9cb5c1b5c04"
-    },
     "ui-sdk": {
       "source": "vercel-labs/ui",
       "commit": "7d2667b03a15468c84ddd85106cea23fbc8579c7",
@@ -245,18 +153,6 @@
       "sourceType": "github",
       "skillPath": "skills/composition-patterns/SKILL.md",
       "computedHash": ""
-    },
-    "vercel-react-best-practices": {
-      "source": "vercel-labs/agent-skills",
-      "sourceType": "github",
-      "skillPath": "skills/react-best-practices/SKILL.md",
-      "computedHash": ""
-    },
-    "verification-before-completion": {
-      "source": "obra/superpowers",
-      "sourceType": "github",
-      "skillPath": "skills/verification-before-completion/SKILL.md",
-      "computedHash": "09b0e3a4689c1c38a3b8fc6ef57a1d4165aa33c0013d546dbde9dd348941a319"
     },
     "vite": {
       "source": "antfu/skills",

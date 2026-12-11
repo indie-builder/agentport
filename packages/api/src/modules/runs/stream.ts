@@ -1,8 +1,8 @@
+import type { Logger } from '@agentport/core/logger';
 import { type ChatEvent, SSE_HEARTBEAT_MS, STREAM_INTERRUPTED_MESSAGE } from '@agentport/shared';
 import type { SSEStreamingApi } from 'hono/streaming';
-import type { Logger } from 'pino';
 
-import { subscribeRun } from '../../queue/producer.js';
+import { type RunSubscription, subscribeRun } from '../../queue/producer.js';
 import { terminalRunEvent, writeChatEvent } from './events.js';
 
 const RECHECK_MS = 2000;
@@ -33,7 +33,7 @@ export async function openSse(stream: SSEStreamingApi, signal: AbortSignal, hear
     closed: false,
     timer: undefined as ReturnType<typeof setTimeout> | undefined,
     heartbeatTimer: undefined as ReturnType<typeof setInterval> | undefined,
-    sub: undefined as { close: () => void } | undefined,
+    sub: undefined as RunSubscription | undefined,
     cleanup: () => {
       if (s.closed) return;
       s.closed = true;
@@ -139,6 +139,7 @@ export async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<T
     return s.finish();
   }
   if (s.closed) return s.sub.close();
+  if (s.sub.atTerminalTail) return s.finish();
   const fin = terminalRunEvent(initialRun);
   if (fin) return emitTerm(fin);
   sched();

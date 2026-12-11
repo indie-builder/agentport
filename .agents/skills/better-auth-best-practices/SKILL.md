@@ -7,7 +7,7 @@ description: Configure Better Auth server and client, set up database adapters, 
 
 ## Project convention
 
-- 认证实现以 `packages/api/src/features/auth` 为准：Better Auth 用户名/会话 + Drizzle PostgreSQL adapter + Fastify 接线，`baseURL`/`secret` 来自应用 `Config`，`trustedOrigins` 复用 `getTrustedOrigins()` 这一唯一来源。
+- 认证实现以 `packages/api/src/modules/auth` 为准：Better Auth 用户名/会话 + Drizzle PostgreSQL adapter + Hono 接线，`baseURL`/`secret` 来自应用 `Config`，`trustedOrigins` 复用 `getTrustedOrigins()` 这一唯一来源。
 - 按 lockfile 中已锁的 `better-auth` 版本查官方文档；不引入 Next.js、Prisma 或 Auth.js 的配置路径。
 - 验证登录与会话时不得改动或重置用户管理员密码；配置与启动按 `docs/DEV-WORKFLOW.md`。
 

@@ -81,7 +81,6 @@ function decodeValueCursor(raw: string, kind: CursorKind): { v: string; id: stri
   if (
     typeof v !== 'string' ||
     typeof id !== 'string' ||
-    !v ||
     !id ||
     v.includes('\u0000') ||
     id.includes('\u0000') ||
@@ -477,21 +476,20 @@ export async function deleteOne<T extends AnyPgTable>(
   );
 }
 
-export async function deleteCount<T extends AnyPgTable>(
+export async function deleteWhere<T extends AnyPgTable>(
   db: DbHandle,
   table: T,
   ...where: (SQL | undefined)[]
-): Promise<number> {
+): Promise<boolean> {
   return (
-    await db
-      .delete(table)
-      .where(whereAnd(...where))
-      .returning()
-  ).length;
+    (
+      await db
+        .delete(table)
+        .where(whereAnd(...where))
+        .returning()
+    ).length > 0
+  );
 }
-
-export const deleteWhere = async <T extends AnyPgTable>(db: DbHandle, table: T, ...where: (SQL | undefined)[]) =>
-  (await deleteCount(db, table, ...where)) > 0;
 
 export const deleteById = <T extends KeysetTable>(db: DbHandle, table: T, id: string, ...where: (SQL | undefined)[]) =>
   deleteWhere(db, table, eq(table.id, id), ...where);
@@ -688,6 +686,19 @@ export async function createNotification(
     .insert(S.notifications)
     .values({ id: newId('notification'), ...input })
     .onConflictDoNothing();
+}
+
+export const PRUNE_BATCH = 1000;
+
+export const execCount = (res: unknown) => Number((res as { count?: number } | null | undefined)?.count ?? 0);
+
+export async function pruneInBatches(step: (limit: number) => Promise<number>, limit = PRUNE_BATCH): Promise<number> {
+  let total = 0;
+  while (true) {
+    const n = await step(limit);
+    total += n;
+    if (n < limit) return total;
+  }
 }
 
 export async function listAlertRecipientBusinessIds(db: DbHandle) {

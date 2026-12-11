@@ -1,7 +1,7 @@
 import { BUILD_ENQUEUE_FAILED_MESSAGE, BUILD_TIMEOUT_MESSAGE } from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
-import type { Logger } from 'pino';
 
 import { startIntervalTicker } from '../interval-ticker.js';
 import { queueState } from '../queue-state.js';

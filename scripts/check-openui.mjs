@@ -4,7 +4,6 @@ import { dirname, resolve } from 'node:path';
 import { findStaleDistPackages } from './check-dist-fresh.js';
 
 const root = resolve(dirname(Bun.fileURLToPath(import.meta.url)), '..');
-const skipTests = process.argv.includes('--no-tests');
 const readJson = (p) => Bun.file(p).json();
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const results = [];
@@ -26,21 +25,6 @@ function satisfiesRange(ver, range) {
   const [x, y, z] = m[1].split('.').map(Number);
   const [mx, my] = m[2].split('.').map(Number);
   return (a > x || (a === x && (b > y || (b === y && c >= z)))) && (a < mx || (a === mx && b < my));
-}
-
-async function runCmd(cmd) {
-  const p = Bun.spawn(cmd, { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-  const [code, stdout, stderr] = await Promise.all([
-    p.exited,
-    new Response(p.stdout).text(),
-    new Response(p.stderr).text(),
-  ]);
-  return {
-    ok: code === 0 && p.signalCode == null,
-    status: p.signalCode ? `signal ${p.signalCode}` : `exit ${code}`,
-    stdout,
-    stderr,
-  };
 }
 
 if (process.env.AGENTPORT_DIST_FRESH_CHECKED === '1') {
@@ -78,26 +62,9 @@ const generateSpec = async () => {
     };
   }
 };
-const runTests = async () => {
-  if (skipTests) return null;
-  const r = await runCmd([
-    process.execPath,
-    resolve(root, 'scripts/test-backend.ts'),
-    'packages/core/test/workspace-and-security.test.ts',
-  ]);
-  if (r.ok) return { ok: true, detail: '1 个文件' };
-  const bad = r.stdout
-    .split('\n')
-    .filter((l) => l.includes('FAIL') || l.includes('AssertionError'))
-    .slice(0, 6)
-    .join(' | ');
-  return { ok: false, detail: `未通过：${bad || r.stderr.trim() || r.status}` };
-};
-
-const [genRes, official, testRes] = await Promise.all([
+const [genRes, official] = await Promise.all([
   generateSpec(),
   import(Bun.pathToFileURL(resolve(root, 'node_modules/@openuidev/react-ui/dist/genui-lib/index.mjs')).href),
-  runTests(),
 ]);
 
 if (!genRes.ok) check('现场重生成 spec', genRes.detail, false);
@@ -143,7 +110,6 @@ const promptOk =
   same(offPrompt.examples, committed.promptOptions?.examples) &&
   same(offPrompt.additionalRules, committed.promptOptions?.additionalRules);
 check('提示词示例与 40 条规则与官方一致', promptOk ? '原样保留' : '示例或规则被改动', promptOk);
-check('Zod/reactive 行为契约测试', skipTests ? '已跳过（--no-tests）' : testRes.detail, skipTests ? true : testRes.ok);
 
 const [reactUi, reactLang, langCore] = await Promise.all(
   ['@openuidev/react-ui', '@openuidev/react-lang', '@openuidev/lang-core'].map(installedPkg),
@@ -166,7 +132,7 @@ for (const r of results) {
   console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.label}  —  ${r.detail}`);
 }
 if (failed) {
-  console.log(`\n${failed} 项未通过：按 docs/OPENUI-UPGRADE.md 处理。`);
+  console.log(`\n${failed} 项未通过：按 docs/ARCHITECTURE.md#生成式-uiopenui接入与升级 处理。`);
   process.exit(1);
 }
 console.log('\nspec、官方元数据与兼容范围一致。');

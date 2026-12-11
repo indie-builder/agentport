@@ -1,8 +1,8 @@
+import { logEvent, type Logger } from '@agentport/core/logger';
 import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { getNextMillis, Queue, Worker } from 'bullmq';
 import { and, eq } from 'drizzle-orm';
-import type { Logger } from 'pino';
 
 import { checkRunPromptPolicy } from '../content-policy.js';
 import { startIntervalTicker } from '../interval-ticker.js';
@@ -13,12 +13,18 @@ import { startSingleFlight } from './single-flight.js';
 const ENQUEUE_ATTEMPTS = 3;
 const MISSED_GRACE_MS = 60_000;
 
+interface RunQueueJobLike {
+  getState: () => Promise<string>;
+  remove: () => Promise<void>;
+}
+
 interface RunsQueueLike {
   getWaitingCount: () => Promise<number>;
+  getJob: (jobId: string) => Promise<RunQueueJobLike | undefined>;
   add: (name: 'run', data: S.AgentRunJob, opts: { jobId: string }) => Promise<unknown>;
 }
 
-export interface ScheduleTriggerJobLike {
+interface ScheduleTriggerJobLike {
   data: S.ScheduleTriggerJob;
   opts: { prevMillis?: number };
   updateData: (data: S.ScheduleTriggerJob) => Promise<void>;
@@ -46,6 +52,16 @@ const failRun = async (
     includeNeverStarted: errorKind === 'agent',
   })) !== undefined;
 
+async function peekRunJob(queue: RunsQueueLike, runId: string) {
+  const j = await queue.getJob(runId);
+  return j === undefined ? null : { j, st: await j.getState() };
+}
+
+async function isPermanentlyDoneInDb(db: Database, runId: string): Promise<boolean> {
+  const row = await repo.chat.getRun(db, runId);
+  return !row || (row.status !== 'queued' && row.status !== 'running' && !repo.runs.isNeverStartedFailure(row));
+}
+
 async function enqueueRun(
   db: Database,
   logger: Logger,
@@ -55,16 +71,46 @@ async function enqueueRun(
 ) {
   for (let attempt = 1; attempt <= ENQUEUE_ATTEMPTS; attempt += 1) {
     try {
-      await queue.add('run', job, S.runEnqueueOptions(job.runId));
-      return true;
+      const existing = await peekRunJob(queue, job.runId);
+      if (existing) {
+        if (S.isActiveJobState(existing.st)) return true;
+        if (existing.st === 'completed' || existing.st === 'failed') {
+          if (existing.st === 'completed' && (await isPermanentlyDoneInDb(db, job.runId))) return true;
+          await existing.j.remove();
+        }
+      }
+      for (let verifyTry = 0; verifyTry < 2; verifyTry += 1) {
+        await queue.add('run', job, S.runEnqueueOptions(job.runId));
+        const after = await peekRunJob(queue, job.runId);
+        if (after && S.isActiveJobState(after.st)) return true;
+        if (after && (after.st === 'completed' || after.st === 'failed')) {
+          if (after.st === 'completed' && (await isPermanentlyDoneInDb(db, job.runId))) return true;
+          if (verifyTry === 0) {
+            await after.j.remove().catch(() => undefined);
+            continue;
+          }
+        }
+        throw new Error(`schedule run job ${job.runId} not active after enqueue (state=${after?.st ?? 'missing'})`);
+      }
     } catch (err) {
       logger.warn({ err, runId: job.runId, attempt }, 'schedule enqueue failed');
     }
   }
+  const cur = await peekRunJob(queue, job.runId).catch(() => undefined);
+  if (cur === undefined) return false;
+  if (cur !== null && S.isActiveJobState(cur.st)) return true;
+  if (cur?.st === 'completed') return await isPermanentlyDoneInDb(db, job.runId).catch(() => false);
   if (await failRun(db, job.runId, '定时任务入队失败', 'infra')) {
+    const afterMark = await peekRunJob(queue, job.runId).catch(() => undefined);
+    if (afterMark === undefined || afterMark?.st === 'completed' || (afterMark && S.isActiveJobState(afterMark.st))) {
+      await repo.chat
+        .requeueInfraFailedRun(db, job.runId)
+        .catch((err: unknown) => logger.warn({ err, runId: job.runId }, 'schedule enqueue rollback revert failed'));
+      return Boolean(afterMark && S.isActiveJobState(afterMark.st));
+    }
     await repo.notifications
       .createScheduleFailedNotification(db, {
-        businessId: sched.createdBy,
+        businessId: sched.executeAsBusinessId,
         scheduleId: sched.id,
         runId: job.runId,
         title: '定时任务触发失败',
@@ -77,7 +123,7 @@ async function enqueueRun(
   return false;
 }
 
-export async function processScheduleTrigger(
+async function processScheduleTrigger(
   { db, logger, runsQueue }: { db: Database; logger: Logger; runsQueue: RunsQueueLike },
   job: ScheduleTriggerJobLike,
 ): Promise<'fired' | 'skipped' | 'duplicate' | 'failed'> {
@@ -214,22 +260,44 @@ export function startScheduleScheduler(input: {
 }) {
   const qh = openQueue<S.ScheduleTriggerJob>(input.redisUrl, S.SCHEDULE_TRIGGERS_QUEUE, {
     ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
-    onError: (err) => input.logger.error({ err }, 'schedule queue error'),
+    onError: (err) => logEvent(input.logger, 'queue error', { queue: S.SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
   });
   const opts = {
     connection: qh.connection,
     ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
   };
   const runsQueue = new Queue<S.AgentRunJob>(S.RUNS_QUEUE, opts);
+  runsQueue.on('error', (err) => logEvent(input.logger, 'queue error', { queue: S.RUNS_QUEUE }, 'error', { err }));
   const worker = new Worker<S.ScheduleTriggerJob>(
     S.SCHEDULE_TRIGGERS_QUEUE,
     (job) => processScheduleTrigger({ db: input.db, logger: input.logger, runsQueue }, job),
-    { ...opts, concurrency: 1 },
+    { ...opts, concurrency: 1, autorun: false },
+  );
+  worker.on('error', (err) =>
+    logEvent(input.logger, 'queue error', { queue: S.SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
   );
   worker.on('failed', (job, err) => input.logger.error({ jobId: job?.id, err }, 'schedule trigger failed'));
 
+  let closed = false;
+  const ready = Promise.all([qh.queue.waitUntilReady(), runsQueue.waitUntilReady(), worker.waitUntilReady()]).then(
+    () => undefined,
+  );
+  void ready.then(
+    () => {
+      if (!closed) {
+        worker
+          .run()
+          .catch((err: unknown) =>
+            logEvent(input.logger, 'queue error', { queue: S.SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
+          );
+      }
+    },
+    (err: unknown) => logEvent(input.logger, 'queue error', { queue: S.SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
+  );
+
   const syncTask = startSingleFlight(() =>
     (async () => {
+      await ready;
       const rows = await repo.ops.listSchedulesForSync(input.db);
       const desired = new Map(rows.filter((r) => r.enabled).map((r) => [r.id, r]));
       const existing = new Map((await qh.queue.getJobSchedulers()).map((e) => [e.key, e]));
@@ -256,11 +324,13 @@ export function startScheduleScheduler(input: {
 
   return {
     sync: syncTask.run,
+    waitUntilReady: () => ready,
     close: async () => {
+      closed = true;
       await stopTicker();
       await syncTask.idle();
-      await worker.close();
-      await runsQueue.close();
+      await worker.close().catch(() => undefined);
+      await runsQueue.close().catch(() => undefined);
       await qh.close();
     },
   };

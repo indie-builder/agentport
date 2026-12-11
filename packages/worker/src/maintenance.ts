@@ -1,13 +1,12 @@
 import { outputMessageAnchors, removeChannelInputs } from '@agentport/core';
+import { logEvent, type Logger } from '@agentport/core/logger';
 import { createDb, type Database, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
-import { createBunRedisClient, Queue } from 'bullmq';
-import { RedisClient } from 'bun';
+import { Queue } from 'bullmq';
 import { eq } from 'drizzle-orm';
-import type { Logger } from 'pino';
 
 import { createWorkerLogger, loadConfig } from './config.js';
-import { startRedisWorker, withQueue } from './queue-worker.js';
+import { createBullConnection, startRedisWorker, withQueue } from './queue-worker.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const OPS_ALERT_MS = 5 * 60 * 1000;
@@ -29,9 +28,14 @@ async function runOpsAlerts({ db, logger, redisUrl }: { db: Database; logger: Lo
     oldestWaitingMs: number | null;
   }> = [];
   if (settings.queueFailed.enabled || settings.queueWaiting.enabled || slo.enabled) {
-    const conn = createBunRedisClient(new RedisClient(redisUrl));
-    const queues = S.QUEUE_REGISTRY.map((q) => new Queue(q.name, { connection: conn }));
+    const conn = createBullConnection(redisUrl);
+    const queues = S.QUEUE_REGISTRY.map((q) => {
+      const queue = new Queue(q.name, { connection: conn.connection });
+      queue.on('error', (err) => logEvent(logger, 'queue error', { queue: q.name }, 'error', { err }));
+      return queue;
+    });
     try {
+      await Promise.all(queues.map((q) => q.waitUntilReady()));
       queueCounts = await Promise.all(
         queues.map(async (q) => {
           const [c, oldest] = await Promise.all([
@@ -49,7 +53,7 @@ async function runOpsAlerts({ db, logger, redisUrl }: { db: Database; logger: Lo
     } catch (err) {
       logger.error({ err }, 'ops alert queue counts failed');
     } finally {
-      await Promise.all(queues.map((q) => q.close())).finally(() => conn.quit());
+      await Promise.all(queues.map((q) => q.close())).finally(() => conn.close());
     }
   }
 
@@ -215,17 +219,21 @@ export async function startMaintenanceWorker(input: {
   retain: Retention;
   workspacesDir: string;
 }) {
-  await withQueue(input.redisUrl, S.MAINTENANCE_QUEUE, (queue) =>
-    Promise.all([
-      queue.upsertJobScheduler('daily', { every: DAY_MS }, { name: 'daily' }),
-      queue.upsertJobScheduler(
-        'ops-alerts',
-        { every: OPS_ALERT_MS },
-        { name: 'ops-alerts', opts: S.DEFAULT_JOB_RETENTION },
-      ),
-    ]),
+  await withQueue(
+    input.redisUrl,
+    S.MAINTENANCE_QUEUE,
+    (queue) =>
+      Promise.all([
+        queue.upsertJobScheduler('daily', { every: DAY_MS }, { name: 'daily' }),
+        queue.upsertJobScheduler(
+          'ops-alerts',
+          { every: OPS_ALERT_MS },
+          { name: 'ops-alerts', opts: S.DEFAULT_JOB_RETENTION },
+        ),
+      ]),
+    (err) => logEvent(input.logger, 'queue error', { queue: S.MAINTENANCE_QUEUE }, 'error', { err }),
   );
-  return startRedisWorker({
+  const worker = startRedisWorker({
     queue: S.MAINTENANCE_QUEUE,
     redisUrl: input.redisUrl,
     logger: input.logger,
@@ -235,6 +243,13 @@ export async function startMaintenanceWorker(input: {
         ? runOpsAlerts(input)
         : runMaintenance(input.db, input.logger, input.retain, input.workspacesDir),
   });
+  try {
+    await worker.waitUntilReady();
+  } catch (err) {
+    await worker.close().catch(() => undefined);
+    throw err;
+  }
+  return worker;
 }
 
 if (process.argv[1] && import.meta.url === Bun.pathToFileURL(process.argv[1]).href) {

@@ -235,6 +235,7 @@ ROUTES = {"/test-connection": (_test_connection, False), "/build": (_build, True
 
 class Handler(BaseHTTPRequestHandler):
     server_version, sys_version = "wren-runtime", ""
+    timeout = 30
     def log_message(self, fmt, *args):
         sys.stderr.write(f"{self.address_string()} {self.command} {self.path.split('?', 1)[0]}\n")
 
@@ -275,4 +276,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, err_body("internal error"))
 
 if __name__ == "__main__":
-    ThreadingHTTPServer((os.environ.get("WREN_RUNTIME_HOST", "0.0.0.0"), int(os.environ.get("PORT", "8080"))), Handler).serve_forever()
+    server = ThreadingHTTPServer((os.environ.get("WREN_RUNTIME_HOST", "0.0.0.0"), int(os.environ.get("PORT", "8080"))), Handler)
+    server.daemon_threads = True
+    server.serve_forever()

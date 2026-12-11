@@ -24,7 +24,7 @@ const [auditRun, auditSkill] = [domainAudit('agent.run'), domainAudit('skill.dra
 async function decide(c: Ctx, id: string, aprId: string, dec: 'approve' | 'deny') {
   await authorizeRun(c, id, 'runs.approve');
   const args = { runId: id, approvalId: aprId, businessId: actorOf(c), decision: dec };
-  const res = await runs.decideToolApproval(c.db, args, recheckRunApproval(c.log));
+  const res = await runs.decideToolApproval(c.db, args, recheckRunApproval(c.log, c.config.APP_SECRET_KEY));
   if (res.kind === 'not_found') notFound('approval');
   if (res.kind === 'conflict') fail('CONFLICT', '工具审批已失效、被拒绝或运行已结束，请刷新后重试');
   const { serverId, toolName, approvedAt, deniedAt } = res.approval;

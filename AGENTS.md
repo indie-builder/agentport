@@ -22,7 +22,7 @@
 - **三赢（UX/DX/AX）且不向后兼容**：不留兼容层、迁移分支或双写路径。
 - **不为理论风险静默加防护**：加防御前先说明「① 问题 ② 概率 ③ 复杂度」并等用户同意。
 - **入口校验一次**：仅在信任边界校验；仅需恢复/清理/转换错误时用 `try/catch`，不吞错。
-- **能力选型顺序**：① 复用现有 → ② 原生/已装依赖 → ③ 主流进程内库（引入即删旧实现）→ ④ 自研并说明理由。**Bun 原生 API 优先**（`Bun.spawn`/`serve`/`file`/`write`/`CryptoHasher`/`sleep`）。
+- **能力选型顺序**：① 复用现有 → ② 原生/已装依赖 → ③ 主流进程内库（引入即删旧实现）→ ④ 自研并说明理由；**Bun 原生 API 优先**（机械约束见 [DEV-WORKFLOW §7](docs/DEV-WORKFLOW.md#7-规则与机械执行手段总表)）。
 - **复用边界**：通用机制归库或共享封装；业务模块只留约束、权限与状态转换。
 
 ## 模块规则
@@ -45,5 +45,5 @@
 - **流程**：[DEV-WORKFLOW](docs/DEV-WORKFLOW.md)（续做读 §2）、[PITFALLS](docs/PITFALLS.md)、[SKILLS](docs/SKILLS.md#pstack-项目适配)；项目约束高于通用技能。
 - **主会话永远不写代码（硬性）**：源码、测试、配置、脚本、迁移增删改派 Subagent；主会话只读、定契约、派发、审查、合并、验证与提交（仅用户明确要求或已同意的单行配置修正除外）。产出落 worktree，交付后清理并快进 main；通配符加引号。
 - **唯一执行底座**：`@anthropic-ai/claude-agent-sdk`（改前核对文档与 `sdk.d.ts`），不建第二套 Harness。
-- **运行时与规范**：统一 Bun；校验/分页见 [VALIDATION](docs/VALIDATION.md)，ID 见 [PROJECT-BRIEF §16.2](docs/PROJECT-BRIEF.md#162-id-约定)，技能见 [SKILLS](docs/SKILLS.md)。
-- **门禁**：不装阻塞钩子；后端 `bun run test` / `test:sharded`（[OPERATIONS §9.2](docs/OPERATIONS.md#92-后端集成测试与-e2e)），E2E 用 `e2e`。日常 `bun run ci:changed`，交付守 `bun run ci:fast`，底座/升级/发版跑 `bun run ci`；UI 必做 [UI 验收](packages/web/AGENTS.md#ui-验收硬性)；冲突以代码为准并修文档，待决策记 [DECISIONS-PENDING](docs/DECISIONS-PENDING.md)。
+- **运行时与规范**：统一 Bun；校验/分页见 [VALIDATION](docs/VALIDATION.md)，ID 见 [PROJECT-BRIEF §16.2](docs/PROJECT-BRIEF.md#162-id-约定)，技能见 [SKILLS](docs/SKILLS.md)，机械约束总表见 [DEV-WORKFLOW §7](docs/DEV-WORKFLOW.md#7-规则与机械执行手段总表)。
+- **门禁**：日常 `bun run ci:changed`，交付守 `bun run ci:fast`，底座/升级/发版跑 `bun run ci`；E2E 跑 `bun run e2e:suite` / `bun run test:e2e`（见 [OPERATIONS §6.1](docs/OPERATIONS.md#61-e2e-测试与隔离资源)）；UI 必做 [UI 验收](packages/web/AGENTS.md#ui-验收硬性)；冲突以代码为准并修文档，待决策记 [DECISIONS-PENDING](docs/DECISIONS-PENDING.md)。

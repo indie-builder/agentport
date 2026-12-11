@@ -16,7 +16,7 @@ import { startKnowledgeReconciler } from './knowledge/reconcile.js';
 import { startKnowledgeScheduler } from './knowledge/scheduler.js';
 import { startMaintenanceWorker } from './maintenance.js';
 import { startWorkerModelProxy } from './model-proxy.js';
-import { runShutdown, type ShutdownStep, startRedisWorker } from './queue-worker.js';
+import { runShutdown, type ShutdownStep, startRedisWorker, WORKER_RUNS_CLOSE_TIMEOUT_MS } from './queue-worker.js';
 import { closeRunnerClient, configureRunnerClient } from './runner-client.js';
 import { runAgentJob } from './runs/execute.js';
 import { startRuntimeEnvironmentBuildWorker } from './runtime-environments/build.js';
@@ -224,6 +224,7 @@ const shutdown = async () => {
       ['main worker', runWorker.close],
       ['eval worker', evalWorker.close],
     ],
+    runsTimeoutMs: WORKER_RUNS_CLOSE_TIMEOUT_MS,
     provider: ['sandbox provider', closeSbx],
     steps,
     finalSteps: [

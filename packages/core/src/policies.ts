@@ -176,7 +176,15 @@ export function evaluateContentPolicy(i: {
 }
 
 export type ApprovalMode = 'allow' | 'ask' | 'deny';
+export const TOOL_APPROVAL_POLICY_VERSION = 2;
+export const TOOL_APPROVAL_GLOBAL_VERSION = 1;
 const APPROVAL_RANK: Record<ApprovalMode, number> = { allow: 0, ask: 1, deny: 2 };
+
+export function outboundAuthDigest(material: Record<string, string> | string | null | undefined): string {
+  if (material == null) return sha256Hex('');
+  if (typeof material === 'string') return sha256Hex(material);
+  return sha256Hex(canonicalJson(material));
+}
 
 export function evaluateToolApproval(
   baseline: ApprovalMode,
@@ -200,6 +208,8 @@ export function evaluateToolApproval(
     pathTemplate: string;
     baseUrl: string;
     paramsIn: string;
+    authDigest?: string | null;
+    globalPolicyVersion?: number;
     roles: readonly string[];
   },
 ) {
@@ -226,13 +236,15 @@ export function evaluateToolApproval(
     matchedRules,
     decisionHash: sha256Hex(
       canonicalJson({
-        v: 1,
+        v: TOOL_APPROVAL_POLICY_VERSION,
+        globalPolicyVersion: ctx.globalPolicyVersion ?? TOOL_APPROVAL_GLOBAL_VERSION,
         serverId: ctx.serverId,
         toolId: ctx.toolId,
         method: ctx.method,
         pathTemplate: ctx.pathTemplate,
         baseUrl: ctx.baseUrl,
         paramsIn: ctx.paramsIn,
+        authDigest: ctx.authDigest ?? null,
         agentId: ctx.agentId,
         roles: [...ctx.roles].sort(),
         baseline,

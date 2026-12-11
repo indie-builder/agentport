@@ -25,7 +25,7 @@ services:
       retries: 10
 
   redis:
-    image: redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: unless-stopped
     logging: *default-logging
     environment:
@@ -61,7 +61,7 @@ services:
 
   docling:
     profiles: ['docling']
-    image: ghcr.io/docling-project/docling-serve-cpu:v1.41.0@sha256:01150ae379e663bfd8667a499d056f0ec6464fc2952c5ca01f7af58216239453
+    image: ghcr.io/docling-project/docling-serve-cpu:v1.42.0@sha256:a933b32a8a7560547e0f31c06083009fcb99839f793c0b7c96e25cdad38e5b27
     restart: unless-stopped
     logging: *default-logging
     environment:
@@ -83,6 +83,7 @@ services:
     restart: unless-stopped
     logging: *default-logging
     stop_grace_period: 30s
+    extra_hosts: ['host.docker.internal:host-gateway']
     env_file: .env
     environment:
       NODE_ENV: production
@@ -115,6 +116,7 @@ services:
     logging: *default-logging
     stop_grace_period: 30s
     command: ['bun', 'packages/worker/dist/index.js']
+    extra_hosts: ['host.docker.internal:host-gateway']
     env_file: .env
     environment:
       NODE_ENV: production
@@ -128,7 +130,10 @@ services:
       KNOWLEDGE_WIKI_MODEL: ${KNOWLEDGE_WIKI_MODEL:-}
       KNOWLEDGE_SUMMARY_MODEL: ${KNOWLEDGE_SUMMARY_MODEL:-}
       EVAL_JUDGE_MODEL: ${EVAL_JUDGE_MODEL:-}
+      DATA_DOMAIN_ENRICH_MODEL: ${DATA_DOMAIN_ENRICH_MODEL:-}
       KNOWLEDGE_PRIVATE_HOST_ALLOWLIST: ${KNOWLEDGE_PRIVATE_HOST_ALLOWLIST:-}
+      MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST: ${MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST:-}
+      WEBHOOK_PRIVATE_HOST_ALLOWLIST: ${WEBHOOK_PRIVATE_HOST_ALLOWLIST:-}
       HOST_WORKSPACES_DIR: ${HOST_WORKSPACES_DIR:-/var/lib/docker/volumes/agentport_workspaces/_data}
       SANDBOX_IMAGE: ${SANDBOX_IMAGE:-agentport/sandbox:dev}
       SANDBOX_IDLE_TIMEOUT_MS: ${SANDBOX_IDLE_TIMEOUT_MS:-300000}

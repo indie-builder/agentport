@@ -9,6 +9,7 @@ import { z } from 'zod';
 
 import { ConfirmDialog } from '../components/confirm-dialog.js';
 import { CrudCollection } from '../components/crud-collection.js';
+import { CursorListFooter } from '../components/cursor-list-footer.js';
 import type { DataColumn } from '../components/data-table.js';
 import { DialogShell } from '../components/dialog-shell.js';
 import { DraftGuardDialogs, useDraftGuard } from '../components/draft-guard.js';
@@ -30,7 +31,7 @@ import { can } from '../lib/access.js';
 import { ApiError } from '../lib/api.js';
 import { cn } from '../lib/cn.js';
 import { guardedOpenChange, useDialogClose } from '../lib/dialog-guard.js';
-import { fieldErrors } from '../lib/form.js';
+import { applyProblemToForm, fieldErrors } from '../lib/form.js';
 import { formatTokens } from '../lib/format.js';
 import * as Q from '../lib/queries.js';
 import { matchesQuery } from '../lib/search.js';
@@ -175,7 +176,7 @@ const menuItem = (show: boolean, label: string, Icon: typeof I.Pencil, o: MenuOp
         variant: o.danger ? ('destructive' as const) : undefined,
         disabled: o.disabled,
         onSelect: o.onSelect,
-        render: o.href ? <a href={o.href}>{label}</a> : undefined,
+        render: o.href ? <a href={o.href} download aria-label={label} /> : undefined,
       })}
     >
       <Icon /> {label}
@@ -244,6 +245,8 @@ export function SkillsPage() {
       )
       .sort((a, b) => compareBySort(a, b, sort));
   }, [skills.data, query, sort, usage]);
+  const drainSkills = Boolean(query.trim() || usage !== 'all' || sort !== 'newest');
+  Q.useDrainPages({ ...skills, hasNextPage: drainSkills && skills.hasNextPage });
 
   if (scope === 'market' || (!allow('skills.read') && allow('market.read'))) {
     return <MarketSkillsPage skills={skills} install={install} canInstall={allow('market.install')} />;
@@ -325,6 +328,12 @@ export function SkillsPage() {
     d.cancel();
     if (fs[0]) void importMd(fs[0]);
   };
+  const pendingDrain =
+    skills.status === 'success' &&
+    drainSkills &&
+    skills.hasNextPage &&
+    !skills.isFetchNextPageError &&
+    visible.length === 0;
 
   return (
     <CrudCollection
@@ -335,7 +344,7 @@ export function SkillsPage() {
       onSortChange={(n) => patch({ sort: n === 'newest' ? undefined : n })}
       count={visible.length}
       countPartial={skills.hasNextPage}
-      status={skills.status}
+      status={pendingDrain ? 'pending' : skills.status}
       error={skills.error}
       onRetry={() => void skills.refetch()}
       rows={visible}
@@ -437,18 +446,7 @@ export function SkillsPage() {
       }
       extra={
         <>
-          {skills.hasNextPage && (
-            <div className="flex justify-center pt-2">
-              <Button
-                {...OUT_SM}
-                disabled={skills.isFetchingNextPage}
-                aria-busy={skills.isFetchingNextPage}
-                onClick={() => void skills.fetchNextPage()}
-              >
-                {skills.isFetchingNextPage ? '加载中…' : '加载更多'}
-              </Button>
-            </div>
-          )}
+          <CursorListFooter query={skills} autoDrain={drainSkills} className="pt-2" />
           {dialog && (
             <SkillDialog
               {...defined({ skill: dialog === 'create' ? undefined : dialog })}
@@ -679,6 +677,7 @@ function SkillDialog({
         guard.finish();
       }
     } catch (err) {
+      applyProblemToForm(rhf, err);
       if (err instanceof ApiError && err.code === 'CONFLICT_STALE')
         toast.error('配置已被修改，请关闭并重新打开以加载最新版本。');
       else toastError(err);
@@ -810,8 +809,8 @@ function SkillFilesEditor({
     setSavingFile(true);
     try {
       await writeFile.mutateAsync(values);
-      if ((await files.refetch()).isError) return toastError(new Error('支持文件已保存，但列表刷新失败，请重试。'));
       rhf.reset(editingPath ? values : EMPTY_FILE);
+      if ((await files.refetch()).isError) return toastError(new Error('支持文件已保存，但列表刷新失败，请重试。'));
       toastSuccess(editingPath ? '支持文件已保存' : '已添加支持文件');
     } catch (err) {
       toastError(err);

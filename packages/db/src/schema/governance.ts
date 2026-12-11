@@ -217,7 +217,6 @@ export const budgetLimits = pgTable(
   },
   (t) => [
     unique('budget_limits_scope_metric_unique').on(t.scopeKind, t.scopeId, t.metric),
-    index('budget_limits_scope_idx').on(t.scopeKind, t.scopeId),
     inCheck('budget_limits_scope_kind_check', t.scopeKind, budgetScopeKindSchema.options),
     inCheck('budget_limits_metric_check', t.metric, budgetMetricSchema.options),
     check(
@@ -250,6 +249,8 @@ export const auditLog = pgTable(
   },
   (t) => [
     index('audit_log_created_idx').on(t.createdAt),
+    index('audit_log_created_id_idx').on(t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst()),
+    index('audit_log_target_created_idx').on(t.target, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst()),
     index('audit_log_chain_seq_idx').on(t.chainSeq),
     index('audit_log_action_created_idx').on(sql`${t.action} text_pattern_ops`, t.createdAt.desc(), t.id.desc()),
   ],

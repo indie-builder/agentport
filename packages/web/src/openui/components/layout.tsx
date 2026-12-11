@@ -29,6 +29,7 @@ import {
   metricTone,
   NESTED_CARD_CLS,
   type RenderProps,
+  SafeImage,
   safeUrl,
   str,
   type TextSize,
@@ -423,15 +424,15 @@ function ListRenderer({
     <ul className="flex min-w-0 flex-col divide-y divide-line">
       {items.map((p, i) => {
         const clickable = p.action != null && !streaming;
-        const imgSrc = safeUrl(p.image?.src);
         const content = (
           <>
-            {props.variant === 'image' && imgSrc ? (
-              <img
-                src={imgSrc}
-                alt={p.image?.alt ?? ''}
-                loading="lazy"
-                className="size-10 shrink-0 rounded-icon object-cover"
+            {props.variant === 'image' && p.image?.src ? (
+              <SafeImage
+                key={p.image.src}
+                src={p.image.src}
+                alt={p.image.alt ?? ''}
+                variant="icon"
+                className="size-10"
               />
             ) : props.variant !== 'image' ? (
               <span className="shrink-0 pt-0.5 font-mono text-xs tabular-nums text-muted-foreground">{i + 1}</span>

@@ -1,7 +1,6 @@
 import * as S from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import * as RT from '@tanstack/react-table';
 import * as I from 'lucide-react';
 import * as React from 'react';
 import * as RHF from 'react-hook-form';
@@ -46,11 +45,7 @@ const formSchema = z
     for (const idxs of seen.values()) {
       if (idxs.length > 1)
         for (const i of idxs)
-          ctx.addIssue({
-            code: 'custom',
-            path: ['roles', i, 'name'],
-            message: '角色名称不能重复。',
-          });
+          ctx.addIssue({ code: 'custom', path: ['roles', i, 'name'], message: '角色名称不能重复。' });
     }
   });
 
@@ -60,9 +55,9 @@ type RoleField = RHF.FieldArrayWithId<FormValues, 'roles'>;
 type Baseline = ReadonlyMap<string, RHF.DeepPartial<FormRole>>;
 type ScopePath = `roles.${number}.scopes.${number}`;
 type Recent = { roleName: string; label: string; action: string };
-type MatrixRow =
-  | { kind: 'group'; id: string; group: A.PermissionTreeGroup; children: MatrixRow[] }
-  | { kind: 'leaf'; id: string; leaf: S.PermissionDefinition };
+type FlatRow =
+  | { kind: 'group'; id: string; depth: number; group: A.PermissionTreeGroup; open: boolean }
+  | { kind: 'leaf'; id: string; depth: number; leaf: S.PermissionDefinition };
 type Modal = null | { kind: 'reload' } | { kind: 'delete'; key: string } | { kind: 'save'; count: number };
 type Actions = {
   open: (k: string, el: HTMLElement | null) => void;
@@ -94,11 +89,6 @@ const idxOf = (id: string) => {
   if (i === undefined) throw new Error(`未知权限 ${id}`);
   return i;
 };
-const features = RT.tableFeatures({
-  rowExpandingFeature: RT.rowExpandingFeature,
-  expandedRowModel: RT.createExpandedRowModel(),
-});
-const COLS = [{ id: 'permission' }];
 const NO_PERMS: S.PermissionDefinition[] = [];
 const NO_SCOPES: S.AccessScope[] = [];
 const CHANGE_LABELS = { added: '新增', removed: '撤销', scopes: '范围调整' } as const;
@@ -109,16 +99,21 @@ const EXPAND_BTNS = [
 ] as const;
 const CONFLICT_MSG = '角色矩阵已在其他窗口更新。当前草稿已保留，保存时会再次校验版本；重新加载会放弃草稿。';
 
-const treeRows = (gs: readonly A.PermissionTreeGroup[]): MatrixRow[] =>
-  gs.map((group) => ({
-    kind: 'group',
-    id: group.key,
-    group,
-    children: [
-      ...group.leaves.map((leaf): MatrixRow => ({ kind: 'leaf', id: leaf.id, leaf })),
-      ...treeRows(group.children),
-    ],
-  }));
+const collectGroupIds = (gs: readonly A.PermissionTreeGroup[]): string[] =>
+  gs.flatMap((g) => [g.key, ...collectGroupIds(g.children)]);
+const flattenTree = (
+  gs: readonly A.PermissionTreeGroup[],
+  expanded: Record<string, boolean>,
+  searching: boolean,
+  depth = 0,
+): FlatRow[] =>
+  gs.flatMap((group) => {
+    const open = searching || (expanded[group.key] ?? true);
+    const head: FlatRow = { kind: 'group', id: group.key, depth, group, open };
+    if (!open) return [head];
+    const leaves = group.leaves.map((leaf): FlatRow => ({ kind: 'leaf', id: leaf.id, depth: depth + 1, leaf }));
+    return [head, ...leaves, ...flattenTree(group.children, expanded, searching, depth + 1)];
+  });
 const sortScopes = (sc: readonly S.AccessScope[]) => A.SCOPE_ORDER.filter((s) => sc.includes(s));
 const roleKey = (r: RoleField) => r.roleId ?? r.id;
 const displayOf = (n: string) => n.trim() || '未命名角色';
@@ -197,30 +192,28 @@ export function RolesPage() {
   const settingsTrigger = React.useRef<HTMLElement | null>(null);
   const newRoleBtn = React.useRef<HTMLButtonElement | null>(null);
   const lastModal = React.useRef<Exclude<Modal, null>>({ kind: 'reload' });
-  const [expanded, setExpanded] = React.useState<RT.ExpandedState>(true);
+  const [expanded, setExpanded] = React.useState<Record<string, boolean>>({});
   const [conflict, setConflict] = React.useState<string | null>(null);
   const [reloadError, setReloadError] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [modal, setModal] = React.useState<Modal>(null);
   const [addingRole, setAddingRole] = React.useState(false);
-  if (modal) lastModal.current = modal;
+  React.useEffect(() => {
+    if (modal) lastModal.current = modal;
+  }, [modal]);
 
   const query = search.q ?? '';
   const perms = catalog.data?.permissions ?? NO_PERMS;
   const tree = React.useMemo(() => A.buildPermissionTree(perms), [perms]);
   const visibleTree = React.useMemo(() => A.filterPermissionTree(tree, query), [tree, query]);
-  const rows = React.useMemo(() => treeRows(visibleTree), [visibleTree]);
   const searching = query.trim().length > 0;
-  const table = RT.useTable<typeof features, MatrixRow>({
-    features,
-    columns: COLS,
-    data: rows,
-    getRowId: (r) => r.id,
-    getSubRows: (r) => (r.kind === 'group' ? r.children : undefined),
-    state: { expanded: searching ? true : expanded },
-    onExpandedChange: setExpanded,
-    autoResetExpanded: false,
-  });
+  const flatRows = React.useMemo(
+    () => flattenTree(visibleTree, expanded, searching),
+    [visibleTree, expanded, searching],
+  );
+  const toggleRow = React.useCallback((id: string) => setExpanded((p) => ({ ...p, [id]: !(p[id] ?? true) })), []);
+  const toggleAll = (open: boolean) =>
+    setExpanded(Object.fromEntries(collectGroupIds(visibleTree).map((id) => [id, open])));
 
   const resetMatrix = (d: RoleMatrix) => {
     adminGrants.current = d.roles.find((r) => r.systemKey === 'admin')?.grants ?? [];
@@ -450,7 +443,7 @@ export function RolesPage() {
                   size="sm"
                   disabled={searching}
                   title={searching ? SEARCH_TIP : undefined}
-                  onClick={() => table.toggleAllRowsExpanded(open)}
+                  onClick={() => toggleAll(open)}
                 >
                   {label}
                 </Button>
@@ -489,7 +482,7 @@ export function RolesPage() {
               }
             />
           ) : (
-            <PermissionMatrix rows={table.getRowModel().rows} fields={fields} />
+            <PermissionMatrix rows={flatRows} fields={fields} onToggleRow={toggleRow} />
           )}
         </P.PageBody>
         <RoleSettings
@@ -545,9 +538,11 @@ function MatrixFeedback({ recentAction }: { recentAction: React.RefObject<Recent
 const PermissionMatrix = React.memo(function PermissionMatrix({
   rows,
   fields,
+  onToggleRow,
 }: {
-  rows: RT.Row<typeof features, MatrixRow>[];
+  rows: FlatRow[];
   fields: RoleField[];
+  onToggleRow: (id: string) => void;
 }) {
   const { searching } = useCtx();
   const tip = searching ? SEARCH_TIP : undefined;
@@ -566,51 +561,50 @@ const PermissionMatrix = React.memo(function PermissionMatrix({
         </T.TableHeader>
         <T.TableBody>
           {rows.map((row) => {
-            const d = row.original;
-            const open = row.getIsExpanded();
-            const px = d.kind === 'group' ? row.depth * 16 : (row.depth - 1) * 16 + 32;
-            const headCls = `sticky left-0 z-10 h-10 bg-surface text-sm text-fg ${d.kind === 'group' ? 'font-medium' : 'font-normal'}`;
+            const open = row.kind === 'group' && row.open;
+            const px = row.kind === 'group' ? row.depth * 16 : (row.depth - 1) * 16 + 32;
+            const headCls = `sticky left-0 z-10 h-10 bg-surface text-sm text-fg ${row.kind === 'group' ? 'font-medium' : 'font-normal'}`;
             return (
               <T.TableRow
                 key={row.id}
                 hover="none"
-                data-group={d.kind === 'group' ? d.group.key : undefined}
-                data-permission={d.kind === 'leaf' ? d.leaf.id : undefined}
+                data-group={row.kind === 'group' ? row.group.key : undefined}
+                data-permission={row.kind === 'leaf' ? row.leaf.id : undefined}
               >
                 <T.TableHead scope="row" bordered className={headCls}>
                   <div
                     className="flex items-center pl-(--tree-indent)"
                     style={{ '--tree-indent': `${px}px` } as React.CSSProperties}
                   >
-                    {d.kind === 'group' ? (
+                    {row.kind === 'group' ? (
                       <>
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={`${open ? '收起' : '展开'} ${d.group.label}`}
+                          aria-label={`${open ? '收起' : '展开'} ${row.group.label}`}
                           aria-expanded={open}
                           disabled={searching}
                           title={tip}
-                          onClick={() => row.toggleExpanded()}
+                          onClick={() => onToggleRow(row.id)}
                         >
                           {open ? <I.ChevronDown /> : <I.ChevronRight />}
                         </Button>
-                        <span className="pl-1">{d.group.label}</span>
+                        <span className="pl-1">{row.group.label}</span>
                       </>
                     ) : (
-                      d.leaf.label
+                      row.leaf.label
                     )}
                   </div>
                 </T.TableHead>
                 {fields.map((role, i) =>
-                  d.kind === 'leaf' ? (
-                    <LeafCell key={role.id} role={role} i={i} leaf={d.leaf} />
+                  row.kind === 'leaf' ? (
+                    <LeafCell key={role.id} role={role} i={i} leaf={row.leaf} />
                   ) : (
                     <GroupCell
                       key={role.id}
                       role={role}
                       i={i}
-                      group={d.group}
+                      group={row.group}
                       aggregate={row.depth === 0 || !open || searching}
                     />
                   ),

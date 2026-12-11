@@ -486,10 +486,51 @@ export const serversRouter = os.router({
         },
         context: ctx,
       }) => {
-        if ((await authSrv(ctx, id, 'servers.tools.manage', 'manage')).kind === 'data_domain')
-          return fail('FORBIDDEN', '数据域连接不支持工具管理');
-        if (!(await dbRepo.servers.deleteApiTool(ctx.db, id, toolId))) return notFound('tool');
-        await auditSrv(ctx, 'tool.deleted', id, { toolId });
+        const srv = await authSrv(ctx, id, 'servers.tools.manage', 'manage');
+        if (srv.kind === 'data_domain') return fail('FORBIDDEN', '数据域连接不支持工具管理');
+        const deleted = await ctx.db.transaction(async (tx) => {
+          const captured = await dbRepo.servers.deleteApiTool(tx, id, toolId);
+          if (!captured) return null;
+          const { tool, policies } = captured;
+          const actor = actorOf(ctx);
+          const voidedIds = await dbRepo.runs.voidPendingToolApprovals(
+            tx,
+            id,
+            [tool.name, `mcp__${srv.name}__${tool.name}`],
+            actor,
+          );
+          await dbRepo.audit.writeAuditInTx(tx, {
+            actor,
+            action: 'server.tool.deleted',
+            target: id,
+            input: { toolId, toolName: tool.name },
+            detail: {
+              toolId,
+              toolName: tool.name,
+              deletedPoliciesCount: String(policies.length),
+              deletedPolicies: JSON.stringify(
+                policies.map((p) => ({
+                  id: p.id,
+                  serverId: p.serverId,
+                  agentId: p.agentId,
+                  toolId: p.toolId,
+                  role: p.role,
+                  httpMethod: p.httpMethod,
+                  pathTemplate: p.pathTemplate,
+                  approvalMode: p.approvalMode,
+                  enabled: p.enabled,
+                  version: p.version,
+                })),
+              ),
+              voidedApprovalsCount: String(voidedIds.length),
+              voidedApprovalIds: JSON.stringify(voidedIds),
+            },
+            status: 'ok',
+            requestId: ctx.requestId,
+          });
+          return tool;
+        });
+        if (!deleted) return notFound('tool');
       },
     ),
   },

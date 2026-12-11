@@ -46,7 +46,7 @@ const PANE_BASE = {
   openUi: false,
   scrollPreviousItemPeek: 0,
 };
-const COMPOSER_BASE = { agent: null, welcome: false, locked: false };
+const COMPOSER_BASE = { agent: null, welcome: false };
 const BACK_CLS =
   'inline-flex size-7 shrink-0 items-center justify-center rounded-icon text-muted-foreground transition-colors duration-150 ease-out-soft hover:bg-hover hover:text-fg lg:hidden';
 const NAV_ITEM =
@@ -163,6 +163,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
   const lastReadRef = useRef(0);
   const inputRef = useRef('');
   const pendingSend = useRef<{ id: string; key: string } | null>(null);
+  const sendingRef = useRef(false);
   const [input, setInput] = useState('');
   const [caret, setCaret] = useState(0);
   const [mentions, setMentions] = useState<MentionTarget[]>([]);
@@ -273,7 +274,20 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
     }
   }, [loadOlderPending, loadOlderMutate]);
 
+  useEffect(() => {
+    if (useChatStore.getState().pendingAttachments.length > 0) {
+      useChatStore.getState().setPendingAttachments([]);
+    }
+    return () => {
+      if (useChatStore.getState().pendingAttachments.length > 0) {
+        useChatStore.getState().setPendingAttachments([]);
+      }
+    };
+  }, [ch.id]);
+
   const sendMessage = async (mentionAll: boolean) => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
     const body = input.trim();
     const files = useChatStore.getState().pendingAttachments;
     const mentionIds = CS.pruneMentions(input, mentions);
@@ -313,11 +327,19 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
         setNotifyAll(mentionAll);
       }
       toastError(e);
+    } finally {
+      sendingRef.current = false;
     }
   };
 
   const send = async () => {
-    if (!canPost || (!input.trim() && useChatStore.getState().pendingAttachments.length === 0)) return;
+    if (
+      !canPost ||
+      postMsg.isPending ||
+      sendingRef.current ||
+      (!input.trim() && useChatStore.getState().pendingAttachments.length === 0)
+    )
+      return;
     if (!notifyAll) return sendMessage(false);
     if (notifyOver) {
       toastError(new Error(`一次最多唤醒 ${CHANNEL_MAX_WAKE_AGENTS} 个智能体，请减少 @ 或关闭通知全部。`));
@@ -576,6 +598,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
 
         <Composer
           {...COMPOSER_BASE}
+          locked={postMsg.isPending}
           send={sendComposer}
           textareaRef={textareaRef}
           historyReady={!mq.isPending}

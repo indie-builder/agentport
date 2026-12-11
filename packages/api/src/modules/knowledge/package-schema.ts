@@ -316,8 +316,10 @@ export async function validateRefs(m: Manifest, contents: Map<string, Uint8Array
       if (!orig) bad(`${vp}缺少原件`, v.originalPath);
       if (v.sizeBytes !== orig.length) bad(`${vp}声明大小与原件不符`, v.originalPath);
       if (v.markdownPath !== null) {
-        if (!contents.has(v.markdownPath)) bad(`${vp}缺少解析正文`, v.markdownPath);
+        const md = contents.get(v.markdownPath);
+        if (!md) bad(`${vp}缺少解析正文`, v.markdownPath);
         if (v.markdownSha256 === null) bad(`${vp}有解析正文但缺少 sha256`, v.markdownPath);
+        if (C.sha256Hex(md) !== v.markdownSha256) bad(`${vp}解析正文与 sha256 不符`, v.markdownPath);
       }
       const imgByName = await checkImages(v.images, {
         getData: (img) => contents.get(img.path) ?? null,
@@ -343,7 +345,14 @@ export async function validateRefs(m: Manifest, contents: Map<string, Uint8Array
         if (img.page !== p.image.page) bad(`${vp}的分块页码与图片清单不符`);
       }
     }
-    if (doc.currentVersionId !== null && !dVerIds.has(doc.currentVersionId)) bad(`${dp}的当前版本不在包内`);
+    const curVer = doc.currentVersionId === null ? undefined : doc.versions.find((v) => v.id === doc.currentVersionId);
+    if (doc.currentVersionId !== null && !curVer) bad(`${dp}的当前版本不在包内`);
+    if (curVer && (curVer.metadata.publication === 'draft' || curVer.metadata.publication === 'superseded'))
+      bad(`${dp}的当前版本不能指向草稿或已取代版本`);
+    if (doc.status === 'ready') {
+      if (!curVer) bad(`已就绪${dp}缺少当前版本`);
+      if (!curVer.chunks.some((c) => c.enabled)) bad(`已就绪${dp}没有已启用的分块`);
+    }
     if (doc.contentKind === 'faq' && doc.pending === null && !doc.versions.some((v) => v.faq !== null))
       bad(`FAQ ${dp}缺少问答数据`);
   }

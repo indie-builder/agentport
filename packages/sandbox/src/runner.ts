@@ -1,4 +1,4 @@
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import * as S from '@agentport/shared';
@@ -15,7 +15,6 @@ import {
 import * as H from './hooks.js';
 import { isEntry, openStdinLines } from './ndjson.js';
 
-const configDir = process.env.CLAUDE_CONFIG_DIR ?? S.CONFIG_CONTAINER_DIR;
 const log = (msg: string) => void process.stderr.write(`[runner] ${msg}\n`);
 const scope = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, '_');
 const inTokens = (u: {
@@ -74,23 +73,66 @@ const toolResultText = (c: unknown): string => {
     .join('\n');
 };
 
+type CostBaseline = { costUsd: number; inputTokens: number; outputTokens: number };
+const ZERO_BASELINE: CostBaseline = { costUsd: 0, inputTokens: 0, outputTokens: 0 };
+
+async function findTranscriptPath(projectsDir: string, sessionId: string): Promise<string | null> {
+  const dirs = await readdir(projectsDir).catch(() => []);
+  const hits = await Promise.all(
+    dirs.map(async (d) => {
+      const file = join(projectsDir, d, `${sessionId}.jsonl`);
+      const st = await stat(file).catch(() => null);
+      return st?.isFile() ? file : null;
+    }),
+  );
+  return hits.find((p): p is string => p !== null) ?? null;
+}
+
+async function readTranscriptCostBaseline(transcriptPath: string, sessionId: string): Promise<CostBaseline> {
+  const text = await readFile(transcriptPath, 'utf8').catch(() => '');
+  let baseline = ZERO_BASELINE;
+  for (const line of text.split('\n')) {
+    if (!line.includes('"cost-state"')) continue;
+    try {
+      const row = JSON.parse(line) as {
+        type?: unknown;
+        sessionId?: unknown;
+        totalCostUSD?: unknown;
+        modelUsage?: Record<string, { inputTokens?: number; outputTokens?: number }>;
+      };
+      if (row.type !== 'cost-state' || row.sessionId !== sessionId) continue;
+      const tok = tokenUsage(row.modelUsage);
+      baseline = {
+        costUsd:
+          typeof row.totalCostUSD === 'number' && Number.isFinite(row.totalCostUSD) && row.totalCostUSD >= 0
+            ? row.totalCostUSD
+            : 0,
+        inputTokens: tok.inputTokens ?? 0,
+        outputTokens: tok.outputTokens ?? 0,
+      };
+    } catch {}
+  }
+  return baseline;
+}
+
 async function resolveSession(task: S.SandboxTask) {
   const sid = task.resumeSessionId;
   if (!sid) return {};
-  const dirs = await readdir(join(configDir, 'projects')).catch(() => []);
-  const hits = await Promise.all(
-    dirs.map((d) => stat(join(configDir, 'projects', d, `${sid}.jsonl`)).catch(() => null)),
-  );
-  if (!hits.some((s) => s?.isFile()))
-    return { error: `SDK session ${sid} is missing from the mounted transcript directory` };
-  if (!task.forkFromMessageUuid) return { resume: sid };
+  const projectsDir = join(process.env.CLAUDE_CONFIG_DIR ?? S.CONFIG_CONTAINER_DIR, 'projects');
+  const transcriptPath = await findTranscriptPath(projectsDir, sid);
+  if (!transcriptPath) return { error: `SDK session ${sid} is missing from the mounted transcript directory` };
+  if (!task.forkFromMessageUuid) {
+    return { resume: sid, baseline: await readTranscriptCostBaseline(transcriptPath, sid) };
+  }
   try {
     const f = await forkSession(sid, {
       upToMessageId: task.forkFromMessageUuid,
       dir: S.WORKSPACE_CONTAINER_DIR,
     });
     log(`forked ${sid} -> ${f.sessionId}`);
-    return { resume: f.sessionId, fork: { sessionId: f.sessionId } };
+    const forkedPath = await findTranscriptPath(projectsDir, f.sessionId);
+    const baseline = forkedPath ? await readTranscriptCostBaseline(forkedPath, f.sessionId) : ZERO_BASELINE;
+    return { resume: f.sessionId, fork: { sessionId: f.sessionId }, baseline };
   } catch (err) {
     return { error: `session fork failed: ${S.errorText(err)}` };
   }
@@ -145,8 +187,10 @@ export async function runRunner(): Promise<void> {
   process.once('SIGTERM', onSigterm);
   const persistent = task.persistentKey !== undefined;
   let idleWaiting = false;
+  let hasNextTurn = false;
   let emittedTerminal = false;
   let initSessionId: string | undefined;
+  let processStartCostUsd = 0;
   let [prevTotalCostUsd, prevModelInputTokens, prevModelOutputTokens] = [0, 0, 0];
   const assistantUsage = new Map<string, { inputTokens: number; outputTokens: number }>();
   const emit = (event: S.ChatEvent) => {
@@ -259,10 +303,10 @@ export async function runRunner(): Promise<void> {
     if (cmd.type === 'next_turn') {
       if (!persistent || !idleWaiting || qClosed) return log('ignored unexpected next_turn command');
       idleWaiting = false;
+      hasNextTurn = true;
       emittedTerminal = false;
       finalResult = undefined;
       finalCancelled = false;
-      initSessionId = undefined;
       assistantUsage.clear();
       openBlocks.clear();
       todoIds.clear();
@@ -438,6 +482,7 @@ export async function runRunner(): Promise<void> {
         emit({ type: 'assistant_block_stop', blockIndex: ev.index });
       }
     } else if (msg.type === 'result') {
+      if (msg.session_id) initSessionId = msg.session_id;
       const cancelled = ac.signal.aborted;
       if (!cancelled && queue.length > 0) {
         finalResult = msg;
@@ -445,8 +490,17 @@ export async function runRunner(): Promise<void> {
         return true;
       }
       const ok = !cancelled && msg.subtype === 'success' && !msg.is_error;
-      // maxBudgetUsd 在 streaming-input 模式下按进程累计，累计达 80% 时回收常驻进程避免下轮误触预算上限。
-      const stayWarm = persistent && ok && !stopped && !qClosed && msg.total_cost_usd < task.maxBudgetUsd * 0.8;
+      // maxBudgetUsd counts only spend since this query() started (excludes restored transcript cost).
+      // Recycle when cumulative process spend reaches 80% or remaining headroom cannot cover another turn of the same cost.
+      const processSpendUsd = Math.max(0, msg.total_cost_usd - processStartCostUsd);
+      const turnCostUsd = Math.max(0, msg.total_cost_usd - prevTotalCostUsd);
+      const stayWarm =
+        persistent &&
+        ok &&
+        !stopped &&
+        !qClosed &&
+        processSpendUsd < task.maxBudgetUsd * 0.8 &&
+        task.maxBudgetUsd - processSpendUsd > turnCostUsd;
       if (stayWarm) {
         emitTurnFinished(msg, false);
         finalResult = undefined;
@@ -464,6 +518,12 @@ export async function runRunner(): Promise<void> {
   try {
     const session = await resolveSession(task);
     if (session.error) return failRun('infra', session.error);
+    if (session.baseline) {
+      processStartCostUsd = session.baseline.costUsd;
+      prevTotalCostUsd = session.baseline.costUsd;
+      prevModelInputTokens = session.baseline.inputTokens;
+      prevModelOutputTokens = session.baseline.outputTokens;
+    }
     if (session.fork) emit({ type: 'session_forked', sessionId: session.fork.sessionId });
     log(`starting query (model=${task.model})`);
     async function* userPrompt(): AsyncGenerator<SDKUserMessage> {
@@ -544,6 +604,10 @@ export async function runRunner(): Promise<void> {
     for await (const msg of activeQuery) if (!handleMsg(msg)) break;
 
     if (finalResult && !emittedTerminal) emitTurnFinished(finalResult, finalCancelled);
+    else if (!emittedTerminal) {
+      if (ac.signal.aborted) failRun('cancelled', '运行已取消');
+      else if (hasNextTurn) failRun('infra', '常驻查询在返回本轮结果前已结束');
+    }
   } catch (err) {
     const message = S.errorText(err);
     log(`query failed: ${message}`);

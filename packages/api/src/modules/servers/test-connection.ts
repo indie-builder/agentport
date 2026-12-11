@@ -8,12 +8,24 @@ import {
   SANDBOX_PROBES_QUEUE,
 } from '@agentport/shared';
 import { Client, StreamableHTTPClientTransport, type Transport } from '@modelcontextprotocol/client';
-import { Cause, Effect } from 'effect';
 
 import { type QueueJobLogger, runQueueJobAndWait } from '../../queue/job-wait.js';
 
 const TIMEOUT_MS = 5000;
-const toErr = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function transportFor(server: Server, self?: { baseUrl: string; token: string }): Transport {
   if (server.kind === 'http') {
@@ -38,47 +50,33 @@ export async function testConnection(
   privateHostAllowlist = '',
 ): Promise<ServerTestResult> {
   const startedAt = Date.now();
-  const program = Effect.gen(function* () {
-    if (server.kind === 'http') yield* Effect.promise(() => assertSafeUrl(server.url, nodeEnv));
+  try {
+    if (server.kind === 'http') await assertSafeUrl(server.url, nodeEnv);
     if (server.kind === 'generated')
-      yield* Effect.promise(() => assertServerEndpoint(server.baseUrl, { nodeEnv, allowlist: privateHostAllowlist }));
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const client = new Client({ name: 'agentport', version: '0.1.0' });
-        yield* Effect.acquireRelease(
-          Effect.sync(() => client),
-          (c) => Effect.promise(() => c.close().catch(() => undefined)),
-        );
-        yield* Effect.tryPromise({
-          try: () => client.connect(transportFor(server, self), { timeout: TIMEOUT_MS }),
-          catch: toErr,
-        }).pipe(Effect.timeout(TIMEOUT_MS));
-        const listed = yield* Effect.tryPromise({
-          try: () => client.listTools(undefined, { timeout: TIMEOUT_MS }),
-          catch: toErr,
-        }).pipe(Effect.timeout(TIMEOUT_MS));
-        const version = client.getServerVersion();
-        const tools = yield* Effect.try({
-          try: () => limitToolCatalog(listed.tools),
-          catch: toErr,
-        });
-        return {
-          ...(version ? { serverInfo: { name: version.name, version: version.version } } : {}),
-          tools,
-        };
-      }),
+      await assertServerEndpoint(server.baseUrl, { nodeEnv, allowlist: privateHostAllowlist });
+    const client = new Client({ name: 'agentport', version: '0.1.0' });
+    try {
+      await withTimeout(client.connect(transportFor(server, self), { timeout: TIMEOUT_MS }), TIMEOUT_MS, 'connect');
+      const listed = await withTimeout(client.listTools(undefined, { timeout: TIMEOUT_MS }), TIMEOUT_MS, 'listTools');
+      const version = client.getServerVersion();
+      const tools = limitToolCatalog(listed.tools);
+      return {
+        ok: true,
+        ...(version ? { serverInfo: { name: version.name, version: version.version } } : {}),
+        tools,
+        durationMs: Date.now() - startedAt,
+      };
+    } finally {
+      await client.close().catch(() => undefined);
+    }
+  } catch (err) {
+    const durationMs = Date.now() - startedAt;
+    const error = redactSecrets(
+      err instanceof Error ? err.message : typeof err === 'string' ? err : 'connection failed',
     );
-  });
-
-  const result = await Effect.runPromiseExit(program);
-  const durationMs = Date.now() - startedAt;
-  if (result._tag === 'Success') return { ok: true, ...result.value, durationMs };
-  const squashed = Cause.squash(result.cause);
-  const error = redactSecrets(
-    squashed instanceof Error ? squashed.message : typeof squashed === 'string' ? squashed : 'connection failed',
-  );
-  logger?.warn({ serverId: server.id, kind: server.kind, durationMs, error }, 'mcp server test failed');
-  return { ok: false, tools: [], error, durationMs };
+    logger?.warn({ serverId: server.id, kind: server.kind, durationMs, error }, 'mcp server test failed');
+    return { ok: false, tools: [], error, durationMs };
+  }
 }
 
 export async function testStdioInSandbox(

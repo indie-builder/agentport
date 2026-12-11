@@ -2,7 +2,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import { shortcuts, useShortcut, useShortcutHint } from '@ui-sdk/react/shortcuts';
 import { ArrowLeft, Bell, ChevronDown, LogOut, Menu, PanelLeftClose, Search, Wrench, X } from 'lucide-react';
-import { motion, useReducedMotion } from 'motion/react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 
 import {
@@ -225,9 +224,7 @@ export function AppShell() {
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const restoreToggleFocus = useRef(false);
   const navigationTrigger = useRef<HTMLButtonElement>(null);
-  const reduce = useReducedMotion();
   const preview = sidebarMode === 'rail' && previewing;
-  const motionTx = reduce ? { duration: 0 } : { duration: 0.16, ease: [0.22, 1, 0.36, 1] as const };
 
   const logout = async () => {
     await logoutAccount();
@@ -365,307 +362,314 @@ export function AppShell() {
     );
     const onNav = () => (drawer ? setMobileOpen(false) : setPreviewing(false));
     return (
-      <motion.aside
+      <aside
         className={cn(
           'flex h-full flex-col overflow-hidden bg-sidebar',
-          drawer ? 'px-3 py-4' : 'absolute inset-y-0 left-0 border-r border-line',
+          drawer
+            ? 'w-full'
+            : cn(
+                'absolute inset-y-0 left-0 border-r border-line transition-[width] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+                iconOnly ? 'w-(--sidebar-collapsed)' : 'w-(--sidebar-width)',
+              ),
           !drawer && preview && 'shadow-overlay',
         )}
-        initial={false}
-        animate={
-          drawer
-            ? { width: '100%' }
-            : {
-                width: iconOnly ? 'var(--sidebar-collapsed)' : 'var(--sidebar-width)',
-                padding: iconOnly ? 'var(--sidebar-pad-collapsed)' : 'var(--sidebar-pad)',
-              }
-        }
-        transition={motionTx}
-        onPointerEnter={
-          drawer
-            ? undefined
-            : () => {
-                pointerInSidebar.current = true;
-                if (interactiveRail) setPreviewing(true);
-              }
-        }
-        onPointerLeave={
-          drawer
-            ? undefined
-            : (e) => {
-                pointerInSidebar.current = false;
-                if (!e.currentTarget.contains(document.activeElement)) setPreviewing(false);
-              }
-        }
-        onFocus={
-          interactiveRail
-            ? (e) => {
-                if (e.currentTarget.contains(e.target) && !e.currentTarget.contains(e.relatedTarget))
-                  setPreviewing(true);
-              }
-            : undefined
-        }
-        onBlur={
-          interactiveRail
-            ? (e) => {
-                if (!pointerInSidebar.current && !e.currentTarget.contains(e.relatedTarget)) setPreviewing(false);
-              }
-            : undefined
-        }
       >
-        {drawer ? (
-          <Link to="/" aria-label="返回首页" onClick={onNav} className="flex h-8 items-center rounded-icon">
-            <Brand className="h-8 self-center" />
-          </Link>
-        ) : (
-          <div className="flex h-8 shrink-0 items-center gap-2">
-            <Button
-              ref={sidebarToggle}
-              type="button"
-              variant="plain"
-              size="none"
-              aria-label={sidebarMode === 'expanded' ? '收起为窄边' : '展开侧栏'}
-              aria-expanded={!iconOnly}
-              onClick={toggleSidebar}
-              className="shrink-0"
-            >
-              <span className="inline-flex size-8 items-center justify-center rounded-lg text-fg transition-colors group-hover/button:bg-sidebar-hover">
-                <PanelLeftClose className="size-4" />
-              </span>
-            </Button>
-            {!iconOnly && (
+        <div
+          className={cn(
+            'flex h-full min-h-0 flex-col',
+            drawer
+              ? 'px-3 py-4'
+              : cn(
+                  'transition-[padding] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+                  iconOnly ? 'p-(--sidebar-pad-collapsed)' : 'p-(--sidebar-pad)',
+                ),
+          )}
+          onPointerEnter={
+            drawer
+              ? undefined
+              : () => {
+                  pointerInSidebar.current = true;
+                  if (interactiveRail) setPreviewing(true);
+                }
+          }
+          onPointerLeave={
+            drawer
+              ? undefined
+              : (e) => {
+                  pointerInSidebar.current = false;
+                  if (!e.currentTarget.contains(document.activeElement)) setPreviewing(false);
+                }
+          }
+          onFocus={
+            interactiveRail
+              ? (e) => {
+                  if (e.currentTarget.contains(e.target) && !e.currentTarget.contains(e.relatedTarget))
+                    setPreviewing(true);
+                }
+              : undefined
+          }
+          onBlur={
+            interactiveRail
+              ? (e) => {
+                  if (!pointerInSidebar.current && !e.currentTarget.contains(e.relatedTarget)) setPreviewing(false);
+                }
+              : undefined
+          }
+        >
+          {drawer ? (
+            <Link to="/" aria-label="返回首页" onClick={onNav} className="flex h-8 items-center rounded-icon">
+              <Brand className="h-8 self-center" />
+            </Link>
+          ) : (
+            <div className="flex h-8 shrink-0 items-center gap-2">
               <Button
-                ref={sidebarLogo}
+                ref={sidebarToggle}
                 type="button"
                 variant="plain"
                 size="none"
-                aria-label="切换 PACE Logo"
-                onClick={animateBrand}
-                className="h-8 min-w-0 flex-1 justify-start"
+                aria-label={sidebarMode === 'expanded' ? '收起为窄边' : '展开侧栏'}
+                aria-expanded={!iconOnly}
+                onClick={toggleSidebar}
+                className="shrink-0"
               >
-                <Brand className="h-8 self-center" />
+                <span className="inline-flex size-8 items-center justify-center rounded-lg text-fg transition-colors group-hover/button:bg-sidebar-hover">
+                  <PanelLeftClose className="size-4" />
+                </span>
               </Button>
-            )}
-          </div>
-        )}
-        <div
-          className={cn(
-            'mt-3',
-            iconOnly &&
-              '[&>button]:size-8 [&>button]:justify-center [&>button]:rounded-tag [&>button]:p-0 [&>button>span]:hidden',
-          )}
-        >
-          <Button
-            variant="nav"
-            size="nav"
-            aria-label={`搜索（${searchHint.text}）`}
-            aria-keyshortcuts={searchHint.ariaKeyshortcuts}
-            onClick={openPalette}
-            className="w-full"
-          >
-            <span className="flex w-full min-w-0 items-center gap-2.5">
-              <Search aria-hidden="true" className="shrink-0" />
-              <span className="truncate">搜索…</span>
-              <span className="ml-auto shrink-0 text-xs text-muted-foreground">{searchHint.text}</span>
-            </span>
-          </Button>
-        </div>
-        <nav
-          aria-label="主导航"
-          className={cn(
-            '-mx-2 mt-4 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-2',
-            iconOnly && '[scrollbar-width:none]',
-          )}
-        >
-          {navGroups.map((g) => (
-            <div key={g.label} className="mt-0.5">
-              <div
-                className={cn(
-                  'whitespace-nowrap px-2 pb-1.5 pt-4 text-sm font-medium text-muted-foreground',
-                  iconOnly && 'invisible',
-                )}
-              >
-                {g.label}
-              </div>
-              <div className="flex flex-col gap-0.5">
-                {g.items.map((item) => (
-                  <SidebarLink key={item.to} {...item} iconOnly={iconOnly} onNavigate={onNav} />
-                ))}
-              </div>
-            </div>
-          ))}
-        </nav>
-        <div className="flex flex-col gap-1 pt-4">
-          {bottomEntry && <SidebarLink {...bottomEntry} iconOnly={iconOnly} onNavigate={onNav} />}
-          <Tooltip disabled={!iconOnly} delay={400}>
-            <TooltipTrigger
-              render={
-                <Link
-                  to="/notifications"
-                  aria-label={notifLabel}
-                  aria-current={meta?.notifications ? 'page' : undefined}
-                  onClick={onNav}
-                  className={cn(
-                    'flex h-8 items-center text-sm transition-colors duration-150 ease-out-soft',
-                    iconOnly ? 'relative w-8 justify-center rounded-tag p-0' : 'gap-2.5 rounded-item px-2',
-                    meta?.notifications
-                      ? 'bg-sidebar-selected text-selected-foreground'
-                      : 'text-fg hover:bg-sidebar-hover',
-                  )}
+              {!iconOnly && (
+                <Button
+                  ref={sidebarLogo}
+                  type="button"
+                  variant="plain"
+                  size="none"
+                  aria-label="切换 PACE Logo"
+                  onClick={animateBrand}
+                  className="h-8 min-w-0 flex-1 justify-start"
                 >
-                  <Bell aria-hidden="true" className="shrink-0" />
-                  {!iconOnly && <span className="truncate">通知</span>}
-                  {unreadCount > 0 && (
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'flex items-center justify-center rounded-full bg-fg text-xs font-medium leading-none text-surface tabular-nums',
-                        iconOnly ? 'absolute -top-0.5 -right-0.5 h-4 min-w-4 px-1' : 'ml-auto h-5 min-w-5 px-1.5',
-                      )}
-                    >
-                      {badge}
-                    </span>
-                  )}
-                </Link>
-              }
-            />
-            <TooltipContent side="right" sideOffset={8}>
-              {notifLabel}
-            </TooltipContent>
-          </Tooltip>
-          {isPersonal && (
-            <Button
-              type="button"
-              variant="plain"
-              size="none"
-              aria-label="退出登录"
-              onClick={() => void logout()}
-              className={iconOnly ? 'self-start' : 'w-full justify-start'}
-            >
-              <span
-                className={cn(
-                  'flex h-8 items-center text-sm font-normal text-fg transition-colors duration-150 ease-out-soft group-hover/button:bg-sidebar-hover',
-                  iconOnly ? 'w-8 justify-center rounded-tag p-0' : 'w-full gap-2.5 rounded-item px-2',
-                )}
-              >
-                <LogOut aria-hidden="true" />
-                {!iconOnly && <span>退出登录</span>}
-              </span>
-            </Button>
+                  <Brand className="h-8 self-center" />
+                </Button>
+              )}
+            </div>
           )}
           <div
             className={cn(
-              '-mx-2 mt-1 flex items-center gap-1 border-t border-line px-2 pt-2',
-              iconOnly && 'flex-col items-start',
+              'mt-3',
+              iconOnly &&
+                '[&>button]:size-8 [&>button]:justify-center [&>button]:rounded-tag [&>button]:p-0 [&>button>span]:hidden',
             )}
           >
-            {isPersonal ? (
-              <Link
-                to="/personal/profile"
-                aria-label="个人资料"
-                aria-current={meta?.accountProfile ? 'page' : undefined}
-                onClick={onNav}
-                className={cn(
-                  'flex items-center text-sm text-fg hover:bg-sidebar-hover',
-                  iconOnly
-                    ? 'size-8 justify-center rounded-full p-0'
-                    : 'h-8 min-w-0 flex-1 justify-start gap-2 rounded-item border-0 pl-1.5 pr-2',
-                )}
-              >
-                {avatar}
-                {label}
-              </Link>
-            ) : (
-              <Popover open={accountOpen} onOpenChange={setAccountOpen}>
-                <PopoverTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="plain"
-                      size="none"
-                      aria-label="账户菜单"
-                      aria-current={meta?.accountProfile ? 'page' : undefined}
-                      className={iconOnly ? undefined : 'min-w-0 flex-1 justify-start'}
-                    >
+            <Button
+              variant="nav"
+              size="nav"
+              aria-label={`搜索（${searchHint.text}）`}
+              aria-keyshortcuts={searchHint.ariaKeyshortcuts}
+              onClick={openPalette}
+              className="w-full"
+            >
+              <span className="flex w-full min-w-0 items-center gap-2.5">
+                <Search aria-hidden="true" className="shrink-0" />
+                <span className="truncate">搜索…</span>
+                <span className="ml-auto shrink-0 text-xs text-muted-foreground">{searchHint.text}</span>
+              </span>
+            </Button>
+          </div>
+          <nav
+            aria-label="主导航"
+            className={cn(
+              '-mx-2 mt-4 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-2',
+              iconOnly && '[scrollbar-width:none]',
+            )}
+          >
+            {navGroups.map((g) => (
+              <div key={g.label} className="mt-0.5">
+                <div
+                  className={cn(
+                    'whitespace-nowrap px-2 pb-1.5 pt-4 text-sm font-medium text-muted-foreground',
+                    iconOnly && 'invisible',
+                  )}
+                >
+                  {g.label}
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  {g.items.map((item) => (
+                    <SidebarLink key={item.to} {...item} iconOnly={iconOnly} onNavigate={onNav} />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </nav>
+          <div className="flex flex-col gap-1 pt-4">
+            {bottomEntry && <SidebarLink {...bottomEntry} iconOnly={iconOnly} onNavigate={onNav} />}
+            <Tooltip disabled={!iconOnly} delay={400}>
+              <TooltipTrigger
+                render={
+                  <Link
+                    to="/notifications"
+                    aria-label={notifLabel}
+                    aria-current={meta?.notifications ? 'page' : undefined}
+                    onClick={onNav}
+                    className={cn(
+                      'flex h-8 items-center text-sm transition-colors duration-150 ease-out-soft',
+                      iconOnly ? 'relative w-8 justify-center rounded-tag p-0' : 'gap-2.5 rounded-item px-2',
+                      meta?.notifications
+                        ? 'bg-sidebar-selected text-selected-foreground'
+                        : 'text-fg hover:bg-sidebar-hover',
+                    )}
+                  >
+                    <Bell aria-hidden="true" className="shrink-0" />
+                    {!iconOnly && <span className="truncate">通知</span>}
+                    {unreadCount > 0 && (
                       <span
+                        aria-hidden="true"
                         className={cn(
-                          'inline-flex h-8 items-center text-sm font-normal text-fg transition-colors group-hover/button:bg-sidebar-hover group-aria-expanded/button:bg-sidebar-hover',
-                          iconOnly
-                            ? 'size-8 justify-center rounded-full p-0'
-                            : 'w-full min-w-0 justify-start gap-2 rounded-lg pl-1.5 pr-2',
+                          'flex items-center justify-center rounded-full bg-fg text-xs font-medium leading-none text-surface tabular-nums',
+                          iconOnly ? 'absolute -top-0.5 -right-0.5 h-4 min-w-4 px-1' : 'ml-auto h-5 min-w-5 px-1.5',
                         )}
                       >
-                        {avatar}
-                        {label}
-                        {!iconOnly && <ChevronDown className="size-3 shrink-0 text-muted-foreground" />}
+                        {badge}
                       </span>
-                    </Button>
-                  }
-                />
-                <PopoverContent side="top" align="start" sideOffset={8} padding="none" gap="none" className="w-72">
-                  <div className="flex min-w-0 items-center gap-3 p-3">
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-medium text-surface',
-                        avatarTone,
-                      )}
-                    >
-                      {initial}
-                    </span>
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <p className="min-w-0 truncate text-sm font-medium text-fg">{displayName}</p>
-                      <p className="min-w-0 truncate text-xs text-muted-foreground">
-                        @{user.user.username} · {roleNames || '无角色'}
-                      </p>
-                    </div>
-                  </div>
-                  <Separator />
-                  <div className="flex flex-col gap-0.5 p-2">
-                    {visiblePersonalGroups.map((g) => (
-                      <div key={g.label} className="flex flex-col gap-0.5">
-                        <div className="px-3 pb-1 pt-1.5 text-xs text-muted-foreground">{g.label}</div>
-                        {g.items.map((item) => (
-                          <Link
-                            key={item.to}
-                            to={item.to}
-                            onClick={() => {
-                              setAccountOpen(false);
-                              onNav();
-                            }}
-                            className="flex h-9 items-center gap-2.5 rounded-item px-3 text-sm text-fg transition-colors duration-150 ease-out-soft hover:bg-hover"
-                          >
-                            <item.icon aria-hidden="true" className="shrink-0 text-muted-foreground" />
-                            <span className="min-w-0 truncate">{item.label}</span>
-                          </Link>
-                        ))}
-                      </div>
-                    ))}
-                  </div>
-                  <Separator />
-                  <div className="p-2">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="none"
-                      onClick={() => {
-                        setAccountOpen(false);
-                        void logout();
-                      }}
-                      className="w-full justify-start"
-                    >
-                      <span className="inline-flex h-9 w-full items-center justify-start gap-2.5 px-3 text-sm font-medium text-danger transition-colors group-hover/button:text-danger">
-                        <LogOut aria-hidden="true" className="shrink-0" />
-                        退出登录
-                      </span>
-                    </Button>
-                  </div>
-                </PopoverContent>
-              </Popover>
+                    )}
+                  </Link>
+                }
+              />
+              <TooltipContent side="right" sideOffset={8}>
+                {notifLabel}
+              </TooltipContent>
+            </Tooltip>
+            {isPersonal && (
+              <Button
+                type="button"
+                variant="plain"
+                size="none"
+                aria-label="退出登录"
+                onClick={() => void logout()}
+                className={iconOnly ? 'self-start' : 'w-full justify-start'}
+              >
+                <span
+                  className={cn(
+                    'flex h-8 items-center text-sm font-normal text-fg transition-colors duration-150 ease-out-soft group-hover/button:bg-sidebar-hover',
+                    iconOnly ? 'w-8 justify-center rounded-tag p-0' : 'w-full gap-2.5 rounded-item px-2',
+                  )}
+                >
+                  <LogOut aria-hidden="true" />
+                  {!iconOnly && <span>退出登录</span>}
+                </span>
+              </Button>
             )}
+            <div
+              className={cn(
+                '-mx-2 mt-1 flex items-center gap-1 border-t border-line px-2 pt-2',
+                iconOnly && 'flex-col items-start',
+              )}
+            >
+              {isPersonal ? (
+                <Link
+                  to="/personal/profile"
+                  aria-label="个人资料"
+                  aria-current={meta?.accountProfile ? 'page' : undefined}
+                  onClick={onNav}
+                  className={cn(
+                    'flex items-center text-sm text-fg hover:bg-sidebar-hover',
+                    iconOnly
+                      ? 'size-8 justify-center rounded-full p-0'
+                      : 'h-8 min-w-0 flex-1 justify-start gap-2 rounded-item border-0 pl-1.5 pr-2',
+                  )}
+                >
+                  {avatar}
+                  {label}
+                </Link>
+              ) : (
+                <Popover open={accountOpen} onOpenChange={setAccountOpen}>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="plain"
+                        size="none"
+                        aria-label="账户菜单"
+                        aria-current={meta?.accountProfile ? 'page' : undefined}
+                        className={iconOnly ? undefined : 'min-w-0 flex-1 justify-start'}
+                      >
+                        <span
+                          className={cn(
+                            'inline-flex h-8 items-center text-sm font-normal text-fg transition-colors group-hover/button:bg-sidebar-hover group-aria-expanded/button:bg-sidebar-hover',
+                            iconOnly
+                              ? 'size-8 justify-center rounded-full p-0'
+                              : 'w-full min-w-0 justify-start gap-2 rounded-lg pl-1.5 pr-2',
+                          )}
+                        >
+                          {avatar}
+                          {label}
+                          {!iconOnly && <ChevronDown className="size-3 shrink-0 text-muted-foreground" />}
+                        </span>
+                      </Button>
+                    }
+                  />
+                  <PopoverContent side="top" align="start" sideOffset={8} padding="none" gap="none" className="w-72">
+                    <div className="flex min-w-0 items-center gap-3 p-3">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-medium text-surface',
+                          avatarTone,
+                        )}
+                      >
+                        {initial}
+                      </span>
+                      <div className="flex min-w-0 flex-col gap-0.5">
+                        <p className="min-w-0 truncate text-sm font-medium text-fg">{displayName}</p>
+                        <p className="min-w-0 truncate text-xs text-muted-foreground">
+                          @{user.user.username} · {roleNames || '无角色'}
+                        </p>
+                      </div>
+                    </div>
+                    <Separator />
+                    <div className="flex flex-col gap-0.5 p-2">
+                      {visiblePersonalGroups.map((g) => (
+                        <div key={g.label} className="flex flex-col gap-0.5">
+                          <div className="px-3 pb-1 pt-1.5 text-xs text-muted-foreground">{g.label}</div>
+                          {g.items.map((item) => (
+                            <Link
+                              key={item.to}
+                              to={item.to}
+                              onClick={() => {
+                                setAccountOpen(false);
+                                onNav();
+                              }}
+                              className="flex h-9 items-center gap-2.5 rounded-item px-3 text-sm text-fg transition-colors duration-150 ease-out-soft hover:bg-hover"
+                            >
+                              <item.icon aria-hidden="true" className="shrink-0 text-muted-foreground" />
+                              <span className="min-w-0 truncate">{item.label}</span>
+                            </Link>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                    <Separator />
+                    <div className="p-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="none"
+                        onClick={() => {
+                          setAccountOpen(false);
+                          void logout();
+                        }}
+                        className="w-full justify-start"
+                      >
+                        <span className="inline-flex h-9 w-full items-center justify-start gap-2.5 px-3 text-sm font-medium text-danger transition-colors group-hover/button:text-danger">
+                          <LogOut aria-hidden="true" className="shrink-0" />
+                          退出登录
+                        </span>
+                      </Button>
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              )}
+            </div>
           </div>
         </div>
-      </motion.aside>
+      </aside>
     );
   };
 
@@ -681,16 +685,14 @@ export function AppShell() {
       <a href="#main-content" className="skip-link">
         跳到主要内容
       </a>
-      <motion.div
-        className="relative z-20 hidden shrink-0 lg:block"
-        initial={false}
-        animate={{
-          width: sidebarMode === 'expanded' ? 'var(--sidebar-width)' : 'var(--sidebar-collapsed)',
-        }}
-        transition={motionTx}
+      <div
+        className={cn(
+          'relative z-20 hidden shrink-0 transition-[width] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:block',
+          sidebarMode === 'expanded' ? 'w-(--sidebar-width)' : 'w-(--sidebar-collapsed)',
+        )}
       >
         {sidebar(false)}
-      </motion.div>
+      </div>
       <Sheet side="left" open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetContent
           finalFocus={() => navigationTrigger.current}

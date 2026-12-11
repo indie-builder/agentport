@@ -1,7 +1,7 @@
+import type { Logger } from '@agentport/core/logger';
 import type { createDb, Database } from '@agentport/db';
 import type { Principal } from '@agentport/shared';
 import type { Context } from 'hono';
-import type { Logger } from 'pino';
 import type { z } from 'zod';
 
 import type { Config } from '../config.js';
@@ -28,11 +28,17 @@ export type RequestContext = AppContext & {
   startedAt: number;
   route?: string;
   limit: (max: number, bucket: string) => Promise<void>;
+  limitGlobal: () => Promise<void>;
 };
 
 export type HttpEnv = {
   Bindings: { remoteAddress?: string };
-  Variables: { context: RequestContext; bodyLimitApplied?: boolean; requestFailed?: boolean };
+  Variables: {
+    context: RequestContext;
+    bodyLimitApplied?: boolean;
+    requestFailed?: boolean;
+    globalRateLimited?: boolean;
+  };
 };
 export type HttpContext = Context<HttpEnv>;
 

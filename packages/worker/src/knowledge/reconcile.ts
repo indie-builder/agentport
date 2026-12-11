@@ -1,3 +1,4 @@
+import type { Logger } from '@agentport/core/logger';
 import { type createDb, repo, schema } from '@agentport/db';
 import {
   isActiveJobState,
@@ -10,7 +11,6 @@ import {
 import { createBunRedisClient, Queue } from 'bullmq';
 import { RedisClient } from 'bun';
 import { and, eq, gte, inArray, isNull, or } from 'drizzle-orm';
-import type { Logger } from 'pino';
 
 import { startIntervalTicker } from '../interval-ticker.js';
 import { queueState } from '../queue-state.js';

@@ -666,16 +666,23 @@ export const claimWebhookDeliveries = (db: Database, limit: number) =>
     return rows.map((r) => ({ ...r, attempts: byId.get(r.id) ?? r.attempts + 1 }));
   });
 
-export const completeWebhookDelivery = (db: Database, id: string) =>
+export const completeWebhookDelivery = (db: Database, id: string, attempts: number) =>
   C.updateExists(
     db,
     wd,
     { status: 'succeeded', deliveredAt: new Date(), lastError: null, updatedAt: new Date() },
     eq(wd.id, id),
     eq(wd.status, 'delivering'),
+    eq(wd.attempts, attempts),
   );
 
-export const failWebhookDelivery = (db: Database, id: string, error: string, nextAttemptAt: Date | null) =>
+export const failWebhookDelivery = (
+  db: Database,
+  id: string,
+  attempts: number,
+  error: string,
+  nextAttemptAt: Date | null,
+) =>
   C.updateExists(
     db,
     wd,
@@ -684,4 +691,5 @@ export const failWebhookDelivery = (db: Database, id: string, error: string, nex
       : { status: 'pending', lastError: error, nextAttemptAt, updatedAt: new Date() },
     eq(wd.id, id),
     eq(wd.status, 'delivering'),
+    eq(wd.attempts, attempts),
   );

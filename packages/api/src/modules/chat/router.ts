@@ -92,8 +92,14 @@ const chatMainRouter = {
           })),
         }
       : body;
-    const res = await withIdempotency(c, { scope: 'chat.start', actor: user.businessId, payload }, () =>
-      U.startRun(user, body, runDeps(c)),
+    const res = await withIdempotency<Awaited<ReturnType<typeof U.startRun>>, U.StartRunRecovery>(
+      c,
+      { scope: 'chat.start', actor: user.businessId, payload },
+      ({ recovery, checkpoint }) =>
+        U.startRun(user, body, runDeps(c), {
+          ...(recovery ? { recovery } : {}),
+          onAdmitted: checkpoint,
+        }),
     );
     return res === null ? { status: 204 as const, body: undefined } : { status: 202 as const, body: res };
   }),
