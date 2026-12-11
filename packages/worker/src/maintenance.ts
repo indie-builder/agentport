@@ -132,14 +132,16 @@ async function runOpsAlerts({ db, logger, redisUrl }: { db: Database; logger: Lo
   }
   await (async () => {
     for (const r of await repo.runs.expireStaleApprovals(db, now)) {
+      const target = r.runId ?? r.conversationId ?? undefined;
       await repo.audit.writeAudit(db, logger, {
         actor: 'worker',
         actorKind: 'service',
-        action: 'agent.run.approval.expired',
-        ...(r.runId === null ? {} : { target: r.runId }),
+        action: r.runId === null ? 'openui.tool.approval.expired' : 'agent.run.approval.expired',
+        ...(target === undefined ? {} : { target }),
         input: { approvalId: r.id, serverId: r.serverId, toolName: r.toolName },
         status: 'ok',
       });
+      if (r.runId === null) continue;
       const sourceId = r.channelId === null ? `approval:${r.runId}:${r.id}` : `channel-approval:${r.id}`;
       await repo.notifications
         .markBySource(db, 'approval', sourceId)
@@ -180,6 +182,7 @@ async function runMaintenance(db: Database, logger: Logger, retain: Retention, w
   for (const c of convs) for (const id of await outputMessageAnchors({ root: workspacesDir, ...c })) retained.add(id);
   const pruneOpts = { retainedMessageIds: [...retained] };
   const runs = await repo.ops.pruneRuns(db, eff.runDays, pruneOpts);
+  const openuiApprovalsDeleted = await repo.ops.pruneOpenUiApprovals(db, eff.runDays);
   const orphanMessagesDeleted = await repo.ops.pruneOrphanMessages(db, eff.messageDays, pruneOpts);
   const prunedChannel = await repo.ops.pruneChannelMessages(db, eff.messageDays);
   let channelInputsCleaned = 0;
@@ -196,6 +199,7 @@ async function runMaintenance(db: Database, logger: Logger, retain: Retention, w
     agentVersionsDeleted,
     runsDeleted: runs.runs,
     runMessagesDeleted: runs.messages,
+    openuiApprovalsDeleted,
     orphanMessagesDeleted,
     channelMessagesDeleted: prunedChannel.length,
     channelInputsCleaned,

@@ -364,13 +364,7 @@ export async function verifyAuditChain(db: Database, opts: { afterSeq?: number; 
       .orderBy(asc(al.id))
       .limit(1);
     if (!cur || cur.hash === null)
-      return {
-        ok: false,
-        checked: 0,
-        brokenSeq: String(afterSeq),
-        nextAfterSeq: null,
-        complete: false,
-      };
+      return { ok: false, checked: 0, brokenSeq: String(afterSeq), nextAfterSeq: null, complete: false };
     expectedPrev = cur.hash;
     bound = keysetBound(al, cur.id, al.chainSeq, 'asc');
   }
@@ -387,13 +381,7 @@ export async function verifyAuditChain(db: Database, opts: { afterSeq?: number; 
     const detailOk = r.detailType === null || r.detailType === 'object';
     const detail = r.detailType === 'object' ? r.detail : null;
     if (!detailOk || r.prevHash !== expectedPrev || r.hash !== chainHash({ ...r, detail }))
-      return {
-        ok: false,
-        checked,
-        brokenSeq: String(r.chainSeq),
-        nextAfterSeq: null,
-        complete: false,
-      };
+      return { ok: false, checked, brokenSeq: String(r.chainSeq), nextAfterSeq: null, complete: false };
     expectedPrev = r.hash;
     checked += 1;
   }
@@ -1003,6 +991,20 @@ export async function pruneOrphanMessages(
             and not exists (select 1 from conversations c where c.id = m.conversation_id and c.branch_of_message_id is not null)
           limit ${limit}
         )
+      `),
+    ),
+  );
+}
+
+export function pruneOpenUiApprovals(db: Database, olderThanDays: number) {
+  const days = positive(olderThanDays, 'olderThanDays');
+  return C.pruneInBatches(async (limit) =>
+    C.execCount(
+      await db.execute(sql`
+        delete from ${apr} where ${apr.id} in (select a.id from ${apr} a where a.run_id is null
+          and a.created_at < now() - make_interval(days => ${days})
+          and (a.expires_at is null or a.expires_at <= now())
+          and (a.authorization_expires_at is null or a.authorization_expires_at <= now()) limit ${limit})
       `),
     ),
   );

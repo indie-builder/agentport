@@ -213,10 +213,13 @@ export async function buildAgentPackage(
   await authAll(auth, 'server', allServers);
   await authAll(auth, 'skill', allSkills);
 
-  const skillFiles = await repo.servers.getSkillFilesBySkillIds(
-    db,
-    allSkills.map((s) => s.id),
-  );
+  const [skillFiles, openuiTools] = await Promise.all([
+    repo.servers.getSkillFilesBySkillIds(
+      db,
+      allSkills.map((s) => s.id),
+    ),
+    row.uiFormat === 'openui' ? repo.chat.listOpenUiTools(db, row.id) : Promise.resolve([]),
+  ]);
   const withFiles = (sk: SkillRow): C.WorkspaceSkill => ({
     ...repo.servers.toSkillDefinition(sk),
     files: skillFiles.get(sk.id) ?? [],
@@ -243,6 +246,7 @@ export async function buildAgentPackage(
       rules: pRules(rootRules),
       outputStyles: pStyles(rootStyles),
       selectedOutputStyle: selStyle,
+      openuiTools,
     }),
   );
   const files: Record<string, string> = {

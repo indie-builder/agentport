@@ -128,6 +128,7 @@ function EditableCell({
   disabled: boolean;
   onChange: (v: string) => void;
 }) {
+  const numRef = React.useRef<HTMLInputElement | null>(null);
   const label = `${(typeof column.header === 'string' && column.header) || (typeof column.key === 'string' && column.key) || '列'} 第 ${rowIndex + 1} 行`;
   if (column.type === 'select') {
     const opts = column.options ?? [];
@@ -177,7 +178,8 @@ function EditableCell({
         format={{ useGrouping: false, maximumFractionDigits: 12 }}
         disabled={disabled}
         onValueChange={(next, d) => {
-          if (d.reason === 'input-commit') {
+          const raw = numRef.current?.value.trim() ?? '';
+          if (d.reason === 'input-commit' && raw && Number.isFinite(Number(raw))) {
             d.cancel();
             return;
           }
@@ -185,7 +187,7 @@ function EditableCell({
         }}
       >
         <NumberInputGroup variant="bare">
-          <NumberInputControl aria-label={label} mono className="text-right" />
+          <NumberInputControl ref={numRef} aria-label={label} mono className="text-right" />
         </NumberInputGroup>
       </NumberInput>
     );
@@ -291,8 +293,8 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
       }),
     }));
     setFieldValue(tableName, 'EditableTable', tableName, rows, true);
-    void trigger('Save Changes', tableName);
     setDraft(null);
+    return trigger('Save Changes', tableName);
   };
 
   return (

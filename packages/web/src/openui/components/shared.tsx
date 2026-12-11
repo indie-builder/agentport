@@ -1,5 +1,13 @@
 import { isSafeOpenUrl } from '@agentport/shared';
-import { ACTION_STEPS, BuiltinActionType } from '@openuidev/react-lang';
+import {
+  ACTION_STEPS,
+  BuiltinActionType,
+  builtInValidators,
+  type ParsedRule,
+  useIsStreaming,
+  useSetFieldValue,
+  type ValidatorFn,
+} from '@openuidev/react-lang';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import * as React from 'react';
 
@@ -23,6 +31,93 @@ export interface RenderProps<P> {
   statementId?: string;
 }
 export type AnyRenderer = React.ComponentType<RenderProps<never>>;
+export const EMPTY_RULES: readonly ParsedRule[] = [];
+export const INVALID_DATE = '__openui_invalid_date__';
+export const INVALID_DATE_RULES: readonly ParsedRule[] = [{ type: 'validDate' }];
+
+const checkSliderBound = (v: unknown, arg: number | string | undefined, kind: 'min' | 'max') => {
+  if (v == null || (Array.isArray(v) && !v.length)) return undefined;
+  if (!Array.isArray(v)) return builtInValidators[kind]?.(v, arg);
+  const b = Number(arg);
+  const fails = v.some((x) => {
+    const n = typeof x === 'number' ? x : Number.parseFloat(String(x));
+    return !Number.isNaN(n) && (kind === 'min' ? n < b : n > b);
+  });
+  return fails ? (kind === 'min' ? `Must be at least ${b}` : `Must be no more than ${b}`) : undefined;
+};
+
+export const FORM_VALIDATORS: Record<string, ValidatorFn> = {
+  validDate: (v) => (v === INVALID_DATE ? '请输入有效的日期' : undefined),
+  sliderNumeric: (v) =>
+    v == null || (Array.isArray(v) && !v.length)
+      ? undefined
+      : Array.isArray(v)
+        ? v.every((x) => typeof x === 'number' && Number.isFinite(x))
+          ? undefined
+          : 'Must be a number'
+        : builtInValidators.numeric?.(v),
+  sliderMin: (v, a) => checkSliderBound(v, a, 'min'),
+  sliderMax: (v, a) => checkSliderBound(v, a, 'max'),
+};
+
+export const parseItems = <T extends object>(items: unknown[] | undefined, keep?: (x: T) => boolean): T[] =>
+  (items ?? []).map((raw) => childProps<T>(raw)).filter((x): x is T => Boolean(x) && (!keep || keep(x as T)));
+
+export interface DefaultSyncEntry {
+  formName?: string | undefined;
+  componentType?: string | undefined;
+  name: string;
+  value: unknown;
+}
+
+export interface DefaultSyncContextValue {
+  runDefaultSync: (fn: () => void, entry?: DefaultSyncEntry) => void;
+  syncEpoch: number;
+}
+
+export const DefaultSyncContext = React.createContext<DefaultSyncContextValue>({
+  runDefaultSync: (fn) => fn(),
+  syncEpoch: 0,
+});
+
+export function useSyncDefaultValue({
+  formName,
+  componentType,
+  name,
+  existingValue,
+  defaultValue,
+}: {
+  formName?: string;
+  componentType?: string;
+  name: string;
+  existingValue: unknown;
+  defaultValue: unknown;
+}) {
+  const setFieldValue = useSetFieldValue();
+  const isStreaming = useIsStreaming();
+  const { runDefaultSync, syncEpoch } = React.useContext(DefaultSyncContext);
+  React.useEffect(() => {
+    if (!isStreaming && existingValue === undefined && defaultValue !== undefined) {
+      runDefaultSync(() => setFieldValue(formName, componentType, name, defaultValue, false), {
+        formName,
+        componentType,
+        name,
+        value: defaultValue,
+      });
+    }
+  }, [
+    defaultValue,
+    existingValue,
+    formName,
+    componentType,
+    name,
+    isStreaming,
+    setFieldValue,
+    runDefaultSync,
+    syncEpoch,
+  ]);
+}
+
 export const NESTED_CARD_CLS =
   'cds-card-surface bg-surface has-[.cds-card-surface]:transform-none has-[.cds-card-surface]:bg-transparent has-[.cds-card-surface]:p-0 has-[.cds-card-surface]:shadow-none';
 
@@ -107,7 +202,7 @@ export function ValueText({
       ? 'text-success'
       : subtextTone === 'negative'
         ? 'text-danger'
-        : subtextTone === undefined && 'text-muted-foreground';
+        : (subtextTone === undefined || subtextTone === 'neutral') && 'text-muted-foreground';
   return (
     <div className={cn('flex min-w-0 flex-col gap-0.5', className)}>
       <span

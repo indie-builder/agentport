@@ -1,5 +1,5 @@
 import { useIsStreaming, useTriggerAction } from '@openuidev/react-lang';
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, type ReactNode, useState } from 'react';
 
 import { Markdown } from '../../components/markdown.js';
 import { cn } from '../../lib/cn.js';
@@ -107,6 +107,123 @@ const cardBlock =
     <CardBlockView props={props} renderNode={renderNode} {...(size ? { size } : {})} renderItem={renderItem} />
   );
 
+function ContextCardView({ item, i, clickable, streaming, activate, renderNode }: ItemCtx) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const p = childProps<{
+    id?: string;
+    title?: unknown;
+    body?: string;
+    bgColor?: string;
+    bgImageSrc?: string;
+    bgImageAlt?: string;
+  }>(item);
+  const raw = p?.title;
+  const title = (typeof raw === 'string' ? raw : childProps<{ text?: string }>(raw)?.text) ?? p?.id ?? `Item ${i + 1}`;
+  const bgSrc = safeUrl(p?.bgImageSrc);
+  const showBg = Boolean(bgSrc && failedSrc !== bgSrc);
+  const ctx = {
+    itemIndex: i,
+    itemId: p?.id,
+    itemTitle: title,
+    itemBody: p?.body,
+    itemBgColor: p?.bgColor,
+    itemBgImageSrc: p?.bgImageSrc,
+    itemBgImageAlt: p?.bgImageAlt,
+  };
+  return (
+    <BlockCard
+      clickable={clickable}
+      onActivate={() => activate(title, ctx)}
+      className={cn('relative overflow-hidden', (p?.bgColor === 'gray' || showBg) && 'bg-sunken')}
+    >
+      {showBg && bgSrc ? (
+        <img
+          src={bgSrc}
+          alt={p?.bgImageAlt ?? ''}
+          loading="lazy"
+          onError={() => setFailedSrc(bgSrc)}
+          className="absolute inset-0 h-full w-full object-cover opacity-20"
+        />
+      ) : null}
+      <div className="relative flex min-w-0 flex-col gap-1">
+        {typeof raw === 'string' ? (
+          <span className="text-base font-medium break-words text-fg">{raw}</span>
+        ) : raw ? (
+          renderNode(raw)
+        ) : null}
+        {p?.body ? (
+          <div className="min-w-0 text-sm break-words text-muted-foreground">
+            <Markdown text={p.body} streaming={streaming} presentation="inherit" />
+          </div>
+        ) : null}
+      </div>
+    </BlockCard>
+  );
+}
+
+function VisualCardView({ item, i, clickable, activate, renderNode }: ItemCtx) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const p = childProps<{
+    id?: string;
+    body?: unknown;
+    tag?: unknown;
+    bgImageSrc?: string;
+    bgImageAlt?: string;
+  }>(item);
+  const body = childProps<{ value?: string; subtext?: string }>(p?.body);
+  const tag = childProps<{ text?: string }>(p?.tag);
+  const label = body?.value ?? tag?.text ?? p?.id ?? `Item ${i + 1}`;
+  const bgSrc = safeUrl(p?.bgImageSrc);
+  const showBg = Boolean(bgSrc && failedSrc !== bgSrc);
+  const ctx = {
+    itemIndex: i,
+    itemId: p?.id,
+    itemBody: body?.value,
+    itemBodySubtext: body?.subtext,
+    itemTag: tag?.text,
+    itemBgImageSrc: p?.bgImageSrc,
+    itemBgImageAlt: p?.bgImageAlt,
+  };
+  return (
+    <BlockCard
+      clickable={clickable}
+      onActivate={() => activate(label, ctx)}
+      className="relative isolate min-h-40 justify-end overflow-hidden bg-sunken p-0"
+    >
+      {showBg && bgSrc ? (
+        <>
+          <img
+            src={bgSrc}
+            alt={p?.bgImageAlt ?? ''}
+            loading="lazy"
+            onError={() => setFailedSrc(bgSrc)}
+            className="absolute inset-0 -z-20 h-full w-full object-cover"
+          />
+          <div
+            aria-hidden="true"
+            data-slot="visual-card-scrim"
+            className="pointer-events-none absolute inset-0 -z-10 bg-linear-to-t from-fg/75 via-fg/35 to-transparent"
+          />
+        </>
+      ) : null}
+      <div className="flex min-w-0 flex-col gap-1.5 p-3">
+        {p?.tag ? <div className="relative">{renderNode(p.tag)}</div> : null}
+        {p?.body ? (
+          <div
+            className={cn(
+              'relative',
+              showBg &&
+                'text-primary-foreground [&_.text-fg]:text-primary-foreground [&_.text-muted-foreground]:text-primary-foreground/85',
+            )}
+          >
+            {renderNode(p.body)}
+          </div>
+        ) : null}
+      </div>
+    </BlockCard>
+  );
+}
+
 export const CARD_RENDERERS: Record<string, AnyRenderer> = {
   SnippetCardBlock: cardBlock(undefined, ({ item, i, clickable, activate, renderNode }) => {
     const p = childProps<{ id?: string; lhs?: unknown; rhs?: unknown }>(item);
@@ -153,119 +270,13 @@ export const CARD_RENDERERS: Record<string, AnyRenderer> = {
     );
   }),
 
-  ContextCardBlock: cardBlock(undefined, ({ item, i, clickable, streaming, activate, renderNode }) => {
-    const p = childProps<{
-      id?: string;
-      title?: unknown;
-      body?: string;
-      bgColor?: string;
-      bgImageSrc?: string;
-      bgImageAlt?: string;
-    }>(item);
-    const raw = p?.title;
-    const title =
-      (typeof raw === 'string' ? raw : childProps<{ text?: string }>(raw)?.text) ?? p?.id ?? `Item ${i + 1}`;
-    const bgSrc = safeUrl(p?.bgImageSrc);
-    const ctx = {
-      itemIndex: i,
-      itemId: p?.id,
-      itemTitle: title,
-      itemBody: p?.body,
-      itemBgColor: p?.bgColor,
-      itemBgImageSrc: p?.bgImageSrc,
-      itemBgImageAlt: p?.bgImageAlt,
-    };
-    return (
-      <BlockCard
-        key={p?.id ?? i}
-        clickable={clickable}
-        onActivate={() => activate(title, ctx)}
-        className={cn('relative overflow-hidden', (p?.bgColor === 'gray' || bgSrc) && 'bg-sunken')}
-      >
-        {bgSrc ? (
-          <img
-            src={bgSrc}
-            alt={p?.bgImageAlt ?? ''}
-            loading="lazy"
-            className="absolute inset-0 h-full w-full object-cover opacity-20"
-          />
-        ) : null}
-        <div className="relative flex min-w-0 flex-col gap-1">
-          {typeof raw === 'string' ? (
-            <span className="text-base font-medium break-words text-fg">{raw}</span>
-          ) : raw ? (
-            renderNode(raw)
-          ) : null}
-          {p?.body ? (
-            <div className="min-w-0 text-sm break-words text-muted-foreground">
-              <Markdown text={p.body} streaming={streaming} presentation="inherit" />
-            </div>
-          ) : null}
-        </div>
-      </BlockCard>
-    );
-  }),
+  ContextCardBlock: cardBlock(undefined, (ctx) => (
+    <ContextCardView key={childProps<{ id?: string }>(ctx.item)?.id ?? ctx.i} {...ctx} />
+  )),
 
-  VisualCardBlock: cardBlock('medium', ({ item, i, clickable, activate, renderNode }) => {
-    const p = childProps<{
-      id?: string;
-      body?: unknown;
-      tag?: unknown;
-      bgImageSrc?: string;
-      bgImageAlt?: string;
-    }>(item);
-    const body = childProps<{ value?: string; subtext?: string }>(p?.body);
-    const tag = childProps<{ text?: string }>(p?.tag);
-    const label = body?.value ?? tag?.text ?? p?.id ?? `Item ${i + 1}`;
-    const bgSrc = safeUrl(p?.bgImageSrc);
-    const ctx = {
-      itemIndex: i,
-      itemId: p?.id,
-      itemBody: body?.value,
-      itemBodySubtext: body?.subtext,
-      itemTag: tag?.text,
-      itemBgImageSrc: p?.bgImageSrc,
-      itemBgImageAlt: p?.bgImageAlt,
-    };
-    return (
-      <BlockCard
-        key={p?.id ?? i}
-        clickable={clickable}
-        onActivate={() => activate(label, ctx)}
-        className="relative isolate min-h-40 justify-end overflow-hidden bg-sunken p-0"
-      >
-        {bgSrc ? (
-          <>
-            <img
-              src={bgSrc}
-              alt={p?.bgImageAlt ?? ''}
-              loading="lazy"
-              className="absolute inset-0 -z-20 h-full w-full object-cover"
-            />
-            <div
-              aria-hidden="true"
-              data-slot="visual-card-scrim"
-              className="pointer-events-none absolute inset-0 -z-10 bg-linear-to-t from-fg/75 via-fg/35 to-transparent"
-            />
-          </>
-        ) : null}
-        <div className="flex min-w-0 flex-col gap-1.5 p-3">
-          {p?.tag ? <div className="relative">{renderNode(p.tag)}</div> : null}
-          {p?.body ? (
-            <div
-              className={cn(
-                'relative',
-                bgSrc &&
-                  'text-primary-foreground [&_.text-fg]:text-primary-foreground [&_.text-muted-foreground]:text-primary-foreground/85',
-              )}
-            >
-              {renderNode(p.body)}
-            </div>
-          ) : null}
-        </div>
-      </BlockCard>
-    );
-  }),
+  VisualCardBlock: cardBlock('medium', (ctx) => (
+    <VisualCardView key={childProps<{ id?: string }>(ctx.item)?.id ?? ctx.i} {...ctx} />
+  )),
 
   CompositeCardBlock: cardBlock('medium', ({ item, i, clickable, activate, renderNode }) => {
     const p = childProps<{

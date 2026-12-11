@@ -27,7 +27,23 @@ export interface OpenUiSegment {
   blockKey?: string;
 }
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const OPENUI_LANG = /^(?:openui-lang|openui)(?:[ \t]+(.+))?[ \t]*$/;
+const OPENUI_LANG = /^(?:openui-lang|openui)[ \t]*$/;
+
+function scanOpenUiQuote(line: string, quote: '"' | "'" | null): '"' | "'" | null {
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (quote !== null) {
+      if (c === '\\') i += 1;
+      else if (c === quote) quote = null;
+    } else if (c === '#' || (c === '/' && line[i + 1] === '/')) {
+      break;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    }
+  }
+  return quote;
+}
+
 export function segmentOpenUi(text: string, _streaming = false): OpenUiSegment[] {
   const lines: { body: string; width: number; start: number }[] = [];
   for (
@@ -51,22 +67,25 @@ export function segmentOpenUi(text: string, _streaming = false): OpenUiSegment[]
     const fence = open[1] ?? '',
       ch = fence[0] ?? '`',
       rest = open[2] ?? '';
-    if (ch === '`' && rest.includes('```')) continue;
-    const lang = ch === '`' ? OPENUI_LANG.exec(rest.trimStart()) : null;
-    if (!lang && ch === '`' && rest.includes('`')) continue;
+    if (ch === '`' && rest.includes('`')) continue;
+    const isOpenUi = ch === '`' && OPENUI_LANG.test(rest.trimStart());
     const closeRe = ch === '`' ? /^ {0,3}(`+)[ \t]*$/ : /^ {0,3}(~+)[ \t]*$/;
     let close = idx + 1;
+    let quote: '"' | "'" | null = null;
     while (close < lines.length) {
-      const m = closeRe.exec(lines[close]?.body ?? '');
-      if (m && (m[1]?.length ?? 0) >= fence.length) break;
+      const bodyLine = lines[close]?.body ?? '';
+      if (quote === null) {
+        const m = closeRe.exec(bodyLine);
+        if (m && (m[1]?.length ?? 0) >= fence.length) break;
+      }
+      if (isOpenUi) quote = scanOpenUiQuote(bodyLine, quote);
       close += 1;
     }
-    if (!lang) {
+    if (!isOpenUi) {
       idx = close;
       continue;
     }
-    const inlineCode = lang[1]?.trim() ?? '',
-      unclosed = close >= lines.length;
+    const unclosed = close >= lines.length;
     flush(line.start);
     const bodyStart = line.start + line.width,
       prev = lines[close - 1];
@@ -76,7 +95,7 @@ export function segmentOpenUi(text: string, _streaming = false): OpenUiSegment[]
     const body = bodyEnd > bodyStart ? text.slice(bodyStart, bodyEnd) : '';
     segs.push({
       kind: 'openui',
-      text: inlineCode === '' ? body : body === '' ? inlineCode : `${inlineCode}\n${body}`,
+      text: body,
       blockKey: `s${uiCount++}`,
     });
     if (unclosed) return segs;
