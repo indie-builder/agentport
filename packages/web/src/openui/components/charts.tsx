@@ -273,8 +273,7 @@ function ChartFrame({
 }) {
   const loading = useIsQueryLoading();
   const anchor = React.useRef<HTMLDivElement | null>(null);
-  const [portal, setPortal] = React.useState<HTMLElement | null>(null);
-  React.useEffect(() => setPortal(document.body), []);
+  const portal = typeof document !== 'undefined' ? document.body : null;
   const frame = React.useMemo(() => ({ anchor, portal }), [portal]);
   const h = height ?? DEFAULT_H;
   if (empty) {

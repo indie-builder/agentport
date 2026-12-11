@@ -203,9 +203,6 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
   const origParts = act ? UI.openUiActionContent(act) : undefined;
   if (origParts && Buffer.byteLength(JSON.stringify(origParts)) > UI.OPENUI_ACTION_MAX_BYTES)
     fail('PAYLOAD_TOO_LARGE', '生成式 UI 动作数据超过 64KB 上限，未发送');
-  const srcErr = act ? await UI.checkOpenUiActionSource(d.db, cid, act) : null;
-  if (srcErr !== null) fail('INVALID_INPUT', srcErr);
-  if (out !== undefined) await checkOutSel(d, cid, out);
   const uid = u.businessId;
   const extReq = opts?.externalRequest;
   if (extReq !== undefined) {
@@ -236,6 +233,9 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
     await d.authorize('conversations.create', { createdBy: uid });
     if (opts?.trigger === 'event') await d.authorize('conversations.update', { createdBy: uid }, CONVERSATION_MISSING);
   } else await authConvUpd(d, await reqAgentConv(cid));
+  const srcErr = act ? await UI.checkOpenUiActionSource(d.db, cid, act) : null;
+  if (srcErr !== null) fail('INVALID_INPUT', srcErr);
+  if (out !== undefined) await checkOutSel(d, cid, out);
   await requireRunQueueCapacity();
   const uploads = (atts ?? []).map(C.decodeAttachmentInput).map((a) => ({
     a,

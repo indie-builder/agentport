@@ -6,7 +6,10 @@ import {
   type EvaluationContext,
   generateSystemPrompt,
   mergeStatements,
+  parseExpression,
   type ParseResult,
+  split,
+  tokenize,
   type ToolSpec,
 } from '@openuidev/lang-core';
 import { LRUCache } from 'lru-cache';
@@ -44,7 +47,7 @@ const TOOL_EXAMPLES = [
   ].join('\n')}`,
 ];
 
-/** lang-core@1.2.0 .d.mts marks outputSchema required while runtime checks `if (t.outputSchema)`. */
+/** lang-core@1.3.0 .d.mts marks outputSchema required while runtime checks `if (t.outputSchema)`. */
 const toToolSpec = (t: OpenUiToolDescriptor): ToolSpec =>
   ({
     name: t.name,
@@ -59,7 +62,6 @@ export function openuiSystemPrompt(tools: OpenUiToolDescriptor[] = []): string {
       (t) =>
         `${t.name}:${t.description}:${JSON.stringify(t.inputSchema ?? null)}:${JSON.stringify(t.outputSchema ?? null)}`,
     )
-    .sort()
     .join('|');
   const cached = promptCache.peek(key);
   if (cached !== undefined) return cached;
@@ -77,7 +79,7 @@ export function openuiSystemPrompt(tools: OpenUiToolDescriptor[] = []): string {
       bindings: true,
       builtinFunctions: true,
       preamble: INLINE_PREAMBLE,
-      examples: hasTools ? [] : examples,
+      examples,
       additionalRules: additionalRules.filter(
         (rule) =>
           !rule.includes('Every response is a single Card') &&
@@ -107,13 +109,16 @@ export function declaredOpenUiTools(program: string): ReadonlySet<string> {
   return tools;
 }
 
-const isUsable = (r: ParseResult) => r.root !== null && r.meta.incomplete !== true && r.meta.unresolved.length === 0;
-const parsesUsable = (p: string) => p.trim() !== '' && isUsable(parser.parse(p));
+const isUsable = (r: ParseResult) =>
+  (r.root !== null || r.rootExpression != null) && r.meta.incomplete !== true && r.meta.unresolved.length === 0;
+const hasNoRoot = (r: ParseResult) => r.meta.errors.some((e) => e.code === 'no-root');
+const isCompleteProgram = (r: ParseResult) => isUsable(r) && !hasNoRoot(r);
+const parsesCompleteProgram = (p: string) => p.trim() !== '' && isCompleteProgram(parser.parse(p));
 const fence = (p: string) => `\`\`\`openui-lang\n${p}\n\`\`\``;
 
 interface OpenUiDiagnostic {
   blockKey: string;
-  code: 'missing-baseline' | 'merge-failed' | 'invalid-program';
+  code: 'missing-baseline' | 'merge-failed' | 'invalid-program' | 'validation-error';
   message: string;
 }
 
@@ -123,7 +128,7 @@ export function resolveOpenUiResponseDetailed(
 ): { text: string; diagnostics: OpenUiDiagnostic[]; usable: boolean } {
   const baseline = new Map(
     segmentOpenUi(previous)
-      .filter((s) => s.kind === 'openui' && parsesUsable(s.text))
+      .filter((s) => s.kind === 'openui' && parsesCompleteProgram(s.text))
       .map((s) => [s.blockKey ?? 's0', s.text] as const),
   );
   const diagnostics: OpenUiDiagnostic[] = [];
@@ -131,6 +136,17 @@ export function resolveOpenUiResponseDetailed(
   const parts: string[] = [];
   let hasPatched = false;
   let usableBlockCount = 0;
+
+  const pushValidationDiagnostics = (blockKey: string, errors: ParseResult['meta']['errors']) => {
+    for (const err of errors) {
+      if (err.severity === 'warning') continue;
+      diagnostics.push({
+        blockKey,
+        code: 'validation-error',
+        message: `[${err.code}] ${err.message}`,
+      });
+    }
+  };
 
   const preserve = (blockKey: string, base: string, code: OpenUiDiagnostic['code'], msg: string) => {
     diagnostics.push({ blockKey, code, message: msg });
@@ -146,13 +162,14 @@ export function resolveOpenUiResponseDetailed(
     }
     const blockKey = segment.blockKey ?? 's0';
     const patch = segment.text;
-    covered.add(blockKey);
     if (patch.trim() === '') continue;
+    covered.add(blockKey);
 
     const base = baseline.get(blockKey);
     const parsedPatch = parser.parse(patch);
-    if (isUsable(parsedPatch) && !parsedPatch.meta.errors.some((e) => e.code === 'no-root')) {
-      parts.push(fence(patch));
+    if (isCompleteProgram(parsedPatch)) {
+      pushValidationDiagnostics(blockKey, parsedPatch.meta.errors);
+      parts.push(fence(patch.trim()));
       usableBlockCount += 1;
       continue;
     }
@@ -162,7 +179,7 @@ export function resolveOpenUiResponseDetailed(
         code: 'missing-baseline',
         message: `UI segment ${blockKey} is not a complete program and there is no previous program to patch`,
       });
-      parts.push(fence(patch));
+      parts.push(fence(patch.trim()));
       continue;
     }
     if (parsedPatch.meta.statementCount === 0) {
@@ -174,6 +191,17 @@ export function resolveOpenUiResponseDetailed(
       );
       continue;
     }
+    const patchStmts = split(tokenize(patch.trim()));
+    const hasExplicitRoot = patchStmts.some((s) => s.id === 'root');
+    if (hasExplicitRoot && parsedPatch.meta.unresolved.length === 0) {
+      preserve(
+        blockKey,
+        base,
+        'invalid-program',
+        `UI segment ${blockKey} declares root but is not a valid program; preserving previous valid UI segment`,
+      );
+      continue;
+    }
     let merged: string;
     try {
       merged = mergeStatements(base.trim(), patch.trim(), 'root').trim();
@@ -181,7 +209,8 @@ export function resolveOpenUiResponseDetailed(
       preserve(blockKey, base, 'merge-failed', errorText(error));
       continue;
     }
-    if (!parsesUsable(merged)) {
+    const parsedMerged = parser.parse(merged);
+    if (!isCompleteProgram(parsedMerged)) {
       preserve(
         blockKey,
         base,
@@ -190,6 +219,22 @@ export function resolveOpenUiResponseDetailed(
       );
       continue;
     }
+    if (hasExplicitRoot) {
+      const mergedIds = new Set(split(tokenize(merged)).map((s) => s.id));
+      const droppedPatchStmt = patchStmts.some(
+        (s) => s.id !== 'root' && parseExpression(s.tokens).k !== 'Null' && !mergedIds.has(s.id),
+      );
+      if (droppedPatchStmt) {
+        preserve(
+          blockKey,
+          base,
+          'invalid-program',
+          `UI segment ${blockKey} declares root with unreachable statements; preserving previous valid UI segment`,
+        );
+        continue;
+      }
+    }
+    pushValidationDiagnostics(blockKey, parsedMerged.meta.errors);
     parts.push(fence(merged));
     usableBlockCount += 1;
     hasPatched = true;
@@ -209,8 +254,4 @@ export function resolveOpenUiResponseDetailed(
           .map((p, i) => (i < kept.length - 1 ? p.trimEnd() : p))
           .join('\n\n');
   return { text, diagnostics, usable: usableBlockCount > 0 };
-}
-
-export function resolveOpenUiResponse(previous: string, response: string): string {
-  return resolveOpenUiResponseDetailed(previous, response).text;
 }

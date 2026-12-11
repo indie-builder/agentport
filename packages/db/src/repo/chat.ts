@@ -24,6 +24,7 @@ import {
   isNotNull,
   isNull,
   lt,
+  or,
   type SQL,
   sql,
   type SQLWrapper,
@@ -1137,6 +1138,7 @@ function collectOpenUiTools(
   const deny = agent.disallowedTools.filter((r) => r.startsWith('mcp__'));
   return entries.flatMap((s) =>
     s.tools.flatMap((t) => {
+      if (t.approvalMode === 'deny') return [];
       const name = `mcp__${s.serverName}__${t.name}`;
       if (deny.some((p) => matchPat(p, name, s.serverName))) return [];
       if (allow.length > 0 && !allow.some((p) => matchPat(p, name, s.serverName))) return [];
@@ -1355,50 +1357,48 @@ export const patchMessageUiState = (
   });
 
 const aprCols = () => C.pickCols(apr, 'id', 'approvedAt', 'authorizationExpiresAt');
+const openuiKey = (cid: string, sid: string, tool: string, hash: string) =>
+  and(
+    eq(apr.conversationId, cid),
+    eq(apr.serverId, sid),
+    eq(apr.toolName, tool),
+    eq(apr.decisionHash, hash),
+    isNull(apr.runId),
+  );
 
 export async function requestOpenUiApproval(
   db: Database,
-  i: {
-    conversationId: string;
-    messageId: string;
-    serverId: string;
-    toolName: string;
-    decisionHash: string;
-  },
+  i: { conversationId: string; messageId: string; serverId: string; toolName: string; decisionHash: string },
 ) {
+  const expiresAt = sql`now() + interval '1 hour'`;
   const [row] = await db
     .insert(apr)
-    .values({ id: newId('approval'), runId: null, source: 'openui', ...i })
+    .values({ id: newId('approval'), runId: null, source: 'openui', ...i, expiresAt })
     .onConflictDoUpdate({
       target: [apr.conversationId, apr.serverId, apr.toolName, apr.decisionHash],
       targetWhere: isNull(apr.runId),
       set: {
         messageId: i.messageId,
+        createdAt: sql`now()`,
         approvedAt: null,
         approvedByBusinessId: null,
+        deniedAt: null,
+        deniedByBusinessId: null,
+        expiredAt: null,
+        supersededAt: null,
         authorizationExpiresAt: null,
+        expiresAt,
       },
-      setWhere: sql`${apr.approvedAt} is null or ${apr.authorizationExpiresAt} is null or ${apr.authorizationExpiresAt} <= now()`,
+      setWhere: sql`${apr.approvedAt} is null or ${apr.supersededAt} is not null or ${apr.authorizationExpiresAt} is null or ${apr.authorizationExpiresAt} <= now()`,
     })
     .returning(aprCols());
   if (row) return row;
-  return C.mustFirst(
-    await db
-      .select(aprCols())
-      .from(apr)
-      .where(
-        and(
-          eq(apr.conversationId, i.conversationId),
-          isNull(apr.runId),
-          eq(apr.serverId, i.serverId),
-          eq(apr.toolName, i.toolName),
-          eq(apr.decisionHash, i.decisionHash),
-        ),
-      )
-      .limit(1),
-    'approval insert',
-  );
+  const where = openuiKey(i.conversationId, i.serverId, i.toolName, i.decisionHash);
+  return C.mustFirst(await db.select(aprCols()).from(apr).where(where).limit(1), 'approval insert');
 }
+
+const openuiLive = (w: SQL | undefined) =>
+  and(w, isNull(apr.deniedAt), isNull(apr.expiredAt), isNull(apr.supersededAt));
 
 export async function approveOpenUiApproval(
   db: Database,
@@ -1406,31 +1406,29 @@ export async function approveOpenUiApproval(
   approvalId: string,
   approvedByBusinessId: string | null = null,
 ) {
+  const scope = and(eq(apr.id, approvalId), eq(apr.conversationId, conversationId), isNull(apr.runId));
   const [row] = await db
     .update(apr)
-    .set({
-      approvedAt: sql`now()`,
-      approvedByBusinessId,
-      authorizationExpiresAt: sql`now() + interval '8 hours'`,
-    })
-    .where(
-      and(eq(apr.id, approvalId), eq(apr.conversationId, conversationId), isNull(apr.runId), isNull(apr.approvedAt)),
-    )
+    .set({ approvedAt: sql`now()`, approvedByBusinessId, authorizationExpiresAt: sql`now() + interval '8 hours'` })
+    .where(and(openuiLive(scope), isNull(apr.approvedAt), or(isNull(apr.expiresAt), gt(apr.expiresAt, sql`now()`))))
     .returning(aprCols());
   if (row) return row;
   const [ex] = await db
-    .select({ ...aprCols(), valid: sql<boolean>`${apr.authorizationExpiresAt} > now()` })
+    .select({
+      ...aprCols(),
+      ...C.pickCols(apr, 'deniedAt', 'expiredAt', 'supersededAt'),
+      valid: sql<boolean>`${apr.authorizationExpiresAt} > now()`,
+    })
     .from(apr)
-    .where(and(eq(apr.id, approvalId), eq(apr.conversationId, conversationId), isNull(apr.runId)))
+    .where(scope)
     .limit(1);
   if (!ex) return null;
-  if (ex.valid === true) {
-    return {
-      id: ex.id,
-      approvedAt: ex.approvedAt,
-      authorizationExpiresAt: ex.authorizationExpiresAt,
-    };
-  }
+  if (ex.supersededAt !== null)
+    throw new AppError('CONFLICT', '该审批请求已失效，不能再批准；请重新发起工具调用生成新的待批准记录');
+  if (ex.deniedAt !== null)
+    throw new AppError('CONFLICT', '该审批请求已拒绝，不能再批准；请重新发起工具调用生成新的待批准记录');
+  if (ex.approvedAt !== null && ex.expiredAt === null && ex.valid === true)
+    return { id: ex.id, approvedAt: ex.approvedAt, authorizationExpiresAt: ex.authorizationExpiresAt };
   throw new AppError('CONFLICT', '该批准已过期，不能直接重新批准；请重新发起工具调用生成新的待批准记录');
 }
 
@@ -1447,11 +1445,8 @@ export const getOpenUiApproval = async (
       .from(apr)
       .where(
         and(
-          eq(apr.conversationId, conversationId),
-          eq(apr.serverId, serverId),
-          eq(apr.toolName, toolName),
-          eq(apr.decisionHash, decisionHash),
-          isNull(apr.runId),
+          openuiLive(openuiKey(conversationId, serverId, toolName, decisionHash)),
+          isNotNull(apr.approvedAt),
           gt(apr.authorizationExpiresAt, sql`now()`),
         ),
       )

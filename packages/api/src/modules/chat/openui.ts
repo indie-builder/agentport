@@ -9,12 +9,12 @@ import { fromJsonSchema } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
 import { authorizeObject } from '../../http/access.js';
-import { actorOf, type AppContext, type RequestContext as Ctx } from '../../http/context.js';
+import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
 import { toIso } from '../../lib/iso.js';
 import { checkOutboundToolArgs } from '../security/outbound-policy.js';
 import { buildGeneratedServer } from '../servers/generated.js';
-import { getServerWithSecrets, listTools, str } from '../servers/repo.js';
+import { getServerWithSecrets, listTools } from '../servers/repo.js';
 import { loadOpenuiConversation, MESSAGE_NOT_IN_CONVERSATION_MESSAGE } from './access.js';
 
 const chat = repo.chat;
@@ -90,8 +90,8 @@ async function resolveBlock(db: Database, cid: string, mid: string, bk: string, 
   const rec = isObj(m.content) ? m.content : null;
   if (rec && typeof rec.parentToolUseId === 'string') return { kind: 'subagent' as const };
   if (isState && (!rec || typeof rec.text !== 'string')) return { kind: 'no_text' as const };
-  const body = typeof rec?.text === 'string' ? rec.text : (chat.messageText(m.content) ?? '');
-  const seg = S.segmentOpenUi(m.uiProgram ?? body).find((s) => s.kind === 'openui' && s.blockKey === bk);
+  if (rec?.truncated === true || m.uiProgram === null) return { kind: 'no_block' as const };
+  const seg = S.segmentOpenUi(m.uiProgram).find((s) => s.kind === 'openui' && s.blockKey === bk);
   return seg ? { kind: 'ok' as const, message: m, segment: seg } : { kind: 'no_block' as const };
 }
 const SRC_ERR = {
@@ -128,15 +128,7 @@ async function validateArgs(schema: Rec, args: Rec) {
     return `工具的参数定义是无效的 JSON Schema（${err instanceof Error ? err.message : '无法解析'}）`;
   }
 }
-async function loadBridgeServer(c: AppContext, serverId: string, snap?: S.AgentDefinitionServer) {
-  const key = c.config.APP_SECRET_KEY;
-  if (snap) {
-    const headers = snap.secretsEncrypted ? await C.decryptSecrets(snap.secretsEncrypted, key) : {};
-    return { kind: snap.kind, name: snap.name, url: str(snap.config.url), baseUrl: str(snap.config.baseUrl), headers };
-  }
-  return getServerWithSecrets(c.db, serverId, key);
-}
-type BridgeServer = NonNullable<Awaited<ReturnType<typeof loadBridgeServer>>>;
+type BridgeServer = NonNullable<Awaited<ReturnType<typeof getServerWithSecrets>>>;
 const serverHeaders = (s: BridgeServer | null | undefined) =>
   s && (s.kind === 'http' || s.kind === 'generated') ? s.headers : undefined;
 const bridgeConfigChanged = (a: BridgeServer, b: BridgeServer) =>
@@ -157,12 +149,11 @@ async function callTool(
     blockKey: string;
     expectedDecisionHash: string;
     srv: BridgeServer;
-    snap?: S.AgentDefinitionServer;
   },
 ): Promise<Mcp.CallToolResult> {
   const cfg = c.config;
   const [nodeEnv, allow] = [cfg.NODE_ENV, cfg.GENERATED_PRIVATE_HOST_ALLOWLIST];
-  const { conversationId: cid, blockKey, expectedDecisionHash, srv, snap } = opts;
+  const { conversationId: cid, blockKey, expectedDecisionHash, srv } = opts;
   const bare = t.name.slice(`mcp__${t.serverName}__`.length);
   const client = new Mcp.Client({ name: 'agentport-openui', version: '0.1.0' });
   const checkOutbound = (n: string, a: Rec) => {
@@ -170,19 +161,14 @@ async function callTool(
     return checkOutboundToolArgs(o);
   };
   const recheckApproval = async (): Promise<Mcp.CallToolResult | string | null> => {
-    let curTool: ToolRow | undefined = t;
-    let curHeaders = serverHeaders(srv);
-    if (!snap) {
-      const [liveCat, liveSrv] = await Promise.all([
-        chat.listOpenUiTools(c.db, agentId),
-        loadBridgeServer(c, t.serverId),
-      ]);
-      curTool = liveCat.find((e) => e.name === t.name);
-      if (!curTool || !liveSrv) return '该工具或所属连接已停用或解绑；请刷新后重试';
-      curHeaders = serverHeaders(liveSrv);
-      if (bridgeConfigChanged(srv, liveSrv)) return '连接配置已变更，调用未执行。';
-    }
-    const curDec = await evalPolicy(c, agentId, curTool, curHeaders);
+    const [liveCat, liveSrv] = await Promise.all([
+      chat.listOpenUiTools(c.db, agentId),
+      getServerWithSecrets(c.db, t.serverId, cfg.APP_SECRET_KEY),
+    ]);
+    const curTool = liveCat.find((e) => e.name === t.name && e.serverId === t.serverId);
+    if (!curTool || !liveSrv) return '该工具或所属连接已停用或解绑；请刷新后重试';
+    if (bridgeConfigChanged(srv, liveSrv)) return '连接配置已变更，调用未执行。';
+    const curDec = await evalPolicy(c, agentId, curTool, serverHeaders(liveSrv));
     if (curDec.effectiveMode === 'deny') {
       const ids = curDec.matchedRules.map((r) => r.id);
       const det = ids.length ? { detail: { matchedRuleIds: JSON.stringify(ids) } } : {};
@@ -200,7 +186,7 @@ async function callTool(
   let closeExtra: (() => Promise<void>) | undefined;
   let [callArgs, timeout]: [Rec, number | undefined] = [args, undefined];
   if (srv.kind === 'generated') {
-    const list = snap ? (snap.tools ?? []) : await listTools(c.db, t.serverId);
+    const list = await listTools(c.db, t.serverId);
     const apiTools = list.filter((e) => e.enabled && e.name === bare);
     if (!apiTools.length) throw new AppError('NOT_FOUND', '该工具已停用；请刷新后重试');
     const tools = apiTools.map((e) => (e.approvalMode === 'ask' ? { ...e, approvalMode: 'allow' as const } : e));
@@ -298,15 +284,16 @@ export const chatOpenuiRouter = {
     };
     if (!C.declaredOpenUiTools(segment.text).has(toolName)) return deny('该界面段未声明此工具调用；请刷新后重试');
     const snap = await chat.getRunDefinitionSnapshotForMessage(c.db, cid, message);
-    const cat = snap
-      ? chat.listOpenUiToolsFromSnapshot(snap.agent, snap.resources.servers)
-      : await chat.listOpenUiTools(c.db, conv.agentId);
-    const tool = cat.find((e) => e.name === toolName);
+    const snapTool = snap
+      ? chat.listOpenUiToolsFromSnapshot(snap.agent, snap.resources.servers).find((e) => e.name === toolName)
+      : undefined;
+    if (snap && !snapTool) return deny('该工具未绑定到当前智能体或已停用；请让管理员在智能体配置里绑定后再试');
+    const liveCat = await chat.listOpenUiTools(c.db, conv.agentId);
+    const tool = liveCat.find((e) => e.name === toolName && (!snapTool || e.serverId === snapTool.serverId));
     if (!tool) return deny('该工具未绑定到当前智能体或已停用；请让管理员在智能体配置里绑定后再试');
     const invalid = await validateArgs(tool.inputSchema, args);
     if (invalid !== null) fail('INVALID_INPUT', `工具参数不合法：${invalid}`);
-    const snapSrv = snap?.resources.servers.find((e) => e.id === tool.serverId);
-    const srv = await loadBridgeServer(c, tool.serverId, snapSrv);
+    const srv = await getServerWithSecrets(c.db, tool.serverId, c.config.APP_SECRET_KEY);
     if (!srv) throw new AppError('NOT_FOUND', '该工具所属的连接已不存在；请让管理员重新绑定');
     const dec = await evalPolicy(c, conv.agentId, tool, serverHeaders(srv));
     if (dec.effectiveMode === 'deny') {
@@ -321,10 +308,16 @@ export const chatOpenuiRouter = {
         ...r1,
         decisionHash: dec.decisionHash,
       });
-      const aud = { toolName: name, approvalId: pending.id };
-      await auditUi(c, 'openui.tool.approval_required', cid, aud);
-      const body: S.OpenUiToolResult = { status: 'approval_required', approvalId: pending.id };
-      return { status: 202 as const, body };
+      const approved =
+        pending.approvedAt !== null &&
+        pending.authorizationExpiresAt !== null &&
+        pending.authorizationExpiresAt > new Date();
+      if (!approved) {
+        const aud = { toolName: name, approvalId: pending.id };
+        await auditUi(c, 'openui.tool.approval_required', cid, aud);
+        const body: S.OpenUiToolResult = { status: 'approval_required', approvalId: pending.id };
+        return { status: 202 as const, body };
+      }
     }
     const t0 = Date.now();
     try {
@@ -333,7 +326,6 @@ export const chatOpenuiRouter = {
         blockKey,
         expectedDecisionHash: dec.decisionHash,
         srv,
-        ...(snapSrv ? { snap: snapSrv } : {}),
       };
       const res = await callTool(c, tool, args, conv.agentId, callOpts);
       const sc = res.structuredContent !== undefined ? { structuredContent: res.structuredContent } : {};

@@ -37,7 +37,19 @@ import { Switch } from '../../components/ui/switch.js';
 import { Textarea } from '../../components/ui/textarea.js';
 import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group.js';
 import { cn } from '../../lib/cn.js';
-import { type AnyRenderer, childProps, isActionPlan, type RenderProps, str } from './shared.js';
+import {
+  type AnyRenderer,
+  childProps,
+  EMPTY_RULES,
+  FORM_VALIDATORS,
+  INVALID_DATE,
+  INVALID_DATE_RULES,
+  isActionPlan,
+  parseItems,
+  type RenderProps,
+  str,
+  useSyncDefaultValue,
+} from './shared.js';
 
 type Rules = Record<string, string | number | boolean | undefined>;
 type FieldWiring = {
@@ -51,58 +63,19 @@ type BaseField = { name: string; rules?: Rules; value?: unknown };
 
 const WiringCtx = React.createContext<FieldWiring | null>(null);
 const LABELABLE = new Set(['Input', 'TextArea', 'Select', 'DatePicker']);
-const EMPTY_RULES: readonly RL.ParsedRule[] = [];
-const INVALID_DATE = '__openui_invalid_date__';
-const INVALID_DATE_RULES: readonly RL.ParsedRule[] = [{ type: 'validDate' }];
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const BTN_VARIANTS = { primary: 'default', secondary: 'outline', tertiary: 'ghost' } as const;
 const BTN_SIZES = { 'extra-small': 'xs', small: 'sm', medium: 'default', large: 'lg' } as const;
-const ICON_SIZES = {
-  'extra-small': 'icon-xs',
-  small: 'icon-sm',
-  medium: 'icon',
-  large: 'icon-lg',
-} as const;
+const ICON_SIZES = { 'extra-small': 'icon-xs', small: 'icon-sm', medium: 'icon', large: 'icon-lg' } as const;
 const DESTRUCTIVE_GHOST = 'text-destructive hover:bg-danger-soft hover:text-destructive';
 const DESTRUCTIVE_STYLES = {
   primary: {
     variant: 'destructive' as const,
     className: 'bg-destructive text-destructive-foreground shadow-2xs hover:bg-destructive/90',
   },
-  secondary: {
-    variant: 'outline' as const,
-    className: `border-destructive/40 ${DESTRUCTIVE_GHOST}`,
-  },
+  secondary: { variant: 'outline' as const, className: `border-destructive/40 ${DESTRUCTIVE_GHOST}` },
   tertiary: { variant: 'ghost' as const, className: DESTRUCTIVE_GHOST },
 } as const;
-
-const checkSliderBound = (v: unknown, arg: number | string | undefined, kind: 'min' | 'max') => {
-  if (v == null || (Array.isArray(v) && !v.length)) return undefined;
-  if (!Array.isArray(v)) return RL.builtInValidators[kind]?.(v, arg);
-  const b = Number(arg);
-  const fails = v.some((x) => {
-    const n = typeof x === 'number' ? x : Number.parseFloat(String(x));
-    return !Number.isNaN(n) && (kind === 'min' ? n < b : n > b);
-  });
-  return fails ? (kind === 'min' ? `Must be at least ${b}` : `Must be no more than ${b}`) : undefined;
-};
-
-const VALIDATORS: Record<string, RL.ValidatorFn> = {
-  validDate: (v) => (v === INVALID_DATE ? '请输入有效的日期' : undefined),
-  sliderNumeric: (v) =>
-    v == null || (Array.isArray(v) && !v.length)
-      ? undefined
-      : Array.isArray(v)
-        ? v.every((x) => typeof x === 'number' && Number.isFinite(x))
-          ? undefined
-          : 'Must be a number'
-        : RL.builtInValidators.numeric?.(v),
-  sliderMin: (v, a) => checkSliderBound(v, a, 'min'),
-  sliderMax: (v, a) => checkSliderBound(v, a, 'max'),
-};
-
-const parseItems = <T extends object>(items: unknown[] | undefined, keep?: (x: T) => boolean): T[] =>
-  (items ?? []).map((raw) => childProps<T>(raw)).filter((x): x is T => Boolean(x) && (!keep || keep(x as T)));
 
 function useOpenUiField(
   name: string,
@@ -120,7 +93,7 @@ function useOpenUiField(
   const validation = RL.useFormValidation();
   const streaming = RL.useIsStreaming();
   const wiring = React.useContext(WiringCtx);
-  RL.useSetDefaultValue({
+  useSyncDefaultValue({
     ...(formName ? { formName } : {}),
     ...(opts?.componentType ? { componentType: opts.componentType } : {}),
     name,
@@ -132,19 +105,23 @@ function useOpenUiField(
   const hasRules = parsed.length > 0;
   const getter = React.useRef(opts?.getValidationValue ?? (() => field.value));
   getter.current = opts?.getValidationValue ?? (() => field.value);
+  const [reg, unreg] = [validation?.registerField, validation?.unregisterField];
   React.useEffect(() => {
-    if (streaming || !validation || !hasRules) return undefined;
-    validation.registerField(name, parsed, () => getter.current());
-    return () => validation.unregisterField(name);
-  }, [name, parsed, validation, hasRules, streaming]);
+    if (streaming || !reg || !unreg || !hasRules) return undefined;
+    reg(name, parsed, () => getter.current());
+    return () => unreg(name);
+  }, [name, parsed, reg, unreg, hasRules, streaming]);
   const error = validation?.errors[name];
   const a11y = {
     'aria-invalid': error ? (true as const) : undefined,
     'aria-required': wiring?.required ? (true as const) : undefined,
   };
+  const clearError = () => {
+    if (hasRules) validation?.clearFieldError(name);
+  };
   const setValue = (next: unknown) => {
     field.setValue(next);
-    if (hasRules) validation?.clearFieldError(name);
+    clearError();
   };
   const validate = (next: unknown = field.value) => {
     if (hasRules) validation?.validateField(name, next, parsed);
@@ -158,19 +135,14 @@ function useOpenUiField(
     streaming,
     a11y,
     groupA11y: { 'aria-labelledby': wiring?.labelId, ...a11y },
-    itemA11y: {
-      'aria-invalid': error ? (true as const) : undefined,
-      'aria-describedby': wiring?.describedBy,
-    },
+    itemA11y: { 'aria-invalid': error ? (true as const) : undefined, 'aria-describedby': wiring?.describedBy },
     setValue,
     validate,
     commit: (next: unknown) => {
       setValue(next);
       validate(next);
     },
-    clearError: () => {
-      if (hasRules) validation?.clearFieldError(name);
-    },
+    clearError,
   };
 }
 
@@ -403,8 +375,17 @@ function SliderRenderer({
     defaultValue: props.defaultValue,
     extraRules,
   });
+  const [draft, setDraft] = React.useState<number[] | null>(null);
+  const valKey = JSON.stringify(f.value ?? null);
+  React.useEffect(() => {
+    setDraft(null);
+  }, [valKey]);
   const standaloneId = React.useId();
-  const values = resolveSlider(f.value, props.defaultValue, props.min);
+  const values = draft ?? resolveSlider(f.value, props.defaultValue, props.min);
+  const commitSlider = (next: number | number[]) => {
+    setDraft(null);
+    f.commit(Array.isArray(next) ? next : [next]);
+  };
   const isMulti = values.length > 1;
   const step =
     typeof props.step === 'number' && Number.isFinite(props.step) && props.step > 0
@@ -435,8 +416,15 @@ function SliderRenderer({
         step={step}
         value={values}
         disabled={f.streaming}
-        onValueChange={(next) => f.setValue(Array.isArray(next) ? next : [next])}
-        onValueCommit={(next) => f.validate(Array.isArray(next) ? next : [next])}
+        onValueChange={(next, d) => {
+          if (d.reason === 'drag' || d.reason === 'track-press' || d.reason === 'step-key') {
+            setDraft(Array.isArray(next) ? next : [next]);
+            f.clearError();
+            return;
+          }
+          commitSlider(next);
+        }}
+        onValueCommit={commitSlider}
       />
       <div className="flex justify-between font-mono text-xs tabular-nums text-muted-foreground">
         <span>{props.min}</span>
@@ -667,12 +655,11 @@ function FormRenderer({ props, renderNode }: RenderProps<{ name: string; buttons
   const errorsRef = React.useRef(errors);
   errorsRef.current = errors;
   const fieldsRef = React.useRef<Record<string, { rules: RL.ParsedRule[]; getValue: () => unknown }>>({});
-  const validation = React.useMemo<RL.FormValidationContextValue>(
+  const actions = React.useMemo<Omit<RL.FormValidationContextValue, 'errors'>>(
     () => ({
-      errors,
       getFieldError: (n) => errorsRef.current[n],
       validateField: (n, v, rules) => {
-        const err = RL.validate(v, rules, VALIDATORS);
+        const err = RL.validate(v, rules, FORM_VALIDATORS);
         setErrors((p) => (p[n] === err ? p : { ...p, [n]: err }));
         return !err;
       },
@@ -691,7 +678,7 @@ function FormRenderer({ props, renderNode }: RenderProps<{ name: string; buttons
             raw != null && typeof raw === 'object' && 'value' in raw && 'componentType' in raw
               ? (raw as { value: unknown }).value
               : raw;
-          next[n] = RL.validate(val, reg.rules, VALIDATORS);
+          next[n] = RL.validate(val, reg.rules, FORM_VALIDATORS);
           if (next[n]) ok = false;
         }
         setErrors(next);
@@ -699,8 +686,9 @@ function FormRenderer({ props, renderNode }: RenderProps<{ name: string; buttons
       },
       clearFieldError: (n) => setErrors((p) => (p[n] === undefined ? p : { ...p, [n]: undefined })),
     }),
-    [errors],
+    [],
   );
+  const validation = React.useMemo<RL.FormValidationContextValue>(() => ({ errors, ...actions }), [errors, actions]);
   return (
     <RL.FormValidationContext.Provider value={validation}>
       <RL.FormNameContext.Provider value={props.name}>
@@ -738,17 +726,21 @@ function FormControlRenderer({ props, renderNode }: RenderProps<{ label: string;
       *
     </span>
   ) : null;
+  const heading = (
+    <>
+      {props.label}
+      {mark}
+    </>
+  );
   return (
     <Field className="gap-1.5" data-invalid={error ? 'true' : undefined} data-disabled={streaming ? 'true' : undefined}>
       {LABELABLE.has(inputType) || isSingleSlider ? (
         <FieldLabel id={labelId} {...(isSingleSlider ? {} : { htmlFor: controlId })} tone="fg">
-          {props.label}
-          {mark}
+          {heading}
         </FieldLabel>
       ) : (
         <FieldTitle id={labelId} tone="fg">
-          {props.label}
-          {mark}
+          {heading}
         </FieldTitle>
       )}
       <WiringCtx.Provider value={wiring}>{renderNode(props.input)}</WiringCtx.Provider>
@@ -817,7 +809,7 @@ function ActionButton({
             );
           if (needsVal && !validation.validateForm()) return;
         }
-        void trigger(label, formName, props.action as Parameters<typeof trigger>[2]);
+        return trigger(label, formName, props.action as Parameters<typeof trigger>[2]);
       }}
     >
       {iconOnly ? renderNode(props.icon) : label}

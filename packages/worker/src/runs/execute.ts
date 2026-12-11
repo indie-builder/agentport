@@ -173,7 +173,8 @@ async function executeRunInSandbox(
     slug: d.slug,
     memoryDir: hostPath(d.memoryDir),
   }));
-  st.runUiFormat = run.channelId === null && eff.uiFormat === 'openui' ? 'openui' : 'markdown';
+  st.runUiFormat =
+    run.trigger === 'chat' && run.channelId === null && eff.uiFormat === 'openui' ? 'openui' : 'markdown';
   const msgWhere = and(
     eq(MSG.runId, replacesRunId ?? runId),
     eq(MSG.role, 'user'),

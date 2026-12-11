@@ -88,8 +88,8 @@
 
 智能体 `uiFormat=openui` 时在 `CLAUDE.md` 生成区追加组件签名提示词，模型输出 `` ```openui-lang `` 围栏，浏览器经 `@openuidev/react-lang` `<Renderer>` 用 shadcn/ui-sdk 渲染。
 
-- **源码落点**：`packages/shared/src/openui/`（`@agentport/shared/openui` 子路径导出，含唯一手写 Zod/reactive 定义 `definitions.ts` 与自动抽取的 `meta.ts`）→ `packages/web/src/openui/library.tsx`（注入渲染器）→ `bun run openui:spec`（经 `scripts/generate-openui-meta.mjs` 与 `scripts/generate-openui-spec.mjs` 生成提交进仓的 `packages/core/src/generated/openui.spec.json`）→ `packages/core/src/openui.ts`（提示词生成与流结束段合并）→ `packages/db/src/repo/chat.ts`（工具目录与会话审批）→ `packages/api/src/modules/chat/openui.ts`（状态合并、动作回传、工具执行桥与 8h 会话级审批）。
-- **升级 SOP**：先 `bun run openui:check` → 升级根/core/web 对应包（`lang-core` 与 `react-lang` 须同版本，`react-ui` 仅开发期对照）→ 对照上游 `schema.ts` 更新 `definitions.ts`（勿从 JSON Schema 反编译，勿手改 `openui.spec.json`）→ `bun run openui:spec` → `bun run openui:check` + web `typecheck`/`build`/实屏验收。
+- **源码落点**：`packages/shared/src/openui/`（`@agentport/shared/openui` 子路径导出，含唯一手写 Zod/reactive 定义 `definitions.ts`、自动抽取的 `meta.ts` 与围栏分段器 `segment.ts`）→ `packages/web/src/openui/library.tsx`（注入 `packages/web/src/openui/components/` 渲染器）→ `bun run openui:spec`（经 `scripts/generate-openui-meta.mjs`、`scripts/emit-backend-dist.ts` 与 `scripts/generate-openui-spec.mjs` 生成提交进仓的 `packages/core/src/generated/openui.spec.json`）→ `packages/core/src/openui.ts`（提示词生成、声明工具提取与 `resolveOpenUiResponseDetailed` 段合并，由 `packages/worker/src/messages.ts` 在 run 持久化落盘时调用）→ `packages/web/src/openui/renderer.tsx`（浏览器端 `RL.Renderer.Root` 渲染并在流式阶段用 `mergeStatements` 合并增量补丁）→ `packages/db/src/repo/chat.ts`（工具目录、状态持久化与会话审批）→ `packages/api/src/modules/chat/openui.ts`（状态保存、动作回传、工具执行桥与 8h 会话级审批）。
+- **升级 SOP**：先 `bun run openui:check` → 升级根/`core`/`web` 对应包（`lang-core` 与 `react-lang` 须同版本，`react-ui` 仅开发期对照）→ 对照上游 `schema.ts` 更新 `packages/shared/src/openui/definitions.ts`（勿从 JSON Schema 反编译，勿手改 `packages/core/src/generated/openui.spec.json`）→ 同步核对 `packages/core/src/openui.ts`、`packages/web/src/openui/renderer.tsx` 与 `packages/web/src/openui/components/` 对齐新版本 API → `bun run openui:spec`（自动重编 `shared`/`core` dist 并刷新元数据与 spec）→ `bun run openui:check` + `bun run ci` + 实屏验收。
 
 ## 6. 知识库运行时
 

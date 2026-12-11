@@ -103,10 +103,14 @@ function AssistantText(p: {
   onAction?: ((action: OpenUiAction) => void) | undefined;
   snapshot?: OpenUiSnapshot;
 }) {
-  const source = !p.streaming && p.snapshot?.uiProgram ? p.snapshot.uiProgram : p.text;
+  const source = p.openUi && !p.streaming && p.snapshot?.uiProgram ? p.snapshot.uiProgram : p.text;
+  const unavailablePersistedOpenUi = !p.streaming && Boolean(p.snapshot?.messageId) && !p.snapshot?.uiProgram;
   const segments = useMemo(
-    () => (p.openUi ? cachedSegmentOpenUi(source) : [{ kind: 'markdown' as const, text: source }]),
-    [p.openUi, source],
+    () =>
+      p.openUi && !unavailablePersistedOpenUi
+        ? cachedSegmentOpenUi(source)
+        : [{ kind: 'markdown' as const, text: source }],
+    [p.openUi, unavailablePersistedOpenUi, source],
   );
   const stateBlocks = useMemo(() => {
     const parsed = openUiStateEnvelopeSchema.safeParse(p.snapshot?.uiState);
@@ -137,7 +141,7 @@ function AssistantText(p: {
         const st = stateBlocks[seg.blockKey];
         return (
           <OpenUiSegment
-            key={`${p.snapshot?.messageId ?? 'draft'}-${seg.blockKey}`}
+            key={`openui-${seg.blockKey}`}
             blockKey={seg.blockKey}
             program={seg.text}
             streaming={p.streaming}
@@ -244,7 +248,13 @@ export const MessagePart = memo(function MessagePart({
       </Marker>
     );
   }
-  const msgOpenUi = item.parentToolUseId !== undefined ? false : item.uiFormat ? item.uiFormat === 'openui' : openUi;
+  const canRenderOpenUi = openUi || Boolean(onAction || openUiSnapshot);
+  const msgOpenUi =
+    item.parentToolUseId !== undefined || !canRenderOpenUi
+      ? false
+      : item.uiFormat
+        ? item.uiFormat === 'openui'
+        : openUi;
   const snapshot: OpenUiSnapshot = {
     ...defined({
       messageId: item.messageId ?? item.id?.split(':')[0],
@@ -253,9 +263,14 @@ export const MessagePart = memo(function MessagePart({
     }),
     ...openUiSnapshot,
   };
+  const unavailablePersistedOpenUi = !streaming && Boolean(snapshot.messageId) && !snapshot.uiProgram;
   const largePlain =
     item.text.length > LARGE_CONTENT_CHARS &&
-    !(msgOpenUi && (Boolean(snapshot.uiProgram) || cachedSegmentOpenUi(item.text).some((s) => s.kind === 'openui')));
+    !(
+      msgOpenUi &&
+      !unavailablePersistedOpenUi &&
+      (Boolean(snapshot.uiProgram) || cachedSegmentOpenUi(item.text).some((s) => s.kind === 'openui'))
+    );
   return (
     <div className="min-w-0">
       {largePlain ? (

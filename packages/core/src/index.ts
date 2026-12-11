@@ -16,15 +16,10 @@ export {
 } from './knowledge-models.js';
 export * from './official-files.js';
 export { parseOpenApiDocument } from './openapi.js';
-import {
-  declaredOpenUiTools,
-  openuiSystemPrompt,
-  resolveOpenUiResponse,
-  resolveOpenUiResponseDetailed,
-} from './openui.js';
+import { declaredOpenUiTools, openuiSystemPrompt, resolveOpenUiResponseDetailed } from './openui.js';
 import { renderWorkspace as renderWorkspaceBase, type WorkspaceFiles, type WorkspaceInput } from './workspace.js';
 
-export { declaredOpenUiTools, resolveOpenUiResponse, resolveOpenUiResponseDetailed };
+export { declaredOpenUiTools, openuiSystemPrompt, resolveOpenUiResponseDetailed };
 export * from './outputs.js';
 export * from './policies.js';
 export * from './runtime.js';

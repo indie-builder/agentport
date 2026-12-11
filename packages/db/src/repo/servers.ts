@@ -6,7 +6,20 @@ import {
   type ResolvedRuntimeEnvironment,
   type ResourceAccessFilter,
 } from '@agentport/shared';
-import { and, asc, count, desc, eq, getTableColumns, inArray, ne, type SQL, sql, type SQLWrapper } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  inArray,
+  isNull,
+  ne,
+  type SQL,
+  sql,
+  type SQLWrapper,
+} from 'drizzle-orm';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
@@ -18,6 +31,7 @@ const {
   agentPlugins: ap,
   agentSkills: ask,
   apiTools: at,
+  approvalRequests: apr,
   knowledgeBases: kb,
   pluginFiles: pf,
   plugins: pl,
@@ -144,7 +158,11 @@ export function createServers(db: DbHandle, inputs: ServerWrite[], ownerBusiness
 export const updateServer = (db: DbHandle, id: string, patch: Partial<ServerWrite>, expectedUpdatedAt?: Date) =>
   C.updateFresh(db, sv, id, patch, expectedUpdatedAt, CONFIG_STALE_MESSAGE);
 
-export const deleteServer = (db: Database, id: string) => C.deleteById(db, sv, id);
+export const deleteServer = (db: Database, id: string) =>
+  db.transaction(async (tx) => {
+    await tx.delete(apr).where(and(eq(apr.serverId, id), isNull(apr.runId)));
+    return C.deleteById(tx, sv, id);
+  });
 
 const MANAGED_META = {
   knowledge: { prefix: 'kb-', key: 'knowledgeBaseId', label: '知识库标识' },

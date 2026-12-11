@@ -1,3 +1,4 @@
+import { useIsStreaming } from '@openuidev/react-lang';
 import { Component, type ComponentType, lazy, type ReactNode, Suspense } from 'react';
 
 import { CARD_RENDERERS } from './cards.js';
@@ -22,20 +23,57 @@ const CHART_NAMES = [
 type ChartName = (typeof CHART_NAMES)[number];
 
 let chartsPromise: Promise<typeof import('./charts.js')> | undefined;
+const lazyCharts = new Map<ChartName, ReturnType<typeof lazy<AnyRenderer>>>();
 const loadCharts = () =>
   (chartsPromise ??= import('./charts.js').catch((err) => {
     chartsPromise = undefined;
+    lazyCharts.clear();
     throw err;
   }));
+const getLazyChart = (name: ChartName) => {
+  let comp = lazyCharts.get(name);
+  if (!comp) {
+    comp = lazy<AnyRenderer>(async () => {
+      const { CHART_RENDERERS } = await loadCharts();
+      return { default: CHART_RENDERERS[name] ?? NULL };
+    });
+    lazyCharts.set(name, comp);
+  }
+  return comp;
+};
 const CHART_FALLBACK = <div className="h-48 animate-pulse rounded-lg bg-sunken" />;
 
 const NULL: AnyRenderer = () => null;
 
-class ChartErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
-  state = { hasError: false };
-  static getDerivedStateFromError = () => ({ hasError: true });
+function chartPropsKey(props: unknown): string {
+  try {
+    return JSON.stringify(props ?? null);
+  } catch {
+    return '__unserializable__';
+  }
+}
+
+type ChartBoundaryProps = { propsValue: unknown; children: ReactNode };
+type ChartBoundaryState = { error: unknown; failedProps: unknown; failedKey: string | null };
+
+class ChartErrorBoundary extends Component<ChartBoundaryProps, ChartBoundaryState> {
+  state: ChartBoundaryState = { error: null, failedProps: null, failedKey: null };
+  static getDerivedStateFromError = (error: unknown): Partial<ChartBoundaryState> => ({
+    error: error ?? new Error('Chart render failed'),
+    failedProps: null,
+    failedKey: null,
+  });
+  static getDerivedStateFromProps = (
+    p: ChartBoundaryProps,
+    s: ChartBoundaryState,
+  ): Partial<ChartBoundaryState> | null => {
+    if (s.error === null) return null;
+    if (s.failedKey === null) return { failedProps: p.propsValue, failedKey: chartPropsKey(p.propsValue) };
+    if (Object.is(p.propsValue, s.failedProps)) return null;
+    return chartPropsKey(p.propsValue) !== s.failedKey ? { error: null, failedProps: null, failedKey: null } : null;
+  };
   render() {
-    if (this.state.hasError) {
+    if (this.state.error !== null) {
       return (
         <div
           role="alert"
@@ -49,21 +87,17 @@ class ChartErrorBoundary extends Component<{ children: ReactNode }, { hasError: 
   }
 }
 
-const lazyChart = (name: ChartName): AnyRenderer => {
-  const LazyChart = lazy<AnyRenderer>(async () => {
-    const { CHART_RENDERERS } = await loadCharts();
-    return { default: CHART_RENDERERS[name] ?? NULL };
-  });
-  return function LazyChartShell(props: RenderProps<never>) {
-    return (
-      <ChartErrorBoundary>
-        <Suspense fallback={CHART_FALLBACK}>
-          <LazyChart {...props} />
-        </Suspense>
-      </ChartErrorBoundary>
+const lazyChart = (name: ChartName): AnyRenderer =>
+  function LazyChartShell(props: RenderProps<never>) {
+    const streaming = useIsStreaming();
+    const LazyChart = getLazyChart(name);
+    const body = (
+      <Suspense fallback={CHART_FALLBACK}>
+        <LazyChart {...props} />
+      </Suspense>
     );
+    return streaming ? body : <ChartErrorBoundary propsValue={props.props}>{body}</ChartErrorBoundary>;
   };
-};
 
 const LAZY_CHART_RENDERERS: Record<string, AnyRenderer> = Object.fromEntries(
   CHART_NAMES.map((name) => [name, lazyChart(name)]),

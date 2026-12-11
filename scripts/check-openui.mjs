@@ -48,9 +48,9 @@ const generateSpec = async () => {
     return {
       ok: true,
       detail: '',
+      mod,
       data: {
         ...mod.library.toSpec(),
-        schema: mod.library.toJSONSchema(),
         ...(mod.promptOptions ? { promptOptions: mod.promptOptions } : {}),
       },
     };
@@ -58,13 +58,17 @@ const generateSpec = async () => {
     return {
       ok: false,
       detail: `现场加载 library.tsx 生成 spec 失败：${e instanceof Error ? e.message : String(e)}`,
+      mod: null,
       data: null,
     };
   }
 };
-const [genRes, official] = await Promise.all([
+const [genRes, official, sharedMod, coreMod, sharedOpenUiMod] = await Promise.all([
   generateSpec(),
   import(Bun.pathToFileURL(resolve(root, 'node_modules/@openuidev/react-ui/dist/genui-lib/index.mjs')).href),
+  import('@agentport/shared'),
+  import('@agentport/core'),
+  import('@agentport/shared/openui'),
 ]);
 
 if (!genRes.ok) check('现场重生成 spec', genRes.detail, false);
@@ -83,6 +87,13 @@ else {
       ? `差异：${drift.join(', ')}；运行 bun run openui:spec`
       : `${Object.keys(committed.components).length} 个组件`,
     !drift.length,
+  );
+  const libComps = genRes.mod.library.components;
+  const missingRenderers = Object.keys(committed.components).filter((n) => libComps[n]?.component === undefined);
+  check(
+    '84 个组件渲染器均已注册且非 undefined',
+    missingRenderers.length ? `缺失渲染器：${missingRenderers.join(', ')}` : `${Object.keys(libComps).length} 个已注册`,
+    Object.keys(libComps).length === 84 && missingRenderers.length === 0,
   );
 }
 
@@ -124,6 +135,213 @@ check(
   'lang-core 与 react-lang 同版本（运行时对）',
   `lang-core ${langCore?.version ?? '缺失'} / react-lang ${reactLang?.version ?? '缺失'}`,
   Boolean(langCore && reactLang && langCore.version === reactLang.version),
+);
+
+const runSmoke = (label, cases) => {
+  const bad = cases.filter(([, ok]) => !ok).map(([name]) => name);
+  check(label, bad.length ? `失败项：${bad.join(', ')}` : `${cases.length} 项通过`, bad.length === 0);
+};
+
+const { segmentOpenUi } = sharedMod;
+const { openuiSystemPrompt, resolveOpenUiResponseDetailed, declaredOpenUiTools } = coreMod;
+const generalExampleMarker = sharedOpenUiMod.OPENUI_PROMPT_OPTIONS.examples[0]?.split('\n')[0] ?? 'Example 1';
+const toolA = {
+  name: 'mcp__demo__list_items',
+  description: 'List demo items',
+  inputSchema: { type: 'object', properties: {} },
+};
+const toolB = {
+  name: 'mcp__demo__create_item',
+  description: 'Create demo item',
+  inputSchema: { type: 'object', properties: { title: { type: 'string' } } },
+};
+const plainPrompt = openuiSystemPrompt();
+const toolPromptAB = openuiSystemPrompt([toolA, toolB]);
+const toolPromptBA = openuiSystemPrompt([toolB, toolA]);
+runSmoke('openuiSystemPrompt 无工具与有工具模式均保留示例与工具顺序', [
+  ['plain-non-empty', plainPrompt.length > 0],
+  ['plain-general-examples', plainPrompt.includes(generalExampleMarker)],
+  ['plain-no-tool-examples', !plainPrompt.includes('mcp__support__list_tickets')],
+  ['tool-non-empty', toolPromptAB.length > 0],
+  ['tool-keeps-general-examples', toolPromptAB.includes(generalExampleMarker)],
+  [
+    'tool-includes-tool-examples',
+    toolPromptAB.includes('Example 6') && toolPromptAB.includes('mcp__support__list_tickets'),
+  ],
+  [
+    'tool-order-AB',
+    toolPromptAB.indexOf(toolA.name) > 0 && toolPromptAB.indexOf(toolA.name) < toolPromptAB.indexOf(toolB.name),
+  ],
+  [
+    'tool-order-BA',
+    toolPromptBA.indexOf(toolB.name) > 0 && toolPromptBA.indexOf(toolB.name) < toolPromptBA.indexOf(toolA.name),
+  ],
+]);
+
+const stdSegs = segmentOpenUi('Before\n```openui-lang\nroot = Card([t])\nt = TextContent("hi")\n```\nAfter');
+const multiSegs = segmentOpenUi(
+  '```openui-lang\nroot = Card([])\n```\nmid\n```openui\nroot = Card([TextContent("2")])\n```',
+);
+const streamSegs = segmentOpenUi('Intro\n```openui-lang\nroot = Card([])');
+const backtickInfoSegs = segmentOpenUi('```openui-lang `inline`\nroot = Card([])\n```');
+const attrInfoSegs = segmentOpenUi('```openui-lang title="x"\nroot = Card([])\n```');
+const dblQuoteSegs = segmentOpenUi(
+  '```openui-lang\n# don\'t break\nroot = Card([md])\nmd = MarkDownRenderer("before\n```\ncode\n```\nafter")\n```',
+);
+const sglQuoteSegs = segmentOpenUi(
+  "```openui-lang\nroot = Card([md])\nmd = MarkDownRenderer('before\n```\ncode\n```\nafter')\n```",
+);
+const nestedLongFenceSegs = segmentOpenUi('````markdown\n```openui-lang\nroot = Card([])\n```\n````');
+const nestedTildeFenceSegs = segmentOpenUi('~~~markdown\n```openui-lang\nroot = Card([])\n```\n~~~');
+runSmoke('segmentOpenUi 围栏边界与字符串状态追踪', [
+  [
+    'standard-block',
+    stdSegs.length === 3 &&
+      stdSegs[0]?.kind === 'markdown' &&
+      stdSegs[1]?.kind === 'openui' &&
+      stdSegs[1]?.blockKey === 's0' &&
+      stdSegs[1]?.text === 'root = Card([t])\nt = TextContent("hi")' &&
+      stdSegs[2]?.kind === 'markdown',
+  ],
+  [
+    'multi-blocks-s0-s1',
+    multiSegs
+      .filter((s) => s.kind === 'openui')
+      .map((s) => s.blockKey)
+      .join(',') === 's0,s1',
+  ],
+  [
+    'unclosed-streaming',
+    streamSegs.length === 2 && streamSegs[1]?.kind === 'openui' && streamSegs[1]?.text === 'root = Card([])',
+  ],
+  ['skip-backtick-info', backtickInfoSegs.every((s) => s.kind === 'markdown')],
+  ['skip-trailing-info-attrs', attrInfoSegs.every((s) => s.kind === 'markdown')],
+  [
+    'double-quote-multiline-fence',
+    dblQuoteSegs.length === 1 && dblQuoteSegs[0]?.kind === 'openui' && dblQuoteSegs[0]?.text.includes('after")'),
+  ],
+  [
+    'single-quote-multiline-fence',
+    sglQuoteSegs.length === 1 && sglQuoteSegs[0]?.kind === 'openui' && sglQuoteSegs[0]?.text.includes("after')"),
+  ],
+  ['skip-nested-longer-backtick', nestedLongFenceSegs.every((s) => s.kind === 'markdown')],
+  ['skip-nested-tilde', nestedTildeFenceSegs.every((s) => s.kind === 'markdown')],
+]);
+
+const uiBase = '```openui-lang\nroot = Card([h, b])\nh = CardHeader("Old")\nb = TextContent("Body")\n```';
+const uiReplaced = resolveOpenUiResponseDetailed(uiBase, '```openui-lang\nroot = Card([TextContent("New")])\n```');
+const uiCondSrc =
+  '```openui-lang\n$m = "a"\na = Card([TextContent("A")])\nb = Card([TextContent("B")])\nroot = $m == "a" ? a : b\n```';
+const uiCond = resolveOpenUiResponseDetailed('', uiCondSrc);
+const uiCondPatched = resolveOpenUiResponseDetailed(uiCondSrc, '```openui-lang\nb = Card([TextContent("B2")])\n```');
+const uiPatch = resolveOpenUiResponseDetailed(uiBase, '```openui-lang\nh = CardHeader("Updated")\n```');
+const uiPatchRoot = resolveOpenUiResponseDetailed(
+  uiBase,
+  '```openui-lang\nroot = Card([h, extra])\nextra = TextContent("Added")\n```',
+);
+const uiTwoBase =
+  '```openui-lang\nroot = Card([TextContent("S0")])\n```\n\n```openui-lang\nroot = Card([b])\nb = TextContent("S1")\n```';
+const uiEmptyFirst = resolveOpenUiResponseDetailed(
+  uiTwoBase,
+  '```openui-lang\n\n```\n\n```openui-lang\nb = TextContent("S1-next")\n```',
+);
+const uiBadSyntax = resolveOpenUiResponseDetailed(uiBase, '```openui-lang\n???\n```');
+const uiTypoRoot = resolveOpenUiResponseDetailed(
+  uiBase,
+  '```openui-lang\nroot = Card([h, b])\nh = CardHeader("New")\nbd = TextContent("Typo")\n```',
+);
+const uiValidationErr = resolveOpenUiResponseDetailed(
+  '',
+  '```openui-lang\nroot = Card([UnknownWidget("x"), Button()])\n```',
+);
+const uiNoRootBaseline = resolveOpenUiResponseDetailed(
+  '```openui-lang\nc = Card([TextContent("Fallback")])\n```',
+  '```openui-lang\nc = Card([TextContent("Patched")])\n```',
+);
+const uiIncompleteRoot = resolveOpenUiResponseDetailed(
+  uiBase,
+  '```openui-lang\nroot = Card([h])\nh = CardHeader("Hal\n```',
+);
+const uiPadded = resolveOpenUiResponseDetailed('', '```openui-lang\n\nroot = Card([TextContent("Trimmed")])\n\n```');
+runSmoke('resolveOpenUiResponseDetailed 解析、合并与诊断回归', [
+  [
+    'full-replace',
+    uiReplaced.usable &&
+      uiReplaced.diagnostics.length === 0 &&
+      uiReplaced.text.includes('"New"') &&
+      !uiReplaced.text.includes('"Old"'),
+  ],
+  [
+    'trimmed-complete-fence',
+    uiPadded.usable && uiPadded.text === '```openui-lang\nroot = Card([TextContent("Trimmed")])\n```',
+  ],
+  [
+    'root-expression',
+    uiCond.usable && uiCond.diagnostics.length === 0 && uiCond.text.includes('root = $m == "a" ? a : b'),
+  ],
+  [
+    'root-expression-patch',
+    uiCondPatched.usable && uiCondPatched.diagnostics.length === 0 && uiCondPatched.text.includes('TextContent("B2")'),
+  ],
+  [
+    'incremental-patch',
+    uiPatch.usable &&
+      uiPatch.diagnostics.length === 0 &&
+      uiPatch.text.includes('CardHeader("Updated")') &&
+      uiPatch.text.includes('TextContent("Body")'),
+  ],
+  [
+    'redeclared-root-patch',
+    uiPatchRoot.usable &&
+      uiPatchRoot.diagnostics.length === 0 &&
+      uiPatchRoot.text.includes('CardHeader("Old")') &&
+      uiPatchRoot.text.includes('TextContent("Added")'),
+  ],
+  [
+    'empty-fence-backfills-baseline',
+    uiEmptyFirst.usable &&
+      uiEmptyFirst.text.includes('TextContent("S0")') &&
+      uiEmptyFirst.text.includes('TextContent("S1-next")'),
+  ],
+  [
+    'invalid-patch-preserves-baseline',
+    uiBadSyntax.usable &&
+      uiBadSyntax.text.includes('CardHeader("Old")') &&
+      uiBadSyntax.diagnostics.some((d) => d.code === 'invalid-program'),
+  ],
+  [
+    'typo-root-preserves-baseline',
+    uiTypoRoot.usable &&
+      uiTypoRoot.text.includes('CardHeader("Old")') &&
+      uiTypoRoot.diagnostics.some((d) => d.code === 'invalid-program'),
+  ],
+  [
+    'incomplete-root-preserves-baseline',
+    uiIncompleteRoot.usable &&
+      uiIncompleteRoot.text.includes('CardHeader("Old")') &&
+      uiIncompleteRoot.diagnostics.some((d) => d.code === 'invalid-program'),
+  ],
+  [
+    'no-root-baseline-filtered',
+    !uiNoRootBaseline.usable && uiNoRootBaseline.diagnostics.some((d) => d.code === 'missing-baseline'),
+  ],
+  [
+    'validation-errors-diagnostic',
+    uiValidationErr.usable &&
+      uiValidationErr.diagnostics.some(
+        (d) => d.code === 'validation-error' && d.message.includes('unknown-component'),
+      ) &&
+      uiValidationErr.diagnostics.some((d) => d.code === 'validation-error' && d.message.includes('missing-required')),
+  ],
+]);
+
+const declared = declaredOpenUiTools(
+  '$s = "open"\nq = Query("mcp__srv__list", { status: $s })\nm = Mutation("mcp__srv__create", { title: "x" })\nroot = Card([TextContent("ok")])',
+);
+check(
+  'declaredOpenUiTools 正确提取 Query/Mutation 工具名',
+  [...declared].join(', '),
+  declared.size === 2 && declared.has('mcp__srv__list') && declared.has('mcp__srv__create'),
 );
 
 let failed = 0;

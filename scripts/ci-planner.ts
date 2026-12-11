@@ -228,7 +228,10 @@ const isOpenuiTrigger = (f: string) =>
   f.startsWith('packages/core/src/openui') ||
   f.startsWith('packages/shared/src/openui/') ||
   f === 'scripts/generate-openui-meta.mjs' ||
+  f === 'scripts/generate-openui-spec.mjs' ||
   f === 'scripts/check-openui.mjs' ||
+  f === 'packages/core/package.json' ||
+  f === 'packages/web/package.json' ||
   f === 'package.json';
 
 const isDbTrigger = (f: string) =>
