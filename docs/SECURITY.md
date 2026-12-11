@@ -6,7 +6,8 @@
 
 - **会话**：Better Auth + PostgreSQL `session` 表，`httpOnly` / `SameSite=Lax` 不透明 Cookie `agentport_token`（生产带 `Secure`，logout 立即吊销）；不使用应用 JWT 或 Redis 会话，`JWT_SECRET` 仅为历史命名签名密钥。密钥与口令门槛见 `packages/api/src/config.ts`（开发可用 `ALLOW_WEAK_ADMIN_PASSWORD=true`）。
 - **RBAC 与对象范围**：稳定 `businessId` 承载归属、授权与私有隔离；业务入口同时校验动作权限与对象范围，范围不符统一返回 404 不泄露存在性；管理员跨用户读取私有内容须留审计。
-- **限流与安全头**：`CORS_ORIGINS` 显式 allowlist（支持 `TRUST_PROXY=1`）；Redis 按 IP 限流与 `secureHeaders` CSP 阈值集中在 `packages/api/src/http/security.ts`（`/api/docs` 单独放行 Scalar；`RATE_LIMIT_DISABLED=1` 仅限测试）。
+- **限流与安全头**：`CORS_ORIGINS` 显式 allowlist（支持 `TRUST_PROXY=1`）；Redis 按 IP 限流与 `secureHeaders` CSP 阈值集中在 `packages/api/src/http/security.ts`（`/api/docs` 与 `/api/v1/docs` 单独放行 Scalar；`RATE_LIMIT_DISABLED=1` 仅限测试）。
+- **外部 API Token、Webhook 与 MCP 鉴权**：应用级 `atk_` token 支持 `agents.read`/`runs.create`/`runs.read`/`runs.cancel`/`mcp.invoke` 最小权限、`allowedAgentIds` 专家白名单、`maxConcurrentRuns` 并发上限与宽限期双密钥轮换（`packages/api/src/http/api-token.ts`）；`POST /mcp` 支持 `PLATFORM_MCP_TOKEN` 或具 `mcp.invoke` 权限的 `atk_` token，`/mcp/:serverId` 仅接受按 run 短期凭证；Webhook 出站/入站统一使用 `Agentport-Signature`（HMAC-SHA256、300s 防重放窗口、恒定时间比对与双密钥无停机轮换，见 `packages/core/src/webhook-signature.ts` 与 `packages/sdk/src/webhook.ts`）。
 - **数据与代码基线**：全量 Drizzle 参数绑定防 SQL 注入；`spawn('docker', args)` argv 防命令注入；`safe-fs.ts` + slug 正则防路径穿越；Agent/Server PATCH 乐观锁防覆盖（409 `CONFLICT_STALE`）；日志与落库统一经 `LOG_REDACT_PATHS` 与 `redactSecrets` 脱敏。
 
 ## 2. SSRF 防护与部署白名单

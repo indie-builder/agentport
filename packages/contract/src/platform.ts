@@ -245,6 +245,7 @@ export const integrationsContract = {
   tokens: {
     list: intR('GET /tokens', pageOf(S.apiTokenSchema), { q: pq }),
     create: intM('POST:201 /tokens', tokOut, { b: S.apiTokenCreateInputSchema }),
+    rotate: intM('POST /tokens/{id}/rotate', tokOut, { p: id, b: S.apiTokenRotateInputSchema, e: C }),
     revoke: intM('DELETE /tokens/{id}', voidOut, { p: id }),
   },
   webhooks: {
@@ -255,6 +256,12 @@ export const integrationsContract = {
       b: S.webhookEndpointUpdateInputSchema,
       e: ['INVALID_URL', 'CONFLICT'],
     }),
+    rotateSecret: intM('POST /webhooks/{id}/rotate-secret', S.webhookRotateSecretResultSchema, {
+      p: id,
+      b: S.webhookRotateSecretInputSchema,
+      e: C,
+    }),
+    test: intM('POST /webhooks/{id}/test', S.webhookDeliverySchema, { p: id, empty: true, e: C }),
     deliveries: intR('GET /webhooks/{id}/deliveries', pageOf(S.webhookDeliverySchema), {
       p: id,
       q: S.webhookDeliveryListQuerySchema,

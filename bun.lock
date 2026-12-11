@@ -59,6 +59,17 @@
         "pino-pretty": "13.2.0",
       },
     },
+    "packages/cli": {
+      "name": "@agentport/cli",
+      "version": "0.0.0",
+      "bin": {
+        "agentport": "./dist/index.js",
+      },
+      "dependencies": {
+        "@agentport/sdk": "workspace:*",
+        "@agentport/shared": "workspace:*",
+      },
+    },
     "packages/contract": {
       "name": "@agentport/contract",
       "version": "0.0.0",
@@ -110,6 +121,13 @@
       },
       "devDependencies": {
         "@types/node": "catalog:",
+      },
+    },
+    "packages/sdk": {
+      "name": "@agentport/sdk",
+      "version": "0.0.0",
+      "dependencies": {
+        "@agentport/shared": "workspace:*",
       },
     },
     "packages/shared": {
@@ -236,6 +254,8 @@
 
     "@agentport/api": ["@agentport/api@workspace:packages/api"],
 
+    "@agentport/cli": ["@agentport/cli@workspace:packages/cli"],
+
     "@agentport/contract": ["@agentport/contract@workspace:packages/contract"],
 
     "@agentport/core": ["@agentport/core@workspace:packages/core"],
@@ -243,6 +263,8 @@
     "@agentport/db": ["@agentport/db@workspace:packages/db"],
 
     "@agentport/sandbox": ["@agentport/sandbox@workspace:packages/sandbox"],
+
+    "@agentport/sdk": ["@agentport/sdk@workspace:packages/sdk"],
 
     "@agentport/shared": ["@agentport/shared@workspace:packages/shared"],
 

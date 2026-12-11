@@ -36,6 +36,8 @@ export const HTTP_URL_ONLY_MESSAGE = '仅支持 http/https 地址';
 export const URL_CREDENTIALS_MESSAGE = 'URL不能包含账号密码，请通过加密headers配置凭证';
 export const IDEMPOTENCY_KEY_MAX_LENGTH = 200;
 export const IDEMPOTENCY_KEY_INVALID_MESSAGE = 'Idempotency-Key 长度须在 1 到 200 个字符之间且不能包含控制字符';
+export const IDEMPOTENCY_CONFLICT_MESSAGE = '同一幂等键已用于不同的请求';
+export const IDEMPOTENCY_IN_PROGRESS_MESSAGE = '同一幂等键的请求仍在处理中，请稍后重试';
 export function isValidIdempotencyKey(value: string): boolean {
   if (value.length < 1 || value.length > IDEMPOTENCY_KEY_MAX_LENGTH) return false;
   for (const ch of value) {
@@ -49,10 +51,23 @@ export const idempotencyKeySchema = s
   .max(IDEMPOTENCY_KEY_MAX_LENGTH, IDEMPOTENCY_KEY_INVALID_MESSAGE)
   .refine(isValidIdempotencyKey, IDEMPOTENCY_KEY_INVALID_MESSAGE);
 
-export const problemSchema = T('message,requestId,status:i,retryable:b,path:so,resource:so,resourceId:so,hint:so', {
-  code: Z.errorCodeSchema,
-  errors: arr(T('path,message')).optional(),
-});
+export const METADATA_MAX_KEYS = 20;
+const metadataKeySchema = s
+  .min(1)
+  .max(40)
+  .regex(/^[a-zA-Z0-9_.-]+$/, 'metadata 键名仅支持字母、数字、_、. 和 -');
+export const metadataSchema = z
+  .record(metadataKeySchema, s.max(500))
+  .refine((v) => Object.keys(v).length <= METADATA_MAX_KEYS, `metadata 最多支持 ${METADATA_MAX_KEYS} 个键`);
+export type Metadata = Inf<typeof metadataSchema>;
+
+export const problemSchema = T(
+  'message,requestId,status:i,retryable:b,path:so,resource:so,resourceId:so,hint:so,docUrl:so',
+  {
+    code: Z.errorCodeSchema,
+    errors: arr(T('path,message')).optional(),
+  },
+);
 export type Problem = Inf<typeof problemSchema>;
 
 export const pageQuerySchema = Z.cursorQuerySchema();
@@ -152,22 +167,59 @@ export type RunErrorKind = Inf<typeof Z.runErrorKindSchema>;
 export type WireFailureKind = Inf<typeof Z.wireFailureKindSchema>;
 export const runTriggerSchema = E('chat,mcp,schedule,event,review,channel');
 export type RunTrigger = Inf<typeof runTriggerSchema>;
+export const WEBHOOK_API_VERSION = '2026-06-01';
+export const WEBHOOK_SIGNATURE_HEADER = 'Agentport-Signature';
+
+const RUN_TERMINAL_WEBHOOK_EVENTS = {
+  succeeded: 'run.completed',
+  failed: 'run.failed',
+  cancelled: 'run.cancelled',
+  timeout: 'run.timeout',
+} as const satisfies Record<TerminalRunStatus, string>;
+
+export const runTerminalWebhookEventType = (status: TerminalRunStatus) => RUN_TERMINAL_WEBHOOK_EVENTS[status];
+
+export const buildWebhookEventEnvelope = (input: {
+  id: string;
+  type: string;
+  createdAt?: string;
+  data: Record<string, unknown>;
+}) => ({
+  id: input.id,
+  object: 'event' as const,
+  type: input.type,
+  apiVersion: WEBHOOK_API_VERSION,
+  createdAt: input.createdAt ?? new Date().toISOString(),
+  data: input.data,
+});
+
 export const runWebhookSourceId = (runId: string, status: TerminalRunStatus): string => `run:${runId}:${status}`;
 export const buildRunWebhookEvent = (
-  input: { status: TerminalRunStatus; error?: string | null | undefined },
-  row: { id: string; agentId: string; conversationId: string },
-) =>
-  ({
-    eventType: input.status === 'succeeded' ? 'run.completed' : 'run.failed',
+  input: { status: TerminalRunStatus; error?: string | null | undefined; eventId: string; createdAt?: string },
+  row: { id: string; agentId: string; conversationId: string; metadata?: Record<string, string> | null | undefined },
+) => {
+  const eventType = runTerminalWebhookEventType(input.status);
+  return {
+    eventId: input.eventId,
+    eventType,
     sourceId: runWebhookSourceId(row.id, input.status),
-    payload: JSON.stringify({
-      runId: row.id,
-      agentId: row.agentId,
-      conversationId: row.conversationId,
-      status: input.status,
-      error: input.status === 'succeeded' ? null : (input.error ?? null),
-    }),
-  }) as const;
+    payload: JSON.stringify(
+      buildWebhookEventEnvelope({
+        id: input.eventId,
+        type: eventType,
+        ...(input.createdAt ? { createdAt: input.createdAt } : {}),
+        data: {
+          runId: row.id,
+          agentId: row.agentId,
+          conversationId: row.conversationId,
+          status: input.status,
+          error: input.status === 'succeeded' ? null : (input.error ?? null),
+          metadata: row.metadata ?? {},
+        },
+      }),
+    ),
+  } as const;
+};
 
 export interface NdjsonReader {
   push(chunk: string): void;
@@ -242,6 +294,8 @@ const BEARER_RE = /(\bBearer\s+)(?=[A-Za-z0-9._~+/=-]{8})([A-Za-z0-9._~+/=-]+)/g
 const PROVIDER_RES = [
   /\bsk-(?=[A-Za-z0-9_-]{10})[A-Za-z0-9_-]+/g,
   /\bghp_(?=[A-Za-z0-9_-]{16})[A-Za-z0-9_-]+/g,
+  /\batk_(?=[A-Za-z0-9_-]{8})[A-Za-z0-9_-]+/g,
+  /\bwhsec_(?=[A-Za-z0-9_-]{8})[A-Za-z0-9_-]+/g,
 ] as const;
 export const SECRET_PATTERNS = { bearer: BEARER_RE, providerKeys: PROVIDER_RES } as const;
 const ASSIGN_RE = /\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|KEY)[A-Za-z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s,;&]+)/gi;

@@ -2,24 +2,18 @@ import { fail } from '@agentport/core';
 import {
   type AgentDefinition,
   agentPermissionAllows,
-  ALERT_DEFAULTS,
-  type AlertSettings,
   type BudgetInput,
   type BudgetScopeKind,
-  type CostGroupBy,
+  buildWebhookEventEnvelope,
   type Department,
   type DepartmentInput,
   type DepartmentMembersInput,
-  FAILED_RUN_STATUSES,
   type GovernanceResource,
   type HandoverTransferResult,
   type PermissionId,
   type ResourceGrantInput,
   type ResourceKind,
-  SLO_DEFAULTS,
-  type SloSettings,
   utcMonthStart,
-  utcWindowStart,
 } from '@agentport/shared';
 import { and, asc, count, desc, eq, getTableColumns, gte, inArray, lt, ne, or, sql } from 'drizzle-orm';
 
@@ -43,7 +37,6 @@ const {
   departments: dep,
   knowledgeBases: kb,
   knowledgeDocuments: kd,
-  platformSettings: ps,
   resourceGrants: rg,
   servers: sv,
 } = S;
@@ -496,7 +489,14 @@ async function notifyBudget(db: Database, kind: BudgetScopeKind, id: string) {
   const [admins, extra] = await Promise.all([listAlertRecipientBusinessIds(db), extraQ]);
   const recipients = new Set([...admins, ...extra.map((e) => e.businessId), ...(kind === 'user' ? [id] : [])]);
   const sourceId = `budget:${kind}:${id}:${row.metric}:${monthWindow().key}:${tier}`;
-  const payload = JSON.stringify({ kind, scopeId: id, name, used, limit, metric: row.metric, tier });
+  const eventId = newId('webhookEvent');
+  const payload = JSON.stringify(
+    buildWebhookEventEnvelope({
+      id: eventId,
+      type: 'budget.alert',
+      data: { kind, scopeId: id, name, used, limit, metric: row.metric, tier },
+    }),
+  );
   const title = `${SCOPE_LABELS[kind]}${tier === 'exceeded' ? '预算或配额已用尽' : '预算或配额即将用尽'}`;
   await Promise.all(
     [...recipients].map((businessId) =>
@@ -509,7 +509,13 @@ async function notifyBudget(db: Database, kind: BudgetScopeKind, id: string) {
           link: '/governance?tab=budgets',
           sourceId,
         });
-        await enqueueWebhookEvent(tx, { eventType: 'budget.alert', sourceId, ownerBusinessId: businessId, payload });
+        await enqueueWebhookEvent(tx, {
+          eventId,
+          eventType: 'budget.alert',
+          sourceId,
+          ownerBusinessId: businessId,
+          payload,
+        });
       }),
     ),
   );
@@ -686,109 +692,4 @@ export function transferAll(
   });
 }
 
-// ── Reporting & Platform alert/SLO settings ───────────────────────────────────
-
-export async function costSummary(db: DbHandle, i: { days: number; groupBy: CostGroupBy }) {
-  const since = utcWindowStart(i.days);
-  const key = i.groupBy === 'user' ? ar.initiatedBy : i.groupBy === 'department' ? ar.departmentId : ar.model;
-  const label =
-    i.groupBy === 'user'
-      ? sql<string>`coalesce(${au.name}, ${ar.initiatedBy}, '未分配')`
-      : i.groupBy === 'department'
-        ? sql<string>`coalesce(${dep.name}, ${ar.departmentId}, '未分配')`
-        : sql<string>`coalesce(${ar.model}, '未知模型')`;
-  const groups = await db
-    .select({
-      key,
-      label,
-      runs: count(),
-      costUsd: sql<number>`coalesce(sum(${ar.costUsd}),0)::float`,
-      inputTokens: sql<number>`coalesce(sum(${ar.inputTokens}),0)::float`,
-      outputTokens: sql<number>`coalesce(sum(${ar.outputTokens}),0)::float`,
-    })
-    .from(ar)
-    .leftJoin(au, eq(au.businessId, ar.initiatedBy))
-    .leftJoin(dep, eq(dep.id, ar.departmentId))
-    .where(and(gte(ar.startedAt, since), lt(ar.startedAt, new Date())))
-    .groupBy(key, label)
-    .orderBy(sql`coalesce(sum(${ar.costUsd}),0) desc`);
-  return {
-    ...i,
-    since: since.toISOString(),
-    groups: groups.map((r) => ({ ...r, key: r.key === null ? 'null:' : `value:${r.key}` })),
-  };
-}
-
-export async function getAlertSettings(db: DbHandle): Promise<AlertSettings> {
-  const [r, d] = [await C.getById(db, ps, 'singleton'), ALERT_DEFAULTS];
-  return {
-    runFailures: {
-      enabled: r?.alertRunFailuresEnabled ?? d.runFailures.enabled,
-      threshold: r?.alertRunFailuresThreshold ?? d.runFailures.threshold,
-      windowMinutes: r?.alertRunFailuresWindowMinutes ?? d.runFailures.windowMinutes,
-    },
-    queueFailed: {
-      enabled: r?.alertQueueFailedEnabled ?? d.queueFailed.enabled,
-      threshold: r?.alertQueueFailedThreshold ?? d.queueFailed.threshold,
-    },
-    queueWaiting: {
-      enabled: r?.alertQueueWaitingEnabled ?? d.queueWaiting.enabled,
-      threshold: r?.alertQueueWaitingThreshold ?? d.queueWaiting.threshold,
-    },
-    updatedAt: r?.updatedAt.toISOString() ?? new Date(0).toISOString(),
-  };
-}
-
-async function upsertPlatformSingleton(db: Database, values: Partial<typeof ps.$inferInsert>, updatedBy?: string) {
-  const row = { ...values, updatedAt: new Date(), ...(updatedBy !== undefined ? { updatedBy } : {}) };
-  await C.upsertOne(db, ps, { id: 'singleton', ...row }, ps.id, row);
-}
-
-export async function updateAlertSettings(db: Database, i: AlertSettings, updatedBy?: string) {
-  await upsertPlatformSingleton(
-    db,
-    {
-      alertRunFailuresEnabled: i.runFailures.enabled,
-      alertRunFailuresThreshold: i.runFailures.threshold,
-      alertRunFailuresWindowMinutes: i.runFailures.windowMinutes,
-      alertQueueFailedEnabled: i.queueFailed.enabled,
-      alertQueueFailedThreshold: i.queueFailed.threshold,
-      alertQueueWaitingEnabled: i.queueWaiting.enabled,
-      alertQueueWaitingThreshold: i.queueWaiting.threshold,
-    },
-    updatedBy,
-  );
-  return getAlertSettings(db);
-}
-
-export async function getSloSettings(db: DbHandle): Promise<SloSettings> {
-  const [r, s] = [await C.getById(db, ps, 'singleton'), SLO_DEFAULTS];
-  return {
-    enabled: r?.sloEnabled ?? s.enabled,
-    windowMinutes: r?.sloWindowMinutes ?? s.windowMinutes,
-    runSuccessTarget: r?.sloRunSuccessTarget === undefined ? s.runSuccessTarget : Number(r.sloRunSuccessTarget),
-    runP95LatencyMs: r?.sloRunP95LatencyMs ?? s.runP95LatencyMs,
-    queueOldestWaitMs: r?.sloQueueOldestWaitMs ?? s.queueOldestWaitMs,
-    providerErrorRateTarget:
-      r?.sloProviderErrorRateTarget === undefined ? s.providerErrorRateTarget : Number(r.sloProviderErrorRateTarget),
-  };
-}
-
-export async function updateSloSettings(db: Database, i: SloSettings, updatedBy?: string): Promise<SloSettings> {
-  await upsertPlatformSingleton(
-    db,
-    {
-      sloEnabled: i.enabled,
-      sloWindowMinutes: i.windowMinutes,
-      sloRunSuccessTarget: String(i.runSuccessTarget),
-      sloRunP95LatencyMs: i.runP95LatencyMs,
-      sloQueueOldestWaitMs: i.queueOldestWaitMs,
-      sloProviderErrorRateTarget: String(i.providerErrorRateTarget),
-    },
-    updatedBy,
-  );
-  return getSloSettings(db);
-}
-
-export const countRecentFailedRuns = (db: DbHandle, since: Date) =>
-  C.countWhere(db, ar, inArray(ar.status, [...FAILED_RUN_STATUSES]), gte(ar.endedAt, since));
+export * from './governance-settings.js';

@@ -22,6 +22,12 @@
       "entry": ["src/{runner,session-supervisor,probe,native-plugins}.ts"],
       "project": ["src/**/*.ts"]
     },
+    "packages/sdk": {
+      "project": ["src/**/*.ts"]
+    },
+    "packages/cli": {
+      "project": ["src/**/*.ts"]
+    },
     "packages/shared": {
       "project": ["src/**/*.ts"]
     },

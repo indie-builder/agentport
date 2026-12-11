@@ -599,6 +599,8 @@ const lockXactShared = async (tx: Transaction, key: string) => {
 };
 
 export const lockAgentBindings = (tx: Transaction) => lockXact(tx, AGENT_BINDINGS_LOCK_KEY);
+export const lockConcurrentRuns = (tx: Transaction, ownerBusinessId: string) =>
+  lockXact(tx, `concurrent_runs:${ownerBusinessId}`);
 export const lockAuditChain = (tx: Transaction) => lockXact(tx, 'agentport.audit-chain');
 export const lockBootstrap = (tx: Transaction) => lockXact(tx, 'agentport:bootstrap');
 export const lockDefaultRuntimeEnvironment = (tx: Transaction) => lockXact(tx, 'agentport.runtime-environment-default');

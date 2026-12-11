@@ -1,5 +1,6 @@
 import { decryptSecrets, fail, hashMcpToken } from '@agentport/core';
-import { repo } from '@agentport/db';
+import { newId, repo } from '@agentport/db';
+import { buildWebhookEventEnvelope } from '@agentport/shared';
 import { createMcpHandler, type McpHttpHandler } from '@modelcontextprotocol/server';
 
 import { bearerToken, tokenMatches } from '../../http/bearer.js';
@@ -47,20 +48,28 @@ export async function requestToolApproval(
     const owner = await repo.runs.getRunInitiator(tx, runId);
     if (owner === null) return created;
     const server = await repo.servers.getServer(tx, serverId);
+    const eventId = newId('webhookEvent');
     await repo.security.enqueueWebhookEvent(tx, {
+      eventId,
       eventType: 'approval.requested',
       sourceId: `approval:${runId}:${created.id}`,
       ownerBusinessId: owner,
-      payload: JSON.stringify({
-        runId,
-        approvalId: created.id,
-        serverId,
-        serverName: server?.name ?? null,
-        toolName: created.toolName,
-        channelId: created.channelId,
-        matchedRuleIds: decision.matchedRuleIds,
-        expiresAt: created.expiresAt?.toISOString() ?? null,
-      }),
+      payload: JSON.stringify(
+        buildWebhookEventEnvelope({
+          id: eventId,
+          type: 'approval.requested',
+          data: {
+            runId,
+            approvalId: created.id,
+            serverId,
+            serverName: server?.name ?? null,
+            toolName: created.toolName,
+            channelId: created.channelId,
+            matchedRuleIds: decision.matchedRuleIds,
+            expiresAt: created.expiresAt?.toISOString() ?? null,
+          },
+        }),
+      ),
     });
     return created;
   });

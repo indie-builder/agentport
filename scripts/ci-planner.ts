@@ -1,6 +1,6 @@
 import { availableParallelism } from 'node:os';
 
-export const BACKEND_PACKAGES = ['shared', 'contract', 'core', 'db', 'sandbox', 'worker', 'api'] as const;
+export const BACKEND_PACKAGES = ['shared', 'contract', 'core', 'db', 'sandbox', 'sdk', 'cli', 'worker', 'api'] as const;
 const WORKSPACE_PACKAGES = [...BACKEND_PACKAGES, 'web'] as const;
 type WorkspacePackage = (typeof WORKSPACE_PACKAGES)[number];
 type CiMode = 'full' | 'fast' | 'changed' | 'changed:fast';
@@ -54,11 +54,13 @@ type CiOptions = {
 };
 
 const DIRECT_DEPENDENTS: Record<WorkspacePackage, readonly WorkspacePackage[]> = {
-  shared: ['contract', 'core', 'db', 'sandbox', 'worker', 'api', 'web'],
+  shared: ['contract', 'core', 'db', 'sandbox', 'sdk', 'cli', 'worker', 'api', 'web'],
   core: ['db', 'worker', 'api', 'web'],
   contract: ['api', 'web'],
   db: ['worker', 'api'],
   sandbox: [],
+  sdk: ['cli'],
+  cli: [],
   worker: [],
   api: [],
   web: [],

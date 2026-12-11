@@ -9,8 +9,6 @@ import {
   evalDatasetSchema,
   evalRunExportSchema,
   externalRunAcceptedSchema,
-  externalRunInputSchema,
-  externalRunStatusSchema,
   inboundWebhookPayloadSchema,
   knowledgeFaqTransferDocumentSchema,
   outputContentSchema,
@@ -19,6 +17,11 @@ import {
   problemSchema,
   runDetailSchema,
   runListItemSchema,
+  WEBHOOK_API_VERSION,
+  WEBHOOK_SIGNATURE_HEADER,
+  webhookEventEnvelopeSchema,
+  type WebhookEventType,
+  webhookEventTypeSchema,
 } from '@agentport/shared';
 import { isObjectSchema, type OpenAPI, toOpenAPIParameters, toOpenAPISchema } from '@orpc/openapi';
 import { ZodToJsonSchemaConverter } from '@orpc/zod/zod4';
@@ -44,7 +47,7 @@ const ref = (name: string, s: z.ZodType): OpenAPI.ReferenceObject => {
 };
 const prob: OpenAPI.ResponseObject = {
   description: 'Problem',
-  content: { 'application/json': { schema: ref('Problem', problemSchema) } },
+  content: { 'application/problem+json': { schema: ref('Problem', problemSchema) } },
 };
 const errs = (codes: number[]) => Object.fromEntries(codes.map((c) => [c, prob]));
 const defErrs = errs([400, 401, 403, 404, 429, 500, 503]);
@@ -106,40 +109,26 @@ const int = z.number().int();
 const cnt = int.nonnegative();
 const num = z.number();
 const s = z.string();
-const sigHdr = ['X-Agentport', 'Signature'].join('-');
-const extRunInputEx = {
-  agentId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
-  message: '请汇总今日工单系统中的高优先级告警并给出处理建议',
-};
-const accNewEx = {
+const accEx = {
   runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
   conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
   status: 'queued',
-};
-const accReplayEx = { ...accNewEx, replayed: true };
-const extRunStatusEx = {
-  id: 'run_01h2xcejqtf2nbrexx3vqjhp41',
-  agentId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
-  conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
-  status: 'succeeded',
-  trigger: 'event',
-  createdAt: '2026-06-01T08:00:00.000Z',
-  startedAt: '2026-06-01T08:00:01.000Z',
-  endedAt: '2026-06-01T08:00:08.000Z',
-  error: null,
-  errorKind: null,
-  pendingAction: null,
-  costUsd: 0.0142,
-  turns: 3,
-  inputTokens: 1280,
-  outputTokens: 420,
+  metadata: { orderId: 'ORD-20260601-8842' },
 };
 const inboundWebhookEx = {
   eventId: 'evt_20260601_0001',
   message: '订单 ORD-20260601-8842 支付回调超时，请核查对账状态',
+  metadata: { orderId: 'ORD-20260601-8842' },
 };
-const accRun = jResp('ExternalRunAccepted', externalRunAcceptedSchema, false, accNewEx);
-const accRunReplay = jResp('ExternalRunAccepted', externalRunAcceptedSchema, false, accReplayEx);
+const accWh = resp(
+  'Accepted',
+  { 'application/json': { schema: ref('ExternalRunAccepted', externalRunAcceptedSchema), example: accEx } },
+  {
+    'X-Request-Id': hdr(),
+    'Idempotency-Key': hdr(),
+    'Idempotency-Replayed': hdr({ type: 'string', enum: ['true'] }),
+  },
+);
 const qCounts = z
   .object({
     waiting: int,
@@ -169,7 +158,7 @@ const RES: Record<string, OpenAPI.ResponseObject> = {
   zip: archive,
   sseChat,
   sseChan,
-  acc: accRun,
+  accWh,
   live: jRaw(oas(z.object({ status: z.literal('ok') }))),
   ready: jRaw(readyS),
   metrics: jRaw(
@@ -267,7 +256,6 @@ const RES: Record<string, OpenAPI.ResponseObject> = {
     false,
   ),
   agentExp: { ...archive, headers: { ...attach, 'X-Package-Warnings': hdr() } },
-  extRun: jResp('ExternalRunStatus', externalRunStatusSchema, false, extRunStatusEx),
 };
 
 const QUERIES: Record<string, Record<string, z.ZodType>> = {
@@ -323,26 +311,28 @@ const EXTRA: Record<string, Extra> = {
   importAgentZip: zipEx,
   exportAgentZip: c409,
   downloadAgentMemory: c409,
-  submitExternalRun: {
+  streamExternalRunEvents: {
     sec: [{ apiToken: [] }],
-    params: [hp('Idempotency-Key', false, 'req_20260601_0001')],
-    body: jReq('ExternalRunInput', externalRunInputSchema, extRunInputEx),
-    code: 202,
-    ex: { 200: accRunReplay },
-    ec: [400, 401, 403, 404, 409, 413, 429, 500, 503],
+    params: [hp('Last-Event-ID', false)],
+    ec: [400, 401, 403, 404, 429, 500, 503],
   },
-  getExternalRun: { sec: [{ apiToken: [] }], ec: [400, 401, 403, 404, 429, 500, 503] },
+  downloadExternalRunOutput: {
+    sec: [{ apiToken: [] }],
+    ec: [400, 401, 403, 404, 429, 500, 503],
+  },
   receiveInboundWebhook: {
     sec: [],
     params: [
-      hp('X-Agentport-Timestamp', true, '1780300800'),
-      hp(sigHdr, true, 'sha256=3b8f9c2a1d4e5f6a7b8c9d0e1f2a3b4c'),
+      hp(
+        WEBHOOK_SIGNATURE_HEADER,
+        true,
+        't=1780300800,v1=3b8f9c2a1d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a',
+      ),
       hp('Idempotency-Key', false, 'evt_20260601_0001'),
     ],
     body: jReq('InboundWebhookPayload', inboundWebhookPayloadSchema, inboundWebhookEx),
     code: 202,
-    ex: { 200: accRunReplay },
-    ec: [400, 401, 403, 404, 409, 413, 429, 500, 503],
+    ec: [400, 401, 403, 404, 409, 413, 422, 429, 500, 503],
   },
 };
 
@@ -380,9 +370,9 @@ const SPECS = [
   'get|/agents/{id}/export|exportAgentZip|agentExp||agents.export',
   'get|/agents/{id}/subagents/{childId}/file|downloadSubagentFile|md||agents.files.read',
   'get|/agents/{id}/memory/download|downloadAgentMemory|zip||agents.memory.read',
-  'post|/v1/runs|submitExternalRun|acc||apiToken runs.create',
-  'get|/v1/runs/{id}|getExternalRun|extRun||apiToken runs.read',
-  'post|/webhooks/inbound/{id}|receiveInboundWebhook|acc||HMAC-SHA256',
+  'get|/v1/runs/{id}/events|streamExternalRunEvents|sseChat||apiToken runs.read (SSE)',
+  'get|/v1/runs/{id}/outputs/download|downloadExternalRunOutput|dl|out|apiToken runs.read (download)',
+  'post|/webhooks/inbound/{id}|receiveInboundWebhook|accWh||HMAC-SHA256 (Agentport-Signature)',
 ];
 
 export const nativeOpenAPIPaths: OpenAPI.PathsObject = Object.fromEntries(
@@ -415,4 +405,103 @@ export const nativeOpenAPIPaths: OpenAPI.PathsObject = Object.fromEntries(
     };
     return [p, { ...(o.root ? { servers: [{ url: '/' }] } : {}), [m]: op }];
   }),
+);
+
+const webhookEventRef = ref('WebhookEvent', webhookEventEnvelopeSchema);
+const webhookExamples: Record<WebhookEventType, Record<string, unknown>> = {
+  'run.completed': {
+    runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
+    agentId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
+    conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
+    status: 'succeeded',
+    error: null,
+    metadata: { orderId: 'ORD-20260601-8842' },
+  },
+  'run.failed': {
+    runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
+    agentId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
+    conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
+    status: 'failed',
+    error: '上游模型请求失败',
+    metadata: {},
+  },
+  'run.cancelled': {
+    runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
+    agentId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
+    conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
+    status: 'cancelled',
+    error: null,
+    metadata: {},
+  },
+  'run.timeout': {
+    runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
+    agentId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
+    conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
+    status: 'timeout',
+    error: '运行超时',
+    metadata: {},
+  },
+  'approval.requested': {
+    runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
+    approvalId: 'apr_01h2xcejqtf2nbrexx3vqjhp41',
+    serverId: 'srv_01h2xcejqtf2nbrexx3vqjhp41',
+    serverName: 'ERP Connector',
+    toolName: 'refund_order',
+    channelId: null,
+    matchedRuleIds: ['tap_01h2xcejqtf2nbrexx3vqjhp41'],
+    expiresAt: '2026-06-01T08:15:00.000Z',
+  },
+  'budget.alert': {
+    kind: 'agent',
+    scopeId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
+    name: '客服巡检专家',
+    used: 85.5,
+    limit: 100,
+    metric: 'cost_usd_month',
+    tier: 'alert',
+  },
+  'webhook.test': {
+    endpointId: 'whe_01h2xcejqtf2nbrexx3vqjhp41',
+    message: 'Agentport webhook test event',
+  },
+};
+
+export const externalWebhookOpenAPI: Record<string, OpenAPI.PathItemObject> = Object.fromEntries(
+  webhookEventTypeSchema.options.map((eventType) => [
+    eventType,
+    {
+      post: {
+        operationId: `webhook.${eventType}`,
+        summary: `Outbound webhook: ${eventType}`,
+        parameters: [
+          hp(
+            WEBHOOK_SIGNATURE_HEADER,
+            true,
+            't=1780300800,v1=3b8f9c2a1d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a',
+          ),
+          hp('X-Agentport-Event', true, eventType),
+          hp('X-Agentport-Delivery', true, 'whd_01h2xcejqtf2nbrexx3vqjhp41'),
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: webhookEventRef,
+              example: {
+                id: 'evt_01h2xcejqtf2nbrexx3vqjhp41',
+                object: 'event',
+                type: eventType,
+                apiVersion: WEBHOOK_API_VERSION,
+                createdAt: '2026-06-01T08:00:08.000Z',
+                data: webhookExamples[eventType],
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: '接收方确认成功接收（任意 2xx 状态码均视为投递成功）' },
+        },
+      },
+    } satisfies OpenAPI.PathItemObject,
+  ]),
 );

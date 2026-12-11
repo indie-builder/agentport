@@ -1,0 +1,19 @@
+{
+  "name": "@agentport/sdk",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "bun ../../scripts/emit-backend-dist.ts --packages=shared,sdk",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@agentport/shared": "workspace:*"
+  }
+}

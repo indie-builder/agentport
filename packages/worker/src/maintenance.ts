@@ -171,6 +171,7 @@ async function runMaintenance(db: Database, logger: Logger, retain: Retention, w
     db,
     new Date(Date.now() - eff.runDays * DAY_MS),
   );
+  const expiredExternalKeysDeleted = await repo.security.pruneExpiredExternalRequestKeys(db);
   const convs = await db
     .select({ slug: schema.agents.slug, conversationId: schema.conversations.id })
     .from(schema.conversations)
@@ -199,6 +200,7 @@ async function runMaintenance(db: Database, logger: Logger, retain: Retention, w
     channelMessagesDeleted: prunedChannel.length,
     channelInputsCleaned,
     providerLogsDeleted,
+    expiredExternalKeysDeleted,
     durationMs: Date.now() - startedAt,
   };
   await repo.audit.writeAudit(db, logger, {

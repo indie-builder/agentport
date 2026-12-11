@@ -39,6 +39,8 @@
 | `db` | [packages/db/AGENTS.md](packages/db/AGENTS.md) | schema/repo/迁移/TypeID |
 | `shared` | [packages/shared/AGENTS.md](packages/shared/AGENTS.md) | zod 契约/事件/载荷 |
 | `sandbox` | [packages/sandbox/AGENTS.md](packages/sandbox/AGENTS.md) | supervisor/runner/权限 |
+| `sdk` | [packages/sdk/AGENTS.md](packages/sdk/AGENTS.md) | 外部 v1 SDK/SSE/Webhook 验签 |
+| `cli` | [packages/cli/AGENTS.md](packages/cli/AGENTS.md) | `agentport` 双受众 CLI |
 
 ## 协作、运行底座与交付
 

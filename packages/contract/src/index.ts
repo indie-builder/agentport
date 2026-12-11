@@ -1,10 +1,12 @@
 import * as A from './agents.js';
+import { externalV1Contract } from './external.js';
 import { knowledgeContract } from './knowledge.js';
 import * as P from './platform.js';
 import * as R from './runtime.js';
 
 export * from './agents.js';
 export * from './base.js';
+export * from './external.js';
 export * from './knowledge.js';
 export * from './platform.js';
 export * from './runtime.js';
@@ -42,6 +44,7 @@ export const apiContract: {
   security: typeof P.securityContract;
   servers: typeof R.serversContract;
   skills: typeof A.skillsContract;
+  v1: typeof externalV1Contract;
   workflows: typeof A.workflowsContract;
 } = {
   agents: A.agentsContract,
@@ -71,5 +74,6 @@ export const apiContract: {
   security: P.securityContract,
   servers: R.serversContract,
   skills: A.skillsContract,
+  v1: externalV1Contract,
   workflows: A.workflowsContract,
 };

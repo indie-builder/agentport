@@ -23,6 +23,7 @@ import { evalRouter } from '../modules/eval/router.js';
 import { governanceRouter } from '../modules/governance/router.js';
 import { registerIntegrationsHttp } from '../modules/integrations/http.js';
 import { integrationsRouter } from '../modules/integrations/router.js';
+import { v1Router } from '../modules/integrations/v1-router.js';
 import { registerKnowledgeHttp } from '../modules/knowledge/http.js';
 import { knowledgeRouter } from '../modules/knowledge/router.js';
 import { marketRouter } from '../modules/market/router.js';
@@ -92,6 +93,7 @@ export function registerRoutes(
     security: securityRouter,
     servers: serversRouter,
     skills: skillsRouter,
+    v1: v1Router,
     workflows: workflowsRouter,
   };
   registerAuthRoutes(app, bootstrap);
@@ -105,7 +107,7 @@ export function registerRoutes(
   registerEvalHttp(app);
   registerMemoryHttp(app);
   registerOutputSharesHttp(app);
-  registerIntegrationsHttp(app);
+  registerIntegrationsHttp(app, native);
   registerChatHttp(app, native);
   registerChannelsHttp(app, native);
   registerRunExportHttp(app);

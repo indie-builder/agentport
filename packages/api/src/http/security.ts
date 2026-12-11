@@ -103,12 +103,17 @@ export function createSecurity(context: AppContext) {
         retryable: true,
       });
     }
+    const remaining = Math.max(0, max - count);
     const resetSeconds = Math.max(1, Math.ceil(pttl / 1000));
     const headers = c.get('context').responseHeaders;
-    headers.set('RateLimit-Policy', `${max};w=60`);
-    headers.set('RateLimit-Limit', String(max));
-    headers.set('RateLimit-Remaining', String(Math.max(0, max - count)));
-    headers.set('RateLimit-Reset', String(resetSeconds));
+    const prevRaw = headers.get('RateLimit-Remaining');
+    const prevRemaining = prevRaw === null ? null : Number(prevRaw);
+    if (prevRemaining === null || !Number.isFinite(prevRemaining) || count > max || remaining < prevRemaining) {
+      headers.set('RateLimit-Policy', `${max};w=60`);
+      headers.set('RateLimit-Limit', String(max));
+      headers.set('RateLimit-Remaining', String(remaining));
+      headers.set('RateLimit-Reset', String(resetSeconds));
+    }
     if (count > max) {
       headers.set('Retry-After', String(resetSeconds));
       throw new AppError('RATE_LIMITED', '请求过于频繁，请稍后再试', { retryable: true });

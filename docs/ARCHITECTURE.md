@@ -4,7 +4,7 @@
 
 ## 1. 分层
 
-8 包严格单向 DAG（边界与无环约束由 `scripts/contract/rules-boundaries.ts` 强检，各包细节见对应 `packages/*/AGENTS.md`），进程间仅通过 PostgreSQL、Redis、HTTP 通信：
+10 包严格单向 DAG（边界与无环约束由 `scripts/contract/rules-boundaries.ts` 强检，各包细节见对应 `packages/*/AGENTS.md`），进程间仅通过 PostgreSQL、Redis、HTTP 通信：
 
 | 包 | 职责 |
 |---|---|
@@ -15,6 +15,8 @@
 | `api` | `Bun.serve` + Hono + oRPC、Better Auth、MCP 端点、SSE、入队 |
 | `worker` | BullMQ 队列消费、每轮工作区渲染、会话沙盒生命周期、模型凭证代理、维护与对账 |
 | `sandbox` | 容器内 `session-supervisor` 常驻 + 每轮新 `runner`（Claude Agent SDK）、`probe`、`native-plugins` |
+| `sdk` | `@agentport/sdk`：跨 Bun/Node 24/Browser 的外部 v1 API 客户端（指数退避重试、自动幂等键、SSE 断线续传、`crypto.subtle` Webhook 验签） |
+| `cli` | `@agentport/cli`：`agentport` 双受众 CLI（TTY 表格/`--json` 与 NDJSON、`listen` 事件转发、`webhooks verify` 离线验签） |
 | `web` | React 19 + Vite SPA，生产由 api 经 `WEB_DIST=/app/web` 静态托管 |
 
 - 依赖源码位于 `packages/<pkg>/node_modules/<name>`（`bun pm ls` 查解析结果）。
@@ -32,7 +34,7 @@
 ### 1.3 API 组织与 HTTP 契约
 
 - 按 HTTP 业务域组织于 `packages/api/src/modules/<domain>/`：`router.ts`（oRPC 薄适配：授权、对象范围、状态转换与错误）、`use-cases.ts`（仅多步编排）、`http.ts`（原生 `Request`/`Response`：auth、MCP、SSE、文件/ZIP）、`access.ts`（对象授权）。无 DDD 分层或仓储接口。
-- 契约位于 `packages/contract/src/<domain>.ts`，同时导出 OpenAPI 3.1.1（`/api/openapi.json`）与 `/api/docs`。校验、错误与分页细则见 [VALIDATION.md](VALIDATION.md)。
+- 契约位于 `packages/contract/src/<domain>.ts`，同时导出完整 OpenAPI 3.1.1（`/api/openapi.json` + `/api/docs`）与公开外部集成契约（`/api/v1/openapi.json` + `/api/v1/docs`，覆盖 `/v1/agents`、`/v1/runs`、`/v1/runs/{id}`、`/v1/runs/{id}/cancel`、`/v1/runs/{id}/instructions`、`/v1/runs/{id}/events`、`/v1/runs/{id}/outputs/download`、`/webhooks/inbound/{id}` 与顶层 7 类 `webhooks`），由 `bun run lint:openapi`（`scripts/check-openapi-v1.ts`）强检。校验、错误与分页细则见 [VALIDATION.md](VALIDATION.md)。
 - 治理与权限：`departments`、`department_members`、`resource_grants`、`budget_limits` 承载部门、对象授权与月度预算（按已结算成本准入检查，不预占在途费用）；交接清单单事务转交负责人与定时任务身份；删除账户同事务吊销其 API token 并停用 webhook。
 
 ## 2. 运行时拓扑与命名运行环境
@@ -48,7 +50,7 @@
 2. **原生任务清单（`TodoWrite`）**：按运行配置启用，快照随 SSE 与消息持久化，停止/失败不改写步骤状态。
 3. **会话成果**：沙盒写 `/mnt/outputs`（`session-sandboxes/<convId>/outputs`），停稳后 `captureOutputDraft` 发布不可变快照到 `conversation-outputs/<convId>/runs/<runId>/`；支持预览（Markdown/源码/PNG·JPEG·GIF·WebP/PDF，HTML·SVG 仅源码）、下载、版本切换、基于旧版修改与固定版本公开分享 `/s/<shareId>#<token>`（`output_shares` 校验 token + 未撤销 + sha256）。
 4. **澄清提问与附件**：`AskUserQuestion` 走 `canUseTool` 挂起同一次调用（`dontAsk` 拒绝）；随消息上传的文本/图片/PDF 持久化于 `conversation-inputs/<convId>/` 并只读挂 `/mnt/inputs`（合计 ≤10 MiB）。
-5. **频道、通知与外部集成**：频道支持多人与多专家 `@` 唤醒（`channel_wakes` 幂等键）、消息追加 seq 流与强制 `proposal_only` 只读记忆；全局通知/待办按 `businessId` 隔离；定时任务走 BullMQ Job Scheduler（队列积压 >100 跳过）；外部触发提供 API token（`atk_`）、入站/出站 Webhook 与运行中补充指令（`run_instructions`）。
+5. **频道、通知与外部集成**：频道支持多人与多专家 `@` 唤醒（`channel_wakes` 幂等键）、消息追加 seq 流与强制 `proposal_only` 只读记忆；全局通知/待办按 `businessId` 隔离；定时任务走 BullMQ Job Scheduler（队列积压 >100 跳过）；外部集成提供受限 API token（`atk_`）、`/api/v1/*` 闭环端点、统一 `WebhookEvent` 信封（`object: "event"`、`apiVersion`）、`Agentport-Signature` 多密钥轮换签名、实时事件流 `GET /api/integrations/events/stream` 与 `@agentport/sdk` / `@agentport/cli`。
 6. **发布与发现**：专家发布冻结不可变定义快照，支持回滚、收藏、标签、归档与软删除恢复；统一搜索 `GET /api/search` 按资源类型独立过滤权限。
 
 ## 4. 三类 MCP 与 Wren 数据语义层

@@ -1,5 +1,5 @@
 import type { Logger } from '@agentport/core/logger';
-import { type Database, repo, schema } from '@agentport/db';
+import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, eq, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 
@@ -36,6 +36,7 @@ interface RunTerminalRow {
   departmentId: string | null;
   trigger: typeof AR.$inferSelect.trigger;
   costUsd: string | null;
+  metadata: Record<string, string>;
 }
 
 export async function claimRunTerminal(input: {
@@ -83,10 +84,11 @@ export async function claimRunTerminal(input: {
         scheduleId: AR.scheduleId,
         trigger: AR.trigger,
         costUsd: AR.costUsd,
+        metadata: AR.metadata,
       });
     if (row?.initiatedBy) {
       await repo.security.enqueueWebhookEvent(tx, {
-        ...S.buildRunWebhookEvent(input, row),
+        ...S.buildRunWebhookEvent({ status: input.status, error: input.error, eventId: newId('webhookEvent') }, row),
         ownerBusinessId: row.initiatedBy,
       });
     }
@@ -170,19 +172,27 @@ export async function notifyRunTerminal(
             link: `/agents/${row.agentId}`,
             sourceId,
           });
+          const eventId = newId('webhookEvent');
           await repo.security.enqueueWebhookEvent(tx, {
+            eventId,
             eventType: 'budget.alert',
             sourceId,
             ownerBusinessId: agent.ownerBusinessId,
-            payload: JSON.stringify({
-              kind: 'agent',
-              scopeId: row.agentId,
-              name: agent.name,
-              used: spent,
-              limit: b.limit,
-              metric: 'cost_usd_month',
-              tier,
-            }),
+            payload: JSON.stringify(
+              S.buildWebhookEventEnvelope({
+                id: eventId,
+                type: 'budget.alert',
+                data: {
+                  kind: 'agent',
+                  scopeId: row.agentId,
+                  name: agent.name,
+                  used: spent,
+                  limit: b.limit,
+                  metric: 'cost_usd_month',
+                  tier,
+                },
+              }),
+            ),
           });
         });
       }),

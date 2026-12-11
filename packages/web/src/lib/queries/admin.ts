@@ -184,18 +184,49 @@ export const useUpdateAlertSettings = F.bodyM(g.alerts.update, (c, s) => c.setQu
 const IK = {
   tokens: ['integrations', 'tokens'] as const,
   webhooks: ['integrations', 'webhooks'] as const,
+  deliveriesAll: (id: string) => ['integrations', 'webhooks', id, 'deliveries'] as const,
+  deliveries: (id: string, status?: S.WebhookDeliveryStatus) =>
+    ['integrations', 'webhooks', id, 'deliveries', status ?? 'all'] as const,
 };
 export const useApiTokens = F.flatQ(IK.tokens, rpc.integrations.tokens.list, 50, { staleTime: 0 });
 export const useWebhookEndpoints = F.flatQ(IK.webhooks, rpc.integrations.webhooks.list, 50, {
   staleTime: 0,
 });
+export const useWebhookDeliveries = (endpointId: string | null, status?: S.WebhookDeliveryStatus) =>
+  F.useFlat(
+    IK.deliveries(endpointId ?? '', status),
+    (c, s) =>
+      rpc.integrations.webhooks.deliveries(
+        {
+          params: { id: endpointId ?? '' },
+          query: F.pg(20, c, status ? { status } : {}),
+        },
+        F.sig(s),
+      ),
+    { enabled: endpointId !== null, staleTime: 0 },
+  );
 export const useCreateApiToken = F.bodyM(rpc.integrations.tokens.create, [IK.tokens], {
+  gcTime: 0,
+});
+export const useRotateApiToken = F.idInM(rpc.integrations.tokens.rotate, [IK.tokens], {
   gcTime: 0,
 });
 export const useRevokeApiToken = F.idM(rpc.integrations.tokens.revoke, [IK.tokens]);
 export const useCreateWebhookEndpoint = F.bodyM(rpc.integrations.webhooks.create, [IK.webhooks], {
   gcTime: 0,
 });
+export const useUpdateWebhookEndpoint = F.idPatM(rpc.integrations.webhooks.update, [IK.webhooks]);
+export const useRotateWebhookSecret = F.idInM(rpc.integrations.webhooks.rotateSecret, [IK.webhooks], {
+  gcTime: 0,
+});
+export const useTestWebhookEndpoint = F.idM(rpc.integrations.webhooks.test, (c, _d, id) =>
+  F.inv(c, IK.deliveriesAll(id), IK.webhooks),
+);
+export const useRedeliverWebhook = F.mut(
+  (v: { id: string; deliveryId: string }) =>
+    rpc.integrations.webhooks.redeliver({ params: { id: v.id, deliveryId: v.deliveryId } }),
+  (c, _d, v) => F.inv(c, IK.deliveriesAll(v.id), IK.webhooks),
+);
 export const useRemoveWebhookEndpoint = F.idM(rpc.integrations.webhooks.remove, [IK.webhooks]);
 
 const observabilityKeys = {

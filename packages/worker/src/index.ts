@@ -180,6 +180,7 @@ const webhookRec = startWebhookDeliveryReconciler({
   secretKey: cfg.APP_SECRET_KEY,
   nodeEnv: cfg.NODE_ENV,
   allowlist: cfg.WEBHOOK_PRIVATE_HOST_ALLOWLIST,
+  redisUrl: cfg.REDIS_URL,
 });
 const runRec = startReconciler({
   ...base,
