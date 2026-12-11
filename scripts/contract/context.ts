@@ -499,6 +499,8 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
     dbFiles: pkgSrc('db/src', /\.ts$/),
     dbSchemaFiles: pkgSrc('db/src/schema', /\.ts$/),
     sandboxFiles: pkgSrc('sandbox/src'),
+    sdkFiles: pkgSrc('sdk/src', /\.ts$/),
+    cliFiles: pkgSrc('cli/src', /\.ts$/),
   };
 }
 

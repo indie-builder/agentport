@@ -1,4 +1,4 @@
-import { AppError, fail, messageText, notFound, ORIGINAL_RUN_UNAVAILABLE_MESSAGE } from '@agentport/core';
+import { AppError, fail, messageText, notFound } from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import {
   type AccessFilter,
@@ -35,6 +35,15 @@ import * as S from '../schema.js';
 import { ownerScopeWhere } from './access.js';
 import { getAgentServerIds, getAgentVersion, isAgentInactive } from './agents.js';
 import { channelMemberRole, lockChannelRow } from './channels.js';
+import {
+  assertOwnerConcurrencyLimit,
+  claimExternalRequestKey,
+  countActiveRunsByOwner,
+  type ExternalRequest,
+  findExternalRequestRun,
+  linkExternalRequestRun,
+  TOKEN_CONCURRENCY_LIMIT_MESSAGE,
+} from './chat-external.js';
 import * as C from './crud.js';
 import { assertRunBudget, getDepartmentIdForBusinessId } from './governance.js';
 import { containsPattern } from './like.js';
@@ -58,22 +67,23 @@ const {
   channelAgentBindings: cab,
   channelMessages: chm,
   conversations: cv,
-  externalRequestKeys: erk,
   messages: msg,
   outputShares: os,
   servers: sv,
 } = S;
 
-export { messageText };
+export {
+  countActiveRunsByOwner,
+  type ExternalRequest,
+  findExternalRequestRun,
+  messageText,
+  TOKEN_CONCURRENCY_LIMIT_MESSAGE,
+};
 
 export type Conversation = typeof cv.$inferSelect;
 export type Message = typeof msg.$inferSelect;
 export type AgentRun = typeof ar.$inferSelect;
 export type OutputShareRow = typeof os.$inferSelect;
-export type ExternalRequest = Pick<
-  typeof erk.$inferInsert,
-  'sourceKind' | 'sourceId' | 'idempotencyKey' | 'requestHash'
->;
 export type ConversationDeletionInput = { id: string; access: AccessFilter };
 export type ConversationDeletionSnapshot = {
   id: string;
@@ -561,6 +571,7 @@ export const createRun = (
     subject: ExecutionSubject;
     channelId?: string;
     channelTriggerMessageId?: string;
+    metadata?: Record<string, string>;
   },
 ) =>
   C.insertOne(db, ar, {
@@ -569,6 +580,7 @@ export const createRun = (
     conversationId: rest.conversationId,
     agentId: rest.agentId,
     status: 'queued',
+    metadata: rest.metadata ?? {},
     ...runSubj(subject),
   });
 
@@ -604,22 +616,6 @@ export const cancelRun = (db: Database, id: string) =>
     eq(ar.id, id),
     inArray(ar.status, [...ACTIVE_RUN_STATUSES]),
   );
-
-export async function findExternalRequestRun(db: DbHandle, r: ExternalRequest) {
-  const [ex] = await db
-    .select({ requestHash: erk.requestHash, runId: erk.runId, run: ar })
-    .from(erk)
-    .leftJoin(ar, eq(ar.id, erk.runId))
-    .where(
-      and(eq(erk.sourceKind, r.sourceKind), eq(erk.sourceId, r.sourceId), eq(erk.idempotencyKey, r.idempotencyKey)),
-    )
-    .limit(1);
-  if (!ex) return null;
-  if (ex.requestHash !== r.requestHash) fail('CONFLICT', '同一幂等键已用于不同的请求');
-  if (ex.runId === null) fail('CONFLICT', '同一幂等键的请求仍在处理中，请稍后重试');
-  if (ex.run === null) fail('CONFLICT', ORIGINAL_RUN_UNAVAILABLE_MESSAGE);
-  return ex.run;
-}
 
 // ── Chat Admission ──
 
@@ -689,6 +685,8 @@ export async function admitChatRun(
     policyEventId?: string;
     consumePolicyApprovalId?: string;
     externalRequest?: ExternalRequest;
+    maxConcurrentRuns?: number | null;
+    metadata?: Record<string, string>;
   },
 ): Promise<{
   run: AgentRun;
@@ -698,18 +696,17 @@ export async function admitChatRun(
   replayed?: true;
 }> {
   return db.transaction(async (tx) => {
-    let externalRequestId: string | undefined;
-    if (input.externalRequest) {
-      const ins = await C.insertIgnore(tx, erk, {
-        id: newId('externalRequest'),
-        ...input.externalRequest,
-      });
-      if (ins) externalRequestId = ins.id;
-      else {
-        const ex = await findExternalRequestRun(tx, input.externalRequest);
-        if (!ex) fail('CONFLICT', '同一幂等键已用于不同的请求');
-        return { run: ex, conversationId: ex.conversationId, userMessageUuid: '', replayed: true };
-      }
+    const ext = input.externalRequest ? await claimExternalRequestKey(tx, input.externalRequest) : undefined;
+    if (ext && 'replayedRun' in ext) {
+      return {
+        run: ext.replayedRun,
+        conversationId: ext.replayedRun.conversationId,
+        userMessageUuid: '',
+        replayed: true,
+      };
+    }
+    if (input.maxConcurrentRuns != null && input.subject.kind === 'user') {
+      await assertOwnerConcurrencyLimit(tx, input.subject.businessId, input.maxConcurrentRuns);
     }
 
     const def =
@@ -905,6 +902,7 @@ export async function admitChatRun(
           : { trigger: input.trigger }),
       ...(input.agentVersion === undefined ? {} : { agentVersion: input.agentVersion }),
       ...(input.definitionSnapshot === undefined ? {} : { definitionSnapshot: input.definitionSnapshot }),
+      ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
     });
     if (input.consumePolicyApprovalId !== undefined)
       await linkPolicyApprovalToRun(tx, input.consumePolicyApprovalId, run.id);
@@ -927,7 +925,7 @@ export async function admitChatRun(
         ...(input.channel ? { channelMessageId: input.channel.channelMessageId } : {}),
       });
     }
-    if (externalRequestId) await tx.update(erk).set({ runId: run.id }).where(eq(erk.id, externalRequestId));
+    if (ext) await linkExternalRequestRun(tx, ext.id, run.id);
     return {
       run,
       conversationId,

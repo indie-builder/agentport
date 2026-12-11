@@ -187,6 +187,8 @@ type StartOpts = {
   trigger?: 'chat' | 'event';
   auditInput?: Rec;
   externalRequest?: repo.chat.ExternalRequest;
+  maxConcurrentRuns?: number | null;
+  metadata?: Record<string, string>;
   recovery?: StartRunRecovery;
   onAdmitted?: (recovery: StartRunRecovery) => Promise<void>;
 };
@@ -308,6 +310,8 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
     const opt = {
       ...(reqCid && { conversationId: reqCid }),
       ...(extReq && { externalRequest: extReq }),
+      ...(opts?.maxConcurrentRuns !== undefined && { maxConcurrentRuns: opts.maxConcurrentRuns }),
+      ...(opts?.metadata !== undefined && { metadata: opts.metadata }),
     };
     admitted = await chat.admitChatRun(d.db, { ...base, ...admitMeta(agent, pol), ...opt });
   } catch (err) {

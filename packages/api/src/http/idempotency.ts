@@ -1,5 +1,10 @@
 import { AppError, canonicalJson, fail, sha256Hex } from '@agentport/core';
-import { IDEMPOTENCY_KEY_INVALID_MESSAGE, isValidIdempotencyKey } from '@agentport/shared';
+import {
+  IDEMPOTENCY_CONFLICT_MESSAGE,
+  IDEMPOTENCY_IN_PROGRESS_MESSAGE,
+  IDEMPOTENCY_KEY_INVALID_MESSAGE,
+  isValidIdempotencyKey,
+} from '@agentport/shared';
 import { RedisClient } from 'bun';
 
 import type { RequestContext } from './context.js';
@@ -7,8 +12,6 @@ import { SERVICE_UNAVAILABLE_MESSAGE } from './errors.js';
 
 const IN_PROGRESS_TTL_SECONDS = 60;
 const COMPLETED_TTL_SECONDS = 86_400;
-const IDEMPOTENCY_CONFLICT_MESSAGE = '同一幂等键已用于不同的请求';
-const IDEMPOTENCY_IN_PROGRESS_MESSAGE = '同一幂等键的请求仍在处理中，请稍后重试';
 const RELEASE_LOCK_LUA =
   "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
 const COMMIT_DONE_LUA =
@@ -98,8 +101,14 @@ export function readIdempotencyKey(ctx: RequestContext): string | undefined {
   if (!isValidIdempotencyKey(raw)) {
     fail('INVALID_INPUT', IDEMPOTENCY_KEY_INVALID_MESSAGE, { path: '/headers/idempotency-key' });
   }
+  ctx.responseHeaders.set('idempotency-key', raw);
   return raw;
 }
+
+const failInProgress = (ctx: RequestContext): never => {
+  ctx.responseHeaders.set('retry-after', '2');
+  return fail('IDEMPOTENCY_IN_PROGRESS', IDEMPOTENCY_IN_PROGRESS_MESSAGE);
+};
 
 export async function withIdempotency<T, R = never>(
   ctx: RequestContext,
@@ -143,15 +152,15 @@ export async function withIdempotency<T, R = never>(
     }
 
     if (!acquired) {
-      if (raw === null) fail('CONFLICT', IDEMPOTENCY_IN_PROGRESS_MESSAGE);
+      if (raw === null) return failInProgress(ctx);
       let existing: IdempotencyRecord<T, R>;
       try {
         existing = JSON.parse(raw) as IdempotencyRecord<T, R>;
       } catch (err) {
         throw new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { cause: err, retryable: true });
       }
-      if (existing.requestHash !== requestHash) fail('CONFLICT', IDEMPOTENCY_CONFLICT_MESSAGE);
-      if (existing.state === 'in_progress') fail('CONFLICT', IDEMPOTENCY_IN_PROGRESS_MESSAGE);
+      if (existing.requestHash !== requestHash) fail('IDEMPOTENCY_KEY_CONFLICT', IDEMPOTENCY_CONFLICT_MESSAGE);
+      if (existing.state === 'in_progress') return failInProgress(ctx);
       if (existing.state === 'retry') {
         let claimed: unknown;
         try {
@@ -159,7 +168,7 @@ export async function withIdempotency<T, R = never>(
         } catch (err) {
           throw new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { cause: err, retryable: true });
         }
-        if (Number(claimed) !== 1) fail('CONFLICT', IDEMPOTENCY_IN_PROGRESS_MESSAGE);
+        if (Number(claimed) !== 1) return failInProgress(ctx);
         recovery = existing.recovery;
       } else {
         ctx.responseHeaders.set('idempotency-replayed', 'true');

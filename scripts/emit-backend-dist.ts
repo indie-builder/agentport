@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   type FSWatcher,
   mkdirSync,
@@ -135,8 +136,16 @@ export async function emitBackendDist(opts: EmitBackendDistOptions = {}): Promis
       try {
         if (input.kind === 'ts') {
           const srcText = await Bun.file(input.srcPath).text();
+          const shebangEnd = srcText.startsWith('#!') ? srcText.indexOf('\n') : -1;
+          const shebang = srcText.startsWith('#!')
+            ? shebangEnd === -1
+              ? `${srcText}\n`
+              : srcText.slice(0, shebangEnd + 1)
+            : '';
           const js = transpiler.transformSync(srcText);
-          await Bun.write(tmpPath, js.length > 0 ? js : 'export {};\n');
+          const body = js.length > 0 ? js : 'export {};\n';
+          await Bun.write(tmpPath, shebang && !body.startsWith('#!') ? `${shebang}${body}` : body);
+          if (shebang) chmodSync(tmpPath, 0o755);
           renameSync(tmpPath, input.outPath);
           emitted += 1;
         } else {

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
-export const BACKEND_DIST_PACKAGES = ['shared', 'contract', 'core', 'db', 'sandbox'] as const;
+export const BACKEND_DIST_PACKAGES = ['shared', 'contract', 'core', 'db', 'sandbox', 'sdk', 'cli'] as const;
 
 export interface PackageDistInput {
   kind: 'ts' | 'json';

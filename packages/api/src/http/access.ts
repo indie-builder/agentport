@@ -23,6 +23,22 @@ import { FORBIDDEN_MESSAGE, NOT_LOGGED_IN_MESSAGE, OBJECT_MISSING_MESSAGE } from
 type UserPrincipal = Extract<Principal, { kind: 'user' }>;
 type AgentRelation = Awaited<ReturnType<typeof repo.access.getAgentRelation>>;
 
+export async function principalOf(
+  ctx: Pick<RequestContext, 'db'>,
+  user: { id: string; businessId: string; name: string; username?: string | null | undefined },
+): Promise<UserPrincipal> {
+  const { roles, grants } = await repo.access.getUserAccess(ctx.db, user.businessId);
+  return {
+    kind: 'user',
+    authUserId: user.id,
+    businessId: user.businessId,
+    username: user.username ?? '',
+    name: user.name,
+    roles,
+    grants,
+  };
+}
+
 export function requireUser(ctx: RequestContext): UserPrincipal {
   const p = ctx.principal;
   if (!p) throw new AppError('UNAUTHORIZED', NOT_LOGGED_IN_MESSAGE);

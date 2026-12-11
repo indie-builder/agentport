@@ -1,4 +1,4 @@
-import { AppError, fail, mergeToolSteps, providerRouteDestination, toStep } from '@agentport/core';
+import { AppError, mergeToolSteps, toStep } from '@agentport/core';
 import {
   type AccessFilter,
   type AgentDefinition,
@@ -8,14 +8,9 @@ import {
   decodeCursor,
   encodeCursor,
   isActiveRunStatus,
-  type NativeQuestions,
-  type PublicQuestionResponse,
-  questionPhase,
-  questionResponseSchema,
   type ResolvedRuntimeEnvironment,
   type RunErrorKind,
   type RunPendingAction,
-  type RunQuestion,
   type RunStatus,
   type RunStep,
   type RunTrigger,
@@ -37,15 +32,8 @@ import {
   markChannelWakeEnqueued,
 } from './crud.js';
 import { markBySource } from './ops.js';
-import { getModelProvider } from './platform.js';
-import {
-  consumePolicyApproval,
-  enqueueWebhookEvent,
-  getApprovedPolicyApprovalForConversation,
-  getApprovedPolicyApprovalForRun,
-  linkPolicyApprovalToRun,
-  POLICY_APPROVAL_STALE_MESSAGE,
-} from './security.js';
+import { consumeInstructionPolicyApproval } from './runs-policy.js';
+import { enqueueWebhookEvent } from './security.js';
 
 const {
   agentRuns: ar,
@@ -339,8 +327,11 @@ export const getRunAgentId = async (db: DbHandle, runId: string) => (await C.get
 export const isRunBoundToServer = (db: DbHandle, runId: string, serverId: string) =>
   C.existsWhere(db, ar, eq(ar.id, runId), runServerScope(serverId));
 
-const unstartedCols = C.pickCols(ar, 'id', 'agentId', 'conversationId', 'channelId', 'initiatedBy');
-type FailedUnstarted = Pick<typeof ar.$inferSelect, 'id' | 'agentId' | 'conversationId' | 'channelId' | 'initiatedBy'>;
+const unstartedCols = C.pickCols(ar, 'id', 'agentId', 'conversationId', 'channelId', 'initiatedBy', 'metadata');
+type FailedUnstarted = Pick<
+  typeof ar.$inferSelect,
+  'id' | 'agentId' | 'conversationId' | 'channelId' | 'initiatedBy' | 'metadata'
+>;
 
 export const failUnstartedRun = (
   db: DbHandle,
@@ -367,7 +358,7 @@ export const failUnstartedRun = (
     await afterFail?.(tx, failed);
     if (failed.initiatedBy !== null)
       await enqueueWebhookEvent(tx, {
-        ...buildRunWebhookEvent({ status: 'failed', error: i.error }, failed),
+        ...buildRunWebhookEvent({ status: 'failed', error: i.error, eventId: newId('webhookEvent') }, failed),
         ownerBusinessId: failed.initiatedBy,
       });
     return failed;
@@ -384,7 +375,7 @@ export const cancelQueuedRun = (db: DbHandle, runId: string) =>
     if (q.channelId !== null) await requeueUndeliveredInstructionWakes(tx, { runId: q.id, agentId: q.agentId });
     if (q.initiatedBy !== null)
       await enqueueWebhookEvent(tx, {
-        ...buildRunWebhookEvent({ status: 'cancelled', error: null }, q),
+        ...buildRunWebhookEvent({ status: 'cancelled', error: null, eventId: newId('webhookEvent') }, q),
         ownerBusinessId: q.initiatedBy,
       });
     return q;
@@ -788,22 +779,10 @@ export const createRunInstruction = (
     if (!run || !isActiveRunStatus(run.status)) return 'run_ended' as const;
     if (!(await markChannelWakeEnqueued(tx, i.wake))) return 'claim_lost' as const;
     if (i.consumePolicyApprovalId !== undefined) {
-      let destination = (await getApprovedPolicyApprovalForConversation(tx, run.conversationId))?.destination ?? null;
-      if (destination === null) {
-        if (run.servedProviderId === null && run.providerId !== null)
-          fail('CONTENT_BLOCKED', '运行尚未开始使用模型供应商，请稍后重试');
-        const provider = run.servedProviderId === null ? null : await getModelProvider(tx, run.servedProviderId);
-        if (run.servedProviderId !== null && provider === null)
-          fail('CONTENT_BLOCKED', '追加指令审批的目标与当前运行不一致');
-        destination = provider === null ? i.fallbackDestination : providerRouteDestination(provider);
-      }
-      const approvedRoute = await getApprovedPolicyApprovalForRun(tx, i.runId);
-      if (approvedRoute !== null && approvedRoute.destination !== destination)
-        fail('CONTENT_BLOCKED', '追加指令审批的目标与当前运行不一致');
-      const consumed = await consumePolicyApproval(tx, i.consumePolicyApprovalId, destination);
-      if (consumed === null || consumed.runId !== i.runId)
-        fail('CONTENT_APPROVAL_REQUIRED', POLICY_APPROVAL_STALE_MESSAGE);
-      await linkPolicyApprovalToRun(tx, i.consumePolicyApprovalId, i.runId);
+      await consumeInstructionPolicyApproval(tx, run, {
+        approvalId: i.consumePolicyApprovalId,
+        fallbackDestination: i.fallbackDestination,
+      });
     }
     await tx
       .insert(ri)
@@ -822,8 +801,9 @@ export async function requeueUndeliveredInstructionWakes(db: DbHandle, i: { runI
   const rows = await db
     .select({ channelMessageId: ri.channelMessageId })
     .from(ri)
-    .where(and(eq(ri.runId, i.runId), isNull(ri.deliveredAt)));
-  if (rows.length === 0) return 0;
+    .where(and(eq(ri.runId, i.runId), isNull(ri.deliveredAt), isNotNull(ri.channelMessageId)));
+  const channelMessageIds = rows.flatMap((r) => (r.channelMessageId !== null ? [r.channelMessageId] : []));
+  if (channelMessageIds.length === 0) return 0;
   return C.updateCount(
     db,
     cw,
@@ -835,10 +815,7 @@ export async function requeueUndeliveredInstructionWakes(db: DbHandle, i: { runI
       lastError: '运行已结束，追加指令未送达，已重新唤醒',
     },
     eq(cw.agentId, i.agentId),
-    inArray(
-      cw.channelMessageId,
-      rows.map((r) => r.channelMessageId),
-    ),
+    inArray(cw.channelMessageId, channelMessageIds),
     eq(cw.status, 'enqueued'),
   );
 }
@@ -864,143 +841,5 @@ export const markRunInstructionDelivered = (db: DbHandle, id: string) =>
     .where(and(eq(ri.id, id), isNull(ri.deliveredAt)))
     .then(() => undefined);
 
-// ── Run questions ─────────────────────────────────────────────────────────────
-
-const expiredQuestion = (now: Date) => ({ status: 'expired' as const, closeReason: '超时未回答', resolvedAt: now });
-const toRunQuestion = (r: typeof rq.$inferSelect): RunQuestion => ({
-  ...C.pickCols(r, 'requestId', 'runId', 'toolUseId', 'questions', 'status', 'answers', 'closeReason'),
-  createdAt: r.createdAt.toISOString(),
-  resolvedAt: r.resolvedAt?.toISOString() ?? null,
-  expiresAt: r.expiresAt.toISOString(),
-});
-
-export const createQuestion = async (
-  db: Database,
-  i: { runId: string; requestId: string; toolUseId: string; questions: NativeQuestions; expiresAt: Date },
-) => {
-  const row =
-    (await C.insertIgnore(db, rq, { id: newId('question'), ...i })) ??
-    (await C.getOne(db, rq, eq(rq.runId, i.runId), eq(rq.requestId, i.requestId)));
-  if (!row) fail('INTERNAL_ERROR', '提问记录写入失败');
-  return toRunQuestion(row);
-};
-
-export const listQuestions = async (db: Database, runId: string) =>
-  (await C.listRows(db, rq, { where: [eq(rq.runId, runId)], orderBy: [asc(rq.createdAt), asc(rq.id)] })).map(
-    toRunQuestion,
-  );
-
-export async function expireStaleQuestions(db: Database, i: { runId: string; now?: Date }) {
-  const now = i.now ?? new Date();
-  return (
-    await db
-      .update(rq)
-      .set(expiredQuestion(now))
-      .where(and(eq(rq.runId, i.runId), eq(rq.status, 'pending'), lte(rq.expiresAt, now)))
-      .returning()
-  ).map(toRunQuestion);
-}
-
-export function buildQuestionAnswers(
-  questions: NativeQuestions,
-  response: Extract<PublicQuestionResponse, { answers: Record<string, string> }>,
-) {
-  const choices = response.choices ?? {};
-  const expected = new Set(questions.map((_, i) => String(i)));
-  const keys = new Set([...Object.keys(response.answers), ...Object.keys(choices)]);
-  if (keys.size !== expected.size || [...keys].some((k) => !expected.has(k)))
-    fail('CONFLICT', '回答必须对应本次提问的每个问题，不能缺项或夹带额外问题');
-  const answers = Object.fromEntries(
-    questions.map((item, idx) => {
-      const key = String(idx);
-      const text = response.answers[key];
-      const selected = choices[key] ?? [];
-      if (text !== undefined && text.trim().length === 0) fail('CONFLICT', '回答不能为空');
-      const labels = selected.map((val) => {
-        const opt = item.options.find((_, oi) => String(oi) === val);
-        if (!opt) fail('CONFLICT', '选项必须对应本次提问的有效选项');
-        return opt.label;
-      });
-      if (new Set(selected).size !== selected.length) fail('CONFLICT', '选项不能重复');
-      if (!item.multiSelect && (selected.length > 1 || (selected.length > 0 && text !== undefined)))
-        fail('CONFLICT', '单选问题只能选择一个选项或填写其他回答');
-      const answer = [...labels, ...(text === undefined ? [] : [text])].join(', ');
-      if (!answer) fail('CONFLICT', '回答不能为空');
-      return [item.question, answer];
-    }),
-  );
-  const parsed = questionResponseSchema.safeParse({ answers });
-  if (!parsed.success) fail('CONFLICT', parsed.error.issues[0]?.message ?? '回答内容超出大小限制');
-  return answers;
-}
-
-export async function respondToQuestion(
-  db: Database,
-  runId: string,
-  requestId: string,
-  response: PublicQuestionResponse,
-): Promise<RunQuestion | null> {
-  const res = await db.transaction(async (tx) => {
-    const run = await C.forUpd(tx, ar, eq(ar.id, runId));
-    if (!run) return null;
-    const row = await C.forUpd(tx, rq, eq(rq.runId, runId), eq(rq.requestId, requestId));
-    if (!row) return null;
-    const answers = 'decline' in response ? null : buildQuestionAnswers(row.questions, response);
-    const same =
-      'decline' in response
-        ? row.status === 'declined'
-        : row.status === 'answered' &&
-          answers !== null &&
-          row.answers !== null &&
-          Object.keys(row.answers).length === Object.keys(answers).length &&
-          Object.keys(answers).every((k) => row.answers?.[k] === answers[k]);
-    if (row.status !== 'pending') {
-      if (same) return { question: toRunQuestion(row) };
-      fail(
-        'CONFLICT',
-        row.status === 'closed'
-          ? '这次提问已关闭，无法回答'
-          : row.status === 'expired'
-            ? '这次提问已过期，无法回答'
-            : '这次提问已经回答过，不能覆盖',
-      );
-    }
-    if (run.status !== 'running') fail('CONFLICT', '运行已结束，无法回答这次提问');
-    if (questionPhase(row) !== 'pending') {
-      await tx
-        .update(rq)
-        .set(expiredQuestion(new Date()))
-        .where(and(eq(rq.id, row.id), eq(rq.status, 'pending')));
-      return { expired: true as const };
-    }
-    const updated = await C.updateById(tx, rq, row.id, {
-      status: answers === null ? 'declined' : 'answered',
-      answers,
-      resolvedAt: new Date(),
-      closeReason: null,
-    });
-    if (!updated) fail('INTERNAL_ERROR', '回答写入失败');
-    return { question: toRunQuestion(updated) };
-  });
-  if (res === null) return null;
-  if ('expired' in res) fail('CONFLICT', '这次提问已过期，无法回答');
-  return res.question;
-}
-
-export function closeQuestions(db: Database, runId: string, reason: string, requestId?: string) {
-  const now = new Date();
-  const matching = and(eq(rq.runId, runId), eq(rq.status, 'pending'), C.optEq(rq.requestId, requestId));
-  return db.transaction(async (tx) => {
-    const expired = await tx
-      .update(rq)
-      .set(expiredQuestion(now))
-      .where(and(matching, lte(rq.expiresAt, now)))
-      .returning();
-    const closed = await tx
-      .update(rq)
-      .set({ status: 'closed', closeReason: reason, resolvedAt: now })
-      .where(matching)
-      .returning();
-    return [...expired, ...closed].map(toRunQuestion);
-  });
-}
+export * from './runs-external.js';
+export * from './runs-questions.js';

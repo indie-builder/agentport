@@ -68,6 +68,7 @@
     "lint:focus": "bun scripts/check-focus-contract.mjs",
     "lint:design": "bun run --filter @agentport/web lint:design",
     "lint:contract": "bun scripts/check-project-contract.mjs",
+    "lint:openapi": "bun scripts/check-openapi-v1.ts",
     "lint:db": "bun scripts/check-db-migrations.ts",
     "lint:lines": "bun scripts/check-file-lines.mjs",
     "lint:docs": "bun scripts/check-docs.mjs",

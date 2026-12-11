@@ -24,7 +24,7 @@
 | [`../AGENTS.md`](../AGENTS.md) | 根规则与模块规则入口（各包见 `packages/*/AGENTS.md`） |
 | [DEV-WORKFLOW.md](DEV-WORKFLOW.md) | 研发流程、worktree 生命周期、三档 CI 门禁与机械执行总表 |
 | [PITFALLS.md](PITFALLS.md) | 跨任务踩坑索引（开工前按类别查、报错按症状查） |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | 8 包分层、运行时拓扑、数据流、官方 `.claude/` 文件模型、OpenUI、Wren、知识库与 RBAC |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 10 包分层、运行时拓扑、数据流、官方 `.claude/` 文件模型、OpenUI、Wren、知识库与 RBAC |
 | [OPERATIONS.md](OPERATIONS.md) | 环境变量、部署、备份恢复、观测与日志契约、故障应急、测试隔离与 Wren 运维 |
 | [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md) | 前端工程规约：布局契约、交互/无障碍、信息表达、动效、技术栈与禁止项 |
 | [VALIDATION.md](VALIDATION.md) | HTTP 校验边界、RFC 9457 `Problem` 错误契约与分页契约 |

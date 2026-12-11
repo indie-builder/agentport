@@ -241,6 +241,10 @@ export const agentRuns = pgTable(
     startedAt: ts('started_at'),
     endedAt: ts('ended_at'),
     error: text('error'),
+    metadata: jsonb('metadata')
+      .$type<Record<string, string>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     pendingFinish: jsonb('pending_finish').$type<Extract<ChatEvent, { type: 'run_finished' }>>(),
     errorKind: enumCol('error_kind', runErrorKindSchema.options),
     costUsd: numeric('cost_usd', { precision: 10, scale: 4 }),
@@ -430,7 +434,7 @@ export const runInstructions = pgTable(
   {
     id: idPk(),
     runId: fk('run_id', () => agentRuns.id),
-    channelMessageId: fk('channel_message_id', () => channelMessages.id),
+    channelMessageId: fkNull('channel_message_id', () => channelMessages.id, 'cascade'),
     body: text('body').notNull(),
     createdBy: text('created_by').notNull(),
     ...createdAtCol(),

@@ -49,7 +49,7 @@ export function createOpenAPIHandler(router: AnyRouter) {
               await context.limitGlobal();
               throw error;
             }
-            await context.limitGlobal();
+            if (access.kind !== 'service') await context.limitGlobal();
             if (metadata.rateLimit !== undefined) await context.limit(metadata.rateLimit, context.route ?? 'orpc');
           }
           return await opts.next();

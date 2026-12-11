@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { businessIdSchema } from './access.js';
 import {
   idempotencyKeySchema,
+  metadataSchema,
   pageQuerySchema,
   runErrorKindSchema,
   runStatusSchema,
@@ -12,7 +13,7 @@ import {
 import { messageAttachmentSchema } from './chat.js';
 import * as Z from './z.js';
 
-const { T, TS, E, F, arr, du, ne, obj, s, safeNn, tr } = Z;
+const { T, TS, E, F, arr, du, i, ne, obj, rec, s, sa, safeNn, tr } = Z;
 type Inf<T extends z.ZodType> = Z.Inf<T>;
 
 export const channelRoleSchema = E('owner,admin,member,viewer');
@@ -113,28 +114,47 @@ export const channelEventsConnectionName = (channelId: string): string => `chann
 const extMsgSchema = s
   .min(1, '请输入消息')
   .refine((v) => Z.utf8Bytes(v) <= Z.ATTACHMENT_LIMITS.messageBytes, '消息不能超过 64KiB');
-export const integrationScopeSchema = E('runs.create,runs.read');
+const gracePeriodHoursSchema = i.min(0).max(168).default(24);
+export const integrationScopeSchema = E('agents.read,runs.create,runs.read,runs.cancel,mcp.invoke');
 export type IntegrationScope = Inf<typeof integrationScopeSchema>;
 export const integrationSourceKindSchema = E('api_token,webhook');
 export type IntegrationSourceKind = Inf<typeof integrationSourceKindSchema>;
 export const apiTokenSchema = T(
-  'id,name,tokenPrefix,createdAt,expiresAt:sn,revokedAt:sn,lastUsedAt:sn,scopes:ea:runs.create|runs.read',
+  'id,name,tokenPrefix,createdAt,expiresAt:sn,revokedAt:sn,lastUsedAt:sn,previousTokenExpiresAt:sn',
+  {
+    scopes: arr(integrationScopeSchema),
+    allowedAgentIds: sa.nullable(),
+    maxConcurrentRuns: i.nullable(),
+  },
 );
 export type ApiToken = Inf<typeof apiTokenSchema>;
 export const apiTokenCreateInputSchema = TS('name:tne:100,expiresAt:isoo', {
   scopes: arr(integrationScopeSchema)
     .min(1, '至少选择一个权限范围')
     .refine((v) => new Set(v).size === v.length, '权限范围不能重复'),
+  allowedAgentIds: arr(ne)
+    .max(100, '最多指定 100 个允许访问的专家')
+    .refine((v) => new Set(v).size === v.length, '允许访问的专家列表不能重复')
+    .nullable()
+    .optional(),
+  maxConcurrentRuns: i.min(1).max(100).nullable().optional(),
 });
 export type ApiTokenCreateInput = Inf<typeof apiTokenCreateInputSchema>;
 export const apiTokenCreateResultSchema = apiTokenSchema.extend({ token: s });
 export type ApiTokenCreateResult = Inf<typeof apiTokenCreateResultSchema>;
-export const webhookEventTypeSchema = E('run.completed,run.failed,approval.requested,budget.alert');
+export const apiTokenRotateInputSchema = TS('', { gracePeriodHours: gracePeriodHoursSchema });
+export type ApiTokenRotateInput = Inf<typeof apiTokenRotateInputSchema>;
+export const webhookEventTypeSchema = E(
+  'run.completed,run.failed,run.cancelled,run.timeout,approval.requested,budget.alert,webhook.test',
+);
 export type WebhookEventType = Inf<typeof webhookEventTypeSchema>;
 export const webhookDirectionSchema = E('inbound,outbound');
 export type WebhookDirection = Inf<typeof webhookDirectionSchema>;
 export const webhookEndpointSchema = T(
-  'id,createdAt,updatedAt,name,agentId:sn,agentName:sn,url:sn,enabled:b,direction:e:inbound|outbound,events:ea:run.completed|run.failed|approval.requested|budget.alert',
+  'id,createdAt,updatedAt,name,agentId:sn,agentName:sn,url:sn,enabled:b,direction:e:inbound|outbound,previousSecretExpiresAt:sn,consecutiveFailures:ni,disabledReason:sn',
+  {
+    events: arr(webhookEventTypeSchema),
+  },
 );
 export type WebhookEndpoint = Inf<typeof webhookEndpointSchema>;
 const webhookUrlSchema = tr.overwrite((v) => v.replace(/[\t\n\r]/g, ''));
@@ -144,12 +164,10 @@ const validateWebhookUrl = (url: string, addIssue: (path: string, message: strin
     addIssue('url', p && !/^https?:$/.test(p.protocol) ? 'URL 必须使用 http 或 https' : '请输入合法的 URL');
   else if (Z.hasEmbeddedCredentials(p)) addIssue('url', 'Webhook URL 不能包含账号密码，请移除 URL 中的用户名或密码');
 };
-export const webhookEndpointCreateInputSchema = TS(
-  'name:tne:100,direction:e:inbound|outbound,agentId:neo,events:eao:run.completed|run.failed|approval.requested|budget.alert',
-  {
-    url: webhookUrlSchema.optional(),
-  },
-).superRefine((input, ctx) => {
+export const webhookEndpointCreateInputSchema = TS('name:tne:100,direction:e:inbound|outbound,agentId:neo', {
+  events: arr(webhookEventTypeSchema).optional(),
+  url: webhookUrlSchema.optional(),
+}).superRefine((input, ctx) => {
   const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
   if (input.direction === 'inbound') {
     if (!input.agentId) issue('agentId', '入站端点必须选择专家');
@@ -182,38 +200,85 @@ export const webhookEndpointUpdateInputSchema = TS('name:tneo:100,enabled:bo', {
 export type WebhookEndpointUpdateInput = Inf<typeof webhookEndpointUpdateInputSchema>;
 export const webhookEndpointCreateResultSchema = webhookEndpointSchema.extend({ secret: s });
 export type WebhookEndpointCreateResult = Inf<typeof webhookEndpointCreateResultSchema>;
+export const webhookRotateSecretInputSchema = TS('', { gracePeriodHours: gracePeriodHoursSchema });
+export type WebhookRotateSecretInput = Inf<typeof webhookRotateSecretInputSchema>;
+export const webhookRotateSecretResultSchema = webhookEndpointSchema.extend({ secret: s });
+export type WebhookRotateSecretResult = Inf<typeof webhookRotateSecretResultSchema>;
 export const webhookDeliveryStatusSchema = E('pending,delivering,succeeded,failed');
 export type WebhookDeliveryStatus = Inf<typeof webhookDeliveryStatusSchema>;
 export const webhookDeliverySchema = T(
-  'id,endpointId,sourceId,attempts:ni,nextAttemptAt,lastError:sn,createdAt,updatedAt,deliveredAt:sn',
+  'id,endpointId,eventId,sourceId,attempts:ni,nextAttemptAt,lastError:sn,responseBody:sn,createdAt,updatedAt,deliveredAt:sn',
   {
     eventType: webhookEventTypeSchema,
     status: webhookDeliveryStatusSchema,
+    httpStatus: i.nullable(),
+    latencyMs: i.nullable(),
   },
 );
 export type WebhookDelivery = Inf<typeof webhookDeliverySchema>;
 export const webhookDeliveryListQuerySchema = pageQuerySchema.extend({
   status: webhookDeliveryStatusSchema.optional(),
 });
+export const webhookEventEnvelopeSchema = T('id,object:l:event,apiVersion,createdAt', {
+  type: webhookEventTypeSchema,
+  data: rec(),
+});
+export type WebhookEventEnvelope = Inf<typeof webhookEventEnvelopeSchema>;
+export const externalAgentSchema = T('id,slug,name,description,role,updatedAt');
+export type ExternalAgent = Inf<typeof externalAgentSchema>;
 export const externalRunInputSchema = TS('agentId:ne,conversationId:neo', {
   message: extMsgSchema,
+  metadata: metadataSchema.optional(),
 });
-export const externalRunAcceptedSchema = T('runId,conversationId,replayed:bo', {
+export const externalRunAcceptedSchema = T('runId,conversationId', {
   status: runStatusSchema,
+  metadata: metadataSchema.default({}),
 });
+export const externalRunOutputFileSchema = T('path,mediaType,size:ni,sha256');
+export type ExternalRunOutputFile = Inf<typeof externalRunOutputFileSchema>;
+export const externalRunMessageSchema = T('id,role,text:sn,createdAt');
+export type ExternalRunMessage = Inf<typeof externalRunMessageSchema>;
 export const runPendingActionSchema = T('type:e:tool_approval|question,count:pi');
 export type RunPendingAction = Inf<typeof runPendingActionSchema>;
 export const externalRunStatusSchema = T(
-  'id,agentId,conversationId,createdAt,startedAt:sn,endedAt:sn,error:sn,costUsd:nn,turns:nn,inputTokens:nn,outputTokens:nn',
+  'id,agentId,conversationId,createdAt,startedAt:sn,endedAt:sn,error:sn,outputText:sn,costUsd:nn,turns:nn,inputTokens:nn,outputTokens:nn',
   {
     status: runStatusSchema,
     trigger: runTriggerSchema,
     errorKind: runErrorKindSchema.nullable(),
     pendingAction: runPendingActionSchema.nullable(),
+    metadata: metadataSchema,
+    outputs: arr(externalRunOutputFileSchema).optional(),
+    messages: arr(externalRunMessageSchema).optional(),
   },
 );
 export type ExternalRunStatus = Inf<typeof externalRunStatusSchema>;
+export const externalRunListQuerySchema = pageQuerySchema.extend({
+  agentId: ne.optional(),
+  conversationId: ne.optional(),
+  status: runStatusSchema.optional(),
+});
+export type ExternalRunListQuery = Inf<typeof externalRunListQuerySchema>;
+export const externalRunGetQuerySchema = obj({
+  expand: z.union([s, sa]).optional(),
+});
+export type ExternalRunGetQuery = Inf<typeof externalRunGetQuerySchema>;
+export const externalRunCancelResultSchema = T('id,cancelled:b', {
+  status: runStatusSchema,
+});
+export type ExternalRunCancelResult = Inf<typeof externalRunCancelResultSchema>;
+export const externalRunInstructionInputSchema = TS('', {
+  content: extMsgSchema,
+});
+export type ExternalRunInstructionInput = Inf<typeof externalRunInstructionInputSchema>;
+export const externalRunInstructionResultSchema = T('id,runId,createdAt');
+export type ExternalRunInstructionResult = Inf<typeof externalRunInstructionResultSchema>;
 export const inboundWebhookPayloadSchema = TS('conversationId:neo', {
   eventId: idempotencyKeySchema,
   message: extMsgSchema,
+  metadata: metadataSchema.optional(),
 });
+export const liveWebhookEventSchema = T('eventId,endpointId:sn,payload,timestamp:i', {
+  eventType: webhookEventTypeSchema,
+});
+export type LiveWebhookEvent = Inf<typeof liveWebhookEventSchema>;

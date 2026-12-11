@@ -127,6 +127,10 @@
     "./knowledge": {
       "types": "./src/knowledge.ts",
       "default": "./dist/knowledge.js"
+    },
+    "./external": {
+      "types": "./src/external.ts",
+      "default": "./dist/external.js"
     }
   },
   "files": [

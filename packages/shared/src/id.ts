@@ -54,6 +54,7 @@ export const ID_PREFIXES = {
   apiToken: 'atk',
   webhookEndpoint: 'whe',
   webhookDelivery: 'whd',
+  webhookEvent: 'evt',
   externalRequest: 'xrq',
   memoryChange: 'mch',
   department: 'dep',

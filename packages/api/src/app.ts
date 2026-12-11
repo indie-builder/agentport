@@ -66,7 +66,7 @@ export async function buildApp(
     },
   };
 
-  app.use('*', requestId());
+  app.use('*', requestId({ generator: () => `req_${crypto.randomUUID().replaceAll('-', '')}` }));
   app.use('*', async (c, next) => {
     const id = c.get('requestId');
     const fallback = c.env?.remoteAddress ?? 'unknown';
@@ -85,6 +85,13 @@ export async function buildApp(
     };
     c.set('context', req);
     await next();
+    if (
+      c.req.path.startsWith('/api/v1/') &&
+      c.res.status >= 400 &&
+      c.res.headers.get('content-type')?.includes('application/json')
+    ) {
+      c.header('content-type', 'application/problem+json; charset=utf-8');
+    }
     req.responseHeaders.forEach((v, k) => {
       if (k !== 'set-cookie') c.header(k, v);
     });
@@ -120,17 +127,19 @@ export async function buildApp(
       body.status >= 500 ? 'error' : 'warn',
       body.status === 401 ? undefined : { err: error },
     );
-    return c.json(body, body.status as ContentfulStatusCode);
+    return c.body(JSON.stringify(body), body.status as ContentfulStatusCode, {
+      'content-type': 'application/problem+json; charset=utf-8',
+    });
   });
-  app.notFound((c) =>
-    Response.json(
-      errorProblem(
-        c.get('context').requestId,
-        new AppError('NOT_FOUND', `Route ${c.req.method} ${c.req.path} not found`),
-      ),
-      { status: 404 },
-    ),
-  );
+  app.notFound((c) => {
+    const body = errorProblem(
+      c.get('context').requestId,
+      new AppError('NOT_FOUND', `Route ${c.req.method} ${c.req.path} not found`),
+    );
+    return c.body(JSON.stringify(body), 404, {
+      'content-type': 'application/problem+json; charset=utf-8',
+    });
+  });
   for (const mw of security.middleware) app.use('*', mw);
   registerHealthHttp(app);
   let bootstrapRun: Promise<void> | undefined;

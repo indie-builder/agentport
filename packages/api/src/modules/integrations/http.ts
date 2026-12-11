@@ -1,25 +1,34 @@
-import { timingSafeEqual } from 'node:crypto';
-
 import * as C from '@agentport/core';
-import { fail, notFound } from '@agentport/core';
-import { idSuffix, repo } from '@agentport/db';
+import { fail } from '@agentport/core';
+import { repo } from '@agentport/db';
 import * as S from '@agentport/shared';
-import type { Context, Hono } from 'hono';
+import { RedisClient } from 'bun';
+import type { Hono } from 'hono';
+import { streamSSE } from 'hono/streaming';
+import { z } from 'zod';
 
-import { authorize, authorizeObject, requireUser } from '../../http/access.js';
+import { requireUser } from '../../http/access.js';
+import { attachmentResponse } from '../../http/attachment.js';
 import { bearerToken } from '../../http/bearer.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
-import { type HttpEnv, type RequestContext as Ctx, requestContext } from '../../http/context.js';
+import * as H from '../../http/context.js';
 import { INVALID_JSON_BODY_MESSAGE } from '../../http/errors.js';
 import { readIdempotencyKey } from '../../http/idempotency.js';
 import { access } from '../../http/middleware.js';
-import { isoDates } from '../../lib/iso.js';
-import { principalOf } from '../auth/session.js';
-import { startRun } from '../chat/use-cases.js';
-import { authorizeRun } from '../runs/access.js';
+import { beginSse } from '../../http/sse.js';
+import * as O from '../../lib/outputs.js';
+import { openSse, relayRunEvents } from '../runs/stream.js';
+import { authApiToken, authorizeExternalRun, loadPrincipal, submitExternalRun } from './auth.js';
 
 const bodyLimit = requestBodyLimit(1_048_576);
 const svc = (boundary: 'api-token' | 'webhook', reason: string) => access({ kind: 'service', boundary, reason });
+const payloadAgentSchema = z.object({ data: z.object({ agentId: z.string() }) });
+const runIdReq = z.object({ params: z.object({ id: S.typeIdSchema('run') }) });
+const outputReq = z.object({
+  params: z.object({ id: S.typeIdSchema('run') }),
+  query: z.object({ path: S.outputPathSchema }),
+});
+
 function parseJsonBody<T>(raw: string, schema: { parse(v: unknown): T }): T {
   let val: unknown;
   try {
@@ -29,127 +38,166 @@ function parseJsonBody<T>(raw: string, schema: { parse(v: unknown): T }): T {
   }
   return schema.parse(val);
 }
-function verifySig(secret: string, ts: string | undefined, sig: string | undefined, raw: string) {
-  if (!ts || !sig || !/^\d{10}$|^\d{13}$/.test(ts)) return false;
-  const ms = ts.length === 13 ? Number(ts) : Number(ts) * 1000;
-  if (Math.abs(Date.now() - ms) > 300_000) return false;
-  const mac = new Bun.CryptoHasher('sha256', secret).update(`${ts}.${raw}`).digest('hex');
-  const [exp, act] = [Buffer.from(`sha256=${mac}`), Buffer.from(sig)];
-  return exp.length === act.length && timingSafeEqual(exp, act);
-}
-async function loadPrincipal(ctx: Ctx, uid: string, msg: string) {
-  const u = await repo.access.getAuthUserForPrincipal(ctx.db, uid);
-  if (!u || u.disabled) fail('UNAUTHORIZED', msg);
-  const p = await principalOf(ctx, u);
-  ctx.principal = p;
-  return p;
-}
-async function authApiToken(ctx: Ctx, scope: S.IntegrationScope) {
-  try {
-    const tok = bearerToken(ctx.request.headers.get('authorization') ?? undefined);
-    if (tok === undefined) fail('UNAUTHORIZED', '缺少 API token');
-    const r = await repo.security.getApiTokenByHash(ctx.db, C.sha256Hex(tok));
-    if (!r || r.revokedAt !== null || (r.expiresAt !== null && r.expiresAt.getTime() <= Date.now()))
-      fail('UNAUTHORIZED', 'API token 无效、已撤销或已过期');
-    await loadPrincipal(ctx, r.ownerBusinessId, 'API token 所属账户不可用');
-    ctx.apiTokenId = r.id;
-    if (!r.scopes.includes(scope)) fail('FORBIDDEN', `API token 缺少 ${scope} 权限`);
-    await ctx.limitGlobal();
-    await ctx.limit(scope === 'runs.create' ? 60 : 120, `v1.${scope}`);
-    const onE = (err: unknown) => ctx.log.warn({ err, tokenId: r.id }, 'api token last used update failed');
-    void repo.security.touchApiToken(ctx.db, r.id).catch(onE);
-    return r;
-  } catch (err) {
-    await ctx.limitGlobal();
-    throw err;
-  }
-}
-type ExtReq = {
-  p: Extract<S.Principal, { kind: 'user' }>;
-  src: readonly [S.IntegrationSourceKind, string, string | undefined];
-  run: { agentId: string; message: string; conversationId?: string | undefined };
-  act: string;
-  aud: Record<string, unknown>;
-};
-async function submitRun(c: Context<HttpEnv>, ctx: Ctx, r: ExtReq) {
-  const [sourceKind, sourceId, idempotencyKey] = r.src;
-  const { agentId, message, conversationId } = r.run;
-  const authz = (perm: S.PermissionId, res?: S.AccessResource, m?: string) =>
-    m === undefined ? authorize(ctx, perm, res) : authorizeObject(ctx, perm, res ?? {}, m);
-  const hash = C.sha256Hex(JSON.stringify({ agentId, message, conversationId: conversationId ?? null }));
-  const ext = idempotencyKey === undefined ? undefined : { sourceKind, sourceId, idempotencyKey, requestHash: hash };
-  const { db, client, config, log, requestId } = ctx;
-  const inMsg = { agentId, message, ...(conversationId !== undefined && { conversationId }) };
-  const extO = ext !== undefined ? { externalRequest: ext } : {};
-  const deps = { db, client, config, log, requestId, authorize: authz };
-  const res = await startRun(r.p, inMsg, deps, { trigger: 'event', auditInput: r.aud, ...extO });
-  if (!res) fail('INTERNAL_ERROR', '运行创建失败');
-  const replayed = 'replayed' in res && res.replayed === true;
-  let status: S.RunStatus = 'queued';
-  if (replayed) {
-    const run = (await repo.chat.getRun(db, res.runId)) ?? fail('INTERNAL_ERROR', C.ORIGINAL_RUN_UNAVAILABLE_MESSAGE);
-    status = run.status;
-  }
-  const a1 = { actor: r.p.businessId, action: r.act, target: res.runId, input: r.aud };
-  const dedupeKey = `aud_extsub_${idSuffix(res.runId)}`;
-  await repo.audit.writeAudit(db, log, { ...a1, status: 'ok', requestId, dedupeKey });
-  const rep = replayed ? { replayed: true as const } : {};
-  const out = { runId: res.runId, conversationId: res.conversationId, status, ...rep };
-  return c.json(S.externalRunAcceptedSchema.parse(out), replayed ? 200 : 202);
+
+function parseEventFilter(raw: string | undefined): Set<S.WebhookEventType> | null {
+  if (!raw?.trim()) return null;
+  const parsed = raw
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean)
+    .map((v) => {
+      const r = S.webhookEventTypeSchema.safeParse(v);
+      if (!r.success) fail('INVALID_INPUT', `不支持的事件类型: ${v}`, { path: '/query/events' });
+      return r.data;
+    });
+  return parsed.length > 0 ? new Set(parsed) : null;
 }
 
-export function registerIntegrationsHttp(app: Hono<HttpEnv>): void {
-  const apiSub = svc('api-token', 'external run submission authenticates with an application API token');
-  const apiSt = svc('api-token', 'external run status authenticates with an application API token');
+const unavail = (reason: 'missing' | 'forbidden') => ({ kind: 'unavailable' as const, reason });
+
+export function registerIntegrationsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDependencies): void {
+  const apiRunsRead = svc('api-token', 'external run stream and output download authenticate with an API token');
   const whSvc = svc('webhook', 'inbound webhook authenticates with an HMAC signature');
-  app.post('/api/v1/runs', bodyLimit, apiSub, async (c) => {
-    const ctx = requestContext(c);
-    const tok = await authApiToken(ctx, 'runs.create');
-    const key = readIdempotencyKey(ctx);
-    const raw = await c.req.text().catch(() => fail('INVALID_INPUT', INVALID_JSON_BODY_MESSAGE));
-    const run = parseJsonBody(raw, S.externalRunInputSchema);
-    const aud = { agentId: run.agentId, tokenId: tok.id, idempotent: key !== undefined };
-    const [p, src, act] = [requireUser(ctx), ['api_token', tok.id, key] as const, 'integration.api_run.submitted'];
-    return submitRun(c, ctx, { p, src, run, act, aud });
-  });
-  app.get('/api/v1/runs/:id', apiSt, async (c) => {
-    const ctx = requestContext(c);
+  const liveStreamSvc = svc('api-token', 'live webhook stream authenticates via API token or session cookie');
+
+  app.get('/api/v1/runs/:id/events', apiRunsRead, async (c) => {
+    const ctx = H.requestContext(c);
     const tok = await authApiToken(ctx, 'runs.read');
-    const run = await authorizeRun(ctx, c.req.param('id'), 'runs.read');
-    if (run.initiatedBy !== tok.ownerBusinessId) notFound('run');
-    const pendingAction = S.isActiveRunStatus(run.status) ? await repo.runs.getRunPendingAction(ctx.db, run.id) : null;
-    const out = isoDates(run, {
-      costUsd: run.costUsd === null ? null : Number(run.costUsd),
-      pendingAction,
-    });
-    return c.json(S.externalRunStatusSchema.parse(out));
+    const { id: runId } = H.parseRequest(c, runIdReq).params;
+    const initialRun = await authorizeExternalRun(ctx, tok, runId, 'runs.read');
+    beginSse(c, deps.timeout);
+    const load = async () => {
+      const cur = await repo.chat.getRun(ctx.db, runId);
+      if (cur === null || cur.channelId !== null || cur.initiatedBy !== tok.ownerBusinessId) {
+        return unavail('missing');
+      }
+      if (tok.allowedAgentIds !== null && !tok.allowedAgentIds.includes(cur.agentId)) {
+        return unavail('forbidden');
+      }
+      return { kind: 'run' as const, run: cur };
+    };
+    const unavailableMsg = (r: 'missing' | 'forbidden') =>
+      r === 'missing' ? '运行记录已不存在，已停止接收。' : '当前 API token 已无权读取该运行，已停止接收。';
+    const domain = { load, unavailableMsg, prefix: 'v1.sse' };
+    const lastEventId = c.req.header('last-event-id');
+    return streamSSE(c, (stream) =>
+      relayRunEvents({ signal: c.req.raw.signal, runId, initialRun, log: ctx.log, domain, lastEventId, stream }),
+    );
   });
+
+  app.get('/api/v1/runs/:id/outputs/download', apiRunsRead, async (c) => {
+    const ctx = H.requestContext(c);
+    const tok = await authApiToken(ctx, 'runs.read');
+    const {
+      params: { id: runId },
+      query: { path },
+    } = H.parseRequest(c, outputReq);
+    const run = await authorizeExternalRun(ctx, tok, runId, 'runs.read');
+    const slug = await repo.agents.findAgentSlug(ctx.db, run.agentId);
+    if (slug === null) fail('NOT_FOUND', O.OUTPUT_MISSING_MESSAGE);
+    const { file, data } = await O.readWorkspaceOutput(ctx, { slug, conversationId: run.conversationId, runId, path });
+    return attachmentResponse(new Uint8Array(data), file.path, O.safeMediaType(file.mediaType));
+  });
+
   app.post('/api/webhooks/inbound/:id', bodyLimit, whSvc, async (c) => {
-    const ctx = requestContext(c);
+    const ctx = H.requestContext(c);
     try {
       const ep = await repo.security.getInboundWebhookEndpoint(ctx.db, c.req.param('id'));
       if (!ep?.enabled) fail('NOT_FOUND', 'Webhook 端点不存在或已停用');
       const raw = await c.req.text().catch(() => fail('INVALID_INPUT', INVALID_JSON_BODY_MESSAGE));
-      const secret = (await C.decryptSecrets(ep.secretEncrypted, ctx.config.APP_SECRET_KEY)).secret ?? '';
-      const [ts, sig] = [c.req.header('x-agentport-timestamp'), c.req.header('x-agentport-signature')];
-      if (!verifySig(secret, ts, sig, raw)) fail('UNAUTHORIZED', 'Webhook 签名校验失败');
+      const secrets: string[] = [];
+      const curSecret = (await C.decryptSecrets(ep.secretEncrypted, ctx.config.APP_SECRET_KEY)).secret;
+      if (curSecret) secrets.push(curSecret);
+      if (
+        ep.previousSecretEncrypted &&
+        ep.previousSecretExpiresAt !== null &&
+        ep.previousSecretExpiresAt.getTime() > Date.now()
+      ) {
+        const prevSecret = (await C.decryptSecrets(ep.previousSecretEncrypted, ctx.config.APP_SECRET_KEY)).secret;
+        if (prevSecret) secrets.push(prevSecret);
+      }
+      const sigHeader = c.req.header('agentport-signature');
+      if (!C.verifyWebhookSignature(secrets, sigHeader, raw)) fail('UNAUTHORIZED', 'Webhook 签名校验失败');
       const data = parseJsonBody(raw, S.inboundWebhookPayloadSchema);
-      const hk = c.req.header('idempotency-key');
+      const hk = readIdempotencyKey(ctx);
       if (hk !== undefined && hk !== data.eventId) fail('INVALID_INPUT', 'Idempotency-Key 必须与 eventId 一致');
       const p = await loadPrincipal(ctx, ep.ownerBusinessId, 'Webhook 端点所属账户不可用');
       await ctx.limitGlobal();
-      const run = { agentId: ep.agentId, message: data.message, conversationId: data.conversationId };
-      const [src, act] = [['webhook', ep.id, data.eventId] as const, 'integration.webhook.triggered'];
-      return await submitRun(c, ctx, {
-        p,
-        src,
-        run,
-        act,
-        aud: { endpointId: ep.id, eventId: data.eventId },
+      const out = await submitExternalRun(ctx, {
+        principal: p,
+        sourceKind: 'webhook',
+        sourceId: ep.id,
+        idempotencyKey: data.eventId,
+        run: {
+          agentId: ep.agentId,
+          message: data.message,
+          conversationId: data.conversationId,
+          metadata: data.metadata,
+        },
+        action: 'integration.webhook.triggered',
+        auditInput: { endpointId: ep.id, eventId: data.eventId },
       });
+      return c.json(S.externalRunAcceptedSchema.parse(out), 202);
     } catch (err) {
       await ctx.limitGlobal();
       throw err;
     }
+  });
+
+  app.get('/api/integrations/events/stream', liveStreamSvc, async (c) => {
+    const ctx = H.requestContext(c);
+    const hasBearer = bearerToken(ctx.request.headers.get('authorization') ?? undefined) !== undefined;
+    let allowedAgents: Set<string> | null = null;
+    if (hasBearer) {
+      const tok = await authApiToken(ctx, 'runs.read', { rateLimitBucket: 'v1.events.stream' });
+      if (tok.allowedAgentIds !== null) allowedAgents = new Set(tok.allowedAgentIds);
+    } else {
+      try {
+        await ctx.authenticate(ctx);
+        await ctx.limitGlobal();
+      } catch (err) {
+        await ctx.limitGlobal();
+        throw err;
+      }
+    }
+    const ownerBusinessId = requireUser(ctx).businessId;
+    const eventFilter = parseEventFilter(c.req.query('events'));
+    beginSse(c, deps.timeout);
+    const channel = `webhook:live:${ownerBusinessId}`;
+    return streamSSE(c, async (stream) => {
+      const s = await openSse(stream, c.req.raw.signal, S.SSE_HEARTBEAT_MS);
+      if (s.closed) return;
+      const sub = new RedisClient(ctx.config.REDIS_URL, {
+        connectionTimeout: 3_000,
+        autoReconnect: true,
+      });
+      sub.onclose = (err) => {
+        if (!s.closed) {
+          ctx.log.warn({ err, ownerBusinessId }, 'live webhook stream redis closed');
+          s.finish();
+        }
+      };
+      try {
+        await sub.subscribe(channel, (rawPayload, received) => {
+          if (s.closed || received !== channel) return;
+          const ev = S.parseJsonAs(rawPayload, S.liveWebhookEventSchema);
+          if (!ev) return;
+          if (eventFilter && !eventFilter.has(ev.eventType)) return;
+          if (allowedAgents !== null) {
+            const parsedPayload = S.parseJsonAs(ev.payload, payloadAgentSchema);
+            if (!parsedPayload || !allowedAgents.has(parsedPayload.data.agentId)) return;
+          }
+          void stream.writeSSE({ event: 'webhook', data: JSON.stringify(ev) }).catch(() => s.finish());
+        });
+        await s.ended;
+      } catch (err) {
+        ctx.log.error({ err, ownerBusinessId }, 'live webhook stream subscribe failed');
+      } finally {
+        await sub.unsubscribe(channel).catch(() => undefined);
+        sub.onclose = () => undefined;
+        sub.close();
+        s.finish();
+      }
+    });
   });
 }

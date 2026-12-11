@@ -111,6 +111,7 @@ export function errorProblem(requestId: string, error: unknown): Problem {
     ...(e.resource === undefined ? {} : { resource: e.resource }),
     ...(e.resourceId === undefined ? {} : { resourceId: e.resourceId }),
     hint: e.hint ?? ERROR_META[e.code].hint,
+    docUrl: `/api/v1/docs#error-${e.code}`,
     ...(issues === undefined
       ? {}
       : { errors: issues.map((i) => ({ path: issuePath(i.path ?? []), message: i.message })) }),

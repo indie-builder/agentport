@@ -15,6 +15,8 @@ const BOUNDARY_RULES = [
   'core-import',
   'worker-import',
   'sandbox-import',
+  'sdk-import',
+  'cli-import',
   'api-import',
   'core-browser-node',
   'bun-native-apis',
@@ -201,6 +203,41 @@ function checkPackageBoundaries(ctx: ContractContext): void {
           `${ctx.rel(f)}:${i.line}: sandbox 禁止引入 ${i.specifier}（packages/sandbox 只允许依赖 @agentport/shared）`,
         ),
     );
+  }
+  if (ctx.hasRule('sdk-import')) {
+    for (const f of ctx.sdkFiles) {
+      for (const i of ctx.getModuleImports(f)) {
+        const allowed =
+          i.specifier.startsWith('./') ||
+          i.specifier.startsWith('../') ||
+          ctx.matchesPackage(i.specifier, '@agentport/shared');
+        if (!allowed || i.specifier.startsWith('node:') || NODE_BUILTINS.has(i.specifier)) {
+          ctx.report(
+            'sdk-import',
+            `${ctx.rel(f)}:${i.line}: sdk 禁止引入 ${i.specifier}（packages/sdk 只允许依赖 @agentport/shared 与包内相对路径，禁止 node:* / 服务端包）`,
+          );
+        }
+      }
+    }
+  }
+  if (ctx.hasRule('cli-import')) {
+    for (const f of ctx.cliFiles) {
+      for (const i of ctx.getModuleImports(f)) {
+        const allowed =
+          i.specifier.startsWith('./') ||
+          i.specifier.startsWith('../') ||
+          ctx.matchesPackage(i.specifier, '@agentport/sdk') ||
+          ctx.matchesPackage(i.specifier, '@agentport/shared') ||
+          i.specifier === 'bun' ||
+          i.specifier.startsWith('node:');
+        if (!allowed) {
+          ctx.report(
+            'cli-import',
+            `${ctx.rel(f)}:${i.line}: cli 禁止引入 ${i.specifier}（packages/cli 只允许依赖 @agentport/sdk、@agentport/shared 与 Bun/Node 标准库，禁止服务端/web 包）`,
+          );
+        }
+      }
+    }
   }
   if (ctx.hasRule('api-import')) {
     ctx.checkForbiddenImports(ctx.apiFiles, ['@agentport/worker', '@agentport/sandbox', '@agentport/web'], (f, i) =>
