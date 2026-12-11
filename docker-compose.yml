@@ -75,6 +75,8 @@ services:
     image: agentport/wren-runtime:dev
     restart: unless-stopped
     logging: *default-logging
+    environment:
+      WREN_LOCAL_FILE_ROOT: ${WREN_LOCAL_FILE_ROOT:-}
     ports: ['127.0.0.1:5010:8080']
 
   api:

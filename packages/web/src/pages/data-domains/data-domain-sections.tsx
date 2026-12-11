@@ -2,19 +2,22 @@ import { dataDomainEnrichInputSchema, type DataDomainQueryLogList } from '@agent
 import { useQuery } from '@tanstack/react-query';
 import * as L from 'lucide-react';
 import { type ComponentProps, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { Controller } from 'react-hook-form';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { type DataColumn, DataTable } from '../../components/data-table.js';
-import { DetailInspector } from '../../components/detail-inspector.js';
 import { FilterSelect } from '../../components/filter-select.js';
 import { SelectField, TextareaField } from '../../components/form-dialog.js';
 import * as P from '../../components/page.js';
 import { RecordRows } from '../../components/record-rows.js';
 import { SearchInput } from '../../components/search-input.js';
 import * as St from '../../components/states.js';
+import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
 import * as C from '../../components/ui/card.js';
+import * as CB from '../../components/ui/combobox.js';
+import * as Fd from '../../components/ui/field.js';
 import { defined } from '../../components/ui/part-class.js';
 import { can } from '../../lib/access.js';
 import type {
@@ -34,19 +37,9 @@ import * as Q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
-import {
-  ApprovalDecisionDialog,
-  type BadgeTone,
-  col,
-  focusOf,
-  IdentityDialog,
-  mono,
-  muted,
-  pickTrigger,
-  PRE_CLS,
-  sb,
-  SmBtn,
-} from './data-domain-dialogs.js';
+import { ApprovalDecisionDialog, IdentityDialog } from './data-domain-dialogs.js';
+import { ProposalDiffInspector } from './data-domain-enrichment-diff.js';
+import { type BadgeTone, col, focusOf, mono, muted, pickTrigger, PRE_CLS, sb, SmBtn } from './data-domain-shared.js';
 
 export type DetailSearch = {
   version?: string | undefined;
@@ -86,17 +79,13 @@ const PROPOSAL_META: Record<
   DataDomainEnrichmentProposal['status'],
   readonly [string, BadgeTone, typeof L.CircleCheck, boolean?]
 > = {
+  queued: ['排队中', 'default', L.Clock],
   generating: ['生成中', 'brand', L.LoaderCircle, true],
   ready: ['待审核', 'default', L.CircleCheck],
   approved: ['已批准', 'success', L.CircleCheck],
   rejected: ['已拒绝', 'outline', L.XCircle],
   failed: ['失败', 'danger', L.CircleAlert],
 };
-const CHANGE_META = {
-  added: ['新增', 'success'],
-  modified: ['修改', 'default'],
-  removed: ['删除', 'danger'],
-} as const;
 
 export const emptySpec = (icon: ReactNode, title: string, description: string, o?: Partial<EmptySpec>): EmptySpec => ({
   variant: 'stage',
@@ -437,6 +426,15 @@ const LOG_COLS: DataColumn<QueryLog>[] = [
     sortValue: (l) => l.durationMs,
   }),
   col('sqlSummary', 'SQL 摘要', 'minmax(180px,2fr)', sqlCell),
+  col('errorMessage', '错误信息', 'minmax(160px,1.4fr)', (l) =>
+    l.status === 'error' && l.errorMessage ? (
+      <span className="block truncate text-xs text-danger" title={l.errorMessage}>
+        {l.errorMessage}
+      </span>
+    ) : (
+      muted('—')
+    ),
+  ),
 ];
 
 export function QueryLogsSection(p: { id: string; search: DetailSearch; patch: PatchSearch }) {
@@ -515,17 +513,37 @@ export function QueryLogsSection(p: { id: string; search: DetailSearch; patch: P
         label="查询日志"
         storageKey="pace.data-domain-query-logs.columns"
         hideRowCount
+        renderExpanded={(l) => (
+          <div className="flex min-w-0 flex-col gap-3">
+            <div>
+              <p className="mb-1 text-xs font-medium text-muted-foreground">SQL 摘要</p>
+              <pre className={PRE_CLS}>{l.sqlSummary || '—'}</pre>
+            </div>
+            {l.status === 'error' && l.errorMessage && (
+              <div>
+                <p className="mb-1 text-xs font-medium text-danger">错误信息</p>
+                <pre className="max-h-60 max-w-full overflow-y-auto overscroll-contain rounded-lg bg-danger-soft p-3 font-mono text-xs leading-5 break-words whitespace-pre-wrap text-danger">
+                  {l.errorMessage}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
       />
     </AsyncSection>
   );
 }
 
 export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVersion[]; canBuild: boolean }) {
+  const me = useQuery(Q.meQuery);
+  const canReadKb = can(me.data, 'knowledge.read');
+  const kbs = Q.useKnowledgeBases(p.canBuild && canReadKb);
   const proposals = Q.useDataDomainEnrichmentProposals(p.id);
-  const [enrich, decide] = [Q.useEnrichDataDomain(), Q.useDecideDataDomainEnrichmentProposal()];
+  const enrich = Q.useEnrichDataDomain();
   const [viewing, setViewing] = useState<string | null>(null);
+  const [deciding, setDeciding] = useState(false);
+  const [kbAnchor, setKbAnchor] = useState<HTMLDivElement | null>(null);
   const viewRef = useRef<HTMLElement | null>(null);
-  const detail = Q.useDataDomainEnrichmentProposal(p.id, viewing ?? '', viewing !== null);
   const versionOpts = useMemo(
     () =>
       [...p.readyVersions]
@@ -533,17 +551,22 @@ export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVers
         .map((v) => ({ value: v.id, label: `${sId(v.id)} · ${fRel(v.createdAt)}` })),
     [p.readyVersions],
   );
+  const kbOpts = useMemo(
+    () => (kbs.data ?? []).map((b) => ({ id: b.id, label: b.name, hint: b.slug, disabled: b.status !== 'active' })),
+    [kbs.data],
+  );
+  const kbMap = useMemo(() => new Map((kbs.data ?? []).map((b) => [b.id, b.name])), [kbs.data]);
   const form = useZodForm(dataDomainEnrichInputSchema, {
-    defaultValues: { sourceVersionId: versionOpts[0]?.value ?? '', instruction: '' },
+    defaultValues: { sourceVersionId: versionOpts[0]?.value ?? '', instruction: '', knowledgeBaseIds: [] },
   });
   const [srcId, instr] = [form.watch('sourceVersionId'), form.watch('instruction')];
-  const blockerPending = enrich.isPending || decide.isPending;
+  const blockerPending = enrich.isPending || deciding;
   const blocker = useFormBlocker(form.formState.isDirty, blockerPending, { ignoreSamePath: true });
 
   useEffect(() => {
     if (versionOpts.length > 0 && !versionOpts.some((o) => o.value === srcId))
       form.reset(
-        { sourceVersionId: versionOpts[0]?.value ?? '', instruction: '' },
+        { sourceVersionId: versionOpts[0]?.value ?? '', instruction: '', knowledgeBaseIds: [] },
         { keepDirty: form.formState.isDirty, keepDirtyValues: true, keepErrors: true },
       );
   }, [versionOpts, srcId, form]);
@@ -552,26 +575,11 @@ export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVers
     try {
       await enrich.mutateAsync({ id: p.id, input: v });
       toastSuccess('已提交生成提案');
-      form.reset({ sourceVersionId: v.sourceVersionId, instruction: '' });
+      form.reset({ sourceVersionId: v.sourceVersionId, instruction: '', knowledgeBaseIds: [] });
     } catch (err) {
       toastError(err);
     }
   });
-
-  const decideProposal = (decision: 'approve' | 'reject') =>
-    viewing &&
-    decide.mutate(
-      { id: p.id, proposalId: viewing, decision },
-      {
-        onSuccess: (res) => {
-          setViewing(null);
-          toastSuccess(
-            decision === 'approve' ? (res.version ? `已批准，已创建版本 ${sId(res.version.id)}` : '已批准') : '已拒绝',
-          );
-        },
-        onError: toastError,
-      },
-    );
 
   return (
     <AsyncSection
@@ -590,6 +598,64 @@ export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVers
               disabled={enrich.isPending || versionOpts.length === 0}
               description={versionOpts.length === 0 ? '需先有就绪版本才能生成提案。' : undefined}
             />
+            {canReadKb && kbOpts.length > 0 && (
+              <Controller
+                control={form.control}
+                name="knowledgeBaseIds"
+                render={({ field, fieldState }) => {
+                  const selected = field.value ?? [];
+                  return (
+                    <Fd.Field data-disabled={enrich.isPending} data-invalid={Boolean(fieldState.error)}>
+                      <Fd.FieldLabel>参考知识库（可选）</Fd.FieldLabel>
+                      <CB.Combobox
+                        disabled={enrich.isPending}
+                        multiple
+                        value={selected}
+                        onValueChange={(next) => field.onChange(next)}
+                      >
+                        <CB.ComboboxChips
+                          aria-label="已选参考知识库"
+                          data-disabled={enrich.isPending}
+                          ref={setKbAnchor}
+                        >
+                          {selected
+                            .map((id) => kbOpts.find((o) => o.id === id))
+                            .filter((o): o is NonNullable<typeof o> => Boolean(o))
+                            .map((o) => (
+                              <CB.ComboboxChip key={o.id} value={o.id} aria-label={o.label}>
+                                {o.label}
+                                <CB.ComboboxChipRemove aria-label={`移除 ${o.label}`} />
+                              </CB.ComboboxChip>
+                            ))}
+                          <CB.ComboboxInput aria-label="搜索参考知识库" placeholder="搜索并选择知识库（最多 10 个）…" />
+                        </CB.ComboboxChips>
+                        <CB.ComboboxContent anchor={kbAnchor}>
+                          <CB.ComboboxEmpty>没有匹配的知识库</CB.ComboboxEmpty>
+                          <CB.ComboboxList>
+                            {kbOpts.map((o) => (
+                              <CB.ComboboxItem
+                                key={o.id}
+                                value={o.id}
+                                label={o.label}
+                                keywords={[o.hint]}
+                                disabled={Boolean(o.disabled && !selected.includes(o.id))}
+                              >
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate">{o.label}</span>
+                                  <span className="block truncate text-xs text-muted-foreground">{o.hint}</span>
+                                </span>
+                                {o.disabled && <Badge variant="outline">已停用</Badge>}
+                              </CB.ComboboxItem>
+                            ))}
+                          </CB.ComboboxList>
+                        </CB.ComboboxContent>
+                      </CB.Combobox>
+                      <Fd.FieldError>{fieldState.error?.message}</Fd.FieldError>
+                    </Fd.Field>
+                  );
+                }}
+              />
+            )}
             <TextareaField
               control={form.control}
               name="instruction"
@@ -618,71 +684,14 @@ export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVers
       )}
       extra={
         <>
-          <DetailInspector
-            item={viewing}
-            onClose={() => setViewing(null)}
+          <ProposalDiffInspector
+            domainId={p.id}
+            proposalId={viewing}
+            canBuild={p.canBuild}
             triggerRef={viewRef}
-            size="lg"
-            closeDisabled={decide.isPending}
-            title={(pid) => `提案差异 · ${sId(pid)}`}
-            footer={
-              detail.data?.status === 'ready' && p.canBuild ? (
-                <div className="flex justify-end gap-2">
-                  {(['reject', 'approve'] as const).map((d) => (
-                    <Button
-                      key={d}
-                      variant={d === 'reject' ? 'outline' : 'default'}
-                      disabled={decide.isPending}
-                      aria-busy={decide.isPending && decide.variables?.decision === d}
-                      onClick={() => decideProposal(d)}
-                    >
-                      {decide.isPending && decide.variables?.decision === d
-                        ? '处理中…'
-                        : d === 'reject'
-                          ? '拒绝'
-                          : '批准'}
-                    </Button>
-                  ))}
-                </div>
-              ) : undefined
-            }
-          >
-            {() => (
-              <InspectorBody q={detail}>
-                {(d) => (
-                  <div className="flex min-w-0 flex-col gap-4">
-                    <span className="text-xs text-muted-foreground">
-                      源版本 <code className="font-mono">{sId(d.sourceVersionId)}</code>
-                    </span>
-                    {d.changedFiles.length === 0 ? (
-                      <St.EmptyState
-                        variant="idle"
-                        scale="inline"
-                        icon={<L.FileDiff aria-hidden="true" />}
-                        title="本次提案无文件变更"
-                      />
-                    ) : (
-                      d.changedFiles.map((c) => {
-                        const [lbl, tone] = CHANGE_META[c.status];
-                        const content = d.projectFiles[c.path];
-                        return (
-                          <div key={c.path} className="flex min-w-0 flex-col gap-2">
-                            <div className="flex min-w-0 flex-wrap items-center gap-2">
-                              <code className="min-w-0 break-all font-mono text-xs text-fg">{c.path}</code>
-                              {sb(tone, lbl)}
-                            </div>
-                            {c.status !== 'removed' && content !== undefined && (
-                              <pre className={PRE_CLS}>{content}</pre>
-                            )}
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                )}
-              </InspectorBody>
-            )}
-          </DetailInspector>
+            onClose={() => setViewing(null)}
+            onPendingChange={setDeciding}
+          />
           <BlockerConfirm
             blocker={blocker}
             title="放弃未保存的更改？"
@@ -696,6 +705,7 @@ export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVers
       <ul aria-label="语义补全提案" className="border-t">
         {(proposals.data ?? []).map((pr) => {
           const [lbl, tone, Icon, spin] = PROPOSAL_META[pr.status];
+          const canViewDiff = pr.status === 'ready' || pr.status === 'approved' || pr.status === 'rejected';
           return (
             <li key={pr.id} className="flex flex-wrap items-start gap-x-4 gap-y-2 border-b py-2.5 last:border-b-0">
               <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -707,17 +717,23 @@ export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVers
                       {lbl}
                     </>,
                   )}
-                  <span className="min-w-0 break-words text-sm text-fg">{pr.summary || '—'}</span>
+                  <span className="min-w-0 break-words text-sm text-fg">{pr.summary || pr.instruction}</span>
                 </div>
+                {pr.summary && (
+                  <p className="min-w-0 break-words text-xs text-muted-foreground">指令：{pr.instruction}</p>
+                )}
                 {pr.status === 'failed' && pr.error && (
                   <p className="min-w-0 break-words text-sm text-danger">{pr.error}</p>
                 )}
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                   <code className="font-mono">{sId(pr.sourceVersionId)}</code>
+                  {pr.knowledgeBaseIds.length > 0 && (
+                    <span>参考知识库：{pr.knowledgeBaseIds.map((id) => kbMap.get(id) ?? sId(id)).join('、')}</span>
+                  )}
                   <span>{fRel(pr.createdAt)}</span>
                 </div>
               </div>
-              {pr.status === 'ready' && (
+              {canViewDiff && (
                 <SmBtn onClick={pickTrigger(viewRef, setViewing, pr.id)}>
                   <L.Eye data-icon="inline-start" /> 查看差异
                 </SmBtn>

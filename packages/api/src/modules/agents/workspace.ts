@@ -55,6 +55,7 @@ export async function renderAgentWorkspace(
     Promise.all(
       serverRows.map(async (row) => ({
         name: row.name,
+        kind: row.kind,
         entry: toEntry(
           row,
           row.secretsEncrypted

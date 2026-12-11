@@ -306,9 +306,8 @@ export const serversContract = {
   },
 };
 
-const E_BE = ['BUDGET_EXCEEDED'] as const;
-const dd = scope('/data-domains', { e: E_BE, perm: 'data_domains' });
-const ddId = scope('/data-domains/{id}', { p: id, e: E_BE, perm: 'data_domains' });
+const dd = scope('/data-domains', { perm: 'data_domains' });
+const ddId = scope('/data-domains/{id}', { p: id, perm: 'data_domains' });
 const ddIdentP = id.extend({ businessId: S.businessIdSchema });
 const verP = B.idPair('versionId');
 const propP = B.idPair('proposalId');
@@ -331,14 +330,28 @@ const ddVerDet = S.dataDomainVersionDetailSchema;
 export const dataDomainsContract = {
   list: dd('GET', 'read', S.dataDomainListSchema, { q: S.dataDomainListQuerySchema }),
   create: dd('POST:201', 'create', ddS, { b: S.dataDomainInputSchema, e: C }),
-  testConnection: dd('POST /test-connection', 'create', ddConnOut, { b: ddConnB }),
+  testConnection: dd('POST /test-connection', 'create', ddConnOut, { b: ddConnB, rl: 20 }),
+  testSavedConnection: ddId('POST /test-connection', 'build', ddConnOut, { rl: 20 }),
   detail: ddId('GET', 'read', ddS),
   update: ddId('PATCH', 'update', ddS, { b: S.dataDomainPatchSchema, e: C }),
   remove: ddId('DELETE', 'delete', voidOut, { e: C }),
   versions: ddId('GET /versions', 'read', arr(ddVerS)),
   versionDetail: ddId('GET /versions/{versionId}', 'read', ddVerDet, { p: verP }),
-  createVersion: ddId('POST:202 /versions', 'build', ddVerS, { b: S.dataDomainVersionInputSchema }),
-  generateMdl: ddId('POST:202 /generate-mdl', 'build', ddVerS),
+  createVersion: ddId('POST:202 /versions', 'build', ddVerS, { b: S.dataDomainVersionInputSchema, rl: 20 }),
+  generateMdl: ddId('POST:202 /generate-mdl', 'build', ddVerS, { rl: 10 }),
+  rebuildVersion: ddId('POST:202 /versions/{versionId}/rebuild', 'build', ddVerS, { p: verP, e: C, rl: 20 }),
+  dryPlan: ddId('POST /versions/{versionId}/dry-plan', 'read', S.dataDomainDryPlanResultSchema, {
+    p: verP,
+    b: S.dataDomainDryPlanInputSchema,
+    e: C,
+    rl: 30,
+  }),
+  previewQuery: ddId('POST /versions/{versionId}/preview-query', 'build', S.dataDomainPreviewQueryResultSchema, {
+    p: verP,
+    b: S.dataDomainPreviewQueryInputSchema,
+    e: C,
+    rl: 30,
+  }),
   publish: ddId('PUT /online-version', 'publish', ddS, { b: ddOnB, e: C }),
   identities: ddId('GET /identities', 'read', arr(ddIdS)),
   queryLogs: ddId('GET /query-logs', 'read', S.dataDomainQueryLogListSchema, { q: ddLogQ }),
@@ -350,7 +363,7 @@ export const dataDomainsContract = {
   }),
   upsertIdentity: ddId('PUT /identities/{businessId}', 'update', ddIdS, { p: ddIdentP, b: ddIdB }),
   removeIdentity: ddId('DELETE /identities/{businessId}', 'update', voidOut, { p: ddIdentP }),
-  enrich: ddId('POST:202 /enrich', 'build', ddPropS, { b: S.dataDomainEnrichInputSchema }),
+  enrich: ddId('POST:202 /enrich', 'build', ddPropS, { b: S.dataDomainEnrichInputSchema, e: C, rl: 10 }),
   proposals: ddId('GET /proposals', 'read', arr(ddPropS)),
   proposalDetail: ddId('GET /proposals/{proposalId}', 'read', ddPropDet, { p: propP }),
   decideProposal: ddId('POST /proposals/{proposalId}/decision', 'build', ddPropDecOut, {

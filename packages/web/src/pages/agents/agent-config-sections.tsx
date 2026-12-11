@@ -1,7 +1,7 @@
 import { type Agent, type AgentInput, BUILTIN_TOOLS, effortSchema, type Server } from '@agentport/shared';
 import { Link } from '@tanstack/react-router';
 import { Download, FileText } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import { type ComponentProps, type ReactNode, useState } from 'react';
 import { type Control, Controller } from 'react-hook-form';
 
 import { FormField, SelectField, TextareaField } from '../../components/form-dialog.js';
@@ -72,6 +72,7 @@ export type PickerOption = {
   label: string;
   hint?: string | undefined;
   tag?: string | undefined;
+  badge?: { label: string; tone?: ComponentProps<typeof StatusBadge>['tone'] | undefined } | undefined;
   disabled?: boolean | undefined;
 };
 
@@ -90,7 +91,8 @@ export type PickerSpec = {
   onChange: (next: string[]) => void;
   emptyTitle?: string | undefined;
   emptyDesc?: string | undefined;
-  emptyLink?: { to: '/servers' | '/knowledge' | '/skills' | '/plugins' | '/agents'; label: string } | undefined;
+  emptyLink?:
+    { to: '/servers' | '/knowledge' | '/data-domains' | '/skills' | '/plugins' | '/agents'; label: string } | undefined;
   extra?: ReactNode;
   after?: ReactNode;
 };
@@ -155,10 +157,16 @@ function BindingPicker({ spec: s, disabled }: { spec: PickerSpec; disabled: bool
                         keywords={o.hint ? [o.hint] : []}
                         disabled={Boolean(o.disabled && !s.value.includes(o.id))}
                       >
-                        {o.tag || o.disabled ? (
+                        {o.tag || o.badge || o.disabled ? (
                           <>
-                            <span className="min-w-0 flex-1 truncate">{o.label}</span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate">{o.label}</span>
+                              {o.hint && o.hint !== o.tag && (
+                                <span className="block truncate text-xs text-muted-foreground">{o.hint}</span>
+                              )}
+                            </span>
                             {o.tag && <StatusBadge tone="mono">{o.tag}</StatusBadge>}
+                            {o.badge && <StatusBadge tone={o.badge.tone ?? 'default'}>{o.badge.label}</StatusBadge>}
                             {o.disabled && <StatusBadge>已停用</StatusBadge>}
                           </>
                         ) : (

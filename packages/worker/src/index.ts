@@ -161,12 +161,12 @@ const [kbRec, kbW, maintW, rteW] = await Promise.all([
 const ddBuildW = startDataDomainBuildWorker({
   ...base,
   wrenRuntimeUrl: cfg.WREN_RUNTIME_URL,
-  secretKey: cfg.APP_SECRET_KEY,
 });
 const ddEnrichW = startDataDomainEnrichmentWorker({
   ...base,
   enrichModel: cfg.DATA_DOMAIN_ENRICH_MODEL,
   anthropicBaseUrl: cfg.ANTHROPIC_BASE_URL,
+  wrenRuntimeUrl: cfg.WREN_RUNTIME_URL,
 });
 const probeW = registerSandboxProbe({
   ...sbxBase,

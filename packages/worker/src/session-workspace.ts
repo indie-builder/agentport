@@ -582,6 +582,7 @@ export async function prepareRunWorkspace(input: PrepareRunWorkspaceInput) {
     Promise.all(
       serverRows.map(async (s) => ({
         name: s.name,
+        kind: s.kind,
         entry: await toMcpEntry(s, apiUrl, secretKey, runId, runToken),
       })),
     ),

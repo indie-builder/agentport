@@ -1,9 +1,4 @@
-import {
-  BUILD_ABORTED_MESSAGE,
-  BUILD_LOG_WRITE_FAILED_MESSAGE,
-  BUILD_TIMEOUT_MESSAGE,
-  decryptSecrets,
-} from '@agentport/core';
+import { BUILD_ABORTED_MESSAGE, BUILD_LOG_WRITE_FAILED_MESSAGE, BUILD_TIMEOUT_MESSAGE } from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
@@ -15,17 +10,6 @@ import { startRedisWorker } from '../queue-worker.js';
 const BUILD_TIMEOUT_MS = 5 * 60_000;
 const STALE_BUILDING_MS = 15 * 60_000;
 const RECONCILE_MS = 5 * 60_000;
-const SECRET_HINTS = [
-  'password',
-  'secret',
-  'token',
-  'credential',
-  'connection_url',
-  'connectionurl',
-  'dsn',
-  'access_key',
-  'private_key',
-];
 
 const buildResSchema = z.discriminatedUnion('ok', [
   z.object({
@@ -42,56 +26,88 @@ const buildResSchema = z.discriminatedUnion('ok', [
   }),
 ]);
 
-function scrub(text: string, secrets: readonly string[]): string {
-  return [...secrets]
-    .filter(Boolean)
-    .sort((a, b) => b.length - a.length)
-    .reduce((result, secret) => {
-      const json = JSON.stringify(secret).slice(1, -1);
-      const ascii = Array.from(json)
-        .map((c) => (c.charCodeAt(0) >= 0x7f ? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}` : c))
-        .join('');
-      const variants = new Set<string>();
-      for (const b of [secret, json, ascii]) {
-        variants.add(b);
-        variants.add(b.replaceAll('/', '\\/'));
-      }
-      const replaced = [...variants]
-        .filter(Boolean)
-        .sort((a, b) => b.length - a.length)
-        .reduce((acc, v) => acc.replaceAll(v, '******'), result);
-      const pctRe = new RegExp(
-        Array.from(secret, (ch) => {
-          const pct = Array.from(
-            new TextEncoder().encode(ch),
-            (b) =>
-              `%${Array.from(b.toString(16).toUpperCase().padStart(2, '0'))
-                .map((d) => (/[0-9]/.test(d) ? d : `[${d.toLowerCase()}${d}]`))
-                .join('')}`,
-          ).join('');
-          return `(?:${pct}|${S.escapeRegExp(ch)})`;
-        }).join(''),
-        'g',
-      );
-      return replaced.replace(pctRe, '******');
-    }, text);
+export type WrenBuildResult =
+  | { ok: true; mdlManifest: string; log: string; logTruncated: boolean }
+  | { ok: false; error: string; log: string; logTruncated: boolean };
+
+function parseJsonSafe(raw: string): unknown {
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
 }
 
-function sensitiveSecrets(conn: Record<string, string>): string[] {
-  const secrets = new Set<string>();
-  for (const [k, v] of Object.entries(conn)) {
-    const name = k.toLowerCase();
-    if (!SECRET_HINTS.some((h) => name.includes(h))) continue;
-    secrets.add(v);
-    if ((name === 'connection_url' || name === 'connectionurl' || name === 'dsn') && URL.canParse(v)) {
-      const pw = new URL(v).password;
-      secrets.add(pw);
-      try {
-        secrets.add(decodeURIComponent(pw));
-      } catch {}
-    }
+export async function requestWrenBuild(input: {
+  wrenRuntimeUrl: string;
+  projectFiles: Record<string, string>;
+  datasource: string;
+  signal: AbortSignal;
+  timeoutMs?: number;
+}): Promise<WrenBuildResult> {
+  if (!input.wrenRuntimeUrl) {
+    return { ok: false, error: 'wren runtime 未配置（WREN_RUNTIME_URL）', log: '', logTruncated: false };
   }
-  return [...secrets].filter(Boolean).sort((a, b) => b.length - a.length);
+  const timeout = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    timeout.abort();
+  }, input.timeoutMs ?? BUILD_TIMEOUT_MS);
+
+  let resStatus = 0;
+  let resOk = false;
+  let rawText = '';
+  try {
+    const res = await fetch(`${input.wrenRuntimeUrl.replace(/\/+$/, '')}/build`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        projectFiles: input.projectFiles,
+        datasource: input.datasource,
+      }),
+      signal: AbortSignal.any([timeout.signal, input.signal]),
+    });
+    resStatus = res.status;
+    resOk = res.ok;
+    rawText = await res.text();
+  } catch {
+    return {
+      ok: false,
+      error: timedOut ? BUILD_TIMEOUT_MESSAGE : input.signal.aborted ? BUILD_ABORTED_MESSAGE : 'wren runtime 请求失败',
+      log: '',
+      logTruncated: false,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const body = parseJsonSafe(rawText);
+  if (!resOk) {
+    const errParsed = buildResSchema.safeParse(body);
+    if (errParsed.success && !errParsed.data.ok) {
+      return {
+        ok: false,
+        error: errParsed.data.error,
+        log: errParsed.data.log,
+        logTruncated: errParsed.data.logTruncated,
+      };
+    }
+    return { ok: false, error: `wren runtime 返回 HTTP ${resStatus}`, log: '', logTruncated: false };
+  }
+
+  const parsed = buildResSchema.safeParse(body);
+  if (!parsed.success) return { ok: false, error: 'wren runtime 响应异常', log: '', logTruncated: false };
+  if (!parsed.data.ok) {
+    return { ok: false, error: parsed.data.error, log: parsed.data.log, logTruncated: parsed.data.logTruncated };
+  }
+  return {
+    ok: true,
+    mdlManifest: parsed.data.mdlManifest,
+    log: parsed.data.log,
+    logTruncated: parsed.data.logTruncated,
+  };
 }
 
 async function runDataDomainBuild(
@@ -99,7 +115,6 @@ async function runDataDomainBuild(
     db: Database;
     logger: Logger;
     wrenRuntimeUrl: string;
-    secretKey: string;
     signal: AbortSignal;
   },
   { dataDomainId, versionId }: S.DataDomainBuildJob,
@@ -112,9 +127,8 @@ async function runDataDomainBuild(
   const claimed = await repo.platform.claimDataDomainVersionBuild(deps.db, versionId);
   if (!claimed) return;
 
-  let secrets: string[] = [];
   const failBuild = async (reason: string, buildLog = '', truncated = false) => {
-    const text = scrub([buildLog, reason].filter(Boolean).join('\n'), secrets);
+    const text = [buildLog, reason].filter(Boolean).join('\n');
     await repo.platform
       .appendDataDomainVersionLog(deps.db, versionId, text, truncated)
       .catch(() => deps.logger.warn({ dataDomainId, versionId }, 'data domain build log append failed'));
@@ -130,59 +144,27 @@ async function runDataDomainBuild(
   }
   if (!domain) return failBuild('数据域不存在，可能已被删除');
 
-  let connection: Record<string, string>;
-  try {
-    connection = await decryptSecrets(domain.connectionEncrypted, deps.secretKey);
-  } catch {
-    return failBuild('连接配置无法解密，请重新保存连接');
-  }
-  secrets = sensitiveSecrets(connection);
-  if (!deps.wrenRuntimeUrl) return failBuild('wren runtime 未配置（WREN_RUNTIME_URL）');
-
-  const timeout = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    timeout.abort();
-  }, BUILD_TIMEOUT_MS);
-  let [body, ok] = [undefined as unknown, false];
-  try {
-    const res = await fetch(`${deps.wrenRuntimeUrl.replace(/\/+$/, '')}/build`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        projectFiles: claimed.projectFiles,
-        datasource: domain.datasource,
-        connection,
-      }),
-      signal: AbortSignal.any([timeout.signal, deps.signal]),
-    });
-    ok = res.ok;
-    body = await res.json();
-  } catch {
-    return failBuild(
-      timedOut ? BUILD_TIMEOUT_MESSAGE : deps.signal.aborted ? BUILD_ABORTED_MESSAGE : 'wren runtime 请求失败',
-    );
-  } finally {
-    clearTimeout(timer);
-  }
-
-  const parsed = buildResSchema.safeParse(body);
-  if (!parsed.success || (!ok && parsed.data.ok)) return failBuild('wren runtime 响应异常');
-  if (!parsed.data.ok) return failBuild(parsed.data.error, parsed.data.log, parsed.data.logTruncated);
+  const built = await requestWrenBuild({
+    wrenRuntimeUrl: deps.wrenRuntimeUrl,
+    projectFiles: claimed.projectFiles,
+    datasource: domain.datasource,
+    signal: deps.signal,
+  });
+  if (!built.ok) return failBuild(built.error, built.log, built.logTruncated);
 
   try {
-    await repo.platform.appendDataDomainVersionLog(
-      deps.db,
-      versionId,
-      scrub(parsed.data.log, secrets),
-      parsed.data.logTruncated,
-    );
+    await repo.platform.appendDataDomainVersionLog(deps.db, versionId, built.log, built.logTruncated);
   } catch {
     return failBuild(BUILD_LOG_WRITE_FAILED_MESSAGE);
   }
   try {
-    await repo.platform.completeDataDomainVersionBuild(deps.db, versionId, parsed.data.mdlManifest);
+    const completed = await repo.platform.completeDataDomainVersionBuild(deps.db, versionId, built.mdlManifest);
+    if (!completed) {
+      deps.logger.warn(
+        { dataDomainId, versionId },
+        'data domain build completion skipped because version is no longer building',
+      );
+    }
   } catch {
     await failBuild('构建结果写入失败');
   }
@@ -193,7 +175,6 @@ export const startDataDomainBuildWorker = (config: {
   logger: Logger;
   redisUrl: string;
   wrenRuntimeUrl: string;
-  secretKey: string;
 }) =>
   startRedisWorker<S.DataDomainBuildJob>({
     queue: S.DATA_DOMAIN_BUILDS_QUEUE,

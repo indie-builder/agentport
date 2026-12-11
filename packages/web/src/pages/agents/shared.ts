@@ -4,7 +4,12 @@ import {
   agentDuplicateInputSchema,
   type AgentInput,
   agentInputSchema,
+  type AgentOptions,
+  type AgentSummary,
+  type DataDomain,
+  type KnowledgeBase,
   type PermissionId,
+  type Server,
 } from '@agentport/shared';
 import { z } from 'zod';
 
@@ -21,7 +26,7 @@ import { withFieldMessages } from '../../lib/form.js';
 
 export const models = ['group/flash', 'auto/deepseek-v4.1-flash', 'workbuddy/kimi-k3-2'];
 export const roleOptions = AGENT_ROLES.map((role) => ({ value: role, label: role }));
-export const agentDefaults = agentInputSchema.parse({ slug: 'default', name: 'default' });
+const agentDefaults = agentInputSchema.parse({ slug: 'default', name: 'default' });
 
 export const emptyInput: AgentInput = {
   slug: '',
@@ -241,6 +246,123 @@ export const mergeKnowledgeIds = (cur: string[], kbIds: Set<string>, next: strin
   ...cur.filter((id) => !kbIds.has(id)),
   ...next,
 ];
+
+export function buildDataDomainBindingOptions(p: {
+  canServers: boolean;
+  canDataDomains: boolean;
+  servers: readonly Server[] | undefined;
+  optServers: AgentOptions['servers'];
+  dataDomains: readonly DataDomain[] | undefined;
+}) {
+  const byId = new Map((p.dataDomains ?? []).map((d) => [d.id, d]));
+  const bySlug = new Map((p.dataDomains ?? []).map((d) => [`dd-${d.slug}`, d]));
+  const srvMap = new Map<string, { id: string; name: string; domainId?: string }>();
+  if (p.canServers && p.canDataDomains) {
+    for (const s of p.servers ?? []) {
+      if (s.kind === 'data_domain') srvMap.set(s.id, { id: s.id, name: s.name, domainId: s.config.dataDomainId });
+    }
+  }
+  for (const s of p.optServers) {
+    if (s.kind === 'data_domain' && !srvMap.has(s.id)) srvMap.set(s.id, { id: s.id, name: s.name });
+  }
+  return [...srvMap.values()].map((s) => {
+    const dom = (s.domainId ? byId.get(s.domainId) : undefined) ?? bySlug.get(s.name);
+    return {
+      id: s.id,
+      domainId: dom?.id ?? s.domainId ?? '',
+      slug: dom?.slug ?? s.name.replace(/^dd-/, ''),
+      label: dom?.name ?? s.name,
+      hint: dom ? `${dom.slug} · ${dom.datasource}` : 'data_domain',
+      updatedAt: dom?.updatedAt ?? '',
+      badge: dom
+        ? dom.onlineVersionId
+          ? { label: '已上线', tone: 'success' as const }
+          : { label: '未上线', tone: 'outline' as const }
+        : undefined,
+    };
+  });
+}
+
+export function buildKnowledgeBindingOptions(p: {
+  canKnowledge: boolean;
+  knowledgeBases: readonly KnowledgeBase[] | undefined;
+  optServers: AgentOptions['servers'];
+}) {
+  return p.canKnowledge
+    ? (p.knowledgeBases ?? []).map((b) => ({
+        id: b.serverId,
+        baseId: b.id,
+        label: b.name,
+        hint: b.slug,
+        disabled: b.status !== 'active',
+        updatedAt: b.updatedAt,
+      }))
+    : p.optServers
+        .filter((s) => s.kind === 'knowledge')
+        .map((s) => ({ id: s.id, baseId: '', label: s.name, hint: s.name, disabled: false, updatedAt: '' }));
+}
+
+export function buildBoundServers(p: {
+  canServers: boolean;
+  servers: readonly Server[] | undefined;
+  kbOpts: ReturnType<typeof buildKnowledgeBindingOptions>;
+  ddOpts: ReturnType<typeof buildDataDomainBindingOptions>;
+  serverIds: readonly string[];
+}): Server[] {
+  const kbSrvs: Server[] = p.kbOpts
+    .filter((o) => p.serverIds.includes(o.id))
+    .map((o) => ({
+      id: o.id,
+      name: `kb-${o.hint}`,
+      description: '',
+      kind: 'knowledge',
+      config: { knowledgeBaseId: o.baseId },
+      createdAt: o.updatedAt,
+      updatedAt: o.updatedAt,
+    }));
+  const ddSrvs: Server[] = p.canServers
+    ? []
+    : p.ddOpts
+        .filter((o) => p.serverIds.includes(o.id))
+        .map((o) => ({
+          id: o.id,
+          name: `dd-${o.slug}`,
+          description: '',
+          kind: 'data_domain',
+          config: { dataDomainId: o.domainId },
+          createdAt: o.updatedAt,
+          updatedAt: o.updatedAt,
+        }));
+  return [...(p.canServers ? (p.servers ?? []) : []), ...kbSrvs, ...ddSrvs].filter((s) => p.serverIds.includes(s.id));
+}
+
+export function buildBoundSubAgents<TSkill>(p: {
+  agents: readonly AgentSummary[] | undefined;
+  subDetails: ReadonlyArray<{ data?: Agent | undefined }>;
+  subAgentIds: readonly string[];
+  skillCat: ReadonlyArray<TSkill & { id: string }>;
+}) {
+  const subById = new Map(p.subDetails.flatMap((q) => (q.data ? [[q.data.id, q.data] as const] : [])));
+  return (p.agents ?? [])
+    .filter((a) => a.enabled && p.subAgentIds.includes(a.id))
+    .map((a) => {
+      const d = subById.get(a.id);
+      return {
+        slug: d?.slug ?? a.slug ?? a.id,
+        name: d?.name ?? a.name,
+        description: d?.description ?? a.description,
+        model: d?.model ?? agentDefaults.model,
+        systemPrompt: d?.systemPrompt ?? '',
+        maxTurns: d?.maxTurns ?? agentDefaults.maxTurns,
+        timeoutMs: d?.timeoutMs ?? agentDefaults.timeoutMs,
+        permissionMode: d?.permissionMode ?? 'default',
+        effort: d?.effort ?? null,
+        allowedTools: d?.allowedTools ?? [],
+        disallowedTools: d?.disallowedTools ?? [],
+        skills: p.skillCat.filter((s) => (d?.skillIds ?? a.skillIds ?? []).includes(s.id)),
+      };
+    });
+}
 
 const SECTION_FIELDS: ReadonlyArray<[SectionId, ReadonlyArray<keyof AgentInput>]> = [
   ['identity', ['slug', 'name', 'role', 'description', 'visibility', 'tags']],

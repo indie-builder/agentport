@@ -26,6 +26,7 @@ import { authorizeAgent, authorizedAgent } from './access.js';
 import {
   buildAgentPackage,
   importAgentPackage,
+  isDataDomainPackageServer,
   packAgentPackage,
   type PackageResourceAuthorization,
   parseAgentPackage,
@@ -39,6 +40,8 @@ const PKG_PERMS = {
   skill: 'skills.read',
   plugin: 'plugins.read',
   runtime_environment: 'runtime_environments.read',
+  data_domain: 'data_domains.read',
+  knowledge_base: 'knowledge.read',
 } as const;
 const EXPORT_PERMS = [
   'agents.export',
@@ -74,7 +77,7 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
       });
       const { businessId } = requireUser(context);
       await authorize(context, 'agents.create', { createdBy: businessId });
-      const serverNames = [...new Set(parsed.servers.map((e) => e.name))];
+      const serverNames = [...new Set(parsed.servers.filter((e) => !isDataDomainPackageServer(e)).map((e) => e.name))];
       if (serverNames.length > 0) {
         const existing = await context.db
           .select({ name: schema.servers.name })

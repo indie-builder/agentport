@@ -25,16 +25,7 @@ import { useFormBlocker } from '../../lib/form.js';
 import { formatBytes as fB, formatRelative as fRel, shortId as sId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
-import {
-  col,
-  DataDomainFormDialog,
-  focusOf,
-  mono,
-  muted,
-  onlineBadge,
-  pickTrigger,
-  SmBtn,
-} from './data-domain-dialogs.js';
+import { DataDomainFormDialog } from './data-domain-dialogs.js';
 import {
   ApprovalsSection,
   AsyncSection,
@@ -46,10 +37,20 @@ import {
   type PatchSearch,
   QueryLogsSection,
 } from './data-domain-sections.js';
+import { col, focusOf, mono, muted, onlineBadge, pickTrigger, SmBtn } from './data-domain-shared.js';
+import { SemanticFilesWorkbench, SqlPlaygroundCard } from './data-domain-workbench.js';
 
 const BUILD_ACCEPT = '.json,.yaml,.yml,.txt,.md,.csv,.toml,.sql';
+const IGNORED_UPLOAD_DIRS = new Set(['.git', '.wren', 'target', 'node_modules', '__pycache__']);
+const ALLOWED_UPLOAD_EXTS = new Set(['.yml', '.yaml', '.sql', '.md', '.json', '.txt', '.csv']);
+const BLOCKED_SECRET_NAMES = new Set(['.env', 'profiles.yml']);
 const [FILE_MAX, TOTAL_MAX, BODY_MAX] = [512 * 1024, 800 * 1024, 1024 * 1024 - 4 * 1024];
 const byteLen = (s: string) => new TextEncoder().encode(s).length;
+const uploadExt = (path: string) => {
+  const name = path.split('/').at(-1) ?? '';
+  const dot = name.lastIndexOf('.');
+  return dot >= 0 ? name.slice(dot).toLowerCase() : '';
+};
 
 export function DataDomainDetailPage() {
   const { dataDomainId } = useParams({ from: '/_shell/data-domains/$dataDomainId' });
@@ -61,20 +62,23 @@ export function DataDomainDetailPage() {
     Q.useDataDomainVersions(dataDomainId),
     Q.useDataDomainVersion(dataDomainId, search.version ?? ''),
   ];
-  const [publish, remove, createVersion, generateMdl] = [
+  const [publish, remove, createVersion, generateMdl, rebuildVersion, testSaved] = [
     Q.usePublishDataDomain(),
     Q.useDeleteDataDomain(),
     Q.useCreateDataDomainVersion(),
     Q.useGenerateDataDomainMdl(),
+    Q.useRebuildDataDomainVersion(dataDomainId),
+    Q.useTestSavedDataDomainConnection(dataDomainId),
   ];
-  const [canUpdate, canDelete, canBuild, canPublish, canTest] = [
+  const [canUpdate, canDelete, canBuild, canPublish, canTest, canServers] = [
     can(me.data, 'data_domains.update'),
     can(me.data, 'data_domains.delete'),
     can(me.data, 'data_domains.build'),
     can(me.data, 'data_domains.publish'),
     can(me.data, 'data_domains.create'),
+    can(me.data, 'servers.read'),
   ];
-  const servers = Q.useServers(can(me.data, 'servers.read'));
+  const servers = Q.useServers(canServers);
   Q.useDrainPages(servers);
   const backTo = search.backTo ?? '/data-domains';
   const [editing, setEditing] = useState(false);
@@ -88,14 +92,21 @@ export function DataDomainDetailPage() {
   } | null>(null);
   const [projectFiles, setProjectFiles] = useState<Record<string, string>>({});
   const [importError, setImportError] = useState<string | null>(null);
+  const [skippedCount, setSkippedCount] = useState(0);
   const [reading, setReading] = useState(false);
+  const [testSavedRes, setTestSavedRes] = useState<{ ok: boolean; error?: string | undefined } | null>(null);
+  const [workbenchVersionId, setWorkbenchVersionId] = useState('');
   const [loadedId, setLoadedId] = useState(dataDomainId);
   if (loadedId !== dataDomainId) {
     setLoadedId(dataDomainId);
     setProjectFiles({});
     setImportError(null);
+    setSkippedCount(0);
     setReading(false);
     setEditing(false);
+    setConfirm(null);
+    setTestSavedRes(null);
+    setWorkbenchVersionId('');
   }
   const [editRef, deleteRef, logRef, publishRef] = [
     useRef<HTMLButtonElement>(null),
@@ -146,7 +157,15 @@ export function DataDomainDetailPage() {
   const connectorName =
     servers.data?.find((s) => s.kind === 'data_domain' && s.config.dataDomainId === current.id)?.name ??
     `dd-${current.slug}`;
-  const interacting = importPending || generateMdl.isPending || publish.isPending || remove.isPending;
+  const interacting =
+    importPending || generateMdl.isPending || publish.isPending || remove.isPending || rebuildVersion.isPending;
+  const defaultWorkbenchVersionId =
+    (current.onlineVersionId && shownVersions.some((v) => v.id === current.onlineVersionId)
+      ? current.onlineVersionId
+      : (readyVersions[0]?.id ?? shownVersions[0]?.id)) ?? '';
+  const activeWorkbenchVersionId = shownVersions.some((v) => v.id === workbenchVersionId)
+    ? workbenchVersionId
+    : defaultWorkbenchVersionId;
 
   const addFiles = async (files: File[]) => {
     if (files.length === 0) return;
@@ -154,12 +173,19 @@ export function DataDomainDetailPage() {
     const strip =
       new Set(raw.map(({ path }) => path.split('/')[0] ?? '')).size === 1 &&
       raw.every(({ path }) => path.includes('/'));
-    const entries = raw.map(({ file, path }) => ({
+    const normalized = raw.map(({ file, path }) => ({
       file,
       path: strip ? path.slice(path.indexOf('/') + 1) : path,
     }));
-    const blocked = entries.find(({ path }) => ['.env', 'profiles.yml'].includes(path.split('/').at(-1) ?? ''));
+    const nonIgnoredDir = normalized.filter(({ path }) => !path.split('/').some((seg) => IGNORED_UPLOAD_DIRS.has(seg)));
+    const blocked = nonIgnoredDir.find(({ path }) => BLOCKED_SECRET_NAMES.has(path.split('/').at(-1) ?? ''));
     if (blocked) return setImportError(`不能导入 ${blocked.path}：凭据文件请留在本地`);
+    const entries = nonIgnoredDir.filter(({ path }) => ALLOWED_UPLOAD_EXTS.has(uploadExt(path)));
+    const skipped = normalized.length - entries.length;
+    if (entries.length === 0) {
+      setSkippedCount((prev) => prev + skipped);
+      return setImportError(`已跳过 ${skipped} 个忽略目录或非支持格式文件，没有可导入的项目文件`);
+    }
     const paths = entries.map((e) => e.path);
     const dup = paths.find((pt, i) => paths.indexOf(pt) !== i || Object.hasOwn(projectFiles, pt));
     if (dup) return setImportError(`文件重名：${dup}，请重命名后再导入`);
@@ -173,6 +199,7 @@ export function DataDomainDetailPage() {
     try {
       const contents = await Promise.all(entries.map(async ({ file, path }) => [path, await file.text()] as const));
       setProjectFiles((prev) => ({ ...prev, ...Object.fromEntries(contents) }));
+      setSkippedCount((prev) => prev + skipped);
     } catch {
       setImportError('读取文件失败，请重试');
     } finally {
@@ -188,6 +215,7 @@ export function DataDomainDetailPage() {
     try {
       await createVersion.mutateAsync({ id: current.id, projectFiles });
       setProjectFiles({});
+      setSkippedCount(0);
       blockerRef.current.reset?.();
       toastSuccess('已提交构建');
     } catch (err) {
@@ -212,6 +240,25 @@ export function DataDomainDetailPage() {
       >
         日志
       </SmBtn>
+      {canBuild && v.status === 'failed' && (
+        <SmBtn
+          disabled={interacting}
+          aria-busy={rebuildVersion.isPending && rebuildVersion.variables === v.id}
+          onClick={() =>
+            rebuildVersion.mutate(v.id, {
+              onSuccess: () => toastSuccess('已重新提交构建'),
+              onError: toastError,
+            })
+          }
+        >
+          <L.RefreshCw
+            data-icon="inline-start"
+            className={rebuildVersion.isPending && rebuildVersion.variables === v.id ? 'animate-spin' : undefined}
+            aria-hidden="true"
+          />
+          重试构建
+        </SmBtn>
+      )}
       {canPublish && v.status === 'ready' && v.id !== current.onlineVersionId && (
         <SmBtn
           disabled={interacting}
@@ -238,7 +285,7 @@ export function DataDomainDetailPage() {
     col('id', '版本', 'minmax(140px,1fr)', verIdCell, { locked: true }),
     col('status', '状态', '120px', (v) => <BuildStatusLabel status={v.status} />),
     col('updatedAt', '更新时间', '140px', (v) => muted(fRel(v.updatedAt))),
-    col('actions', '操作', '210px', verActCell, { locked: true, align: 'end' }),
+    col('actions', '操作', '260px', verActCell, { locked: true, align: 'end' }),
   ];
 
   return (
@@ -250,8 +297,32 @@ export function DataDomainDetailPage() {
           description={`${current.slug} · ${current.datasource}`}
           leading={<BackLink to={backTo} label={search.backTo ? '返回来源' : '返回数据域列表'} />}
           actions={
-            canUpdate || canDelete ? (
+            canBuild || canUpdate || canDelete ? (
               <>
+                {canBuild && (
+                  <Button
+                    variant="outline"
+                    disabled={interacting || testSaved.isPending}
+                    aria-busy={testSaved.isPending}
+                    onClick={() =>
+                      testSaved.mutate(undefined, {
+                        onSuccess: (r) => {
+                          setTestSavedRes(r);
+                          if (r.ok) toastSuccess('连接成功');
+                          else toastError(new Error(r.error ?? '连接失败'));
+                        },
+                        onError: (err) => {
+                          const msg = errorMessage(err);
+                          setTestSavedRes({ ok: false, error: msg });
+                          toastError(err);
+                        },
+                      })
+                    }
+                  >
+                    <L.Plug data-icon="inline-start" aria-hidden="true" />
+                    {testSaved.isPending ? '测试中…' : '测试连接'}
+                  </Button>
+                )}
                 {canUpdate && (
                   <Button ref={editRef} disabled={interacting} onClick={() => setEditing(true)}>
                     <L.Pencil data-icon="inline-start" /> 编辑
@@ -316,27 +387,54 @@ export function DataDomainDetailPage() {
                 value: (
                   <span className="inline-flex flex-wrap items-center justify-end gap-2">
                     {mono(connectorName, 'text-fg')}
-                    <Link
-                      to="/servers"
-                      search={{ q: connectorName, kind: 'data_domain' }}
-                      className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                    >
-                      去连接器查看
-                    </Link>
+                    {canServers && (
+                      <Link
+                        to="/servers"
+                        search={{ q: connectorName, kind: 'data_domain' }}
+                        className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                      >
+                        去连接器查看
+                      </Link>
+                    )}
                   </span>
                 ),
               },
               ...(current.description ? [{ label: '描述', value: current.description }] : []),
             ]}
           />
+          {testSavedRes && (
+            <p role="status" className={testSavedRes.ok ? 'text-sm text-success' : 'text-sm text-danger'}>
+              {testSavedRes.ok ? '连接成功' : `连接失败：${testSavedRes.error ?? '未知错误'}`}
+            </p>
+          )}
           <p className="text-sm text-muted-foreground">
-            在「专家编辑 → 连接器」中勾选 {connectorName}，专家即可通过该数据域查询。
+            在「专家编辑 → 能力 → 数据域」中选择「{current.name}」，专家即可通过该数据域查询。
           </p>
         </P.PageSection>
 
-        <IdentitiesSection id={current.id} canUpdate={canUpdate} />
-        <ApprovalsSection id={current.id} canUpdate={canUpdate} search={search} patch={patchSearch} />
-        <QueryLogsSection id={current.id} search={search} patch={patchSearch} />
+        <SemanticFilesWorkbench
+          key={current.id}
+          domainId={current.id}
+          domainSlug={current.slug}
+          versions={shownVersions}
+          onlineVersionId={current.onlineVersionId}
+          selectedVersionId={activeWorkbenchVersionId}
+          onSelectVersion={setWorkbenchVersionId}
+          canBuild={canBuild}
+        />
+
+        <SqlPlaygroundCard
+          key={current.id}
+          domainId={current.id}
+          readyVersions={readyVersions}
+          onlineVersionId={current.onlineVersionId}
+          canBuild={canBuild}
+          canUpdate={canUpdate}
+        />
+
+        <IdentitiesSection key={current.id} id={current.id} canUpdate={canUpdate} />
+        <ApprovalsSection key={current.id} id={current.id} canUpdate={canUpdate} search={search} patch={patchSearch} />
+        <QueryLogsSection key={current.id} id={current.id} search={search} patch={patchSearch} />
 
         <AsyncSection
           title="版本"
@@ -436,6 +534,12 @@ export function DataDomainDetailPage() {
                 ))}
               </ul>
             )}
+            {skippedCount > 0 && (
+              <p role="status" className="text-xs text-muted-foreground">
+                已跳过 {skippedCount} 个忽略目录（.git / .wren / target / node_modules /
+                __pycache__）或不支持格式的文件。
+              </p>
+            )}
             <Fd.FieldError>{importError}</Fd.FieldError>
           </P.PageSection>
         )}
@@ -447,6 +551,7 @@ export function DataDomainDetailPage() {
         <DataDomainFormDialog
           domain={current}
           canTest={canTest}
+          canTestSaved={canBuild}
           triggerRef={editRef}
           onClose={() => setEditing(false)}
         />

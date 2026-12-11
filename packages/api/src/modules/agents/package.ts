@@ -1,25 +1,28 @@
 import * as C from '@agentport/core';
-import { assertSafeUrl, assertServerEndpoint } from '@agentport/core/net-guard';
 import type { Database } from '@agentport/db';
-import { agentOutputStyles, agentRules, apiTools, repo, servers, type skills } from '@agentport/db';
+import { agentOutputStyles, agentRules, apiTools, repo, type skills } from '@agentport/db';
 import * as S from '@agentport/shared';
-import { and, asc, inArray } from 'drizzle-orm';
+import { asc, inArray } from 'drizzle-orm';
 
 import { MCP_JSON_INVALID_MESSAGE } from '../../http/errors.js';
 import * as Z from '../../lib/package-zip.js';
+import {
+  authExportedServers,
+  isDataDomainPackageServer,
+  type PackageResourceAuthorization,
+  type PackageSidecar,
+  packageSidecarSchema,
+  type PkgAuth,
+  resolveImportedServers,
+  toExportedServer,
+  toPreviewEntry,
+} from './package-servers.js';
 import { toAgentConfigValues, unsupportedAllowedTool } from './write.js';
 
-type ServerRow = typeof servers.$inferSelect;
 type SkillRow = typeof skills.$inferSelect;
-type ToolRow = typeof apiTools.$inferSelect;
 type RuleRow = typeof agentRules.$inferSelect;
 type StyleRow = typeof agentOutputStyles.$inferSelect;
-export interface PackageResourceAuthorization {
-  kind: 'server' | 'skill' | 'plugin' | 'runtime_environment';
-  resourceId: string;
-  ownerBusinessId: string | null;
-}
-type PkgAuth = { authorizeResource?: (r: PackageResourceAuthorization) => Promise<void> };
+export { isDataDomainPackageServer, type PackageResourceAuthorization };
 type PkgFiles = {
   files: Record<string, string>;
   slug: string;
@@ -46,72 +49,6 @@ function groupBy<T, K>(rows: readonly T[], keyOf: (r: T) => K) {
     else m.set(k, [r]);
   }
   return m;
-}
-function exportUrl(v: string) {
-  try {
-    const u = new URL(v);
-    if (u.username || u.password) {
-      u.username = '';
-      u.password = '';
-      return u.toString();
-    }
-  } catch {}
-  return v;
-}
-
-const ddToken = (n: string) => `DATA_DOMAIN_${n.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_TOKEN`;
-const strArgs = (a: unknown) => (Array.isArray(a) ? a.filter((v): v is string => typeof v === 'string') : []);
-const strVal = (v: unknown) => (typeof v === 'string' ? v : '');
-const selfMcp = (u: string, id: string) => `${u.replace(/\/$/, '')}${S.mcpEndpointPath(id)}`;
-function managedEntry(r: Pick<ServerRow, 'id' | 'name' | 'description' | 'kind'>, selfUrl: string) {
-  const url = selfMcp(selfUrl, r.id);
-  const env = r.kind === 'knowledge' ? S.knowledgeTokenEnv(r.name) : ddToken(r.name);
-  return {
-    server: {
-      name: r.name,
-      description: r.description,
-      kind: 'http' as const,
-      url,
-      secretKeys: [env],
-    },
-    mcp: { type: 'http' as const, url, headers: { Authorization: `Bearer \${${env}}` } },
-  };
-}
-async function toExportedServer(
-  r: ServerRow,
-  key: string,
-  tools: ToolRow[] | undefined,
-  selfUrl: string,
-): Promise<S.PackageServer> {
-  if (r.kind === 'knowledge' || r.kind === 'data_domain') return managedEntry(r, selfUrl).server;
-  const secretKeys = r.secretsEncrypted ? Object.keys(await C.decryptSecrets(r.secretsEncrypted, key)).sort() : [];
-  const base = { name: r.name, description: r.description, secretKeys };
-  if (r.kind === 'stdio')
-    return {
-      ...base,
-      kind: 'stdio',
-      command: strVal(r.config.command),
-      args: strArgs(r.config.args),
-    };
-  const url = exportUrl(strVal(r.kind === 'generated' ? r.config.baseUrl : r.config.url));
-  if (r.kind === 'http') return { ...base, kind: 'http', url };
-  return {
-    ...base,
-    kind: 'generated',
-    baseUrl: url,
-    ...(tools && {
-      tools: tools.map(({ id: _i, serverId: _s, createdAt: _c, outputSchema: _o, method, ...t }) => ({
-        ...t,
-        method: method as S.ApiToolInput['method'],
-      })),
-    }),
-  };
-}
-function toPreviewEntry(r: ServerRow, selfUrl: string): S.McpJsonArtifactEntry {
-  if (r.kind === 'knowledge' || r.kind === 'data_domain') return managedEntry(r, selfUrl).mcp;
-  if (r.kind === 'stdio') return { command: strVal(r.config.command), args: strArgs(r.config.args), env: {} };
-  const url = r.kind === 'generated' ? selfMcp(selfUrl, r.id) : exportUrl(strVal(r.config.url));
-  return { type: 'http', url, headers: {} };
 }
 const pRules = (rs: RuleRow[]) => rs.map(({ slug, content, globs }) => ({ slug, content, globs }));
 const pStyles = (ss: StyleRow[]) => ss.map(({ id: _i, agentId: _a, createdAt: _c, updatedAt: _u, ...s }) => s);
@@ -210,7 +147,7 @@ export async function buildAgentPackage(
     L.hookFiles,
     `该智能体有 ${hookFiles.length} 个 hook 脚本，超过导出上限 ${L.hookFiles} 个；请先减少脚本`,
   );
-  await authAll(auth, 'server', allServers);
+  const ddSlugBySrv = await authExportedServers(db, allServers, auth);
   await authAll(auth, 'skill', allSkills);
 
   const [skillFiles, openuiTools] = await Promise.all([
@@ -231,7 +168,7 @@ export async function buildAgentPackage(
     assertDefLimits(rulesMap.get(c.id) ?? [], stylesMap.get(c.id) ?? [], c.slug, `${P.agentsDir}${c.slug}.md`);
   for (const sk of allSkills) assertSkillFiles(sk.slug, skillFiles.get(sk.id) ?? [], true);
 
-  const srvEntries = allServers.map((s) => ({ name: s.name, entry: toPreviewEntry(s, selfUrl) }));
+  const srvEntries = allServers.map((s) => ({ name: s.name, kind: s.kind, entry: toPreviewEntry(s, selfUrl) }));
   const selStyle = rootStyles.find((s) => s.isSelected)?.slug ?? null;
   const ws = C.renderWorkspace(
     C.toWorkspaceInput({
@@ -301,7 +238,7 @@ export async function buildAgentPackage(
   if (env) await authAll(auth, 'runtime_environment', [env]);
 
   const sidecar = Z.parseSchemaOrFail(
-    S.agentPackageSidecarSchema,
+    packageSidecarSchema,
     {
       version: S.AGENT_PACKAGE_SIDECAR_VERSION,
       agent: {
@@ -316,7 +253,13 @@ export async function buildAgentPackage(
       },
       servers: await Promise.all(
         allServers.map((s) =>
-          toExportedServer(s, key, s.kind === 'generated' ? (toolsBySrv.get(s.id) ?? []) : undefined, selfUrl),
+          toExportedServer(
+            s,
+            key,
+            s.kind === 'generated' ? (toolsBySrv.get(s.id) ?? []) : undefined,
+            selfUrl,
+            ddSlugBySrv.get(s.id),
+          ),
         ),
       ),
       subAgents: children.map((c) => ({
@@ -401,8 +344,8 @@ function checkRefs(refs: string[], known: Set<string>, label: string, path: stri
   );
   for (const v of refs) if (!known.has(v)) bad(`引用的「${v}」不在包内的 ${label} 中`, path);
 }
-const parseSidecar = (raw: unknown): S.AgentPackageSidecar =>
-  Z.parseSchemaOrFail(S.agentPackageSidecarSchema, raw, (i) => ({
+const parseSidecar = (raw: unknown): PackageSidecar =>
+  Z.parseSchemaOrFail(packageSidecarSchema, raw, (i) => ({
     message: `${SC} 不合法：${i?.message ?? '字段校验失败'}`,
     path: `${SC}/${(i?.path ?? []).map(String).join('/')}`,
   }));
@@ -459,7 +402,7 @@ export function parseAgentPackage(
   const claude = C.parseClaudeMd(claudeMd);
 
   const scText = files.get(SC);
-  let sidecar: S.AgentPackageSidecar;
+  let sidecar: PackageSidecar;
   if (scText === undefined) {
     const mcp = files.get(P.mcpJson);
     if (mcp !== undefined) {
@@ -644,46 +587,9 @@ export async function importAgentPackage(
     }
   }
 
-  const srvEntries = parsed.servers.map((e) => {
-    const b = { name: e.name, description: e.description };
-    const input: S.ServerInput =
-      e.kind === 'stdio'
-        ? { ...b, kind: 'stdio', command: e.command, args: e.args, env: {} }
-        : e.kind === 'http'
-          ? { ...b, kind: 'http', url: e.url, headers: {} }
-          : { ...b, kind: 'generated', baseUrl: e.baseUrl, headers: {} };
-    return {
-      input,
-      tools: e.kind === 'generated' ? e.tools : undefined,
-      secretKeys: e.secretKeys,
-      knowledge: e.kind === 'http' && e.secretKeys.includes(S.knowledgeTokenEnv(e.name)),
-      dataDomain: e.kind === 'http' && e.secretKeys.includes(ddToken(e.name)),
-    };
-  });
-  const known = new Map<string, string>();
-  const managed = srvEntries.filter((e) => e.knowledge || e.dataDomain).map((e) => e.input.name);
-  if (managed.length) {
-    const rows = await db
-      .select({ id: servers.id, name: servers.name, kind: servers.kind })
-      .from(servers)
-      .where(and(inArray(servers.name, managed), inArray(servers.kind, ['knowledge', 'data_domain'])));
-    for (const r of rows) known.set(`${r.kind}:${r.name}`, selfMcp(opts.selfUrl, r.id));
-  }
-  for (const { input, knowledge, dataDomain } of srvEntries) {
-    if (
-      input.kind === 'http' &&
-      ((knowledge && known.get(`knowledge:${input.name}`) === input.url) ||
-        (dataDomain && known.get(`data_domain:${input.name}`) === input.url))
-    )
-      continue;
-    if (input.kind === 'http') await assertSafeUrl(input.url, opts.nodeEnv);
-    else if (input.kind === 'generated')
-      await assertServerEndpoint(input.baseUrl, {
-        nodeEnv: opts.nodeEnv,
-        allowlist: opts.privateHostAllowlist ?? '',
-      });
-  }
+  const { srvEntries, preAuthorizedServers } = await resolveImportedServers(db, parsed.servers, opts, auth);
 
+  const authFn = auth?.authorizeResource;
   const created = await repo.agents.importAgentPackage(
     db,
     {
@@ -706,7 +612,9 @@ export async function importAgentPackage(
         values: toAgentConfigValues({ ...input, runtimeEnvironmentId: null }),
       })),
     },
-    auth?.authorizeResource,
+    authFn
+      ? (r) => (r.kind === 'server' && preAuthorizedServers.has(r.resourceId) ? Promise.resolve() : authFn(r))
+      : undefined,
   );
   const sum = <T>(xs: T[], fn: (x: T) => number) => xs.reduce((n, x) => n + fn(x), 0);
   return {

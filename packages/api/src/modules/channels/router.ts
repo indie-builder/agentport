@@ -382,6 +382,9 @@ export const channelsRouter = os.router({
       if (sRun.channelId !== null) {
         if (!(await ch.getChannelRunForMember(c.db, userId, sRun.channelId, sRun.id))) fail('NOT_FOUND', SRC_RUN_MISS);
       } else await loadReadableConversation(c, sRun.conversationId);
+      if (await repo.chat.isConversationDataDomainRestricted(c.db, sRun.conversationId)) {
+        fail('FORBIDDEN', '该会话包含受限数据域查询结果，禁止发起交接');
+      }
       if (S.isActiveRunStatus(sRun.status)) fail('CONFLICT', '运行结束后才能交接');
       if (sRun.agentId === target.id) fail('INVALID_INPUT', '不能交接给来源智能体自身');
       const srcAg = await repo.agents.getAgent(c.db, sRun.agentId);

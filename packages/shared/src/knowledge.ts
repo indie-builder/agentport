@@ -1,10 +1,11 @@
 import { z } from 'zod';
 
+import { businessIdSchema } from './access.js';
 import { cronSchema, cursorPageSchema, pageQuerySchema, slugSchema } from './base.js';
 import { DEFAULT_JOB_RETENTION } from './run-stream.js';
 import * as Z from './z.js';
 
-const { T, E, F, arr, b, du, i, lit, n, ne, nnInt, obj, patchOf, s, sa, srec, tne } = Z;
+const { T, E, F, arr, b, du, i, lit, n, ne, nnInt, obj, patchOf, s, sa, sn, srec, tne } = Z;
 type Inf<T extends z.ZodType> = Z.Inf<T>;
 
 export const KNOWLEDGE_JOBS_QUEUE = 'knowledge-jobs';
@@ -487,20 +488,21 @@ export const dataDomainEnrichmentOutputSchema = T('summary:tne:4000', {
   updatedFiles: z.record(ne.max(512), s),
   removedPaths: arr(ne.max(512)).default([]),
 });
+export const dataDomainDatasourceSchema = E('postgres,duckdb');
+export type DataDomainDatasource = Inf<typeof dataDomainDatasourceSchema>;
 export const dataDomainQueryApprovalModeSchema = E('off,all');
 export type DataDomainQueryApprovalMode = Inf<typeof dataDomainQueryApprovalModeSchema>;
 const connSchema = z.record(ne.max(128), s.max(4096));
 const nonEmptyConn = connSchema.refine((v) => Object.keys(v).length > 0, '请填写连接配置');
 export const dataDomainListQuerySchema = pageQuerySchema;
-export const dataDomainInputSchema = T(
-  'name:tne:64,description:td:2000,datasource:tne:64,queryApprovalMode:e=off:off|all',
-  {
-    slug: slugSchema.max(61),
-    connection: nonEmptyConn,
-  },
-);
+export const dataDomainInputSchema = T('name:tne:64,description:td:2000,queryApprovalMode:e=off:off|all', {
+  slug: slugSchema.max(61),
+  datasource: dataDomainDatasourceSchema,
+  connection: nonEmptyConn,
+});
 export type DataDomainInput = Inf<typeof dataDomainInputSchema>;
-export const dataDomainConnectionTestInputSchema = T('datasource:tne:64', {
+export const dataDomainConnectionTestInputSchema = obj({
+  datasource: dataDomainDatasourceSchema,
   connection: nonEmptyConn,
 });
 export const dataDomainConnectionTestResultSchema = T('ok:b,error:so');
@@ -510,7 +512,11 @@ export const dataDomainPatchSchema = patchOf(dataDomainInputSchema).refine((v) =
 });
 export type DataDomainPatch = Inf<typeof dataDomainPatchSchema>;
 export const dataDomainSchema = T(
-  'id,createdAt,updatedAt,name,slug,description,datasource,onlineVersionId:sn,createdBy,queryApprovalMode:e:off|all',
+  'id,createdAt,updatedAt,name,slug,description,onlineVersionId:sn,createdBy,queryApprovalMode:e:off|all',
+  {
+    datasource: dataDomainDatasourceSchema,
+    maskedConnection: connSchema,
+  },
 );
 export type DataDomain = Inf<typeof dataDomainSchema>;
 export const dataDomainListSchema = cursorPageSchema(dataDomainSchema);
@@ -521,13 +527,15 @@ export const dataDomainQueryLogStatusSchema = E('ok,error');
 export type DataDomainQueryLogStatus = Inf<typeof dataDomainQueryLogStatusSchema>;
 export const dataDomainQueryApprovalStatusSchema = E('pending,approved,rejected');
 export type DataDomainQueryApprovalStatus = Inf<typeof dataDomainQueryApprovalStatusSchema>;
-export const dataDomainEnrichmentStatusSchema = E('generating,ready,approved,rejected,failed');
+export const dataDomainEnrichmentStatusSchema = E('queued,generating,ready,approved,rejected,failed');
 export type DataDomainEnrichmentStatus = Inf<typeof dataDomainEnrichmentStatusSchema>;
 export const dataDomainVersionSchema = T('id,createdAt,updatedAt,dataDomainId,status:e:queued|building|ready|failed');
 export type DataDomainVersion = Inf<typeof dataDomainVersionSchema>;
 export const dataDomainVersionDetailSchema = dataDomainVersionSchema.extend({
   logTail: s,
   logTruncated: b,
+  projectFiles: srec,
+  mdlManifest: sn,
 });
 export type DataDomainVersionDetail = Inf<typeof dataDomainVersionDetailSchema>;
 export const dataDomainVersionInputSchema = obj({ projectFiles: z.record(ne.max(512), s) });
@@ -540,7 +548,7 @@ export const dataDomainIdentityInputSchema = obj({
   properties: connSchema.refine((v) => Object.keys(v).length > 0, '请填写属性'),
 });
 const dataDomainQueryLogSchema = T(
-  'id,dataDomainId,versionId:sn,serverId,runId,actorBusinessId:sn,sqlSummary,rowCount:in,durationMs:i,createdAt,status:e:ok|error',
+  'id,dataDomainId,versionId:sn,serverId,runId,actorBusinessId:sn,sqlSummary,rowCount:in,durationMs:i,createdAt,status:e:ok|error,errorMessage',
 );
 export const dataDomainQueryLogListQuerySchema = pageQuerySchema.extend({
   status: dataDomainQueryLogStatusSchema.optional(),
@@ -561,7 +569,11 @@ export const dataDomainQueryApprovalListSchema = cursorPageSchema(dataDomainQuer
 export type DataDomainQueryApprovalList = Inf<typeof dataDomainQueryApprovalListSchema>;
 export const dataDomainApprovalDecisionSchema = T('decision:e:approve|reject,note:td:2000');
 export const dataDomainEnrichmentProposalSchema = T(
-  'id,createdAt,updatedAt,dataDomainId,sourceVersionId,instruction,summary,error,decidedAt:sn,decidedByBusinessId:sn,status:e:generating|ready|approved|rejected|failed',
+  'id,createdAt,updatedAt,dataDomainId,sourceVersionId,instruction,summary,error,decidedAt:sn,decidedByBusinessId:sn',
+  {
+    status: dataDomainEnrichmentStatusSchema,
+    knowledgeBaseIds: arr(ne),
+  },
 );
 export type DataDomainEnrichmentProposal = Inf<typeof dataDomainEnrichmentProposalSchema>;
 export const dataDomainEnrichmentProposalDetailSchema = dataDomainEnrichmentProposalSchema.extend({
@@ -569,7 +581,9 @@ export const dataDomainEnrichmentProposalDetailSchema = dataDomainEnrichmentProp
   changedFiles: arr(T('path,status:e:added|modified|removed')),
 });
 export type DataDomainEnrichmentProposalDetail = Inf<typeof dataDomainEnrichmentProposalDetailSchema>;
-export const dataDomainEnrichInputSchema = T('sourceVersionId:ne,instruction:tne:4000');
+export const dataDomainEnrichInputSchema = T('sourceVersionId:ne,instruction:tne:4000', {
+  knowledgeBaseIds: arr(ne).max(10).default([]),
+});
 export type DataDomainEnrichInput = Inf<typeof dataDomainEnrichInputSchema>;
 export const dataDomainProposalDecisionSchema = T('decision:e:approve|reject');
 export const dataDomainProposalDecisionResultSchema = obj({
@@ -577,3 +591,24 @@ export const dataDomainProposalDecisionResultSchema = obj({
   version: dataDomainVersionSchema.nullable(),
 });
 export type DataDomainProposalDecisionResult = Inf<typeof dataDomainProposalDecisionResultSchema>;
+export const dataDomainDryPlanInputSchema = obj({
+  sql: tne.max(20_000),
+  businessId: businessIdSchema.optional(),
+});
+export type DataDomainDryPlanInput = Inf<typeof dataDomainDryPlanInputSchema>;
+export const dataDomainDryPlanResultSchema = T('ok:b,dialectSql:so,error:so,code:so,phase:so');
+export type DataDomainDryPlanResult = Inf<typeof dataDomainDryPlanResultSchema>;
+export const dataDomainPreviewQueryInputSchema = obj({
+  sql: tne.max(20_000),
+  maxRows: i.min(1).max(500).default(100),
+  businessId: businessIdSchema.optional(),
+});
+export type DataDomainPreviewQueryInput = Inf<typeof dataDomainPreviewQueryInputSchema>;
+export const dataDomainPreviewQueryResultSchema = du('ok', [
+  T('ok:lb:true,rowCount:i,truncated:b', {
+    columns: arr(s),
+    rows: arr(arr(z.json())),
+  }),
+  T('ok:lb:false,error,code:so,phase:so'),
+]);
+export type DataDomainPreviewQueryResult = Inf<typeof dataDomainPreviewQueryResultSchema>;

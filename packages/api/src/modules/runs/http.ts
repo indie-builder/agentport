@@ -1,5 +1,6 @@
 import { fail, notFound } from '@agentport/core';
-import { repo } from '@agentport/db';
+import { repo, schema } from '@agentport/db';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { Hono } from 'hono';
 import { z } from 'zod';
 
@@ -23,7 +24,24 @@ export function registerRunExportHttp(app: Hono<HttpEnv>): void {
     const q = parseRequest(c, qSchema).query;
     const page = isoPage(await repo.runs.listRuns(ctx.db, runListOpts(ctx, q, 'runs.export')));
     if (page.nextCursor !== null) fail('CONFLICT', `运行记录超过 ${q.limit} 条，请先按智能体或状态缩小范围后再导出`);
-    return exportJson('agentport/runs@1', { items: page.items }, 'runs.json');
+    const ids = page.items.map((item) => item.id);
+    const restricted =
+      ids.length === 0
+        ? new Set<string>()
+        : new Set(
+            (
+              await ctx.db
+                .select({ id: schema.agentRuns.id })
+                .from(schema.agentRuns)
+                .innerJoin(schema.conversations, eq(schema.conversations.id, schema.agentRuns.conversationId))
+                .where(and(inArray(schema.agentRuns.id, ids), eq(schema.conversations.dataDomainRestricted, true)))
+            ).map((r) => r.id),
+          );
+    return exportJson(
+      'agentport/runs@1',
+      { items: page.items.filter((item) => !restricted.has(item.id)) },
+      'runs.json',
+    );
   });
   app.get('/api/runs/:id/export', guard, async (c) => {
     const ctx = requestContext(c);
@@ -31,6 +49,9 @@ export function registerRunExportHttp(app: Hono<HttpEnv>): void {
     await authorizeRun(ctx, id, 'runs.export');
     const d = await repo.runs.getRunDetail(ctx.db, id);
     if (!d) notFound('run', RUN_MISSING);
+    if (await repo.chat.isConversationDataDomainRestricted(ctx.db, d.run.conversationId)) {
+      fail('FORBIDDEN', '该会话包含受限数据域查询结果，禁止导出');
+    }
     return exportJson('agentport/run-trajectory@1', toRunDetail(d), `run-${id}.json`);
   });
 }

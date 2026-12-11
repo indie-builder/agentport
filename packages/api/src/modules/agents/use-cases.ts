@@ -1,6 +1,6 @@
 import { fail, notFound } from '@agentport/core';
 import { type Database, plugins as pluginsTable, repo as allRepo, schema } from '@agentport/db';
-import type { Agent, AgentDefinition, AgentInput } from '@agentport/shared';
+import type { Agent, AgentDefinition, AgentInput, PermissionId, ResourceKind } from '@agentport/shared';
 import {
   AGENT_ROLES,
   maskUrlCredentials,
@@ -8,9 +8,15 @@ import {
   SUB_AGENT_MISSING_MESSAGE,
   SUB_AGENT_SELF_MESSAGE,
 } from '@agentport/shared';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 
-import { agentAccess, authorizeResourceAccess, requireUser, resourceAccessFilter } from '../../http/access.js';
+import {
+  agentAccess,
+  authorizeResourceAccess,
+  hasPermission,
+  requireUser,
+  resourceAccessFilter,
+} from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';
 import { AppError, rethrowConflict } from '../../http/errors.js';
@@ -44,8 +50,51 @@ export async function authorizeBoundResources(
     runtimeEnvironmentId?: string | null | undefined;
   },
 ): Promise<void> {
+  const uniqServers = [...new Set(b.serverIds ?? [])];
+  if (uniqServers.length) {
+    const [, serverMsg] = BINDING_META.server;
+    const rows = await ctx.db
+      .select({
+        id: schema.servers.id,
+        kind: schema.servers.kind,
+        config: schema.servers.config,
+        ownerBusinessId: schema.servers.ownerBusinessId,
+      })
+      .from(schema.servers)
+      .where(inArray(schema.servers.id, uniqServers));
+    if (rows.length !== uniqServers.length) fail('INVALID_REFERENCE', serverMsg);
+    for (const r of rows) {
+      if (r.kind === 'data_domain') {
+        const domId = typeof r.config.dataDomainId === 'string' ? r.config.dataDomainId : '';
+        const dom = domId ? await allRepo.platform.getDataDomain(ctx.db, domId) : null;
+        if (!dom) fail('INVALID_REFERENCE', serverMsg);
+        await authorizeResourceAccess(
+          ctx,
+          'data_domains.read',
+          { kind: 'data_domain', resourceId: dom.id, ownerBusinessId: dom.ownerBusinessId, level: 'read' },
+          serverMsg,
+        );
+      } else if (r.kind === 'knowledge') {
+        const kbId = typeof r.config.knowledgeBaseId === 'string' ? r.config.knowledgeBaseId : '';
+        const kb = kbId ? await allRepo.knowledge.getBase(ctx.db, kbId) : null;
+        if (!kb) fail('INVALID_REFERENCE', serverMsg);
+        await authorizeResourceAccess(
+          ctx,
+          'knowledge.read',
+          { kind: 'knowledge_base', resourceId: kb.id, ownerBusinessId: kb.ownerBusinessId, level: 'read' },
+          serverMsg,
+        );
+      } else {
+        await authorizeResourceAccess(
+          ctx,
+          'servers.read',
+          { kind: 'server', resourceId: r.id, ownerBusinessId: r.ownerBusinessId, level: 'read' },
+          serverMsg,
+        );
+      }
+    }
+  }
   const entries = [
-    ['server', b.serverIds ?? []],
     ['skill', b.skillIds ?? []],
     ['plugin', b.pluginIds ?? []],
     ['runtime_environment', b.runtimeEnvironmentId ? [b.runtimeEnvironmentId] : []],
@@ -208,39 +257,68 @@ export async function restoreAgentVersion(
   }
 }
 
+const optAccessFilter = (ctx: RequestContext, perm: PermissionId, kind: ResourceKind) =>
+  hasPermission(ctx, perm) ? resourceAccessFilter(ctx, perm, kind, 'read') : Promise.resolve(null);
+
 export async function loadAgentBindingOptions(ctx: RequestContext) {
-  if (!requireUser(ctx).grants.some((g) => g.permissionId === 'agents.bindings.manage'))
-    throw new AppError('FORBIDDEN', '没有管理专家资源绑定的权限');
-  const [sAcc, skAcc, pAcc, eAcc] = await Promise.all([
-    resourceAccessFilter(ctx, 'servers.read', 'server', 'read'),
-    resourceAccessFilter(ctx, 'skills.read', 'skill', 'read'),
-    resourceAccessFilter(ctx, 'plugins.read', 'plugin', 'read'),
-    resourceAccessFilter(ctx, 'runtime_environments.read', 'runtime_environment', 'read'),
+  if (!hasPermission(ctx, 'agents.bindings.manage')) throw new AppError('FORBIDDEN', '没有管理专家资源绑定的权限');
+  const [sAcc, ddAcc, kbAcc, skAcc, pAcc, eAcc] = await Promise.all([
+    optAccessFilter(ctx, 'servers.read', 'server'),
+    optAccessFilter(ctx, 'data_domains.read', 'data_domain'),
+    optAccessFilter(ctx, 'knowledge.read', 'knowledge_base'),
+    optAccessFilter(ctx, 'skills.read', 'skill'),
+    optAccessFilter(ctx, 'plugins.read', 'plugin'),
+    optAccessFilter(ctx, 'runtime_environments.read', 'runtime_environment'),
   ]);
   const rw = allRepo.access.resourceScopeWhere;
-  const { servers: sT, skills: skT, runtimeEnvironments: eT } = schema;
-  const [servers, skills, plugins, envs] = await Promise.all([
-    ctx.db
-      .select({ id: sT.id, name: sT.name, kind: sT.kind })
-      .from(sT)
-      .where(rw(sAcc, sT.id, sT.ownerBusinessId))
-      .orderBy(sT.name),
-    ctx.db
-      .select({ id: skT.id, slug: skT.slug, name: skT.name, description: skT.description })
-      .from(skT)
-      .where(and(rw(skAcc, skT.id, skT.ownerBusinessId), eq(skT.status, 'published')))
-      .orderBy(skT.name),
-    ctx.db
-      .select({ id: pluginsTable.id, slug: pluginsTable.slug, name: pluginsTable.name })
-      .from(pluginsTable)
-      .where(rw(pAcc, pluginsTable.id, pluginsTable.ownerBusinessId))
-      .orderBy(pluginsTable.name),
-    ctx.db
-      .select({ id: eT.id, name: eT.name, onlineVersionId: eT.onlineVersionId })
-      .from(eT)
-      .where(rw(eAcc, eT.id, eT.ownerBusinessId))
-      .orderBy(eT.name),
+  const { dataDomains: ddT, knowledgeBases: kbT, servers: sT, skills: skT, runtimeEnvironments: eT } = schema;
+  const [plainServers, ddServers, kbServers, skills, plugins, envs] = await Promise.all([
+    sAcc
+      ? ctx.db
+          .select({ id: sT.id, name: sT.name, kind: sT.kind })
+          .from(sT)
+          .where(and(notInArray(sT.kind, ['knowledge', 'data_domain']), rw(sAcc, sT.id, sT.ownerBusinessId)))
+          .orderBy(sT.name)
+      : Promise.resolve([]),
+    ddAcc
+      ? ctx.db
+          .select({ id: sT.id, name: sT.name, kind: sT.kind })
+          .from(sT)
+          .innerJoin(ddT, sql`${sT.config}->>'dataDomainId' = ${ddT.id}`)
+          .where(and(eq(sT.kind, 'data_domain'), rw(ddAcc, ddT.id, ddT.ownerBusinessId)))
+          .orderBy(sT.name)
+      : Promise.resolve([]),
+    kbAcc
+      ? ctx.db
+          .select({ id: sT.id, name: sT.name, kind: sT.kind })
+          .from(sT)
+          .innerJoin(kbT, sql`${sT.config}->>'knowledgeBaseId' = ${kbT.id}`)
+          .where(and(eq(sT.kind, 'knowledge'), rw(kbAcc, kbT.id, kbT.ownerBusinessId)))
+          .orderBy(sT.name)
+      : Promise.resolve([]),
+    skAcc
+      ? ctx.db
+          .select({ id: skT.id, slug: skT.slug, name: skT.name, description: skT.description })
+          .from(skT)
+          .where(and(rw(skAcc, skT.id, skT.ownerBusinessId), eq(skT.status, 'published')))
+          .orderBy(skT.name)
+      : Promise.resolve([]),
+    pAcc
+      ? ctx.db
+          .select({ id: pluginsTable.id, slug: pluginsTable.slug, name: pluginsTable.name })
+          .from(pluginsTable)
+          .where(rw(pAcc, pluginsTable.id, pluginsTable.ownerBusinessId))
+          .orderBy(pluginsTable.name)
+      : Promise.resolve([]),
+    eAcc
+      ? ctx.db
+          .select({ id: eT.id, name: eT.name, onlineVersionId: eT.onlineVersionId })
+          .from(eT)
+          .where(rw(eAcc, eT.id, eT.ownerBusinessId))
+          .orderBy(eT.name)
+      : Promise.resolve([]),
   ]);
+  const servers = [...plainServers, ...ddServers, ...kbServers].sort((a, b) => a.name.localeCompare(b.name));
   return {
     servers,
     skills,

@@ -1,11 +1,15 @@
-import { ChartColumn, ChevronRight, Table2 } from 'lucide-react';
+import { Link } from '@tanstack/react-router';
+import { ChartColumn, ChevronRight, CircleAlert, Download, Table2 } from 'lucide-react';
 import { useId, useState } from 'react';
 import * as RC from 'recharts';
 
+import { downloadBlob } from '../../../lib/browser-files.js';
 import * as DD from '../../../lib/data-domain-result.js';
-import { JsonBlock } from '../../code-block.js';
+import { CodeBlock, JsonBlock } from '../../code-block.js';
 import { type DataColumn, DataTable } from '../../data-table.js';
-import { type ChartConfig, ChartContainer } from '../../ui/chart.js';
+import { StatusBadge } from '../../status-badge.js';
+import { Button, buttonVariants } from '../../ui/button.js';
+import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from '../../ui/chart.js';
 import * as Col from '../../ui/collapsible.js';
 import { Field, FieldLabel } from '../../ui/field.js';
 import * as S from '../../ui/select.js';
@@ -59,8 +63,8 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
   const fieldId = useId();
 
   const sliced = rowsAll.length > MAX_ROWS;
-  const dimCol = dimCols.find((c) => String(c.index) === dimension);
-  const measureCol = plan.measures.find((c) => String(c.index) === measure);
+  const dimCol = dimCols.find((c) => String(c.index) === dimension) ?? defaultDim;
+  const measureCol = plan.measures.find((c) => String(c.index) === measure) ?? defaultMeasure;
   const types = DD.inferColumnTypes(result.columns, rowsAll);
   const columns: DataColumn<{ key: string; cells: unknown[] }>[] = result.columns.map((name, i) => ({
     id: `c${i}`,
@@ -83,11 +87,13 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
   const scatterPoints = scatterValid && isScatter ? DD.scatterChartData(rowsAll, dimCol.index, measureCol.index) : [];
   const scatterData = scatterPoints.slice(0, MAX_ROWS);
   const plottedCount = isScatter ? scatterPoints.length : chartPoints.length;
-  const chartConfig = {
-    value: { label: measureCol?.name ?? '值', color: 'var(--color-chart-runs)' },
-  } satisfies ChartConfig;
   const dimName = dimCol?.name ?? '';
   const measureName = measureCol?.name ?? '';
+  const chartConfig = {
+    value: { label: measureName || '值', color: 'var(--color-chart-runs)' },
+    x: { label: dimName || 'X', color: 'var(--color-chart-runs)' },
+    y: { label: measureName || 'Y', color: 'var(--color-chart-runs)' },
+  } satisfies ChartConfig;
   const truncNote = plottedCount > MAX_ROWS ? `，仅显示前 ${MAX_ROWS} 个点，共 ${plottedCount} 个` : '';
   const caption = isScatter
     ? `散点图，维度 ${dimName}，度量 ${measureName}，散点不聚合${truncNote}`
@@ -123,7 +129,7 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
       label: '维度',
       aria: '图表维度',
       cls: 'w-44',
-      value: dimension,
+      value: String(dimCol?.index ?? ''),
       items: dimCols.map((c) => ({ value: String(c.index), label: c.name })),
       onChange: setDimension,
     },
@@ -132,7 +138,7 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
       label: '度量',
       aria: '图表度量',
       cls: 'w-44',
-      value: measure,
+      value: String(measureCol?.index ?? ''),
       items: plan.measures.map((c) => ({ value: String(c.index), label: c.name })),
       onChange: setMeasure,
     },
@@ -172,16 +178,33 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
         </p>
       )}
       <Tabs.Tabs value={view} onValueChange={setView} className="min-w-0">
-        <Tabs.TabsList aria-label="结果视图">
-          <Tabs.TabsTrigger value="table">
-            <Table2 aria-hidden="true" />
-            表格
-          </Tabs.TabsTrigger>
-          <Tabs.TabsTrigger value="chart">
-            <ChartColumn aria-hidden="true" />
-            图表
-          </Tabs.TabsTrigger>
-        </Tabs.TabsList>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Tabs.TabsList aria-label="结果视图">
+            <Tabs.TabsTrigger value="table">
+              <Table2 aria-hidden="true" />
+              表格
+            </Tabs.TabsTrigger>
+            <Tabs.TabsTrigger value="chart">
+              <ChartColumn aria-hidden="true" />
+              图表
+            </Tabs.TabsTrigger>
+          </Tabs.TabsList>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={result.columns.length === 0}
+            onClick={() =>
+              downloadBlob(
+                new Blob([DD.formatDataDomainCsv(result.columns, result.rows)], { type: 'text/csv;charset=utf-8' }),
+                'query-result.csv',
+              )
+            }
+          >
+            <Download data-icon="inline-start" aria-hidden="true" />
+            导出 CSV
+          </Button>
+        </div>
         <Tabs.TabsContent value="table">
           <DataTable
             rows={rows}
@@ -236,8 +259,12 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
                       {isScatter ? (
                         <RC.ScatterChart accessibilityLayer={false} margin={MARGIN}>
                           <RC.CartesianGrid />
-                          <RC.XAxis type="number" dataKey="x" {...AXIS} />
-                          <RC.YAxis type="number" dataKey="y" width="auto" {...AXIS} />
+                          <RC.XAxis type="number" dataKey="x" name={dimName} {...AXIS} />
+                          <RC.YAxis type="number" dataKey="y" name={measureName} width="auto" {...AXIS} />
+                          <ChartTooltip
+                            cursor={{ strokeDasharray: '3 3' }}
+                            content={<ChartTooltipContent hideLabel />}
+                          />
                           <RC.Scatter data={scatterData} fill="var(--color-value)" isAnimationActive={false} />
                         </RC.ScatterChart>
                       ) : (
@@ -250,6 +277,18 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
                             {...AXIS}
                           />
                           <RC.YAxis width="auto" {...AXIS} />
+                          <ChartTooltip
+                            {...(effectiveType === 'line' ? { cursor: false } : {})}
+                            content={
+                              <ChartTooltipContent
+                                indicator={effectiveType === 'line' ? 'line' : 'dot'}
+                                labelFormatter={(_v, payload) => {
+                                  const pt = payload?.[0]?.payload as { label?: string } | undefined;
+                                  return pt?.label ?? '';
+                                }}
+                              />
+                            }
+                          />
                           {effectiveType === 'line' ? (
                             <RC.Line
                               dataKey="value"
@@ -301,6 +340,22 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
           )}
         </Tabs.TabsContent>
       </Tabs.Tabs>
+      {result.sql && (
+        <Col.Collapsible>
+          <Col.CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-1 text-left text-xs text-muted-foreground">
+            <ChevronRight
+              className="size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-90"
+              aria-hidden="true"
+            />
+            查看执行 SQL
+          </Col.CollapsibleTrigger>
+          <Col.CollapsibleContent>
+            <div className="pt-2">
+              <CodeBlock code={result.sql} maxHeight="12rem" />
+            </div>
+          </Col.CollapsibleContent>
+        </Col.Collapsible>
+      )}
       <Col.Collapsible>
         <Col.CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-1 text-left text-xs text-muted-foreground">
           <ChevronRight
@@ -315,6 +370,41 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
           </div>
         </Col.CollapsibleContent>
       </Col.Collapsible>
+    </div>
+  );
+}
+
+export function DataDomainPendingApprovalCard({ approval }: { approval: DD.DataDomainPendingApproval }) {
+  return (
+    <div
+      role="alert"
+      data-hover="shadow"
+      className="fade-in cds-card-surface flex min-w-0 flex-col gap-2 rounded-card bg-surface px-3 py-2.5"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <CircleAlert className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
+        <StatusBadge tone="warn">等待查询审批</StatusBadge>
+        <span className="min-w-0 flex-1 text-sm text-fg [overflow-wrap:anywhere]">
+          {approval.message || '查询已提交审批'}
+        </span>
+        {approval.dataDomainId && (
+          <Link
+            to="/data-domains/$dataDomainId"
+            params={{ dataDomainId: approval.dataDomainId }}
+            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+          >
+            去数据域审批
+          </Link>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        在数据域审批通过后，请让助手在当前会话重新执行相同 SQL 以继续查询。
+      </p>
+      {approval.sql && (
+        <pre className="max-h-36 overflow-auto rounded-item bg-code p-2.5 font-mono text-xs whitespace-pre-wrap break-words text-fg">
+          {approval.sql}
+        </pre>
+      )}
     </div>
   );
 }

@@ -305,11 +305,18 @@ const dataDomainKeys = {
   enrichmentProposal: (id: string, p: string) => ['data-domains', id, 'enrichment-proposals', p] as const,
   identities: ddk('identities'),
   queryLogs: (id: string, q: S.DataDomainQueryLogListQuery) => ['data-domains', id, 'query-logs', q] as const,
+  queryLogsAll: ddk('query-logs'),
   approvals: (id: string, q: S.DataDomainQueryApprovalListQuery) => ['data-domains', id, 'approvals', q] as const,
   approvalsAll: ddk('approvals'),
 };
 const dd = rpc.dataDomains;
 const ddAll = [dataDomainKeys.all] as const;
+const ddLifecycleKeys = [
+  dataDomainKeys.all,
+  F.SERVERS_QUERY_KEY,
+  F.AGENTS_QUERY_KEY,
+  F.AGENT_OPTIONS_QUERY_KEY,
+] as const;
 export const dataDomainBuildShouldPoll = (v: Array<Pick<S.DataDomainVersion, 'status'>> | undefined) =>
   v?.some((x) => x.status === 'queued' || x.status === 'building') ?? false;
 export const useDataDomains = F.flatQ(dataDomainKeys.list, dd.list);
@@ -322,15 +329,23 @@ export const useDataDomainVersion = (id: string, versionId: string) =>
     enabled: Boolean(versionId),
     refetchInterval: (q) => (dataDomainBuildShouldPoll(q.state.data ? [q.state.data] : undefined) ? 2_000 : false),
   });
-export const useCreateDataDomain = F.bodyM(dd.create, ddAll);
-export const useUpdateDataDomain = F.idPatM(dd.update, ddAll);
-export const useDeleteDataDomain = F.idM(dd.remove, ddAll);
+export const useCreateDataDomain = F.bodyM(dd.create, ddLifecycleKeys);
+export const useUpdateDataDomain = F.idPatM(dd.update, ddLifecycleKeys);
+export const useDeleteDataDomain = F.idM(dd.remove, ddLifecycleKeys);
 export const useCreateDataDomainVersion = F.pFieldM('id', 'projectFiles', dd.createVersion, ddAll);
 export const useGenerateDataDomainMdl = F.idM(dd.generateMdl, ddAll);
+export const useRebuildDataDomainVersion = F.sIdPM('versionId', dd.rebuildVersion, () => ddAll);
+export const useDryPlanDataDomain = F.sIdBodyM('versionId', dd.dryPlan);
+export const usePreviewDataDomainQuery = F.sIdBodyM('versionId', dd.previewQuery, (id) => [
+  dataDomainKeys.queryLogsAll(id),
+]);
 export const usePublishDataDomain = F.pFieldM('id', 'versionId', dd.publish, ddAll);
 export const useTestDataDomainConnection = F.bodyM(dd.testConnection);
+export const useTestSavedDataDomainConnection = (id: string) =>
+  F.useMut(() => dd.testSavedConnection({ params: { id } }));
 export const useDataDomainEnrichmentProposals = F.idQ(dataDomainKeys.enrichmentProposals, dd.proposals, {
-  refetchInterval: (q) => (q.state.data?.some((p) => p.status === 'generating') ? 2_000 : false),
+  refetchInterval: (q) =>
+    q.state.data?.some((p) => p.status === 'queued' || p.status === 'generating') ? 2_000 : false,
 });
 export const useDataDomainEnrichmentProposal = (id: string, proposalId: string, enabled: boolean) =>
   F.useQ(dataDomainKeys.enrichmentProposal(id, proposalId), () => dd.proposalDetail({ params: { id, proposalId } }), {
