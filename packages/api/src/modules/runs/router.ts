@@ -112,6 +112,9 @@ export const runsRouter = os.router({
     await authorizeRun(c, p.id, 'runs.read');
     const d = await runs.getRunDetail(c.db, p.id);
     if (!d) fail('NOT_FOUND', RUN_NOT_FOUND_MESSAGE);
+    if (await repo.chat.isConversationDataDomainRestricted(c.db, d.run.conversationId)) {
+      fail('FORBIDDEN', '该会话包含受限数据域查询结果，禁止生成技能草稿');
+    }
     const steps = d.steps.map((s) =>
       s.kind === 'tool' ? { kind: 'tool' as const, name: s.name } : { kind: s.kind, text: s.text },
     );

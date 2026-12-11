@@ -58,7 +58,7 @@ export function toWorkspaceInput<
   TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArtifactEntry = McpJsonArtifactEntry,
 >(params: {
   agent: WorkspaceAgentRow;
-  servers: Array<{ name: string; entry: TEntry }>;
+  servers: Array<{ name: string; kind?: string; entry: TEntry }>;
   skills: WorkspaceSkill[];
   subAgents: WorkspaceAgentRow[];
   workflows?: Array<{ slug: string; content: string }>;

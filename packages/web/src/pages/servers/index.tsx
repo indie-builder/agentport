@@ -1,6 +1,6 @@
 import type * as S from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate, useSearch } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { createMenuController } from '@ui-sdk/react/menu';
 import * as I from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
@@ -10,7 +10,7 @@ import type { DataColumn } from '../../components/data-table.js';
 import { useInspector } from '../../components/detail-inspector.js';
 import { FilterSelect } from '../../components/filter-select.js';
 import * as ST from '../../components/states.js';
-import { Button } from '../../components/ui/button.js';
+import { Button, buttonVariants } from '../../components/ui/button.js';
 import * as DM from '../../components/ui/dropdown-menu.js';
 import { createFileInputController, FileInput } from '../../components/ui/file-input.js';
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover.js';
@@ -71,6 +71,7 @@ export function ServersPage() {
   const test = Q.useTestServer();
   const importMcp = Q.useImportMcpFile();
   const search = useSearch({ from: '/_shell/servers' });
+  const location = useLocation();
   const navigate = useNavigate({ from: '/servers' });
   const query = search.q ?? '';
   const kind = search.kind ?? 'all';
@@ -248,7 +249,18 @@ export function ServersPage() {
   };
 
   const renderActions = (s: S.Server) =>
-    s.kind === 'data_domain' ? null : (
+    s.kind === 'data_domain' ? (
+      allow('data_domains.read') && s.config.dataDomainId ? (
+        <Link
+          to="/data-domains/$dataDomainId"
+          params={{ dataDomainId: s.config.dataDomainId }}
+          search={{ backTo: location.href }}
+          className={buttonVariants({ variant: 'outline', size: 'sm' })}
+        >
+          前往数据域
+        </Link>
+      ) : null
+    ) : (
       <DM.DropdownMenuTrigger
         controller={rowMenu}
         payload={s}
@@ -339,7 +351,7 @@ export function ServersPage() {
       numeric: true,
     }),
     col('agents', '专家', '72px', renderAgents, { numeric: true }),
-    col('actions', '操作', '32px', renderActions, { align: 'end' }),
+    col('actions', '操作', '112px', renderActions, { align: 'end' }),
   ];
 
   const createBtn = (ref?: typeof createBtnRef) => (

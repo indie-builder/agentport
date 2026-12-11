@@ -14,7 +14,8 @@ import type { DataDomain } from '../../lib/api.js';
 import { formatRelative as fRel, shortId as sId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
-import { col, DataDomainFormDialog, mono, muted, onlineBadge, pickTrigger, SmBtn } from './data-domain-dialogs.js';
+import { DataDomainFormDialog } from './data-domain-dialogs.js';
+import { col, mono, muted, onlineBadge, pickTrigger, SmBtn } from './data-domain-shared.js';
 
 const domainRows = (d: DataDomain, full?: boolean) => [
   { label: '标识', value: d.slug, mono: true, title: d.slug },

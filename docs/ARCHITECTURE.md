@@ -58,9 +58,9 @@
 - **HTTP → MCP（`/mcp/:serverId`）**：运行时按 `api_tools` 动态构造标准 MCP 端点（含可选 `outputSchema` / OpenAPI 导入），不生成代码；沙盒内持按 run 短期 token。
 - **平台 → MCP（`POST /mcp`）**：需 `PLATFORM_MCP_TOKEN`（≥16 字符），将已启用专家暴露为 `run_<slug>` 工具。
 - **平台托管 MCP（`knowledge` / `data_domain`）**：仅接受绑定该 server 的 run 短期 token，不走用户 CRUD、无长期 token。
-- **Wren 数据域（`data_domain`）**：独立 Python 运行时 `infra/wren-runtime/app.py` 嵌入 `WrenEngine`，仅提供只读 `run_sql` / `get_mdl`。
+- **Wren 数据域（`data_domain`）**：独立 Python 运行时 `infra/wren-runtime/app.py` 嵌入 `WrenEngine`，提供 11 个只读 MCP 工具（`run_sql` / `query_cube` / `dry_plan` / `list_models` / `describe_model` / `list_cubes` / `describe_cube` / `get_instructions` / `recall_queries` / `list_functions` / `get_mdl`）。
   - **强制安全调用**：`WrenEngine(..., config=WrenConfig(strict_mode=True), fallback=False)` + `query(read_only=True)`（防物理表全限定名绕过 RLAC/CLAC）；session properties 由 API 按 `run.initiatedBy` 从 `data_domain_identities` 生成注入，严禁客户端/模型自报。
-  - **治理与建模**：版本构建/发布同运行环境（`data-domain-builds`）；支持 `generate-mdl` 反射（≤200 表）与 `enrich-context` SDK 提案（`data-domain-enrichments`，人工审核批准才建版本）；可选 `query_approval_mode=all` 逐 SQL 审批；成功查询将 `conversations.data_domain_restricted` 置真并禁止公开分享（403/404）；明细落 `data_domain_query_logs`。
+  - **治理与建模**：版本构建/发布同运行环境（`data-domain-builds`）；支持 `generate-mdl` 反射（≤200 表）与 `enrich-context` SDK 提案（`data-domain-enrichments`，人工审核批准才建版本）；可选 `query_approval_mode=all` 逐 SQL 审批；成功查询将 `conversations.data_domain_restricted` 置真，禁止公开分享（403/404）、运行导出（403/过滤）、频道交接与技能草稿提取；明细落 `data_domain_query_logs`。
 
 ## 5. 工作区文件模型与官方能力
 

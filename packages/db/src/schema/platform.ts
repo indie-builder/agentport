@@ -2,6 +2,7 @@ import type { ResolvedRuntimeEnvironment } from '@agentport/shared';
 import {
   apiToolApprovalModeSchema,
   apiToolParamsInSchema,
+  dataDomainDatasourceSchema,
   dataDomainEnrichmentStatusSchema,
   dataDomainQueryApprovalModeSchema,
   dataDomainQueryApprovalStatusSchema,
@@ -29,7 +30,20 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
-import { createdAtCol, enumCol, fk, idPk, inCheck, nullInCheck, ownerCols, timestamps, ts, tsNow } from './helpers.js';
+import {
+  createdAtCol,
+  enumCol,
+  fk,
+  idPk,
+  inCheck,
+  jsonArr,
+  nullInCheck,
+  ownerCols,
+  sqlList,
+  timestamps,
+  ts,
+  tsNow,
+} from './helpers.js';
 
 export const servers = pgTable(
   'servers',
@@ -189,6 +203,9 @@ export const dataDomainVersions = pgTable(
   (t) => [
     unique('data_domain_versions_id_domain_idx').on(t.id, t.dataDomainId),
     index('data_domain_versions_domain_created_idx').on(t.dataDomainId, t.createdAt, t.id),
+    index('data_domain_versions_building_updated_idx')
+      .on(t.updatedAt)
+      .where(sql`${t.status} = 'building'`),
     inCheck('data_domain_versions_status_check', t.status, dataDomainVersionStatusSchema.options),
     check('data_domain_versions_ready_manifest_check', sql`${t.status} <> 'ready' or ${t.mdlManifest} is not null`),
   ],
@@ -201,7 +218,7 @@ export const dataDomains = pgTable(
     name: text('name').notNull(),
     slug: text('slug').notNull(),
     description: text('description').notNull().default(''),
-    datasource: text('datasource').notNull(),
+    datasource: enumCol('datasource', dataDomainDatasourceSchema.options).notNull(),
     connectionEncrypted: text('connection_encrypted').notNull(),
     onlineVersionId: text('online_version_id'),
     queryApprovalMode: enumCol('query_approval_mode', dataDomainQueryApprovalModeSchema.options)
@@ -213,7 +230,7 @@ export const dataDomains = pgTable(
   },
   (t) => [
     uniqueIndex('data_domains_slug_idx').on(t.slug),
-    check('data_domains_datasource_check', sql`length(${t.datasource}) > 0`),
+    inCheck('data_domains_datasource_check', t.datasource, dataDomainDatasourceSchema.options),
     inCheck('data_domains_query_approval_mode_check', t.queryApprovalMode, dataDomainQueryApprovalModeSchema.options),
     foreignKey({
       columns: [t.onlineVersionId, t.id],
@@ -250,6 +267,7 @@ export const dataDomainQueryLogs = pgTable(
     sqlSummary: text('sql_summary').notNull().default(''),
     rowCount: integer('row_count'),
     status: enumCol('status', dataDomainQueryLogStatusSchema.options).notNull(),
+    errorMessage: text('error_message').notNull().default(''),
     durationMs: integer('duration_ms').notNull(),
     ...createdAtCol(),
   },
@@ -292,8 +310,9 @@ export const dataDomainEnrichmentProposals = pgTable(
     id: idPk(),
     dataDomainId: fk('data_domain_id', (): AnyPgColumn => dataDomains.id),
     sourceVersionId: text('source_version_id').notNull(),
-    status: enumCol('status', dataDomainEnrichmentStatusSchema.options).notNull().default('generating'),
+    status: enumCol('status', dataDomainEnrichmentStatusSchema.options).notNull().default('queued'),
     instruction: text('instruction').notNull(),
+    knowledgeBaseIds: jsonArr('knowledge_base_ids'),
     summary: text('summary').notNull().default(''),
     projectFiles: jsonb('project_files').$type<Record<string, string>>(),
     error: text('error').notNull().default(''),
@@ -304,6 +323,22 @@ export const dataDomainEnrichmentProposals = pgTable(
   },
   (t) => [
     index('data_domain_enrichment_proposals_domain_created_idx').on(t.dataDomainId, t.createdAt, t.id),
+    index('data_domain_enrichment_proposals_generating_updated_idx')
+      .on(t.updatedAt)
+      .where(sql`${t.status} = 'generating'`),
     inCheck('data_domain_enrichment_proposals_status_check', t.status, dataDomainEnrichmentStatusSchema.options),
+    check(
+      'data_domain_enrichment_proposals_ready_files_check',
+      sql`${t.status} <> 'ready' or ${t.projectFiles} is not null`,
+    ),
+    check(
+      'data_domain_enrichment_proposals_decision_check',
+      sql`(${t.status} in (${sqlList(dataDomainEnrichmentStatusSchema.extract(['approved', 'rejected']).options)})) = (${t.decidedAt} is not null)`,
+    ),
+    foreignKey({
+      columns: [t.sourceVersionId, t.dataDomainId],
+      foreignColumns: [dataDomainVersions.id, dataDomainVersions.dataDomainId],
+      name: 'data_domain_enrichment_proposals_source_version_fk',
+    }).onDelete('cascade'),
   ],
 );

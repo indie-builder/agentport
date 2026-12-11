@@ -19,7 +19,6 @@ import {
   tokenizer,
   tokTypes,
 } from 'acorn';
-import { isMap, parseDocument } from 'yaml';
 import type { z } from 'zod';
 
 import { fail, invalidInput } from './errors.js';
@@ -476,62 +475,6 @@ export function parseWorkflowMeta(content: string): { name: string; description:
     '/workflow/',
   );
   return { name: parsed.name, description: parsed.description };
-}
-
-const WREN_MODEL_PATH = /^models\/[^/]+\/metadata\.yml$/;
-function checkYaml(content: string, requireMap: boolean): boolean {
-  const doc = parseDocument(content);
-  if (doc.errors.length || (requireMap && !isMap(doc.contents))) return false;
-  try {
-    doc.toJS();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function validateWrenProjectFiles(files: Record<string, string>): { ok: true } | { ok: false; error: string } {
-  const entries: Array<{ path: string; norm: string; content: string }> = [];
-  const seen = new Map<string, string>();
-  for (const [path, content] of Object.entries(files)) {
-    const parts = path.split('/').filter((p) => p && p !== '.');
-    const tail = parts.at(-1);
-    if (
-      !path ||
-      path.includes('\x00') ||
-      path.includes('\\') ||
-      path.startsWith('/') ||
-      !parts.length ||
-      parts.includes('..') ||
-      tail === '.env' ||
-      tail === 'profiles.yml'
-    ) {
-      return { ok: false, error: `文件路径不合法：${path}` };
-    }
-    const norm = parts.join('/');
-    const prev = seen.get(norm);
-    if (prev !== undefined) return { ok: false, error: `文件路径冲突：${prev} 与 ${path}` };
-    seen.set(norm, path);
-    entries.push({ path, norm, content });
-  }
-  if (!seen.has('wren_project.yml')) return { ok: false, error: '缺少必需文件 wren_project.yml' };
-  if (![...seen.keys()].some((n) => WREN_MODEL_PATH.test(n))) {
-    return { ok: false, error: '至少需要一个 models/<表>/metadata.yml 模型文件' };
-  }
-  for (const { path, norm, content } of entries) {
-    if (norm === 'wren_project.yml' || WREN_MODEL_PATH.test(norm)) {
-      if (!checkYaml(content, true)) return { ok: false, error: `文件 ${path} 不是合法 YAML` };
-    } else if (/\.ya?ml$/.test(norm)) {
-      if (!checkYaml(content, false)) return { ok: false, error: `文件 ${path} 不是合法 YAML` };
-    } else if (norm.endsWith('.json')) {
-      try {
-        JSON.parse(content);
-      } catch {
-        return { ok: false, error: `文件 ${path} 不是合法 JSON` };
-      }
-    }
-  }
-  return { ok: true };
 }
 
 function parseJsonObj(s: string): Record<string, unknown> | null {

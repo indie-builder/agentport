@@ -78,7 +78,7 @@ export interface WorkspaceInput<
   TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArtifactEntry = McpJsonArtifactEntry,
 > {
   agent: WorkspaceAgent;
-  servers: Array<{ name: string; entry: TEntry }>;
+  servers: Array<{ name: string; kind?: string; entry: TEntry }>;
   skills?: WorkspaceSkill[];
   subAgents?: WorkspaceAgent[];
   workflows?: Array<{ slug: string; content: string }>;
@@ -192,6 +192,9 @@ function renderClaudeMd<TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArti
   const { agent, skills = [], subAgents = [], toolsDeny = [] } = input;
   const bound = agent.serverNames;
   const servers = bound === undefined ? input.servers : input.servers.filter((s) => bound.includes(s.name));
+  const hasDataDomain = servers.some(
+    (s) => s.kind === 'data_domain' || (s.kind === undefined && s.name.startsWith('dd-')),
+  );
   const bashCap = toolsDeny.includes('Bash')
     ? null
     : toolsDeny.some((t) => t.startsWith('Bash('))
@@ -235,6 +238,17 @@ function renderClaudeMd<TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArti
     ...(servers.length > 0
       ? [
           '### 工具调用中的等待\n\n- MCP 工具是同步调用：返回前不要假设结果已经可用。\n- 标记为「需要批准」的工具会先返回一条 `需要批准：<tool>`。\n  这不是失败：把这句话原样告诉用户，等管理员在运行详情页批准后重试同一调用。',
+        ]
+      : []),
+    ...(hasDataDomain
+      ? [
+          [
+            '## 数据域查询规范',
+            '',
+            '1. 查询前先调用 `get_instructions`、`recall_queries`、`list_models` / `list_cubes` 了解业务口径、样例 SQL 与语义模型，再用 `describe_model` / `describe_cube` 查字段，避免直接拉取超大完整 MDL。',
+            '2. 优先使用 `query_cube` 查询已治理指标；手写 SQL 只引用未限定表名（如 `orders`，勿写 `catalog.schema.table`），复杂查询先用 `dry_plan` 校验再执行 `run_sql`。',
+            '3. 若 `run_sql` 返回 `pending_approval`，告知用户到对应「数据域详情页」审批通过后再重试相同 SQL；若失败则按返回的 `code`/`phase` 提示修正后重试。',
+          ].join('\n'),
         ]
       : []),
     ...(subAgents.length > 0

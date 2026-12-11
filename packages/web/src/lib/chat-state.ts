@@ -81,7 +81,12 @@ const asStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
 export const toolFailed = (result: string | undefined): boolean => {
   if (result === undefined) return false;
   const t = result.trimStart();
-  return t.startsWith('需要批准：') || /^upstream \d{3}:/.test(t) || /^[Ee]rror:/.test(t);
+  return (
+    t.startsWith('需要批准：') ||
+    /^upstream \d{3}:/.test(t) ||
+    /^[Ee]rror:/.test(t) ||
+    /^(?:no_online_version|[A-Z][A-Z0-9_]{2,}):/.test(t)
+  );
 };
 
 const runStart = (items: ChatItem[]) => items.findLastIndex((x) => x.kind === 'user') + 1;

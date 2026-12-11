@@ -15,6 +15,7 @@ export {
   transcribeAudio,
 } from './knowledge-models.js';
 export * from './official-files.js';
+export * from './wren.js';
 export { parseOpenApiDocument } from './openapi.js';
 import {
   declaredOpenUiTools,

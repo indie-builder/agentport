@@ -1,7 +1,8 @@
 import { decryptSecrets, fail, hashMcpToken } from '@agentport/core';
-import { newId, repo } from '@agentport/db';
-import { buildWebhookEventEnvelope } from '@agentport/shared';
+import { newId, repo, schema } from '@agentport/db';
+import { buildWebhookEventEnvelope, isActiveRunStatus } from '@agentport/shared';
 import { createMcpHandler, type McpHttpHandler } from '@modelcontextprotocol/server';
+import { eq } from 'drizzle-orm';
 
 import { bearerToken, tokenMatches } from '../../http/bearer.js';
 import type { AppContext, RequestContext } from '../../http/context.js';
@@ -138,8 +139,16 @@ export async function validRunToken(
   token: string | undefined,
 ): Promise<boolean> {
   if (runId === null) return false;
-  const rt = await repo.runs.getRunToken(context.db, runId, serverId);
+  const [rt, [run]] = await Promise.all([
+    repo.runs.getRunToken(context.db, runId, serverId),
+    context.db
+      .select({ status: schema.agentRuns.status })
+      .from(schema.agentRuns)
+      .where(eq(schema.agentRuns.id, runId))
+      .limit(1),
+  ]);
   return (
+    isActiveRunStatus(run?.status) &&
     rt !== null &&
     rt.hash !== null &&
     rt.expiresAt !== null &&

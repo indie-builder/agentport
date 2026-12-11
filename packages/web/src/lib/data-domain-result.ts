@@ -5,22 +5,37 @@ export interface DataDomainQueryResult {
   rows: unknown[][];
   rowCount: number;
   truncated: boolean;
+  sql?: string;
+}
+export interface DataDomainPendingApproval {
+  approvalId: string;
+  dataDomainId?: string;
+  sql?: string;
+  message: string;
 }
 export type ChartType = 'bar' | 'line' | 'scatter';
 export type ChartAggregation = 'none' | 'sum' | 'avg' | 'count' | 'min' | 'max';
 
-const RUN_SQL_TOOL = /^mcp__.+__run_sql$/;
+const RUN_SQL_TOOL = /^mcp__.+__(?:run_sql|query_cube)$/;
+const NUMERIC_STR = /^-?\d+(?:\.\d+)?$/;
 const DATE_LIKE =
   /^(\d{4})[-/](0[1-9]|1[0-2])([-/](0[1-9]|[12]\d|3[01]))?([T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?(\.\d+)?(Z|[+-]([01]\d|2[0-3]):?[0-5]\d)?)?$/;
 const TIME_LIKE = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
 
-const numVal = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const numVal = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  if (!NUMERIC_STR.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+};
 const isIdCol = (n: string) => {
   const s = n.trim().toLowerCase();
   return s === 'id' || s.endsWith('_id');
 };
 
-export function dataDomainResultFromTool(name: string, result: string | undefined): DataDomainQueryResult | null {
+function parseToolJson(name: string, result: string | undefined): Record<string, unknown> | null {
   if (result === undefined || !RUN_SQL_TOOL.test(name)) return null;
   let raw: unknown;
   try {
@@ -28,8 +43,13 @@ export function dataDomainResultFromTool(name: string, result: string | undefine
   } catch {
     return null;
   }
-  if (!isRecord(raw)) return null;
-  const { columns, rows, rowCount, truncated } = raw;
+  return isRecord(raw) ? raw : null;
+}
+
+export function dataDomainResultFromTool(name: string, result: string | undefined): DataDomainQueryResult | null {
+  const raw = parseToolJson(name, result);
+  if (!raw) return null;
+  const { columns, rows, rowCount, truncated, sql } = raw;
   if (
     !Array.isArray(columns) ||
     !columns.every((c) => typeof c === 'string') ||
@@ -42,7 +62,51 @@ export function dataDomainResultFromTool(name: string, result: string | undefine
     !rows.every((r) => Array.isArray(r) && r.length === columns.length)
   )
     return null;
-  return { columns: columns as string[], rows: rows as unknown[][], rowCount, truncated };
+  const sqlText = typeof sql === 'string' && sql.trim() ? sql : undefined;
+  return {
+    columns: columns as string[],
+    rows: rows as unknown[][],
+    rowCount,
+    truncated,
+    ...(sqlText !== undefined ? { sql: sqlText } : {}),
+  };
+}
+
+export function dataDomainPendingApprovalFromTool(
+  name: string,
+  result: string | undefined,
+): DataDomainPendingApproval | null {
+  const raw = parseToolJson(name, result);
+  if (!raw || raw.status !== 'pending_approval') return null;
+  if (typeof raw.approvalId !== 'string' || !raw.approvalId || typeof raw.message !== 'string') return null;
+  const dataDomainId = typeof raw.dataDomainId === 'string' && raw.dataDomainId.trim() ? raw.dataDomainId : undefined;
+  const sql = typeof raw.sql === 'string' && raw.sql.trim() ? raw.sql : undefined;
+  return {
+    approvalId: raw.approvalId,
+    message: raw.message,
+    ...(dataDomainId !== undefined ? { dataDomainId } : {}),
+    ...(sql !== undefined ? { sql } : {}),
+  };
+}
+
+const csvCell = (v: unknown): string => {
+  const text =
+    v == null
+      ? ''
+      : typeof v === 'string'
+        ? v
+        : typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint'
+          ? String(v)
+          : typeof v === 'object'
+            ? (JSON.stringify(v) ?? '')
+            : '';
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+};
+
+export function formatDataDomainCsv(columns: string[], rows: unknown[][]): string {
+  const header = columns.map(csvCell).join(',');
+  const body = rows.map((r) => columns.map((_, i) => csvCell(r[i])).join(','));
+  return [header, ...body].join('\r\n');
 }
 
 export const inferColumnTypes = (columns: string[], rows: unknown[][]): ('number' | 'text')[] =>

@@ -43,6 +43,13 @@
       "when": 1797005873862,
       "tag": "0005_melted_longshot",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797011709958,
+      "tag": "0006_peaceful_the_renegades",
+      "breakpoints": true
     }
   ]
 }

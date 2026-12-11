@@ -14,6 +14,7 @@ import {
   Bot,
   Check,
   Copy,
+  Database,
   Download,
   EllipsisVertical,
   History,
@@ -73,6 +74,7 @@ import {
   meQuery,
   toolsQuery,
   useAgentOptions,
+  useDataDomains,
   useDrainPages,
   useExperts,
   useKnowledgeBases,
@@ -92,11 +94,14 @@ import { AgentInstructions, WorkspaceFilesBrowser } from './agent-panels.js';
 import { DuplicateAgentDialog, TrialAgentDialog } from './create-agent-dialog.js';
 import {
   activeInstruction,
-  agentDefaults,
   type AgentDraft,
   agentFormSchema,
   asInstruction,
   bindingKeys,
+  buildBoundServers,
+  buildBoundSubAgents,
+  buildDataDomainBindingOptions,
+  buildKnowledgeBindingOptions,
   canOpenTab,
   configKeys,
   draftFromInput,
@@ -150,6 +155,7 @@ export function AgentEditor({
   const tab = permittedTab(search.tab);
   const onConfig = Boolean(full) && tab === 'config';
   const canKnowledge = can(me.data, 'knowledge.read');
+  const canDataDomains = can(me.data, 'data_domains.read');
   const [canServers, canSkills, canPlugins, canRuntimeEnvs] = [
     onConfig && can(me.data, 'servers.read'),
     onConfig && can(me.data, 'skills.read'),
@@ -162,6 +168,7 @@ export function AgentEditor({
   const options = useAgentOptions(onConfig && allow('agents.bindings.manage'));
   const servers = useServers(canServers);
   const knowledgeBases = useKnowledgeBases(onConfig && canKnowledge);
+  const dataDomains = useDataDomains(onConfig && canDataDomains);
   const skills = useSkills({ enabled: canSkills });
   const plugins = usePlugins({ enabled: canPlugins });
   const agents = useExperts();
@@ -169,6 +176,7 @@ export function AgentEditor({
   useDrainPages(skills);
   useDrainPages(plugins);
   useDrainPages(servers);
+  useDrainPages(dataDomains);
   useDrainPages(runtimeEnvs);
 
   const [baseline, setBaseline] = useState(full);
@@ -309,9 +317,23 @@ export function AgentEditor({
   const optServers = useMemo(() => options.data?.servers ?? [], [options.data?.servers]);
   const serverOpts: PickerOption[] = (
     canServers
-      ? (servers.data ?? []).map((s) => ({ id: s.id, name: s.name, kind: s.kind as string }))
-      : optServers.filter((s) => s.kind !== 'knowledge')
+      ? (servers.data ?? [])
+          .filter((s) => s.kind !== 'knowledge' && s.kind !== 'data_domain')
+          .map((s) => ({ id: s.id, name: s.name, kind: s.kind as string }))
+      : optServers.filter((s) => s.kind !== 'knowledge' && s.kind !== 'data_domain')
   ).map((s) => ({ id: s.id, label: s.name, hint: s.kind, tag: s.kind }));
+  const ddOpts = useMemo(
+    () =>
+      buildDataDomainBindingOptions({
+        canServers,
+        canDataDomains,
+        servers: servers.data,
+        optServers,
+        dataDomains: dataDomains.data,
+      }),
+    [canServers, canDataDomains, servers.data, optServers, dataDomains.data],
+  );
+  const ddIds = useMemo(() => new Set(ddOpts.map((o) => o.id)), [ddOpts]);
   const skillCat = useMemo(
     () =>
       canSkills
@@ -345,77 +367,32 @@ export function AgentEditor({
         isDefault: false,
       }));
   const kbOpts = useMemo(
-    () =>
-      canKnowledge
-        ? (knowledgeBases.data ?? []).map((b) => ({
-            id: b.serverId,
-            baseId: b.id,
-            label: b.name,
-            hint: b.slug,
-            disabled: b.status !== 'active',
-            updatedAt: b.updatedAt,
-          }))
-        : optServers
-            .filter((s) => s.kind === 'knowledge')
-            .map((s) => ({
-              id: s.id,
-              baseId: '',
-              label: s.name,
-              hint: s.name,
-              disabled: false,
-              updatedAt: '',
-            })),
+    () => buildKnowledgeBindingOptions({ canKnowledge, knowledgeBases: knowledgeBases.data, optServers }),
     [canKnowledge, knowledgeBases.data, optServers],
   );
   const kbIds = useMemo(() => new Set(kbOpts.map((o) => o.id)), [kbOpts]);
-  const boundServers = useMemo<Server[]>(() => {
-    const kbSrvs: Server[] = kbOpts
-      .filter((o) => serverIds.includes(o.id))
-      .map((o) => ({
-        id: o.id,
-        name: `kb-${o.hint}`,
-        description: '',
-        kind: 'knowledge',
-        config: { knowledgeBaseId: o.baseId },
-        createdAt: o.updatedAt,
-        updatedAt: o.updatedAt,
-      }));
-    return [...(canServers ? (servers.data ?? []) : []), ...kbSrvs].filter((s) => serverIds.includes(s.id));
-  }, [canServers, servers.data, kbOpts, serverIds]);
+  const boundServers = useMemo<Server[]>(
+    () => buildBoundServers({ canServers, servers: servers.data, kbOpts, ddOpts, serverIds }),
+    [canServers, servers.data, kbOpts, ddOpts, serverIds],
+  );
   const boundSkills = useMemo(() => skillCat.filter((s) => skillIds.includes(s.id)), [skillCat, skillIds]);
   const subDetails = useQueries({
     queries: onConfig ? subAgentIds.map((id) => agentDetailQuery(id, true)) : [],
   });
-  const boundSubAgents = useMemo(() => {
-    const subById = new Map(subDetails.flatMap((q) => (q.data ? [[q.data.id, q.data] as const] : [])));
-    return (agents.data ?? [])
-      .filter((a) => a.enabled && subAgentIds.includes(a.id))
-      .map((a) => {
-        const d = subById.get(a.id);
-        return {
-          slug: d?.slug ?? a.slug ?? a.id,
-          name: d?.name ?? a.name,
-          description: d?.description ?? a.description,
-          model: d?.model ?? agentDefaults.model,
-          systemPrompt: d?.systemPrompt ?? '',
-          maxTurns: d?.maxTurns ?? agentDefaults.maxTurns,
-          timeoutMs: d?.timeoutMs ?? agentDefaults.timeoutMs,
-          permissionMode: d?.permissionMode ?? 'default',
-          effort: d?.effort ?? null,
-          allowedTools: d?.allowedTools ?? [],
-          disallowedTools: d?.disallowedTools ?? [],
-          skills: skillCat.filter((s) => (d?.skillIds ?? a.skillIds ?? []).includes(s.id)),
-        };
-      });
-  }, [agents.data, subAgentIds, skillCat, subDetails]);
+  const boundSubAgents = useMemo(
+    () => buildBoundSubAgents({ agents: agents.data, subDetails, subAgentIds, skillCat }),
+    [agents.data, subAgentIds, skillCat, subDetails],
+  );
 
   const generatedIds = boundServers.filter((s) => s.kind === 'generated').map((s) => s.id);
   const toolQueries = useQueries({ queries: onConfig ? generatedIds.map((id) => toolsQuery(id)) : [] });
   const serversState = canServers ? servers : options;
+  const plainServerIds = serverIds.filter((id) => serverOpts.some((o) => o.id === id));
+  const plainBound = boundServers.filter((s) => s.kind !== 'knowledge' && s.kind !== 'data_domain');
   const toolCount = toolQueries.reduce((n, q) => n + (q.data?.filter((t) => t.enabled).length ?? 0), 0);
-  const unknownServers = boundServers.length - generatedIds.length;
+  const unknownServers = plainBound.length - generatedIds.length;
   const serverSummary =
-    serverIds.length === 0
+    plainServerIds.length === 0
       ? '将获得 0 个工具'
       : serversState.isError || toolQueries.some((q) => q.isError)
         ? '工具数量未知'
@@ -545,6 +522,25 @@ export function AgentEditor({
           value: serverIds.filter((id) => kbIds.has(id)),
           onChange: (ids) => set('serverIds', mergeKnowledgeIds(serverIds, kbIds, ids)),
           emptyLink: { to: '/knowledge', label: '去知识库创建' },
+        },
+        {
+          key: 'data-domains',
+          icon: <Database className="size-4 text-muted-foreground" aria-hidden="true" />,
+          title: '数据域',
+          noun: '数据域',
+          summary: `已选 ${serverIds.filter((id) => ddIds.has(id)).length}`,
+          state:
+            canServers && canDataDomains
+              ? servers.isPending || servers.isError
+                ? servers
+                : dataDomains.isPending
+                  ? dataDomains
+                  : servers
+              : options,
+          options: ddOpts,
+          value: serverIds.filter((id) => ddIds.has(id)),
+          onChange: (ids) => set('serverIds', mergeKnowledgeIds(serverIds, ddIds, ids)),
+          emptyLink: { to: '/data-domains', label: '去数据域创建' },
         },
         {
           key: 'skills',

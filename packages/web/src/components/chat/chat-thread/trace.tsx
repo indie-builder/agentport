@@ -5,7 +5,7 @@ import { lazy, memo, Suspense, useEffect, useState } from 'react';
 import type { ApprovalRequest } from '../../../lib/api.js';
 import { type ChatItem, toolFailed } from '../../../lib/chat-state.js';
 import { cn } from '../../../lib/cn.js';
-import { dataDomainResultFromTool } from '../../../lib/data-domain-result.js';
+import { dataDomainPendingApprovalFromTool, dataDomainResultFromTool } from '../../../lib/data-domain-result.js';
 import { formatDuration } from '../../../lib/format.js';
 import { JsonBlock } from '../../code-block.js';
 import { KnowledgeCitations, knowledgeHitsFromTool } from '../../knowledge/knowledge-citations.js';
@@ -17,6 +17,9 @@ import { ApprovalCard } from './parts.js';
 
 const DataDomainResultView = lazy(() =>
   import('./data-domain-result.js').then((m) => ({ default: m.DataDomainResultView })),
+);
+const DataDomainPendingApprovalCard = lazy(() =>
+  import('./data-domain-result.js').then((m) => ({ default: m.DataDomainPendingApprovalCard })),
 );
 
 export type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
@@ -39,8 +42,12 @@ export type ToolCtx = {
 
 const toolRunning = (i: ToolItem) => i.result === undefined && i.startedAt !== undefined && i.endedAt === undefined;
 
+const hasDataDomainItem = (i: ToolItem) =>
+  dataDomainResultFromTool(i.name, i.result) !== null || dataDomainPendingApprovalFromTool(i.name, i.result) !== null;
+
 function needsAttention(item: ToolItem, kids: ToolItem[], ctx: ToolCtx): boolean {
   if (ctx.approvalHosts.has(item.toolUseId) || (ctx.questions?.get(item.toolUseId) ?? item.question)) return true;
+  if (dataDomainPendingApprovalFromTool(item.name, item.result) !== null) return true;
   if (item.result === undefined ? !toolRunning(item) : toolFailed(item.result)) return true;
   return kids.some((k) => needsAttention(k, NO_KIDS, ctx));
 }
@@ -63,8 +70,12 @@ export const TurnTrace = memo(function TurnTrace({
   live: boolean;
 }) {
   const anyRunning = roots.some((r) => toolRunning(r) || (kids.get(r.toolUseId) ?? NO_KIDS).some(toolRunning));
-  const [open, setOpen] = useState(live || anyRunning);
-  useEffect(() => setOpen(live || anyRunning), [live, anyRunning]);
+  const hasDataDomain = roots.some(
+    (r) => hasDataDomainItem(r) || (kids.get(r.toolUseId) ?? NO_KIDS).some(hasDataDomainItem),
+  );
+  const shouldOpen = live || anyRunning || hasDataDomain;
+  const [open, setOpen] = useState(shouldOpen);
+  useEffect(() => setOpen(shouldOpen), [shouldOpen]);
   return (
     <T.Trace>
       <T.TraceCollapsible open={open} onOpenChange={setOpen}>
@@ -200,8 +211,10 @@ const ToolRow = memo(function ToolRow({
   const failed = toolFailed(item.result);
   const cited = knowledgeHitsFromTool(item.name, item.result)?.length ?? 0;
   const dd = dataDomainResultFromTool(item.name, item.result);
-  const [open, setOpen] = useState(running);
-  useEffect(() => setOpen(running), [running]);
+  const ddApproval = dataDomainPendingApprovalFromTool(item.name, item.result);
+  const shouldOpen = running || dd !== null || ddApproval !== null;
+  const [open, setOpen] = useState(shouldOpen);
+  useEffect(() => setOpen(shouldOpen), [shouldOpen]);
   const dur = item.startedAt !== undefined && item.endedAt !== undefined ? item.endedAt - item.startedAt : undefined;
 
   return (
@@ -213,7 +226,7 @@ const ToolRow = memo(function ToolRow({
           </T.TraceIcon>
           <T.TraceTitle variant="mono">{item.name}</T.TraceTitle>
           <T.TraceDescription>
-            {running ? '运行中' : missing ? '未收到结果' : failed ? '失败' : '完成'}
+            {running ? '运行中' : missing ? '未收到结果' : failed ? '失败' : ddApproval !== null ? '等待审批' : '完成'}
             {dur !== undefined && ` · ${formatDuration(dur)}`}
             {dd !== null && ` · ${dd.rowCount} 行`}
             {cited > 0 && ` · ${cited} 来源`}
@@ -234,7 +247,11 @@ const ToolRow = memo(function ToolRow({
           <div className="min-w-0">
             <div className={SEC_LBL}>结果</div>
             {item.result !== undefined ? (
-              dd === null ? (
+              ddApproval !== null ? (
+                <Suspense fallback={<Skeleton className="h-16 w-full" />}>
+                  <DataDomainPendingApprovalCard approval={ddApproval} />
+                </Suspense>
+              ) : dd === null ? (
                 <>
                   <JsonBlock value={item.result} maxHeight="20rem" />
                   <div className="mt-2">
