@@ -3,10 +3,11 @@ import * as C from '@agentport/core';
 import { repo, schema, type Transaction } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, eq } from 'drizzle-orm';
+import type { z } from 'zod';
 
 import { authorize, requireResource, resourceAccessFilter } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
-import { actorOf, type RequestContext } from '../../http/context.js';
+import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 import {
@@ -16,114 +17,116 @@ import {
 } from '../../queue/producer.js';
 import { assertConnectionSafety, callWren, wrenDryPlanSchema, wrenMdlSchema, wrenQuerySchema } from './wren-client.js';
 
-const os = routerFor(dataDomainsContract);
-const dm = repo.platform;
-const auditDd = domainAudit('data_domain');
-const netOpts = (c: RequestContext) => ({
-  nodeEnv: c.config.NODE_ENV,
-  allowlist: c.config.GENERATED_PRIVATE_HOST_ALLOWLIST,
-});
+const [os, dm, auditDd] = [routerFor(dataDomainsContract), repo.platform, domainAudit('data_domain')];
+const netOpts = (c: Ctx) => ({ nodeEnv: c.config.NODE_ENV, allowlist: c.config.GENERATED_PRIVATE_HOST_ALLOWLIST });
 type DataDomainRow = NonNullable<Awaited<ReturnType<typeof dm.getDataDomain>>>;
-
-async function toDomain(c: RequestContext, row: DataDomainRow) {
-  const { connectionEncrypted, ownerBusinessId: _, ...rest } = row;
-  const conn = await C.decryptSecrets(connectionEncrypted, c.config.APP_SECRET_KEY).catch(() => ({}));
-  return { ...rest, maskedConnection: C.maskWrenConnection(conn) };
-}
-
-const syncServer = (tx: Transaction, row: DataDomainRow) =>
+const syncServer = (tx: Transaction, r: DataDomainRow) =>
   repo.servers.upsertManagedServer(tx, {
     kind: 'data_domain',
-    resourceId: row.id,
-    slug: row.slug,
-    ownerBusinessId: row.ownerBusinessId,
+    resourceId: r.id,
+    slug: r.slug,
+    ownerBusinessId: r.ownerBusinessId,
   });
-
-const authDomain = async (c: RequestContext, id: string, perm: S.PermissionId, level: 'read' | 'manage' = 'read') =>
-  requireResource(c, await dm.getDataDomain(c.db, id), perm, 'data_domain', level, C.NOT_FOUND_MESSAGES.dataDomain);
-
-const readDomain = async <T>(c: RequestContext, id: string, fn: () => Promise<T>) => {
-  await authDomain(c, id, 'data_domains.read');
-  return fn();
-};
-
-async function checkedConn(c: RequestContext, row: Pick<DataDomainRow, 'datasource' | 'connectionEncrypted'>) {
-  const conn = await C.decryptSecrets(row.connectionEncrypted, c.config.APP_SECRET_KEY);
-  await assertConnectionSafety(row.datasource, conn, netOpts(c));
+const authDomain = async (c: Ctx, id: string, p: S.PermissionId, lv: 'read' | 'manage' = 'read') =>
+  requireResource(c, await dm.getDataDomain(c.db, id), p, 'data_domain', lv, C.NOT_FOUND_MESSAGES.dataDomain);
+const readDomain = async <T>(c: Ctx, id: string, fn: () => Promise<T>) => (
+  await authDomain(c, id, 'data_domains.read'),
+  fn()
+);
+const toDomain = async (c: Ctx, { connectionEncrypted, ownerBusinessId: _, ...rest }: DataDomainRow) => ({
+  ...rest,
+  maskedConnection: C.maskWrenConnection(
+    await C.decryptSecrets(connectionEncrypted, c.config.APP_SECRET_KEY).catch(() => ({})),
+  ),
+});
+const checkedConn = async (c: Ctx, r: Pick<DataDomainRow, 'datasource' | 'connectionEncrypted'>) => {
+  const conn = await C.decryptSecrets(r.connectionEncrypted, c.config.APP_SECRET_KEY);
+  await assertConnectionSafety(r.datasource, conn, netOpts(c));
   return conn;
-}
-
+};
 const wrenErr = (d: { error: string; code?: string | undefined; phase?: string | null | undefined }) => ({
   ok: false as const,
   error: d.error,
-  ...(d.code === undefined ? {} : { code: d.code }),
-  ...(d.phase ? { phase: d.phase } : {}),
+  ...(d.code !== undefined && { code: d.code }),
+  ...(d.phase && { phase: d.phase }),
 });
-
-async function loadVersion(c: RequestContext, id: string, versionId: string, msg = '版本不存在') {
-  const v = await dm.getDataDomainVersion(c.db, versionId);
-  if (!v || v.dataDomainId !== id) C.fail('NOT_FOUND', msg);
-  return v;
+const callW = <T extends z.ZodType>(
+  c: Ctx,
+  path: string,
+  label: string,
+  ms: number,
+  body: Record<string, unknown>,
+  s: T,
+) => callWren(c.config.WREN_RUNTIME_URL, path, label, ms, body, s);
+async function loadVer(c: Ctx, id: string, vid: string, msg = '版本不存在') {
+  const v = await dm.getDataDomainVersion(c.db, vid);
+  return v && v.dataDomainId === id ? v : C.fail('NOT_FOUND', msg);
 }
-
+async function loadProp(c: Ctx, id: string, pid: string) {
+  const p = await dm.getDataDomainEnrichmentProposal(c.db, pid);
+  return p && p.dataDomainId === id ? p : C.fail('NOT_FOUND', '提案不存在');
+}
 async function prepareSql(
-  c: RequestContext,
+  c: Ctx,
   id: string,
-  versionId: string,
-  perm: S.PermissionId,
-  level: 'read' | 'manage',
-  notReadyMsg: string,
-  businessId?: string,
+  vid: string,
+  p: S.PermissionId,
+  lv: 'read' | 'manage',
+  msg: string,
+  bid?: string,
 ) {
-  const domain = await authDomain(c, id, perm, level);
-  if (businessId !== undefined)
+  const domain = await authDomain(c, id, p, lv);
+  if (bid !== undefined)
     await requireResource(c, domain, 'data_domains.update', 'data_domain', 'manage', C.NOT_FOUND_MESSAGES.dataDomain);
-  const ver = await loadVersion(c, id, versionId);
-  if (ver.status !== 'ready' || !ver.mdlManifest?.trim()) C.fail('CONFLICT', notReadyMsg);
+  const ver = await loadVer(c, id, vid);
+  if (ver.status !== 'ready' || !ver.mdlManifest?.trim()) C.fail('CONFLICT', msg);
   const properties =
-    businessId === undefined ? undefined : ((await dm.resolveDataDomainSessionProperties(c.db, id, businessId)) ?? {});
+    bid === undefined ? undefined : ((await dm.resolveDataDomainSessionProperties(c.db, id, bid)) ?? {});
   return { domain, ver, mdlManifest: ver.mdlManifest, properties };
 }
-
-const loadProposal = async (c: RequestContext, id: string, proposalId: string) => {
-  const p = await dm.getDataDomainEnrichmentProposal(c.db, proposalId);
-  if (!p || p.dataDomainId !== id) C.fail('NOT_FOUND', '提案不存在');
-  return p;
-};
-
-const enqueueBuild = (c: RequestContext, dataDomainId: string, versionId: string) =>
-  enqueueWithCompensation({
-    queue: getDataDomainBuildQueue(),
-    jobName: 'build',
-    jobId: versionId,
-    payload: { dataDomainId, versionId },
-    jobOptions: S.dataDomainBuildEnqueueOptions(versionId),
-    verifyActive: true,
-    isProgressedInDb: async () => {
-      const cur = await dm.getDataDomainVersion(c.db, versionId);
-      return cur !== null && cur.status !== 'queued';
-    },
+function enqueueDd(c: Ctx, kind: 'build' | 'enrich', dataDomainId: string, id: string) {
+  const onError = () =>
+    c.log.warn(
+      { dataDomainId, id },
+      `data domain ${kind} enqueue failed (queue ${kind === 'build' ? S.DATA_DOMAIN_BUILDS_QUEUE : S.DATA_DOMAIN_ENRICHMENTS_QUEUE})`,
+    );
+  const compErr = () => c.log.warn({ dataDomainId, id }, `data domain ${kind} failed-state compensation failed`);
+  if (kind === 'build')
+    return enqueueWithCompensation({
+      queue: getDataDomainBuildQueue(),
+      jobName: 'build',
+      jobId: id,
+      payload: { dataDomainId, versionId: id },
+      jobOptions: S.dataDomainBuildEnqueueOptions(id),
+      verifyActive: true,
+      isProgressedInDb: async () => (await dm.getDataDomainVersion(c.db, id))?.status !== 'queued',
+      compensate: () => dm.failDataDomainVersionBuild(c.db, id, 'queued').then(() => undefined, compErr),
+      onError,
+      failureMessage: C.BUILD_ENQUEUE_FAILED_MESSAGE,
+    });
+  return enqueueWithCompensation({
+    queue: getDataDomainEnrichmentQueue(),
+    jobName: 'enrich',
+    jobId: id,
+    payload: { dataDomainId, proposalId: id },
+    jobOptions: S.dataDomainEnrichmentEnqueueOptions(id),
     compensate: () =>
-      dm
-        .failDataDomainVersionBuild(c.db, versionId, 'queued')
-        .then(() => undefined)
-        .catch(() => c.log.warn({ dataDomainId, versionId }, 'data domain version failed-state compensation failed')),
-    onError: () =>
-      c.log.warn({ dataDomainId, versionId }, `data domain build enqueue failed (queue ${S.DATA_DOMAIN_BUILDS_QUEUE})`),
-    failureMessage: C.BUILD_ENQUEUE_FAILED_MESSAGE,
+      dm.failDataDomainEnrichmentProposal(c.db, id, '生成任务入队失败', 'queued').then(() => undefined, compErr),
+    onError,
+    failureMessage: '生成任务入队失败，请稍后重试',
   });
-
-async function runConnectionTest(
-  c: RequestContext,
+}
+async function runConnTest(
+  c: Ctx,
   datasource: S.DataDomainDatasource,
   connection: Record<string, string>,
   target: string,
-  extraAudit: Record<string, unknown> = {},
+  ex: Record<string, unknown> = {},
 ) {
   await assertConnectionSafety(datasource, connection, netOpts(c));
   if (!c.config.WREN_RUNTIME_URL) C.fail('SERVICE_UNAVAILABLE', '连接测试服务未配置（WREN_RUNTIME_URL）');
-  const res = await callWren(
-    c.config.WREN_RUNTIME_URL,
+  const res = await callW(
+    c,
     '/test-connection',
     '连接测试',
     15_000,
@@ -136,22 +139,24 @@ async function runConnectionTest(
       : res.data.error === undefined
         ? { ok: res.data.ok }
         : res.data;
-  await auditDd(c, 'connection_tested', target, { ...extraAudit, datasource, ok: out.ok });
+  await auditDd(c, 'connection_tested', target, { ...ex, datasource, ok: out.ok });
   return out;
 }
-
-function diffFiles(src: Record<string, string>, cand: Record<string, string> | null) {
+function diffFiles(
+  src: Record<string, string>,
+  cand: Record<string, string> | null,
+): Array<{ path: string; status: 'added' | 'removed' | 'modified' }> {
   if (!cand) return [];
-  const added = Object.keys(cand)
-    .filter((k) => !(k in src))
-    .map((path) => ({ path, status: 'added' as const }));
-  const removed = Object.keys(src)
-    .filter((k) => !(k in cand))
-    .map((path) => ({ path, status: 'removed' as const }));
-  const modified = Object.keys(cand)
-    .filter((k) => k in src && cand[k] !== src[k])
-    .map((path) => ({ path, status: 'modified' as const }));
-  return [...added, ...removed, ...modified];
+  return [...new Set([...Object.keys(cand), ...Object.keys(src)])].flatMap((path) => {
+    const status = !(path in src)
+      ? 'added'
+      : !(path in cand)
+        ? 'removed'
+        : cand[path] !== src[path]
+          ? 'modified'
+          : null;
+    return status ? [{ path, status }] : [];
+  });
 }
 
 export const dataDomainsRouter = os.router({
@@ -160,310 +165,300 @@ export const dataDomainsRouter = os.router({
     const page = requireCursorPage(await dm.listDataDomainPage(c.db, { access, ...query }));
     return { items: await Promise.all(page.items.map((r) => toDomain(c, r))), nextCursor: page.nextCursor };
   }),
-  create: os.create.handler(async ({ input: { body }, context: c }) => {
-    const { connection, ...rest } = body;
-    await authorize(c, 'data_domains.create');
-    await assertConnectionSafety(rest.datasource, connection, netOpts(c));
-    const owner = actorOf(c);
-    const connectionEncrypted = await C.encryptSecrets(connection, c.config.APP_SECRET_KEY);
-    const row = await c.db.transaction(async (tx) => {
-      const created = await dm.createDataDomain(tx, {
-        ...rest,
-        connectionEncrypted,
-        createdBy: owner,
-        ownerBusinessId: owner,
+  create: os.create.handler(
+    async ({
+      input: {
+        body: { connection, ...rest },
+      },
+      context: c,
+    }) => {
+      await authorize(c, 'data_domains.create');
+      await assertConnectionSafety(rest.datasource, connection, netOpts(c));
+      const [owner, connectionEncrypted] = [actorOf(c), await C.encryptSecrets(connection, c.config.APP_SECRET_KEY)];
+      const row = await c.db.transaction(async (tx) => {
+        const created = await dm.createDataDomain(tx, {
+          ...rest,
+          connectionEncrypted,
+          createdBy: owner,
+          ownerBusinessId: owner,
+        });
+        await syncServer(tx, created);
+        return created;
       });
-      await syncServer(tx, created);
-      return created;
-    });
-    await auditDd(c, 'created', row.id, {
-      slug: row.slug,
-      datasource: row.datasource,
-      queryApprovalMode: row.queryApprovalMode,
-    });
-    return toDomain(c, row);
-  }),
-  testConnection: os.testConnection.handler(async ({ input: { body }, context: c }) => {
+      await auditDd(c, 'created', row.id, {
+        slug: row.slug,
+        datasource: row.datasource,
+        queryApprovalMode: row.queryApprovalMode,
+      });
+      return toDomain(c, row);
+    },
+  ),
+  testConnection: os.testConnection.handler(async ({ input: { body: b }, context: c }) => {
     await authorize(c, 'data_domains.create');
-    return runConnectionTest(c, body.datasource, body.connection, body.datasource);
+    return runConnTest(c, b.datasource, b.connection, b.datasource);
   }),
-  testSavedConnection: os.testSavedConnection.handler(async ({ input: { params }, context: c }) => {
-    const row = await authDomain(c, params.id, 'data_domains.build', 'manage');
-    const conn = await C.decryptSecrets(row.connectionEncrypted, c.config.APP_SECRET_KEY);
-    return runConnectionTest(c, row.datasource, conn, row.id, { dataDomainId: row.id });
+  testSavedConnection: os.testSavedConnection.handler(async ({ input: { params: p }, context: c }) => {
+    const r = await authDomain(c, p.id, 'data_domains.build', 'manage');
+    return runConnTest(c, r.datasource, await C.decryptSecrets(r.connectionEncrypted, c.config.APP_SECRET_KEY), r.id, {
+      dataDomainId: r.id,
+    });
   }),
   detail: os.detail.handler(async ({ input: { params }, context: c }) =>
     toDomain(c, await authDomain(c, params.id, 'data_domains.read')),
   ),
-  update: os.update.handler(async ({ input: { params, body }, context: c }) => {
-    const { connection, ...fields } = body;
-    await authDomain(c, params.id, 'data_domains.update', 'manage');
-    const row = requireFound(
-      await c.db.transaction(async (tx) => {
-        const existing = await dm.getDataDomainForUpdate(tx, params.id);
-        if (!existing) return null;
-        const nextDs = fields.datasource ?? existing.datasource;
-        const dsChanged = nextDs !== existing.datasource;
-        if (dsChanged && connection === undefined) C.fail('INVALID_INPUT', '更换数据源类型时必须重新填写连接配置');
-        let nextEncrypted: string | undefined;
-        if (connection !== undefined) {
-          const nextConn = dsChanged
-            ? connection
-            : C.mergeWrenConnection(
-                await C.decryptSecrets(existing.connectionEncrypted, c.config.APP_SECRET_KEY),
-                connection,
-              );
-          await assertConnectionSafety(nextDs, nextConn, netOpts(c));
-          nextEncrypted = await C.encryptSecrets(nextConn, c.config.APP_SECRET_KEY);
-        }
-        const updated = await dm.updateDataDomain(tx, params.id, {
-          ...fields,
-          ...(dsChanged ? { onlineVersionId: null } : {}),
-          ...(nextEncrypted === undefined ? {} : { connectionEncrypted: nextEncrypted }),
-        });
-        if (!updated) return null;
-        await syncServer(tx, updated);
-        return updated;
-      }),
-      'dataDomain',
-    );
-    await auditDd(c, 'updated', row.id, {
-      slug: row.slug,
-      datasource: row.datasource,
-      connectionUpdated: connection !== undefined,
-    });
-    return toDomain(c, row);
-  }),
-  remove: os.remove.handler(async ({ input: { params }, context: c }) => {
-    await authDomain(c, params.id, 'data_domains.delete', 'manage');
+  update: os.update.handler(
+    async ({
+      input: {
+        params: p,
+        body: { connection, ...fields },
+      },
+      context: c,
+    }) => {
+      await authDomain(c, p.id, 'data_domains.update', 'manage');
+      const row = requireFound(
+        await c.db.transaction(async (tx) => {
+          const ex = await dm.getDataDomainForUpdate(tx, p.id);
+          if (!ex) return null;
+          const nextDs = fields.datasource ?? ex.datasource;
+          const dsChanged = nextDs !== ex.datasource;
+          if (dsChanged && connection === undefined) C.fail('INVALID_INPUT', '更换数据源类型时必须重新填写连接配置');
+          let nextEnc: string | undefined;
+          if (connection !== undefined) {
+            const nextConn = dsChanged
+              ? connection
+              : C.mergeWrenConnection(
+                  await C.decryptSecrets(ex.connectionEncrypted, c.config.APP_SECRET_KEY),
+                  connection,
+                );
+            await assertConnectionSafety(nextDs, nextConn, netOpts(c));
+            nextEnc = await C.encryptSecrets(nextConn, c.config.APP_SECRET_KEY);
+          }
+          const upd = await dm.updateDataDomain(tx, p.id, {
+            ...fields,
+            ...(dsChanged && { onlineVersionId: null }),
+            ...(nextEnc !== undefined && { connectionEncrypted: nextEnc }),
+          });
+          if (upd) await syncServer(tx, upd);
+          return upd;
+        }),
+        'dataDomain',
+      );
+      await auditDd(c, 'updated', row.id, {
+        slug: row.slug,
+        datasource: row.datasource,
+        connectionUpdated: connection !== undefined,
+      });
+      return toDomain(c, row);
+    },
+  ),
+  remove: os.remove.handler(async ({ input: { params: p }, context: c }) => {
+    await authDomain(c, p.id, 'data_domains.delete', 'manage');
     const ok = await c.db.transaction(async (tx) => {
-      if (!(await dm.deleteDataDomain(tx, params.id))) return false;
-      await repo.servers.deleteManagedServer(tx, { kind: 'data_domain', resourceId: params.id });
+      if (!(await dm.deleteDataDomain(tx, p.id))) return false;
+      await repo.servers.deleteManagedServer(tx, { kind: 'data_domain', resourceId: p.id });
       return true;
     });
     if (!ok) C.notFound('dataDomain');
-    await auditDd(c, 'deleted', params.id);
+    await auditDd(c, 'deleted', p.id);
   }),
-  versions: os.versions.handler(({ input: { params }, context: c }) =>
-    readDomain(c, params.id, () => dm.listDataDomainVersions(c.db, params.id)),
+  versions: os.versions.handler(({ input: { params: p }, context: c }) =>
+    readDomain(c, p.id, () => dm.listDataDomainVersions(c.db, p.id)),
   ),
-  versionDetail: os.versionDetail.handler(({ input: { params }, context: c }) =>
-    readDomain(c, params.id, () => loadVersion(c, params.id, params.versionId)),
+  versionDetail: os.versionDetail.handler(({ input: { params: p }, context: c }) =>
+    readDomain(c, p.id, () => loadVer(c, p.id, p.versionId)),
   ),
-  createVersion: os.createVersion.handler(async ({ input: { params, body }, context: c }) => {
-    const domain = await authDomain(c, params.id, 'data_domains.build', 'manage');
-    const valid = C.validateWrenProjectFiles(body.projectFiles, { expectedDatasource: domain.datasource });
+  createVersion: os.createVersion.handler(async ({ input: { params: p, body: b }, context: c }) => {
+    const dom = await authDomain(c, p.id, 'data_domains.build', 'manage');
+    const valid = C.validateWrenProjectFiles(b.projectFiles, { expectedDatasource: dom.datasource });
     if (!valid.ok) C.fail('INVALID_INPUT', valid.error);
-    const v = requireFound(await dm.createDataDomainVersion(c.db, params.id, body.projectFiles), 'dataDomain');
-    await enqueueBuild(c, v.dataDomainId, v.id);
-    await auditDd(c, 'version.created', v.id, { dataDomainId: params.id });
+    const v = requireFound(await dm.createDataDomainVersion(c.db, p.id, b.projectFiles), 'dataDomain');
+    await enqueueDd(c, 'build', v.dataDomainId, v.id);
+    await auditDd(c, 'version.created', v.id, { dataDomainId: p.id });
     return v;
   }),
-  generateMdl: os.generateMdl.handler(async ({ input: { params }, context: c }) => {
-    const row = await authDomain(c, params.id, 'data_domains.build', 'manage');
-    const connection = await checkedConn(c, row);
-    const res = await callWren(
-      c.config.WREN_RUNTIME_URL,
+  generateMdl: os.generateMdl.handler(async ({ input: { params: p }, context: c }) => {
+    const r = await authDomain(c, p.id, 'data_domains.build', 'manage');
+    const res = await callW(
+      c,
       '/generate-mdl',
       '结构反射',
       60_000,
-      { datasource: row.datasource, connection },
+      { datasource: r.datasource, connection: await checkedConn(c, r) },
       wrenMdlSchema,
     );
     if (res.kind === 'unavailable') C.fail('SERVICE_UNAVAILABLE', res.error);
     if (!res.data.ok) C.fail('INVALID_INPUT', res.data.error);
     const d = res.data;
     const v = requireFound(
-      await dm.insertReadyDataDomainVersion(c.db, params.id, d.projectFiles, d.mdlManifest, d.log, d.logTruncated),
+      await dm.insertReadyDataDomainVersion(c.db, p.id, d.projectFiles, d.mdlManifest, d.log, d.logTruncated),
       'dataDomain',
     );
-    await auditDd(c, 'mdl_generated', v.id, { dataDomainId: params.id, fileCount: Object.keys(d.projectFiles).length });
+    await auditDd(c, 'mdl_generated', v.id, { dataDomainId: p.id, fileCount: Object.keys(d.projectFiles).length });
     return v;
   }),
-  rebuildVersion: os.rebuildVersion.handler(async ({ input: { params }, context: c }) => {
-    await authDomain(c, params.id, 'data_domains.build', 'manage');
-    const requeued = await dm.requeueDataDomainVersionBuild(c.db, params.id, params.versionId);
-    if (!requeued) {
-      await loadVersion(c, params.id, params.versionId);
+  rebuildVersion: os.rebuildVersion.handler(async ({ input: { params: p }, context: c }) => {
+    await authDomain(c, p.id, 'data_domains.build', 'manage');
+    const req = await dm.requeueDataDomainVersionBuild(c.db, p.id, p.versionId);
+    if (!req) {
+      await loadVer(c, p.id, p.versionId);
       C.fail('CONFLICT', '只有构建失败的版本才能重新构建');
     }
-    await enqueueBuild(c, params.id, requeued.id);
-    await auditDd(c, 'version.rebuild_requested', requeued.id, { dataDomainId: params.id });
-    return requeued;
+    await enqueueDd(c, 'build', p.id, req.id);
+    await auditDd(c, 'version.rebuild_requested', req.id, { dataDomainId: p.id });
+    return req;
   }),
-  dryPlan: os.dryPlan.handler(async ({ input: { params, body }, context: c }) => {
+  dryPlan: os.dryPlan.handler(async ({ input: { params: p, body: b }, context: c }) => {
     const { domain, mdlManifest, properties } = await prepareSql(
       c,
-      params.id,
-      params.versionId,
+      p.id,
+      p.versionId,
       'data_domains.read',
       'read',
       '只有构建就绪的版本才能执行 SQL 校验',
-      body.businessId,
+      b.businessId,
     );
-    const res = await callWren(
-      c.config.WREN_RUNTIME_URL,
-      '/dry-plan',
-      'SQL 校验',
-      15_000,
-      {
-        mdlManifest,
-        datasource: domain.datasource,
-        sql: body.sql,
-        ...(properties === undefined ? {} : { properties }),
-      },
-      wrenDryPlanSchema,
-    );
+    const body = {
+      mdlManifest,
+      datasource: domain.datasource,
+      sql: b.sql,
+      ...(properties !== undefined && { properties }),
+    };
+    const res = await callW(c, '/dry-plan', 'SQL 校验', 15_000, body, wrenDryPlanSchema);
     if (res.kind === 'unavailable') C.fail('SERVICE_UNAVAILABLE', res.error);
     return res.data.ok ? res.data : wrenErr(res.data);
   }),
-  previewQuery: os.previewQuery.handler(async ({ input: { params, body }, context: c }) => {
+  previewQuery: os.previewQuery.handler(async ({ input: { params: p, body: b }, context: c }) => {
     const { domain, ver, mdlManifest, properties } = await prepareSql(
       c,
-      params.id,
-      params.versionId,
+      p.id,
+      p.versionId,
       'data_domains.build',
       'manage',
       '只有构建就绪的版本才能执行预览查询',
-      body.businessId,
+      b.businessId,
     );
-    const connection = await checkedConn(c, domain);
-    const started = Date.now();
-    const res = await callWren(
-      c.config.WREN_RUNTIME_URL,
-      '/query',
-      '预览查询',
-      30_000,
-      {
-        mdlManifest,
-        datasource: domain.datasource,
-        connection,
-        sql: body.sql,
-        maxRows: body.maxRows,
-        properties: properties ?? {},
-      },
-      wrenQuerySchema,
-    );
-    const durationMs = Date.now() - started;
-    const writeLog = (status: 'ok' | 'error', rowCount: number | null, errorMessage: string) =>
+    const [connection, t0] = [await checkedConn(c, domain), Date.now()];
+    const qBody = {
+      mdlManifest,
+      datasource: domain.datasource,
+      connection,
+      sql: b.sql,
+      maxRows: b.maxRows,
+      properties: properties ?? {},
+    };
+    const res = await callW(c, '/query', '预览查询', 30_000, qBody, wrenQuerySchema);
+    const logQ = (status: 'ok' | 'error', rowCount: number | null, errorMessage: string) =>
       dm.writeDataDomainQueryLog(c.db, {
-        dataDomainId: params.id,
+        dataDomainId: p.id,
         versionId: ver.id,
         serverId: 'preview',
         runId: `preview:${c.requestId}`,
         actorBusinessId: actorOf(c),
-        sqlSummary: body.sql.slice(0, 500),
+        sqlSummary: b.sql.slice(0, 500),
         rowCount,
         status,
         errorMessage,
-        durationMs,
+        durationMs: Date.now() - t0,
       });
     if (res.kind === 'unavailable') {
-      await writeLog('error', null, res.error);
+      await logQ('error', null, res.error);
       C.fail('SERVICE_UNAVAILABLE', res.error);
     }
     const d = res.data;
     if (d.ok) {
       if (
         d.rowCount !== d.rows.length ||
-        d.rows.length > body.maxRows ||
+        d.rows.length > b.maxRows ||
         d.rows.some((r) => r.length !== d.columns.length)
       ) {
-        await writeLog('error', null, '预览查询响应结构异常');
+        await logQ('error', null, '预览查询响应结构异常');
         C.fail('SERVICE_UNAVAILABLE', '预览查询服务响应异常');
       }
-      await writeLog('ok', d.rowCount, '');
-      await auditDd(c, 'preview_queried', ver.id, { dataDomainId: params.id, status: 'ok', rowCount: d.rowCount });
+      await logQ('ok', d.rowCount, '');
+      await auditDd(c, 'preview_queried', ver.id, { dataDomainId: p.id, status: 'ok', rowCount: d.rowCount });
       return d;
     }
-    await writeLog('error', null, d.error);
-    await auditDd(c, 'preview_queried', ver.id, { dataDomainId: params.id, status: 'error' });
+    await logQ('error', null, d.error);
+    await auditDd(c, 'preview_queried', ver.id, { dataDomainId: p.id, status: 'error' });
     return wrenErr(d);
   }),
-  publish: os.publish.handler(async ({ input: { params, body }, context: c }) => {
-    await authDomain(c, params.id, 'data_domains.publish', 'manage');
-    const published = requireFound(await dm.publishDataDomainVersion(c.db, params.id, body.versionId), 'dataDomain');
-    await auditDd(c, 'published', published.id, { versionId: body.versionId });
-    return toDomain(c, published);
+  publish: os.publish.handler(async ({ input: { params: p, body: b }, context: c }) => {
+    await authDomain(c, p.id, 'data_domains.publish', 'manage');
+    const pub = requireFound(await dm.publishDataDomainVersion(c.db, p.id, b.versionId), 'dataDomain');
+    await auditDd(c, 'published', pub.id, { versionId: b.versionId });
+    return toDomain(c, pub);
   }),
-  identities: os.identities.handler(({ input: { params }, context: c }) =>
-    readDomain(c, params.id, () => dm.listDataDomainIdentities(c.db, params.id)),
+  identities: os.identities.handler(({ input: { params: p }, context: c }) =>
+    readDomain(c, p.id, () => dm.listDataDomainIdentities(c.db, p.id)),
   ),
-  queryLogs: os.queryLogs.handler(({ input: { params, query: q }, context: c }) =>
-    readDomain(c, params.id, async () =>
+  queryLogs: os.queryLogs.handler(({ input: { params: p, query: q }, context: c }) =>
+    readDomain(c, p.id, async () =>
       requireCursorPage(
         await dm.listDataDomainQueryLogs(c.db, {
-          dataDomainId: params.id,
+          dataDomainId: p.id,
           limit: q.limit,
           ...cursorOption(q.cursor),
-          ...(q.status === undefined ? {} : { status: q.status }),
-          ...(q.runId === undefined ? {} : { runId: q.runId }),
+          ...(q.status !== undefined && { status: q.status }),
+          ...(q.runId !== undefined && { runId: q.runId }),
         }),
       ),
     ),
   ),
-  approvals: os.approvals.handler(({ input: { params, query: q }, context: c }) =>
-    readDomain(c, params.id, async () =>
+  approvals: os.approvals.handler(({ input: { params: p, query: q }, context: c }) =>
+    readDomain(c, p.id, async () =>
       requireCursorPage(
         await dm.listDataDomainQueryApprovals(c.db, {
-          dataDomainId: params.id,
+          dataDomainId: p.id,
           limit: q.limit,
           ...cursorOption(q.cursor),
-          ...(q.status === undefined ? {} : { status: q.status }),
+          ...(q.status !== undefined && { status: q.status }),
         }),
       ),
     ),
   ),
-  decideApproval: os.decideApproval.handler(async ({ input: { params, body }, context: c }) => {
-    await authDomain(c, params.id, 'data_domains.update', 'manage');
-    const status = body.decision === 'approve' ? 'approved' : 'rejected';
-    const updated = await dm.decideDataDomainQueryApproval(c.db, {
-      dataDomainId: params.id,
-      approvalId: params.approvalId,
+  decideApproval: os.decideApproval.handler(async ({ input: { params: p, body: b }, context: c }) => {
+    await authDomain(c, p.id, 'data_domains.update', 'manage');
+    const status = b.decision === 'approve' ? 'approved' : 'rejected';
+    const upd = await dm.decideDataDomainQueryApproval(c.db, {
+      dataDomainId: p.id,
+      approvalId: p.approvalId,
       status,
       decidedByBusinessId: actorOf(c),
-      note: body.note,
+      note: b.note,
     });
-    if (!updated) {
+    if (!upd) {
       const a = schema.dataDomainQueryApprovals;
-      const [exists] = await c.db
+      const [ex] = await c.db
         .select({ id: a.id })
         .from(a)
-        .where(and(eq(a.id, params.approvalId), eq(a.dataDomainId, params.id)))
+        .where(and(eq(a.id, p.approvalId), eq(a.dataDomainId, p.id)))
         .limit(1);
-      C.fail(exists ? 'CONFLICT' : 'NOT_FOUND', exists ? '审批不存在或已处理' : '查询审批记录不存在');
+      C.fail(ex ? 'CONFLICT' : 'NOT_FOUND', ex ? '审批不存在或已处理' : '查询审批记录不存在');
     }
-    await auditDd(c, 'query.approval_decided', updated.id, {
-      dataDomainId: params.id,
-      status,
-      note: body.note.slice(0, 200),
-    });
-    return updated;
+    await auditDd(c, 'query.approval_decided', upd.id, { dataDomainId: p.id, status, note: b.note.slice(0, 200) });
+    return upd;
   }),
-  upsertIdentity: os.upsertIdentity.handler(async ({ input: { params, body }, context: c }) => {
-    await authDomain(c, params.id, 'data_domains.update', 'manage');
-    if (!(await repo.access.hasBusinessHistory(c.db, params.businessId))) C.fail('INVALID_INPUT', '业务账号不存在');
-    const saved = await dm.upsertDataDomainIdentity(c.db, params.id, params.businessId, body.properties);
-    await auditDd(c, 'identity.upserted', `${params.id}:${params.businessId}`, {
-      dataDomainId: params.id,
-      businessId: params.businessId,
-      propertyKeys: Object.keys(body.properties),
+  upsertIdentity: os.upsertIdentity.handler(async ({ input: { params: p, body: b }, context: c }) => {
+    await authDomain(c, p.id, 'data_domains.update', 'manage');
+    if (!(await repo.access.hasBusinessHistory(c.db, p.businessId))) C.fail('INVALID_INPUT', '业务账号不存在');
+    const saved = await dm.upsertDataDomainIdentity(c.db, p.id, p.businessId, b.properties);
+    await auditDd(c, 'identity.upserted', `${p.id}:${p.businessId}`, {
+      dataDomainId: p.id,
+      businessId: p.businessId,
+      propertyKeys: Object.keys(b.properties),
     });
     return saved;
   }),
-  removeIdentity: os.removeIdentity.handler(async ({ input: { params }, context: c }) => {
-    await authDomain(c, params.id, 'data_domains.update', 'manage');
-    if (!(await dm.deleteDataDomainIdentity(c.db, params.id, params.businessId))) C.fail('NOT_FOUND', '身份策略不存在');
-    await auditDd(c, 'identity.removed', `${params.id}:${params.businessId}`, {
-      dataDomainId: params.id,
-      businessId: params.businessId,
-    });
+  removeIdentity: os.removeIdentity.handler(async ({ input: { params: p }, context: c }) => {
+    await authDomain(c, p.id, 'data_domains.update', 'manage');
+    if (!(await dm.deleteDataDomainIdentity(c.db, p.id, p.businessId))) C.fail('NOT_FOUND', '身份策略不存在');
+    await auditDd(c, 'identity.removed', `${p.id}:${p.businessId}`, { dataDomainId: p.id, businessId: p.businessId });
   }),
-  enrich: os.enrich.handler(async ({ input: { params, body }, context: c }) => {
-    await authDomain(c, params.id, 'data_domains.build', 'manage');
-    const src = await loadVersion(c, params.id, body.sourceVersionId, '源版本不存在');
+  enrich: os.enrich.handler(async ({ input: { params: p, body: b }, context: c }) => {
+    await authDomain(c, p.id, 'data_domains.build', 'manage');
+    const src = await loadVer(c, p.id, b.sourceVersionId, '源版本不存在');
     if (src.status !== 'ready') C.fail('CONFLICT', '只能基于已就绪的版本生成 enrich 提案');
-    const knowledgeBaseIds = [...new Set(body.knowledgeBaseIds)];
+    const knowledgeBaseIds = [...new Set(b.knowledgeBaseIds)];
     for (const kbId of knowledgeBaseIds)
       await requireResource(
         c,
@@ -473,80 +468,59 @@ export const dataDomainsRouter = os.router({
         'read',
         C.KNOWLEDGE_BASE_NOT_FOUND_MESSAGE,
       );
-    const proposal = requireFound(
+    const prop = requireFound(
       await dm.createDataDomainEnrichmentProposal(c.db, {
-        dataDomainId: params.id,
+        dataDomainId: p.id,
         sourceVersionId: src.id,
-        instruction: body.instruction,
+        instruction: b.instruction,
         createdBy: actorOf(c),
         knowledgeBaseIds,
       }),
       'dataDomain',
     );
-    await enqueueWithCompensation({
-      queue: getDataDomainEnrichmentQueue(),
-      jobName: 'enrich',
-      jobId: proposal.id,
-      payload: { dataDomainId: params.id, proposalId: proposal.id },
-      jobOptions: S.dataDomainEnrichmentEnqueueOptions(proposal.id),
-      compensate: () =>
-        dm
-          .failDataDomainEnrichmentProposal(c.db, proposal.id, '生成任务入队失败', 'queued')
-          .then(() => undefined)
-          .catch(() =>
-            c.log.warn(
-              { dataDomainId: params.id, proposalId: proposal.id },
-              'data domain enrichment proposal failed-state compensation failed',
-            ),
-          ),
-      onError: () =>
-        c.log.warn(
-          { dataDomainId: params.id, proposalId: proposal.id },
-          `data domain enrichment enqueue failed (queue ${S.DATA_DOMAIN_ENRICHMENTS_QUEUE})`,
-        ),
-      failureMessage: '生成任务入队失败，请稍后重试',
-    });
-    await auditDd(c, 'enrichment.requested', proposal.id, {
-      dataDomainId: params.id,
+    await enqueueDd(c, 'enrich', p.id, prop.id);
+    await auditDd(c, 'enrichment.requested', prop.id, {
+      dataDomainId: p.id,
       sourceVersionId: src.id,
       knowledgeBaseIds,
     });
-    return proposal;
+    return prop;
   }),
-  proposals: os.proposals.handler(({ input: { params }, context: c }) =>
-    readDomain(c, params.id, () => dm.listDataDomainEnrichmentProposals(c.db, params.id)),
+  proposals: os.proposals.handler(({ input: { params: p }, context: c }) =>
+    readDomain(c, p.id, () => dm.listDataDomainEnrichmentProposals(c.db, p.id)),
   ),
-  proposalDetail: os.proposalDetail.handler(({ input: { params }, context: c }) =>
-    readDomain(c, params.id, async () => {
-      const p = await loadProposal(c, params.id, params.proposalId);
-      const src = (await dm.getDataDomainVersion(c.db, p.sourceVersionId))?.projectFiles ?? {};
-      return { ...p, projectFiles: p.projectFiles ?? {}, changedFiles: diffFiles(src, p.projectFiles) };
+  proposalDetail: os.proposalDetail.handler(({ input: { params: p }, context: c }) =>
+    readDomain(c, p.id, async () => {
+      const prop = await loadProp(c, p.id, p.proposalId);
+      const src = (await dm.getDataDomainVersion(c.db, prop.sourceVersionId))?.projectFiles ?? {};
+      return { ...prop, projectFiles: prop.projectFiles ?? {}, changedFiles: diffFiles(src, prop.projectFiles) };
     }),
   ),
-  decideProposal: os.decideProposal.handler(async ({ input: { params, body }, context: c }) => {
-    const domain = await authDomain(c, params.id, 'data_domains.build', 'manage');
-    const p = await loadProposal(c, params.id, params.proposalId);
-    if (p.status !== 'ready') C.fail('CONFLICT', '提案当前状态不可决策');
-    const decideBase = { id: p.id, dataDomainId: params.id, decidedBy: actorOf(c) };
-    if (body.decision === 'reject') {
-      const updated = await dm.decideDataDomainEnrichmentProposal(c.db, { ...decideBase, status: 'rejected' });
-      if (!updated) C.fail('CONFLICT', '提案状态已变化，请刷新重试');
-      await auditDd(c, 'enrichment.decided', updated.id, { dataDomainId: params.id, decision: 'reject' });
-      return { proposal: updated, version: null };
+  decideProposal: os.decideProposal.handler(async ({ input: { params: p, body: b }, context: c }) => {
+    const dom = await authDomain(c, p.id, 'data_domains.build', 'manage');
+    const prop = await loadProp(c, p.id, p.proposalId);
+    if (prop.status !== 'ready') C.fail('CONFLICT', '提案当前状态不可决策');
+    const base = { id: prop.id, dataDomainId: p.id, decidedBy: actorOf(c) };
+    if (b.decision === 'reject') {
+      const upd =
+        (await dm.decideDataDomainEnrichmentProposal(c.db, { ...base, status: 'rejected' })) ??
+        C.fail('CONFLICT', '提案状态已变化，请刷新重试');
+      await auditDd(c, 'enrichment.decided', upd.id, { dataDomainId: p.id, decision: 'reject' });
+      return { proposal: upd, version: null };
     }
-    const files = p.projectFiles ?? {};
-    const valid = C.validateWrenProjectFiles(files, { expectedDatasource: domain.datasource });
+    const files = prop.projectFiles ?? {};
+    const valid = C.validateWrenProjectFiles(files, { expectedDatasource: dom.datasource });
     if (!valid.ok) C.fail('INVALID_INPUT', valid.error);
     const applied = await c.db.transaction(async (tx) => {
-      if (!(await dm.lockDataDomainShare(tx, params.id))) return 'domain_missing' as const;
-      const decided = await dm.decideDataDomainEnrichmentProposal(tx, { ...decideBase, status: 'approved' });
-      return decided ? { decided, version: await dm.insertDataDomainVersion(tx, params.id, files) } : null;
+      if (!(await dm.lockDataDomainShare(tx, p.id))) return 'missing' as const;
+      const decided = await dm.decideDataDomainEnrichmentProposal(tx, { ...base, status: 'approved' });
+      return decided ? { decided, version: await dm.insertDataDomainVersion(tx, p.id, files) } : null;
     });
-    if (applied === 'domain_missing') C.notFound('dataDomain');
+    if (applied === 'missing') C.notFound('dataDomain');
     if (!applied) C.fail('CONFLICT', '提案状态已变化，请刷新重试');
-    await enqueueBuild(c, params.id, applied.version.id);
+    await enqueueDd(c, 'build', p.id, applied.version.id);
     await auditDd(c, 'enrichment.decided', applied.decided.id, {
-      dataDomainId: params.id,
+      dataDomainId: p.id,
       decision: 'approve',
       versionId: applied.version.id,
     });

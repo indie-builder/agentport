@@ -1,9 +1,9 @@
 import { type Agent, type AgentInput, BUILTIN_TOOLS, effortSchema, type PermissionId } from '@agentport/shared';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Bot, Database, Download, FileText, LibraryBig, type LucideIcon, Plug, Puzzle, Sparkles } from 'lucide-react';
+import * as L from 'lucide-react';
 import { type ComponentProps, type ReactNode, useState } from 'react';
-import { type Control, Controller, useWatch } from 'react-hook-form';
+import { type Control, Controller, type FieldPath, useWatch } from 'react-hook-form';
 
 import { toOpts } from '../../components/filter-select.js';
 import { FormField, SelectField, TextareaField } from '../../components/form-dialog.js';
@@ -32,8 +32,24 @@ const PERMISSION_OPTS = toOpts({
   acceptEdits: 'acceptEdits — 自动接受编辑',
 });
 const UI_FORMAT_OPTS = toOpts({ markdown: 'Markdown', openui: '生成式 UI' });
+const MSG = {
+  pluginNote: 'hooks 与 MCP 默认关闭：插件启动的进程以沙盒内用户权限运行，不经过平台的审批与审计。',
+  warn1:
+    '内置工具在会话容器内运行；原生文件工具受细粒度边界限制，Bash 默认启用、可执行任意命令，但同样无法越过 Docker 挂载边界写入只读目录（如 /workspace）。启用内置工具会扩大攻击面。',
+  warn2:
+    '平台将绑定连接器的全部工具加入 SDK allowedTools 预批准；工具若将审批策略设为「需要审批」，仍须通过服务端审批，可挂起等待批准。请仅绑定可信连接器。',
+  permDesc:
+    'default 支持原生澄清问答，dontAsk 拒绝原生提问；其他未预批准的工具请求会被拒绝。连接器工具仍可能触发服务端审批。',
+  allowDesc: '每行一个额外允许的工具名或模式，如 mcp__crm__*；不会限制已绑定连接器的工具。',
+  subTools:
+    '子智能体默认读写自身记忆目录内的 Markdown；关闭工具不会关闭 MEMORY.md 自动加载。自定义允许项不扩大文件范围，其他禁用规则仍生效；Bash 可访问同一容器的可写挂载。子级禁用规则带路径时也会禁用整个工具。',
+  mainTools:
+    '主会话可用原生文件工具读写记忆 Markdown 与本轮成果，并只读附件与技能参考；关闭某个工具不等于 Bash 无法读写文件，Bash 仍受 Docker 挂载边界约束。恢复保留已有规则；文件工具的自定义允许项不扩大平台范围，路径禁用规则由 SDK 判断；平台文件边界始终保留。',
+};
 
+type DraftControl = Control<Sh.AgentDraft, unknown, Sh.AgentDraft>;
 type QueryState = { isPending: boolean; isError: boolean; error: unknown; refetch: () => Promise<unknown> };
+type Opt = { value: string; label: string };
 type PickerOption = {
   id: string;
   label: string;
@@ -42,32 +58,33 @@ type PickerOption = {
   badge?: { label: string; tone?: ComponentProps<typeof StatusBadge>['tone'] | undefined } | undefined;
   disabled?: boolean | undefined;
 };
+type EmptyLink = readonly ['/servers' | '/knowledge' | '/data-domains' | '/skills' | '/plugins' | '/agents', string];
 type PickerSpec = {
   key: string;
-  icon: LucideIcon;
+  icon: L.LucideIcon;
   title: string;
+  state: QueryState;
+  options: PickerOption[];
+  value: string[];
+  onChange: (next: string[]) => void;
   noun?: string | undefined;
   chipsLabel?: string | undefined;
   inputLabel?: string | undefined;
   summary?: string | undefined;
-  state: QueryState;
   blocked?: string | undefined;
-  options: PickerOption[];
-  value: string[];
-  onChange: (next: string[]) => void;
   emptyTitle?: string | undefined;
   emptyDesc?: string | undefined;
-  emptyLink?:
-    readonly ['/servers' | '/knowledge' | '/data-domains' | '/skills' | '/plugins' | '/agents', string] | undefined;
+  emptyLink?: EmptyLink | undefined;
   extra?: ReactNode;
   after?: ReactNode;
 };
 
 function BindingPicker({ spec: s, disabled }: { spec: PickerSpec; disabled: boolean }) {
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
-  const noun = s.noun ?? s.title;
-  const Icon = s.icon;
+  const [noun, Icon] = [s.noun ?? s.title, s.icon];
   const iconEl = <Icon className="size-4 text-muted-foreground" aria-hidden="true" />;
+  const byId = new Map(s.options.map((o) => [o.id, o]));
+  const linkCls = buttonVariants({ variant: 'outline', size: 'sm' });
   return (
     <div>
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
@@ -86,7 +103,7 @@ function BindingPicker({ spec: s, disabled }: { spec: PickerSpec; disabled: bool
           {s.state.isPending && <St.LoadingState rows={1} />}
           {s.state.isError && <St.ErrorState error={s.state.error} onRetry={() => void s.state.refetch()} />}
           {s.extra}
-          {!s.state.isPending && s.options.length === 0 && (
+          {!s.state.isPending && !s.options.length && (
             <St.EmptyState
               variant="idle"
               scale="inline"
@@ -95,7 +112,7 @@ function BindingPicker({ spec: s, disabled }: { spec: PickerSpec; disabled: bool
               description={s.emptyDesc}
               action={
                 s.emptyLink && (
-                  <Link to={s.emptyLink[0]} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+                  <Link to={s.emptyLink[0]} className={linkCls}>
                     {s.emptyLink[1]}
                   </Link>
                 )
@@ -106,15 +123,17 @@ function BindingPicker({ spec: s, disabled }: { spec: PickerSpec; disabled: bool
             <>
               <Cmb.Combobox disabled={disabled} multiple value={s.value} onValueChange={s.onChange}>
                 <Cmb.ComboboxChips aria-label={s.chipsLabel ?? `已选${noun}`} data-disabled={disabled} ref={setAnchor}>
-                  {s.value
-                    .map((id) => s.options.find((o) => o.id === id))
-                    .filter((o): o is PickerOption => Boolean(o))
-                    .map((o) => (
-                      <Cmb.ComboboxChip key={o.id} value={o.id} aria-label={o.label}>
-                        {o.label}
-                        <Cmb.ComboboxChipRemove aria-label={`移除 ${o.label}`} />
-                      </Cmb.ComboboxChip>
-                    ))}
+                  {s.value.flatMap((id) => {
+                    const o = byId.get(id);
+                    return o
+                      ? [
+                          <Cmb.ComboboxChip key={o.id} value={o.id} aria-label={o.label}>
+                            {o.label}
+                            <Cmb.ComboboxChipRemove aria-label={`移除 ${o.label}`} />
+                          </Cmb.ComboboxChip>,
+                        ]
+                      : [];
+                  })}
                   <Cmb.ComboboxInput aria-label={s.inputLabel ?? s.title} placeholder={`搜索并选择${noun}…`} />
                 </Cmb.ComboboxChips>
                 <Cmb.ComboboxContent anchor={anchor}>
@@ -156,7 +175,7 @@ const HSelect = (p: {
   label: string;
   description?: string | undefined;
   value: string;
-  options: readonly { value: string; label: string }[];
+  options: readonly Opt[];
   onChange: (next: string) => void;
   disabled: boolean;
   cls?: string;
@@ -177,35 +196,12 @@ const HSelect = (p: {
   </F.Field>
 );
 
-const HSelectField = <K extends 'effort' | 'permissionMode' | 'uiFormat'>(p: {
-  control: Control<Sh.AgentDraft, unknown, Sh.AgentDraft>;
-  name: K;
-  id: string;
-  label: string;
-  description?: string | undefined;
-  options: readonly { value: string; label: string }[];
-  disabled: boolean;
-  cls?: string;
-}) => (
-  <Controller
-    control={p.control}
-    name={p.name}
-    render={({ field }) => (
-      <HSelect
-        {...p}
-        value={String(field.value ?? '')}
-        onChange={(v) => field.onChange(p.name === 'effort' && v === '' ? undefined : (v as AgentInput[K]))}
-      />
-    )}
-  />
-);
-
 const NumberRow = ({
   control,
   spec: [name, id, label, step, inputMode, desc, nullable = false, scale = 1],
   disabled,
 }: {
-  control: Control<Sh.AgentDraft, unknown, Sh.AgentDraft>;
+  control: DraftControl;
   spec: Sh.LimitSpec;
   disabled: boolean;
 }) => (
@@ -235,13 +231,14 @@ const NumberRow = ({
           <Num.NumberInput
             name={field.name}
             value={shown}
-            onValueChange={(next, d) => {
-              if (d?.reason === 'input-commit') return d.cancel();
-              field.onChange(nullable ? next : next === null ? Number.NaN : next / scale);
-            }}
             step={step}
             disabled={disabled}
             className="w-40"
+            onValueChange={(next, d) =>
+              d?.reason === 'input-commit'
+                ? d.cancel()
+                : field.onChange(nullable ? next : next === null ? Number.NaN : next / scale)
+            }
           >
             <Num.NumberInputGroup>
               <Num.NumberInputDecrement />
@@ -274,14 +271,14 @@ export function AgentConfigSection(p: {
   section: Sh.SectionId;
   full: Agent;
   isSubAgent: boolean;
-  control: Control<Sh.AgentDraft, unknown, Sh.AgentDraft>;
+  control: DraftControl;
   getValues: () => Sh.AgentDraft;
   set: <K extends keyof Sh.AgentDraft>(key: K, value: Sh.AgentDraft[K]) => void;
   configDisabled: boolean;
   bindingsDisabled: boolean;
   canManageBindings: boolean;
 }) {
-  const { section, full, isSubAgent, control, set, configDisabled, bindingsDisabled } = p;
+  const { section, full, isSubAgent, control, set, configDisabled: cDis, bindingsDisabled: bDis } = p;
   const me = useQuery(Q.meQuery);
   const perm = (id: PermissionId) => can(me.data, id);
   const perms = {
@@ -293,13 +290,15 @@ export function AgentConfigSection(p: {
     rt: perm('runtime_environments.read'),
   };
   const options = Q.useAgentOptions(p.canManageBindings);
-  const servers = Q.useServers(perms.srv);
-  const knowledgeBases = Q.useKnowledgeBases(perms.kb);
-  const dataDomains = Q.useDataDomains(perms.dd);
-  const skills = Q.useSkills({ enabled: perms.sk });
-  const plugins = Q.usePlugins({ enabled: perms.pl });
-  const agents = Q.useExperts();
-  const runtimeEnvs = Q.useRuntimeEnvironments(perms.rt);
+  const [servers, knowledgeBases, dataDomains, skills, plugins, agents, runtimeEnvs] = [
+    Q.useServers(perms.srv),
+    Q.useKnowledgeBases(perms.kb),
+    Q.useDataDomains(perms.dd),
+    Q.useSkills({ enabled: perms.sk }),
+    Q.usePlugins({ enabled: perms.pl }),
+    Q.useExperts(),
+    Q.useRuntimeEnvironments(perms.rt),
+  ];
   Q.useDrainPages(skills);
   Q.useDrainPages(plugins);
   Q.useDrainPages(servers);
@@ -350,6 +349,39 @@ export function AgentConfigSection(p: {
   const generatedIds = plainBound.filter((s) => s.kind === 'generated').map((s) => s.id);
   const toolQueries = useQueries({ queries: generatedIds.map((id) => Q.toolsQuery(id)) });
 
+  const ff = (
+    name: FieldPath<Sh.AgentDraft>,
+    label: string,
+    extra?: { required?: boolean; placeholder?: string; description?: string; className?: string },
+  ) => <FormField control={control} name={name} label={label} disabled={cDis} {...extra} />;
+  const sf = (name: FieldPath<Sh.AgentDraft>, label: string, opts: readonly Opt[], description?: string) => (
+    <SelectField control={control} name={name} label={label} options={opts} disabled={cDis} description={description} />
+  );
+  const hsf = <K extends 'effort' | 'permissionMode' | 'uiFormat'>(
+    name: K,
+    id: string,
+    label: string,
+    opts: readonly Opt[],
+    extra?: { description?: string; cls?: string },
+  ) => (
+    <Controller
+      control={control}
+      name={name}
+      render={({ field }) => (
+        <HSelect
+          id={id}
+          label={label}
+          options={opts}
+          disabled={cDis}
+          value={String(field.value ?? '')}
+          {...extra}
+          onChange={(v) => field.onChange(name === 'effort' && v === '' ? undefined : (v as AgentInput[K]))}
+        />
+      )}
+    />
+  );
+  const previewProps = { control, servers: previewServers, skills: boundSkills, subAgents: cat.boundSubAgents };
+
   if (section === 'identity') {
     const roleItems = Sh.roleOptions.some((o) => o.value === roleVal)
       ? Sh.roleOptions
@@ -357,32 +389,11 @@ export function AgentConfigSection(p: {
     return (
       <Section id="identity" title="身份">
         <F.FieldGroup className="grid gap-5 sm:grid-cols-2">
-          <FormField control={control} name="name" label="名称" required disabled={configDisabled} />
-          <SelectField control={control} name="role" label="角色" options={roleItems} disabled={configDisabled} />
-          <FormField
-            control={control}
-            name="description"
-            label="描述"
-            placeholder="一句话说明它擅长什么"
-            disabled={configDisabled}
-            className="sm:col-span-2"
-          />
-          <SelectField
-            control={control}
-            name="visibility"
-            label="可见范围"
-            description="组织可见需发布后对其他成员开放。"
-            options={Sh.VISIBILITY_OPTS}
-            disabled={configDisabled}
-          />
-          <FormField
-            control={control}
-            name="tags"
-            label="标签"
-            placeholder="客服、写作"
-            description="用逗号分隔，最多 10 个。"
-            disabled={configDisabled}
-          />
+          {ff('name', '名称', { required: true })}
+          {sf('role', '角色', roleItems)}
+          {ff('description', '描述', { placeholder: '一句话说明它擅长什么', className: 'sm:col-span-2' })}
+          {sf('visibility', '可见范围', Sh.VISIBILITY_OPTS, '组织可见需发布后对其他成员开放。')}
+          {ff('tags', '标签', { placeholder: '客服、写作', description: '用逗号分隔，最多 10 个。' })}
           <F.Field className="gap-1.5 sm:col-span-2" data-disabled="true">
             <F.FieldLabel htmlFor="agent-slug">Slug</F.FieldLabel>
             <Input id="agent-slug" value={full.slug} className="font-mono" disabled />
@@ -402,7 +413,7 @@ export function AgentConfigSection(p: {
             name="model"
             render={({ field, fieldState }) => (
               <F.Field
-                data-disabled={configDisabled}
+                data-disabled={cDis}
                 orientation="horizontal"
                 className="gap-3"
                 data-invalid={Boolean(fieldState.error)}
@@ -417,22 +428,14 @@ export function AgentConfigSection(p: {
                   onChange={field.onChange}
                   onBlur={field.onBlur}
                   inputRef={field.ref}
-                  disabled={configDisabled}
+                  disabled={cDis}
                   invalid={Boolean(fieldState.error)}
                   className="w-64"
                 />
               </F.Field>
             )}
           />
-          <HSelectField
-            control={control}
-            name="effort"
-            id="agent-effort"
-            label="推理强度"
-            options={EFFORT_OPTS}
-            disabled={configDisabled}
-            cls="w-40"
-          />
+          {hsf('effort', 'agent-effort', '推理强度', EFFORT_OPTS, { cls: 'w-40' })}
         </F.FieldGroup>
         <TextareaField
           control={control}
@@ -441,16 +444,9 @@ export function AgentConfigSection(p: {
           rows={16}
           mono
           placeholder="描述角色、边界与工作方式"
-          disabled={configDisabled}
+          disabled={cDis}
         />
-        <DraftPreview
-          title="CLAUDE.md 草稿"
-          view="claude"
-          control={control}
-          servers={previewServers}
-          skills={boundSkills}
-          subAgents={cat.boundSubAgents}
-        />
+        <DraftPreview title="CLAUDE.md 草稿" view="claude" {...previewProps} />
       </Section>
     );
   }
@@ -463,193 +459,178 @@ export function AgentConfigSection(p: {
         onChange: (picked: string[]) => set('serverIds', [...serverIds.filter((id) => !ids.has(id)), ...picked]),
       };
     };
-    const plain = slice(cat.serverOpts);
-    const serversState = perms.srv ? servers : options;
+    const [plain, srvState] = [slice(cat.serverOpts), perms.srv ? servers : options];
     const toolCount = toolQueries.reduce((n, q) => n + (q.data?.filter((t) => t.enabled).length ?? 0), 0);
-    const unknownServers = plainBound.length - generatedIds.length;
-    const serverSummary = !plain.value.length
+    const unknownSrv = plainBound.length - generatedIds.length;
+    const srvSummary = !plain.value.length
       ? '将获得 0 个工具'
-      : serversState.isError || toolQueries.some((q) => q.isError)
+      : srvState.isError || toolQueries.some((q) => q.isError)
         ? '工具数量未知'
-        : serversState.isPending || toolQueries.some((q) => q.isPending)
+        : srvState.isPending || toolQueries.some((q) => q.isPending)
           ? '工具数量加载中…'
-          : `将获得 ${toolCount} 个工具${unknownServers > 0 ? ` · 另 ${unknownServers} 个 server 连接后确定` : ''}`;
+          : `将获得 ${toolCount} 个工具${unknownSrv > 0 ? ` · 另 ${unknownSrv} 个 server 连接后确定` : ''}`;
     const ddState =
       perms.srv && perms.dd
-        ? servers.isPending || servers.isError
+        ? servers.isPending || servers.isError || !dataDomains.isPending
           ? servers
-          : dataDomains.isPending
-            ? dataDomains
-            : servers
+          : dataDomains
         : options;
-    const togglePluginCap = (pluginId: string, k: 'allowHooks' | 'allowMcp', v: boolean) =>
+    const togglePlugin = (id: string, k: 'allowHooks' | 'allowMcp', v: boolean) =>
       set(
         'pluginBindings',
-        pluginBindings.map((x) => (x.pluginId === pluginId ? { ...x, [k]: v } : x)),
+        pluginBindings.map((x) => (x.pluginId === id ? { ...x, [k]: v } : x)),
       );
+    const noAgents = agents.data?.length === 0;
+    const pluginAfter = (
+      <>
+        {pluginBindings.length > 0 && (
+          <ul className="mt-2 flex flex-col gap-1.5">
+            {pluginBindings.map((b) => {
+              const pl = cat.pluginCat.find((x) => x.id === b.pluginId);
+              const caps = perms.pl ? cat.pluginCaps.get(b.pluginId) : undefined;
+              if (!pl) return null;
+              return (
+                <li
+                  key={b.pluginId}
+                  className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground"
+                >
+                  <span className="font-medium text-fg">{pl.label}</span>
+                  {(
+                    [
+                      ['allowHooks', 'hooks', '允许 hooks', caps?.hasHooks],
+                      ['allowMcp', 'mcp', '允许 MCP', Boolean(caps?.mcpServers.length)],
+                    ] as const
+                  ).map(([k, suf, lbl, show]) =>
+                    show ? (
+                      <span key={k} className="flex items-center gap-1.5">
+                        <Checkbox
+                          id={`plugin-${b.pluginId}-${suf}`}
+                          checked={b[k]}
+                          disabled={bDis}
+                          onCheckedChange={(c) => togglePlugin(b.pluginId, k, c === true)}
+                        />
+                        <label htmlFor={`plugin-${b.pluginId}-${suf}`}>{lbl}</label>
+                      </span>
+                    ) : null,
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="mt-1.5 text-sm text-muted-foreground">{MSG.pluginNote}</p>
+      </>
+    );
+    const mk = (
+      key: string,
+      icon: L.LucideIcon,
+      title: string,
+      state: QueryState,
+      opts: PickerOption[],
+      bind: { value: string[]; onChange: (n: string[]) => void },
+      extra?: Partial<PickerSpec>,
+    ): PickerSpec => ({ key, icon, title, state, options: opts, ...bind, ...extra });
+    const subOpts = (agents.data ?? [])
+      .filter((a) => a.id !== full.id && (a.parentId === null || a.parentId === full.id))
+      .map((a) => ({ id: a.id, label: a.name, hint: a.slug }));
     const bindingSpecs: PickerSpec[] = [
-      {
-        key: 'servers',
-        icon: Plug,
-        title: 'MCP Servers',
+      mk('servers', L.Plug, 'MCP Servers', srvState, cat.serverOpts, plain, {
         noun: 'server',
         chipsLabel: '已选连接器',
         inputLabel: 'MCP Server',
         emptyTitle: '尚无可绑定的连接器',
-        summary: serverSummary,
-        state: serversState,
-        options: cat.serverOpts,
-        ...plain,
+        summary: srvSummary,
         emptyLink: ['/servers', '去连接器创建'],
         extra: toolQueries.map((q, i) =>
           q.isError ? <St.ErrorState key={generatedIds[i]} error={q.error} onRetry={() => void q.refetch()} /> : null,
         ),
-      },
-      {
-        key: 'knowledge',
-        icon: LibraryBig,
-        title: '知识库',
-        state: perms.kb ? knowledgeBases : options,
-        options: cat.kbOpts,
-        ...slice(cat.kbOpts),
+      }),
+      mk('knowledge', L.LibraryBig, '知识库', perms.kb ? knowledgeBases : options, cat.kbOpts, slice(cat.kbOpts), {
         emptyLink: ['/knowledge', '去知识库创建'],
-      },
-      {
-        key: 'data-domains',
-        icon: Database,
-        title: '数据域',
-        state: ddState,
-        options: cat.ddOpts,
-        ...slice(cat.ddOpts),
+      }),
+      mk('data-domains', L.Database, '数据域', ddState, cat.ddOpts, slice(cat.ddOpts), {
         emptyLink: ['/data-domains', '去数据域创建'],
-      },
-      {
-        key: 'skills',
-        icon: Sparkles,
-        title: '技能',
-        state: perms.sk ? skills : options,
-        options: cat.skillCat.map((s) => ({ id: s.id, label: s.name, hint: s.description })),
-        value: skillIds,
-        onChange: (ids) => set('skillIds', ids),
-        emptyLink: ['/skills', '去技能页创建或安装'],
-      },
-      {
-        key: 'plugins',
-        icon: Puzzle,
-        title: '插件',
-        chipsLabel: '已启用插件',
-        summary: pluginBindings.length > 0 ? `${pluginBindings.length} 个已启用` : '未启用',
-        state: perms.pl ? plugins : options,
-        blocked: isSubAgent ? '插件在会话级加载，子智能体不能单独绑定。' : undefined,
-        options: cat.pluginCat,
-        value: pluginBindings.map((b) => b.pluginId),
-        onChange: (ids) => {
-          const prev = new Map(pluginBindings.map((b) => [b.pluginId, b]));
-          set(
-            'pluginBindings',
-            ids.map((pluginId) => prev.get(pluginId) ?? { pluginId, allowHooks: false, allowMcp: false }),
-          );
+      }),
+      mk(
+        'skills',
+        L.Sparkles,
+        '技能',
+        perms.sk ? skills : options,
+        cat.skillCat.map((s) => ({ id: s.id, label: s.name, hint: s.description })),
+        { value: skillIds, onChange: (ids) => set('skillIds', ids) },
+        { emptyLink: ['/skills', '去技能页创建或安装'] },
+      ),
+      mk(
+        'plugins',
+        L.Puzzle,
+        '插件',
+        perms.pl ? plugins : options,
+        cat.pluginCat,
+        {
+          value: pluginBindings.map((b) => b.pluginId),
+          onChange: (ids) => {
+            const prev = new Map(pluginBindings.map((b) => [b.pluginId, b]));
+            set(
+              'pluginBindings',
+              ids.map((pluginId) => prev.get(pluginId) ?? { pluginId, allowHooks: false, allowMcp: false }),
+            );
+          },
         },
-        emptyLink: ['/plugins', '导入插件'],
-        after: (
-          <>
-            {pluginBindings.length > 0 && (
-              <ul className="mt-2 flex flex-col gap-1.5">
-                {pluginBindings.map((b) => {
-                  const pl = cat.pluginCat.find((x) => x.id === b.pluginId);
-                  const caps = perms.pl ? cat.pluginCaps.get(b.pluginId) : undefined;
-                  if (!pl) return null;
-                  return (
-                    <li
-                      key={b.pluginId}
-                      className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground"
-                    >
-                      <span className="font-medium text-fg">{pl.label}</span>
-                      {(
-                        [
-                          ['allowHooks', 'hooks', '允许 hooks', caps?.hasHooks],
-                          ['allowMcp', 'mcp', '允许 MCP', Boolean(caps?.mcpServers.length)],
-                        ] as const
-                      ).map(([k, suf, lbl, show]) =>
-                        show ? (
-                          <span key={k} className="flex items-center gap-1.5">
-                            <Checkbox
-                              id={`plugin-${b.pluginId}-${suf}`}
-                              checked={b[k]}
-                              disabled={bindingsDisabled}
-                              onCheckedChange={(c) => togglePluginCap(b.pluginId, k, c === true)}
-                            />
-                            <label htmlFor={`plugin-${b.pluginId}-${suf}`}>{lbl}</label>
-                          </span>
-                        ) : null,
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            <p className="mt-1.5 text-sm text-muted-foreground">
-              hooks 与 MCP 默认关闭：插件启动的进程以沙盒内用户权限运行，不经过平台的审批与审计。
-            </p>
-          </>
-        ),
-      },
-      {
-        key: 'subagents',
-        icon: Bot,
-        title: '子智能体',
-        summary: subAgentIds.length > 0 ? '已启用委派' : '未启用',
-        state: agents,
-        blocked: isSubAgent ? '它本身已经是子智能体，不能再委派。子智能体只支持一层。' : undefined,
-        options: (agents.data ?? [])
-          .filter((a) => a.id !== full.id && (a.parentId === null || a.parentId === full.id))
-          .map((a) => ({ id: a.id, label: a.name, hint: a.slug })),
-        value: subAgentIds,
-        onChange: (ids) => set('subAgentIds', ids),
-        emptyTitle: agents.data?.length === 0 ? '尚无可委派的专家' : '没有可选的主智能体',
-        emptyDesc: agents.data?.length === 0 ? undefined : '只有未设父级的智能体才能被委派。',
-        emptyLink: agents.data?.length === 0 ? ['/agents', '新建专家'] : undefined,
-      },
+        {
+          chipsLabel: '已启用插件',
+          summary: pluginBindings.length > 0 ? `${pluginBindings.length} 个已启用` : '未启用',
+          blocked: isSubAgent ? '插件在会话级加载，子智能体不能单独绑定。' : undefined,
+          emptyLink: ['/plugins', '导入插件'],
+          after: pluginAfter,
+        },
+      ),
+      mk(
+        'subagents',
+        L.Bot,
+        '子智能体',
+        agents,
+        subOpts,
+        { value: subAgentIds, onChange: (ids) => set('subAgentIds', ids) },
+        {
+          summary: subAgentIds.length > 0 ? '已启用委派' : '未启用',
+          blocked: isSubAgent ? '它本身已经是子智能体，不能再委派。子智能体只支持一层。' : undefined,
+          emptyTitle: noAgents ? '尚无可委派的专家' : '没有可选的主智能体',
+          emptyDesc: noAgents ? undefined : '只有未设父级的智能体才能被委派。',
+          emptyLink: noAgents ? ['/agents', '新建专家'] : undefined,
+        },
+      ),
     ];
-    const savedSubAgents = (agents.data ?? []).filter((a) => a.enabled && full.subAgentIds.includes(a.id));
+    const savedSubs = (agents.data ?? []).filter((a) => a.enabled && full.subAgentIds.includes(a.id));
+    const subUnsaved =
+      subAgentIds.length !== full.subAgentIds.length || subAgentIds.some((id) => !full.subAgentIds.includes(id));
     return (
       <Section id="capability" title="能力">
         <div className="flex flex-col gap-4">
           {bindingSpecs.map((spec) => (
-            <BindingPicker key={spec.key} spec={spec} disabled={bindingsDisabled} />
+            <BindingPicker key={spec.key} spec={spec} disabled={bDis} />
           ))}
-          {savedSubAgents.length > 0 && (
+          {savedSubs.length > 0 && (
             <div className="flex flex-col gap-2">
               <h3 className="flex items-center gap-1.5 text-sm font-medium text-fg">
-                <FileText className="size-4 text-muted-foreground" aria-hidden="true" /> 已保存的子智能体文件
+                <L.FileText className="size-4 text-muted-foreground" aria-hidden="true" /> 已保存的子智能体文件
               </h3>
               <div className="flex flex-wrap gap-2">
-                {savedSubAgents.map((c) => (
+                {savedSubs.map((c) => (
                   <a
                     key={c.id}
                     href={api.subAgentFileUrl(full.id, c.id)}
                     className={buttonVariants({ variant: 'outline', size: 'sm' })}
                   >
-                    <Download /> {c.slug}.md
+                    <L.Download /> {c.slug}.md
                   </a>
                 ))}
               </div>
               <p className="text-sm text-muted-foreground">技能文件与 MCP 连接配置需来自同一工作区。</p>
-              {(subAgentIds.length !== full.subAgentIds.length ||
-                subAgentIds.some((id) => !full.subAgentIds.includes(id))) && (
-                <p className="text-sm text-muted-foreground">绑定未保存 · 下载的是已保存版本。</p>
-              )}
+              {subUnsaved && <p className="text-sm text-muted-foreground">绑定未保存 · 下载的是已保存版本。</p>}
             </div>
           )}
         </div>
-        <DraftPreview
-          title=".mcp.json 与 frontmatter 草稿"
-          view="files"
-          control={control}
-          servers={previewServers}
-          skills={boundSkills}
-          subAgents={cat.boundSubAgents}
-        />
+        <DraftPreview title=".mcp.json 与 frontmatter 草稿" view="files" {...previewProps} />
       </Section>
     );
   }
@@ -669,44 +650,25 @@ export function AgentConfigSection(p: {
     return (
       <Section id="permissions" title="权限">
         <div className="flex flex-col gap-2 rounded-item bg-warning-soft px-3 py-2 text-sm text-warning">
-          <p>
-            内置工具在会话容器内运行；原生文件工具受细粒度边界限制，Bash 默认启用、可执行任意命令，但同样无法越过 Docker
-            挂载边界写入只读目录（如 /workspace）。启用内置工具会扩大攻击面。
-          </p>
-          <p>
-            平台将绑定连接器的全部工具加入 SDK allowedTools
-            预批准；工具若将审批策略设为「需要审批」，仍须通过服务端审批，可挂起等待批准。请仅绑定可信连接器。
-          </p>
+          <p>{MSG.warn1}</p>
+          <p>{MSG.warn2}</p>
         </div>
         <F.FieldGroup className="gap-5">
-          <HSelectField
-            control={control}
-            name="permissionMode"
-            id="agent-perm"
-            label="权限模式"
-            description="default 支持原生澄清问答，dontAsk 拒绝原生提问；其他未预批准的工具请求会被拒绝。连接器工具仍可能触发服务端审批。"
-            options={PERMISSION_OPTS}
-            disabled={configDisabled}
-            cls="w-64"
-          />
+          {hsf('permissionMode', 'agent-perm', '权限模式', PERMISSION_OPTS, { description: MSG.permDesc, cls: 'w-64' })}
           <TextareaField
             control={control}
             name="allowedTools"
             label="自定义允许的工具"
-            description="每行一个额外允许的工具名或模式，如 mcp__crm__*；不会限制已绑定连接器的工具。"
+            description={MSG.allowDesc}
             rows={3}
             mono
             placeholder={'mcp__jsonplaceholder__get_user\nmcp__crm__*'}
-            disabled={configDisabled}
+            disabled={cDis}
           />
         </F.FieldGroup>
         <div>
           <h3 className="mb-2 text-sm font-medium text-fg">内置工具</h3>
-          <p className="mb-2 max-w-[70ch] text-sm text-muted-foreground">
-            {isSubAgent
-              ? '子智能体默认读写自身记忆目录内的 Markdown；关闭工具不会关闭 MEMORY.md 自动加载。自定义允许项不扩大文件范围，其他禁用规则仍生效；Bash 可访问同一容器的可写挂载。子级禁用规则带路径时也会禁用整个工具。'
-              : '主会话可用原生文件工具读写记忆 Markdown 与本轮成果，并只读附件与技能参考；关闭某个工具不等于 Bash 无法读写文件，Bash 仍受 Docker 挂载边界约束。恢复保留已有规则；文件工具的自定义允许项不扩大平台范围，路径禁用规则由 SDK 判断；平台文件边界始终保留。'}
-          </p>
+          <p className="mb-2 max-w-[70ch] text-sm text-muted-foreground">{isSubAgent ? MSG.subTools : MSG.mainTools}</p>
           <div className="flex flex-wrap gap-2">
             {BUILTIN_TOOLS.map((tool) => {
               const m = Sh.toolToggleMeta(
@@ -721,7 +683,7 @@ export function AgentConfigSection(p: {
                   size="sm"
                   pressed={m.on}
                   onPressedChange={() => toggleTool(tool, m.fileTool)}
-                  disabled={m.fixed || configDisabled}
+                  disabled={m.fixed || cDis}
                   title={m.title}
                   mono
                 >
@@ -751,7 +713,7 @@ export function AgentConfigSection(p: {
               value={resolvedEnv}
               options={runtimeEnvironmentOptions(cat.runtimeCat)}
               onChange={(v) => v !== resolvedEnv && set('runtimeEnvironmentId', v === 'default' ? null : v)}
-              disabled={configDisabled || runtimeState.isPending || runtimeState.isError}
+              disabled={cDis || runtimeState.isPending || runtimeState.isError}
               cls="w-64"
             />
             {runtimeState.isError && (
@@ -760,16 +722,9 @@ export function AgentConfigSection(p: {
           </>
         )}
         {Sh.limitSpecsFor(isSubAgent).map((spec) => (
-          <NumberRow key={spec[0]} control={control} spec={spec} disabled={configDisabled} />
+          <NumberRow key={spec[0]} control={control} spec={spec} disabled={cDis} />
         ))}
-        <HSelectField
-          control={control}
-          name="uiFormat"
-          id="agent-ui-format"
-          label="回复格式"
-          options={UI_FORMAT_OPTS}
-          disabled={configDisabled}
-        />
+        {hsf('uiFormat', 'agent-ui-format', '回复格式', UI_FORMAT_OPTS)}
       </F.FieldGroup>
     </Section>
   );

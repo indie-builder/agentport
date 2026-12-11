@@ -17,9 +17,7 @@ export interface DataDomainServerInput {
   log: Logger;
   signal?: AbortSignal | undefined;
 }
-
-const emptySchema = z.strictObject({});
-const tStr = z.string().trim().min(1);
+const [emptySchema, tStr] = [z.strictObject({}), z.string().trim().min(1)];
 const strList = z.array(tStr);
 const runSqlSchema = z.strictObject({
   sql: tStr.describe('Read-only SQL against the bound data domain models.'),
@@ -44,7 +42,6 @@ const queryCubeSchema = z.strictObject({
   offset: z.number().int().min(0).optional(),
   sqlOnly: z.boolean().default(false).describe('If true, compile and return SQL only without executing.'),
 });
-
 const RO = { annotations: { readOnlyHint: true, destructiveHint: false } as const };
 const fmtW = W.formatWrenToolError;
 const WREN_OPS = {
@@ -54,13 +51,11 @@ const WREN_OPS = {
   dryPlan: ['/dry-plan', 'SQL 校验', 15_000, W.wrenDryPlanSchema, 'DRY_PLAN_FAILED', fmtW],
   listFunctions: ['/list-functions', '函数列表', 15_000, W.wrenListFunctionsSchema, 'QUERY_UNAVAILABLE', undefined],
 } as const;
-
 type WrenOpOk<Op extends keyof typeof WREN_OPS> = Extract<z.infer<(typeof WREN_OPS)[Op][3]>, { ok: true }>;
 type QueryPayload = { columns: string[]; rows: unknown[][]; rowCount: number; truncated: boolean; sql?: string };
 type QueryExecOut =
   | { ok: true; sql: string; payload: QueryPayload }
   | { ok: false; sql: string; err: Mcp.CallToolResult; errorMessage: string };
-
 const checkRows = (sql: string, d: QueryPayload, max: number, msg: string): QueryExecOut =>
   d.rowCount !== d.rows.length || d.rows.length > max || d.rows.some((r) => r.length !== d.columns.length)
     ? { ok: false, sql, err: K.toolError('QUERY_FAILED', msg), errorMessage: msg }
@@ -75,7 +70,7 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
     target: string,
     input: object,
     status: 'ok' | 'error' = 'ok',
-    ms = 0,
+    durationMs = 0,
   ) =>
     repo.audit.writeAudit(db, warn(msg), {
       actor: runId,
@@ -83,10 +78,9 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
       action,
       target,
       status,
-      durationMs: ms,
+      durationMs,
       input,
     });
-
   const loadOnline = async (sig: AbortSignal) => {
     sig.throwIfAborted();
     const domain = await repo.platform.getDataDomain(db, domId);
@@ -99,7 +93,6 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
     return { domain, version, mdlManifest: version.mdlManifest };
   };
   type Online = NonNullable<Awaited<ReturnType<typeof loadOnline>>>;
-
   const withOnline = (
     reqSig: AbortSignal,
     code: string,
@@ -110,7 +103,6 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
       const online = await loadOnline(sig);
       return online ? fn({ sig, online }) : K.toolError('no_online_version', '数据域没有可用的线上版本');
     });
-
   const withWren = (
     reqSig: AbortSignal,
     code: string,
@@ -120,13 +112,11 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
     withOnline(reqSig, code, subject, (c) =>
       inp.wrenRuntimeUrl ? fn(c) : K.toolError('QUERY_UNAVAILABLE', '数据查询服务未配置'),
     );
-
   const withMdl = (reqSig: AbortSignal, fn: (mdl: C.ParsedWrenMdl) => Mcp.CallToolResult) =>
     withOnline(reqSig, 'MDL_UNAVAILABLE', '数据模型读取', ({ online }) => {
       const parsed = C.parseWrenMdl(online.mdlManifest);
       return parsed ? fn(parsed) : K.toolError('MDL_INVALID', '数据域语义模型解析失败');
     });
-
   const wren = async <Op extends keyof typeof WREN_OPS>(
     op: Op,
     online: Online,
@@ -139,16 +129,20 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
     type Res = { kind: 'ok'; data: WrenOpOk<Op> | K.WrenErrPayload } | { kind: 'unavailable'; error: string };
     return K.unwrapWrenResult(raw as Res, code, fmt);
   };
-
   const resolveRlac = async (mdlManifest: string, actor: string | null, sig: AbortSignal) => {
     const reqProps = C.parseWrenMdl(mdlManifest)?.requiredSessionProperties() ?? [];
     const props = actor ? ((await repo.platform.resolveDataDomainSessionProperties(db, domId, actor)) ?? {}) : {};
     sig.throwIfAborted();
-    if (!reqProps.some((k) => !Object.hasOwn(props, k) || !props[k])) return { ok: true as const, properties: props };
-    const msg = '当前数据域启用了行级权限，当前用户缺少必要的身份属性映射，请联系管理员配置';
-    return { ok: false as const, error: K.toolError('IDENTITY_REQUIRED', msg) };
+    return !reqProps.some((k) => !Object.hasOwn(props, k) || !props[k])
+      ? { ok: true as const, properties: props }
+      : {
+          ok: false as const,
+          error: K.toolError(
+            'IDENTITY_REQUIRED',
+            '当前数据域启用了行级权限，当前用户缺少必要的身份属性映射，请联系管理员配置',
+          ),
+        };
   };
-
   const ensureApproved = async (
     sql: string,
     actor: string | null,
@@ -163,10 +157,20 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
     if (latest?.status === 'pending') return pending(latest.id, '查询待审批，请审批通过后重试相同 SQL');
     if (latest?.status === 'rejected')
       return K.toolError('QUERY_REJECTED', `查询已被审批拒绝${latest.decisionNote ? `：${latest.decisionNote}` : ''}`);
-    const req = { dataDomainId: domId, serverId, runId, actorBusinessId: actor, sqlText: sql, sqlHash };
-    const created = await repo.platform.requestDataDomainQueryApproval(db, req);
-    const aIn = { dataDomainId: domId, serverId, sqlHash, sqlSummary: sql.slice(0, 500) };
-    await auditDom('data domain approval audit write failed', 'data_domain.query.approval_requested', created.id, aIn);
+    const created = await repo.platform.requestDataDomainQueryApproval(db, {
+      dataDomainId: domId,
+      serverId,
+      runId,
+      actorBusinessId: actor,
+      sqlText: sql,
+      sqlHash,
+    });
+    await auditDom('data domain approval audit write failed', 'data_domain.query.approval_requested', created.id, {
+      dataDomainId: domId,
+      serverId,
+      sqlHash,
+      sqlSummary: sql.slice(0, 500),
+    });
     return pending(created.id, '查询已提交审批，请审批通过后重试相同 SQL');
   };
 
@@ -194,8 +198,7 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
       if (C.isAppError(err) && err.code === 'BUDGET_EXCEEDED') return K.toolError('BUDGET_EXCEEDED', err.message);
       throw err;
     }
-    const t0 = Date.now();
-    const actor = await repo.runs.getRunInitiator(db, runId).catch(() => null);
+    const [t0, actor] = [Date.now(), await repo.runs.getRunInitiator(db, runId).catch(() => null)];
     const st = {
       attempted: false,
       sql: initialSql,
@@ -213,10 +216,7 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
       if (online.domain.queryApprovalMode === 'all') {
         if (opts.compile) {
           const compiled = await opts.compile(online, sig);
-          if (!compiled.ok) {
-            st.err = compiled.errorMessage;
-            return compiled.err;
-          }
+          if (!compiled.ok) return ((st.err = compiled.errorMessage), compiled.err);
           sql = compiled.sql;
         }
         st.sql = sql;
@@ -227,35 +227,29 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
       st.sql = sql;
       const out = await opts.run({ sig, online, properties: rlac.properties, connection, sql });
       st.sql = out.sql;
-      if (!out.ok) {
-        st.err = out.errorMessage;
-        return out.err;
-      }
+      if (!out.ok) return ((st.err = out.errorMessage), out.err);
       const capped = W.capQueryResultPayload(out.payload);
       st.rowCount = capped.rowCount;
       return K.jsonContent(capped);
     });
     if (!st.attempted) return result;
-    const ok = result.isError !== true;
-    const durationMs = Date.now() - t0;
-    const sqlSummary = st.sql.slice(0, 500);
+    const [ok, durationMs, sqlSummary] = [result.isError !== true, Date.now() - t0, st.sql.slice(0, 500)];
     const status = ok ? ('ok' as const) : ('error' as const);
-    const aIn = {
-      dataDomainId: domId,
-      versionId: st.versionId,
-      sql: sqlSummary,
-      rowCount: st.rowCount,
-      status: ok ? 'success' : 'failed',
-    };
-    await auditDom('data domain query audit write failed', 'data_domain.query', serverId, aIn, status, durationMs);
+    const shared = { dataDomainId: domId, versionId: st.versionId, rowCount: st.rowCount };
+    await auditDom(
+      'data domain query audit write failed',
+      'data_domain.query',
+      serverId,
+      { ...shared, sql: sqlSummary, status: ok ? 'success' : 'failed' },
+      status,
+      durationMs,
+    );
     const logRow = {
-      dataDomainId: domId,
-      versionId: st.versionId,
+      ...shared,
       serverId,
       runId,
       actorBusinessId: actor,
       sqlSummary,
-      rowCount: st.rowCount,
       status,
       errorMessage: ok ? '' : st.err || '数据查询超时或已取消',
       durationMs,
@@ -290,8 +284,13 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
           const p = runSqlSchema.safeParse(value);
           if (p.success) return { value: p.data };
           const s = z.object({ sql: z.string().catch('') }).safeParse(value);
-          const input = { dataDomainId: domId, sql: s.success ? s.data.sql.slice(0, 500) : '', reason: 'invalid_args' };
-          await auditDom('data domain invalid input audit failed', 'data_domain.query', serverId, input, 'error');
+          await auditDom(
+            'data domain invalid input audit failed',
+            'data_domain.query',
+            serverId,
+            { dataDomainId: domId, sql: s.success ? s.data.sql.slice(0, 500) : '', reason: 'invalid_args' },
+            'error',
+          );
           return { issues: [{ message: 'INVALID_INPUT: 仅允许 sql 和 maxRows 查询参数' }] };
         },
       },
@@ -311,69 +310,62 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
       'run_sql',
       'Run read-only SQL against the published models of this bound data domain. Use list_models / describe_model / get_instructions first to inspect schemas and rules. Identity and row access are resolved by the server; do not pass session properties.',
       auditedInput,
-      (args, ctx) =>
-        runGoverned(ctx.mcpReq.signal, args.sql, {
+      (a, c) =>
+        runGoverned(c.mcpReq.signal, a.sql, {
           run: async ({ sig, online, properties, connection }) => {
-            const res = await wren('query', online, sig, {
-              connection,
-              sql: args.sql,
-              maxRows: args.maxRows,
-              properties,
-            });
-            if (!res.ok) return { ...res, sql: args.sql };
+            const res = await wren('query', online, sig, { connection, sql: a.sql, maxRows: a.maxRows, properties });
+            if (!res.ok) return { ...res, sql: a.sql };
             const { columns, rows, truncated, rowCount } = res.data;
-            return checkRows(args.sql, { columns, rows, rowCount, truncated }, args.maxRows, '数据查询服务响应异常');
+            return checkRows(a.sql, { columns, rows, rowCount, truncated }, a.maxRows, '数据查询服务响应异常');
           },
         }),
     );
-
     ro(
       'query_cube',
       'Query a governed semantic cube (metrics, dimensions, time grains, filters, orderBy). Preferred over hand-written SQL when a matching cube exists. Set sqlOnly=true to inspect compiled SQL without executing.',
       queryCubeSchema,
-      (args, ctx) => {
-        const { sqlOnly, ...cubeFields } = args;
-        const cubeBody = Object.fromEntries(Object.entries(cubeFields).filter(([, v]) => v !== undefined));
-        if (sqlOnly) {
-          return withWren(ctx.mcpReq.signal, 'QUERY_FAILED', '指标 SQL 编译', async ({ sig, online }) => {
-            const res = await wren('cubeSql', online, sig, { ...cubeBody, sqlOnly: true });
-            return res.ok ? K.jsonContent({ sql: res.data.sql }) : res.err;
+      ({ sqlOnly, ...cubeFields }, c) => {
+        const body = Object.fromEntries(Object.entries(cubeFields).filter(([, v]) => v !== undefined));
+        if (sqlOnly)
+          return withWren(c.mcpReq.signal, 'QUERY_FAILED', '指标 SQL 编译', async ({ sig, online }) => {
+            const r = await wren('cubeSql', online, sig, { ...body, sqlOnly: true });
+            return r.ok ? K.jsonContent({ sql: r.data.sql }) : r.err;
           });
-        }
-        return runGoverned(ctx.mcpReq.signal, `CUBE ${args.cube}(${args.measures.join(', ')})`, {
+        return runGoverned(c.mcpReq.signal, `CUBE ${cubeFields.cube}(${cubeFields.measures.join(', ')})`, {
           compile: async (online, sig) => {
-            const res = await wren('cubeSql', online, sig, { ...cubeBody, sqlOnly: true });
-            return res.ok ? { ok: true, sql: res.data.sql } : res;
+            const r = await wren('cubeSql', online, sig, { ...body, sqlOnly: true });
+            return r.ok ? { ok: true, sql: r.data.sql } : r;
           },
           run: async ({ sig, online, properties, connection, sql: compiledSql }) => {
-            const res = await wren('cube', online, sig, { connection, ...cubeBody, sqlOnly: false, properties });
-            if (!res.ok) return { ...res, sql: compiledSql };
-            const { sql, columns, rows, rowCount, truncated } = res.data;
+            const r = await wren('cube', online, sig, { connection, ...body, sqlOnly: false, properties });
+            if (!r.ok) return { ...r, sql: compiledSql };
+            const { sql, columns, rows, rowCount, truncated } = r.data;
             return checkRows(
               sql,
               { sql, columns, rows, rowCount, truncated },
-              args.limit ?? 500,
+              cubeFields.limit ?? 500,
               '指标查询服务响应异常',
             );
           },
         });
       },
     );
-
     ro(
       'dry_plan',
       'Validate read-only SQL and transpile it into datasource dialect SQL without hitting the database. Use before run_sql when testing complex joins or expressions.',
       dryPlanSchema,
-      (args, ctx) =>
-        withWren(ctx.mcpReq.signal, 'DRY_PLAN_FAILED', 'SQL 校验', async ({ sig, online }) => {
-          const actor = await repo.runs.getRunInitiator(db, runId).catch(() => null);
-          const rlac = await resolveRlac(online.mdlManifest, actor, sig);
+      (a, c) =>
+        withWren(c.mcpReq.signal, 'DRY_PLAN_FAILED', 'SQL 校验', async ({ sig, online }) => {
+          const rlac = await resolveRlac(
+            online.mdlManifest,
+            await repo.runs.getRunInitiator(db, runId).catch(() => null),
+            sig,
+          );
           if (!rlac.ok) return rlac.error;
-          const res = await wren('dryPlan', online, sig, { sql: args.sql, properties: rlac.properties });
-          return res.ok ? K.jsonContent({ dialectSql: res.data.dialectSql }) : res.err;
+          const r = await wren('dryPlan', online, sig, { sql: a.sql, properties: rlac.properties });
+          return r.ok ? K.jsonContent({ dialectSql: r.data.dialectSql }) : r.err;
         }),
     );
-
     mdlTool(
       'list_models',
       'List published semantic models and views (name, type, description, columnCount) without dumping the full MDL.',
@@ -435,12 +427,12 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
       emptySchema,
       (_a, c) =>
         withWren(c.mcpReq.signal, 'QUERY_UNAVAILABLE', '函数列表获取', async ({ sig, online }) => {
-          const res = await wren('listFunctions', online, sig);
-          return res.ok
+          const r = await wren('listFunctions', online, sig);
+          return r.ok
             ? K.jsonContent(
-                W.capJsonArray(res.data.functions, (functions, truncated) => ({ functions, truncated }), false),
+                W.capJsonArray(r.data.functions, (functions, truncated) => ({ functions, truncated }), false),
               )
-            : res.err;
+            : r.err;
         }),
     );
     ro(

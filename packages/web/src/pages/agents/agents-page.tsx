@@ -1,14 +1,8 @@
-import {
-  AGENT_PACKAGE_MAX_BYTES,
-  AGENT_ROLES,
-  type AgentInput,
-  type AgentSummary,
-  MARKDOWN_FILE_MAX_BYTES,
-} from '@agentport/shared';
+import * as S from '@agentport/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { Archive, ArchiveRestore, Calendar, IdCard, Plus, SlidersHorizontal, Star, Trash2, Upload } from 'lucide-react';
+import * as L from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 
@@ -37,15 +31,32 @@ import * as Q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { ActionMenu, CreateAgentDialog } from './create-agent-dialog.js';
 
+type Opts = readonly { value: string; label: string }[];
 const LIFECYCLE_OPTS = toOpts({ active: '进行中', archived: '已归档', deleted: '已删除' });
 const STATUS_OPTS = toOpts({ enabled: '已启用', all: '全部', disabled: '已停用' });
 const SORT_OPTS = toOpts({ newest: '最新创建', recent: '最近使用', name: '名称排序' });
-const ROLE_OPTS = [{ value: '', label: '全部角色' }, ...AGENT_ROLES.map((r) => ({ value: r, label: r }))];
+const ROLE_OPTS = [{ value: '', label: '全部角色' }, ...S.AGENT_ROLES.map((r) => ({ value: r, label: r }))];
 const BADGE_DOTS = Array.from({ length: 9 }, (_, i) => i);
 const importSchema = z.object({ environmentId: z.string() });
-const LINK_TITLE_CLS =
-  'block min-w-0 truncate rounded-item text-base font-medium text-fg transition-colors hover:text-primary hover:underline hover:underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
-const TAG_CLS = 'rounded-tag bg-chip px-1.5 py-0.5 text-2xs text-muted-foreground';
+const CLS = {
+  title:
+    'block min-w-0 truncate rounded-item text-base font-medium text-fg transition-colors hover:text-primary hover:underline hover:underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+  tag: 'rounded-tag bg-chip px-1.5 py-0.5 text-2xs text-muted-foreground',
+  fanExtra: 'h-full min-h-44 w-full disabled:pointer-events-none disabled:opacity-60',
+  grid: 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2',
+  cardFoot: 'flex items-center justify-between gap-2 [&>:last-child[data-variant=ghost]]:-mr-2.5',
+  bDlg: 'pointer-events-none top-0 left-1/2 flex h-[100dvh] max-h-none w-[calc(100vw-32px)] max-w-[520px] origin-top -translate-x-1/2 translate-y-0 flex-col overflow-hidden sm:max-w-[520px]',
+  bWrap: 'pointer-events-none flex min-h-0 w-full flex-1 flex-col items-center overscroll-contain',
+  bSec: 'pointer-events-auto flex min-h-0 w-full flex-1 items-start justify-center overflow-y-auto overscroll-contain px-6 pt-1.5 pb-8',
+  bCard:
+    'relative z-0 flex min-h-[480px] w-full max-w-[360px] flex-col gap-5 rounded-3xl border border-line bg-surface p-6 shadow-sm',
+  lanyard: 'flex h-[22vh] min-h-24 w-24 flex-col items-center rounded-b-xl bg-badge-accent pt-4',
+  lanyardTxt: 'text-xs font-semibold tracking-badge-lanyard text-primary-foreground/95 [writing-mode:vertical-rl]',
+  slot: 'absolute -top-1.5 left-1/2 h-3 w-24 -translate-x-1/2 rounded-full border border-line bg-sunken',
+  bName: 'text-3xl font-semibold tracking-tight break-words text-fg [overflow-wrap:anywhere]',
+  bRole: 'text-base break-words text-muted-foreground [overflow-wrap:anywhere]',
+  bDesc: 'mt-1.5 text-base break-words whitespace-pre-wrap text-fg [overflow-wrap:anywhere]',
+};
 const EMPTY_META = {
   active: [
     'permission',
@@ -55,8 +66,8 @@ const EMPTY_META = {
     undefined,
     '管理员为你分配专家或开启创建权限后，会显示在这里。',
   ],
-  archived: ['clear', 'section', '没有已归档的专家', '返回使用中的专家', Archive, undefined],
-  deleted: ['clear', 'section', '回收站为空', '返回使用中的专家', Trash2, undefined],
+  archived: ['clear', 'section', '没有已归档的专家', '返回使用中的专家', L.Archive, undefined],
+  deleted: ['clear', 'section', '回收站为空', '返回使用中的专家', L.Trash2, undefined],
 } as const;
 const CLEAR_FILTERS = {
   q: undefined,
@@ -67,17 +78,23 @@ const CLEAR_FILTERS = {
   order: undefined,
   status: undefined,
 };
+const roleOf = (a: S.AgentSummary) => a.role?.trim() || '通用助手';
+const isLifecycle = (n: string): n is 'active' | 'archived' | 'deleted' =>
+  n === 'active' || n === 'archived' || n === 'deleted';
+const isStatus = (n: string): n is 'all' | 'enabled' | 'disabled' => n === 'all' || n === 'enabled' || n === 'disabled';
 
 export function AgentsPage() {
   const me = useQuery(Q.meQuery);
   const [canCreate, canImport, canUse, canDeleteAny] = (
     ['agents.create', 'agents.import', 'agents.use', 'agents.delete'] as const
   ).map((p) => can(me.data, p)) as [boolean, boolean, boolean, boolean];
-  const currentBusinessId = me.data?.authenticated ? me.data.user.businessId : '';
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const search = useSearch({ from: '/_shell/agents/' });
+  const currentBizId = me.data?.authenticated ? me.data.user.businessId : '';
+  const [queryClient, navigate, location, search] = [
+    useQueryClient(),
+    useNavigate(),
+    useLocation(),
+    useSearch({ from: '/_shell/agents/' }),
+  ];
   const {
     q: query = '',
     status = 'enabled',
@@ -88,11 +105,17 @@ export function AgentsPage() {
     order,
     sort: sortParam,
   } = search;
-  const sort = order === 'recent' ? 'recent' : (sortParam ?? 'newest');
-  const favoriteOnly = favParam === '1';
+  const [sort, favoriteOnly] = [order === 'recent' ? 'recent' : (sortParam ?? 'newest'), favParam === '1'];
 
   const setSearch = (patch: Partial<typeof search>, replace = false) =>
     void navigate({ to: '/agents', search: { ...search, ...patch }, replace });
+  const goDetail = (agentId: string, extra?: { tab?: 'config'; state?: { importWarnings: string[] } }) =>
+    void navigate({
+      to: '/agents/$agentId',
+      params: { agentId },
+      search: { ...(extra?.tab ? { tab: extra.tab } : {}), backTo: location.href },
+      ...(extra?.state ? { state: extra.state } : {}),
+    });
 
   const agents = Q.useAgentsBrowse({
     status: lifecycle,
@@ -101,42 +124,41 @@ export function AgentsPage() {
     ...(favoriteOnly ? { favorite: 'true' as const } : {}),
     ...(sort === 'name' || sort === 'recent' ? { sort } : {}),
   });
-  const agentTags = Q.useAgentTags();
-  const favorite = Q.useSetAgentFavorite();
-  const archive = Q.useArchiveAgent();
-  const restore = Q.useRestoreAgent();
-  const remove = Q.useDeleteAgent();
-  const runtimeEnvs = Q.useRuntimeEnvironments();
+  const [agentTags, favorite, archive, restore, remove, runtimeEnvs] = [
+    Q.useAgentTags(),
+    Q.useSetAgentFavorite(),
+    Q.useArchiveAgent(),
+    Q.useRestoreAgent(),
+    Q.useDeleteAgent(),
+    Q.useRuntimeEnvironments(),
+  ];
   Q.useDrainPages(runtimeEnvs);
 
-  const [createRole, setCreateRole] = useState<AgentInput['role'] | null>(null);
+  const [createRole, setCreateRole] = useState<S.AgentInput['role'] | null>(null);
   const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
   const [importing, setImporting] = useState(false);
   const [pendingImport, setPendingImport] = useState<File | null>(null);
   const [pendingFavs, setPendingFavs] = useState<Set<string>>(() => new Set());
   const [badgeId, setBadgeId] = useState<string | null>(null);
   const [importCtrl] = useState(createFileInputController);
-  const rowMenu = useRowActionsMenu<AgentSummary>();
-  const createBtnRef = useRef<HTMLButtonElement>(null);
-  const moreRef = useRef<HTMLButtonElement>(null);
-  const trigger = useTriggerFocus(createBtnRef);
-  const badgeTrigger = useTriggerFocus();
+  const rowMenu = useRowActionsMenu<S.AgentSummary>();
+  const [createBtnRef, moreRef] = [useRef<HTMLButtonElement>(null), useRef<HTMLButtonElement>(null)];
+  const [trigger, badgeTrigger] = [useTriggerFocus(createBtnRef), useTriggerFocus()];
 
   const hasRoleData = (agents.data ?? []).some((a) => a.role !== undefined);
   const activeFilterCount =
     Number(lifecycle !== 'active') + Number(status !== 'enabled') + Number(role !== '') + Number(tag !== '');
-  const openCreate = (el: HTMLElement, nextRole: AgentInput['role']) => {
-    trigger.capture(el);
-    setCreateRole(nextRole);
-  };
+  const openCreate = (el: HTMLElement, nextRole: S.AgentInput['role']) => (
+    trigger.capture(el),
+    setCreateRole(nextRole)
+  );
 
   const importFile = async (file: File, runtimeEnvironmentId?: string) => {
     setImporting(true);
     try {
       const isMd = file.name.toLowerCase().endsWith('.md');
-      if (file.size > (isMd ? MARKDOWN_FILE_MAX_BYTES : AGENT_PACKAGE_MAX_BYTES)) {
+      if (file.size > (isMd ? S.MARKDOWN_FILE_MAX_BYTES : S.AGENT_PACKAGE_MAX_BYTES))
         return toastError(new Error(isMd ? 'agent.md 不能超过 128 KB，请精简后重试。' : '导入文件不能超过 1 MiB。'));
-      }
       const res = isMd
         ? await api.importAgentFile(await file.text())
         : await api.importAgent(file, undefined, runtimeEnvironmentId);
@@ -146,12 +168,7 @@ export function AgentsPage() {
         ),
       );
       toastSuccess(`已导入「${res.agent.name}」${res.warnings.length ? `，${res.warnings.length} 条提示` : ''}`);
-      void navigate({
-        to: '/agents/$agentId',
-        params: { agentId: res.agent.id },
-        search: { backTo: location.href },
-        state: { importWarnings: [...new Set(res.warnings)] },
-      });
+      goDetail(res.agent.id, { state: { importWarnings: [...new Set(res.warnings)] } });
     } catch (e) {
       toastError(e);
     } finally {
@@ -164,44 +181,59 @@ export function AgentsPage() {
     return (agents.data ?? []).filter(
       (a) =>
         (lifecycle !== 'active' || status === 'all' || a.enabled === (status === 'enabled')) &&
-        (!hasRoleData || !role || (a.role?.trim() || '通用助手') === role) &&
-        (!q || `${a.name} ${a.slug} ${a.description} ${a.role?.trim() || '通用助手'}`.toLowerCase().includes(q)),
+        (!hasRoleData || !role || roleOf(a) === role) &&
+        (!q || `${a.name} ${a.slug} ${a.description} ${roleOf(a)}`.toLowerCase().includes(q)),
     );
   }, [agents.data, lifecycle, status, role, hasRoleData, query]);
   const drainAgents = Boolean(
-    query.trim() || role || (lifecycle === 'active' && status !== 'enabled') || (agents.data && filtered.length === 0),
+    query.trim() || role || (lifecycle === 'active' && status !== 'enabled') || (agents.data && !filtered.length),
   );
   Q.useDrainPages({ ...agents, hasNextPage: drainAgents && agents.hasNextPage });
 
   const badgeAgent = badgeId ? ((agents.data ?? []).find((a) => a.id === badgeId) ?? null) : null;
+  const chip = (k: string, l: string, v: string | false, patch: Partial<typeof search>, rep = false) =>
+    St.mkChip(k, l, v, () => setSearch(patch, rep));
   const activeFilters = [
-    ...St.mkChip('q', '关键词', query.trim() || false, () => setSearch({ q: undefined }, true)),
-    ...St.mkChip(
-      'lifecycle',
-      '生命周期',
-      lifecycle !== 'active' && (lifecycle === 'archived' ? '已归档' : '已删除'),
-      () => setSearch({ lifecycle: undefined }),
-    ),
-    ...St.mkChip(
+    ...chip('q', '关键词', query.trim() || false, { q: undefined }, true),
+    ...chip('lifecycle', '生命周期', lifecycle !== 'active' && (lifecycle === 'archived' ? '已归档' : '已删除'), {
+      lifecycle: undefined,
+    }),
+    ...chip(
       'status',
       '状态',
       lifecycle === 'active' && status !== 'enabled' && (status === 'all' ? '全部' : '已停用'),
-      () => setSearch({ status: undefined }),
+      { status: undefined },
     ),
-    ...St.mkChip('role', '角色', role || false, () => setSearch({ role: undefined })),
-    ...St.mkChip('tag', '标签', tag || false, () => setSearch({ tag: undefined })),
-    ...St.mkChip('favorite', '收藏', favoriteOnly && '仅看收藏', () => setSearch({ favorite: undefined })),
+    ...chip('role', '角色', role || false, { role: undefined }),
+    ...chip('tag', '标签', tag || false, { tag: undefined }),
+    ...chip('favorite', '收藏', favoriteOnly && '仅看收藏', { favorite: undefined }),
   ];
   const hasFilter = Boolean(
     query.trim() || tag || favoriteOnly || role || (lifecycle === 'active' && status !== 'enabled'),
   );
-  const showCreateCards = canCreate && lifecycle === 'active' && !(activeFilters.length > 0 && filtered.length === 0);
+  const showCreateCards = canCreate && lifecycle === 'active' && !(activeFilters.length > 0 && !filtered.length);
   const tagOpts = [
     { value: '', label: '全部标签' },
     ...(agentTags.data?.items ?? []).map((t) => ({ value: t, label: t })),
   ];
+  const fs = (
+    label: string,
+    value: string,
+    options: Opts,
+    onValueChange: (n: string) => void,
+    className = 'w-full',
+  ) => (
+    <FilterSelect
+      key={label}
+      label={label}
+      value={value}
+      options={options}
+      className={className}
+      onValueChange={onValueChange}
+    />
+  );
 
-  const toggleFavorite = (a: AgentSummary) => {
+  const toggleFav = (a: S.AgentSummary) => {
     if (pendingFavs.has(a.id)) return;
     setPendingFavs((p) => new Set(p).add(a.id));
     void favorite
@@ -211,6 +243,15 @@ export function AgentsPage() {
   };
 
   const [emptyVariant, emptyScale, emptyTitle, emptyBtn, EmptyIcon, emptyDesc] = EMPTY_META[lifecycle];
+  const loadingCards =
+    agents.isPending ||
+    Boolean(agents.data && agents.hasNextPage && !agents.isFetchNextPageError && !filtered.length && !showCreateCards);
+  const listEmpty = Boolean(agents.data && !agents.hasNextPage && !agents.data.length && !hasFilter);
+  const secBtn = buttonVariants({ variant: 'secondary' });
+  const envOpts = [
+    { value: 'match', label: '按包中名称匹配' },
+    ...(runtimeEnvs.data ?? []).map((e) => ({ value: e.id, label: e.name })),
+  ];
 
   return (
     <Page>
@@ -225,12 +266,10 @@ export function AgentsPage() {
                 accept="application/zip,.zip,text/markdown,.md"
                 disabled={importing}
                 className="contents"
-                onValueChange={(files, details) => {
-                  details.cancel();
+                onValueChange={(files, d) => {
+                  d.cancel();
                   const f = files[0];
-                  if (!f) return;
-                  if (f.name.toLowerCase().endsWith('.md')) void importFile(f);
-                  else setPendingImport(f);
+                  if (f) void (f.name.toLowerCase().endsWith('.md') ? importFile(f) : setPendingImport(f));
                 }}
               />
               <Button
@@ -239,7 +278,7 @@ export function AgentsPage() {
                 {...(canCreate ? {} : { className: 'hidden' })}
                 onClick={(e) => openCreate(e.currentTarget, role || '通用助手')}
               >
-                <Plus data-icon="inline-start" /> 新建专家
+                <L.Plus data-icon="inline-start" /> 新建专家
               </Button>
               {canCreate && canImport && (
                 <ActionMenu
@@ -250,7 +289,7 @@ export function AgentsPage() {
                   items={[
                     {
                       label: importing ? '导入中…' : '导入专家',
-                      icon: Upload,
+                      icon: L.Upload,
                       title: '导入专家 ZIP 或 agent.md',
                       disabled: importing,
                       onSelect: () => {
@@ -275,85 +314,58 @@ export function AgentsPage() {
           />
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <FilterPopover activeCount={activeFilterCount}>
-              <FilterSelect
-                label="按生命周期筛选"
-                value={lifecycle}
-                options={LIFECYCLE_OPTS}
-                className="w-full"
-                onValueChange={(n) =>
-                  (n === 'active' || n === 'archived' || n === 'deleted') &&
-                  setSearch({ lifecycle: n === 'active' ? undefined : n })
-                }
-              />
-              <FilterSelect
-                label="按启用状态筛选"
-                value={status}
-                options={STATUS_OPTS}
-                className="w-full"
-                onValueChange={(n) =>
-                  (n === 'all' || n === 'enabled' || n === 'disabled') &&
-                  setSearch({ status: n === 'enabled' ? undefined : n })
-                }
-              />
-              {hasRoleData && (
-                <FilterSelect
-                  label="按角色筛选"
-                  value={role}
-                  options={ROLE_OPTS}
-                  className="w-full"
-                  onValueChange={(n) =>
-                    (n === '' || AGENT_ROLES.includes(n as (typeof AGENT_ROLES)[number])) &&
-                    setSearch({ role: n === '' ? undefined : (n as (typeof AGENT_ROLES)[number]) })
-                  }
-                />
+              {fs(
+                '按生命周期筛选',
+                lifecycle,
+                LIFECYCLE_OPTS,
+                (n) => isLifecycle(n) && setSearch({ lifecycle: n === 'active' ? undefined : n }),
               )}
-              <FilterSelect
-                label="按标签筛选"
-                value={tag}
-                options={tagOpts}
-                className="w-full"
-                onValueChange={(n) => setSearch({ tag: n === '' ? undefined : n })}
-              />
+              {fs(
+                '按启用状态筛选',
+                status,
+                STATUS_OPTS,
+                (n) => isStatus(n) && setSearch({ status: n === 'enabled' ? undefined : n }),
+              )}
+              {hasRoleData &&
+                fs(
+                  '按角色筛选',
+                  role,
+                  ROLE_OPTS,
+                  (n) =>
+                    (n === '' || S.AGENT_ROLES.includes(n as (typeof S.AGENT_ROLES)[number])) &&
+                    setSearch({ role: n === '' ? undefined : (n as (typeof S.AGENT_ROLES)[number]) }),
+                )}
+              {fs('按标签筛选', tag, tagOpts, (n) => setSearch({ tag: n === '' ? undefined : n }))}
             </FilterPopover>
             <Button
               variant={favoriteOnly ? 'secondary' : 'outline'}
               aria-pressed={favoriteOnly}
               onClick={() => setSearch({ favorite: favoriteOnly ? undefined : '1' })}
             >
-              <Star data-icon="inline-start" className={favoriteOnly ? 'fill-current' : undefined} /> 收藏
+              <L.Star data-icon="inline-start" className={favoriteOnly ? 'fill-current' : undefined} /> 收藏
             </Button>
-            <FilterSelect
-              value={sort}
-              onValueChange={(n) => {
-                if (n === 'newest' || n === 'name' || n === 'recent') {
-                  setSearch(
-                    n === 'recent'
-                      ? { sort: undefined, order: 'recent' }
-                      : { order: undefined, sort: n === 'newest' ? undefined : n },
-                  );
-                }
-              }}
-              options={SORT_OPTS}
-              label="专家排序"
-              className="w-32"
-            />
+            {fs(
+              '专家排序',
+              sort,
+              SORT_OPTS,
+              (n) =>
+                (n === 'newest' || n === 'name' || n === 'recent') &&
+                setSearch(
+                  n === 'recent'
+                    ? { sort: undefined, order: 'recent' }
+                    : { order: undefined, sort: n === 'newest' ? undefined : n },
+                ),
+              'w-32',
+            )}
           </div>
         </PageToolbar>
       </PageTopbar>
       <PageBody>
-        {(agents.isPending ||
-          (agents.data &&
-            agents.hasNextPage &&
-            !agents.isFetchNextPageError &&
-            filtered.length === 0 &&
-            !showCreateCards)) && <St.LoadingState rows={4} layout="cards" />}
+        {loadingCards && <St.LoadingState rows={4} layout="cards" />}
         {agents.isError && !agents.isFetchNextPageError && (
           <St.ErrorState error={agents.error} onRetry={() => void agents.refetch()} />
         )}
-        {agents.data &&
-          !agents.hasNextPage &&
-          agents.data.length === 0 &&
-          !hasFilter &&
+        {listEmpty &&
           (me.isPending ? (
             <St.LoadingState rows={4} layout="cards" />
           ) : me.isError ? (
@@ -380,7 +392,7 @@ export function AgentsPage() {
               }
             />
           ))}
-        {agents.data && !agents.hasNextPage && filtered.length === 0 && (agents.data.length > 0 || hasFilter) && (
+        {agents.data && !agents.hasNextPage && !filtered.length && (agents.data.length > 0 || hasFilter) && (
           <St.EmptyState
             variant="filter"
             scale="section"
@@ -395,64 +407,68 @@ export function AgentsPage() {
         )}
 
         {agents.data && (showCreateCards || filtered.length > 0) && (
-          <ul
-            aria-label="专家列表"
-            className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2"
-          >
+          <ul aria-label="专家列表" className={CLS.grid}>
             {showCreateCards && (
               <>
-                <li className="min-w-0">
-                  <ButtonPrimitive
-                    disabled={importing}
-                    onClick={(e) => openCreate(e.currentTarget, '通用助手')}
-                    className="agent-create-fan h-full min-h-44 w-full disabled:pointer-events-none disabled:opacity-60"
-                  >
-                    <span className="agent-create-fan__art scale-90" aria-hidden="true">
-                      {createShowcaseAvatars.map((src) => (
+                {(
+                  [
+                    [
+                      '通用助手',
+                      'scale-90',
+                      createShowcaseAvatars.map((src) => (
                         <span key={src} className="agent-create-fan__chip">
                           <img src={src} alt="" />
                         </span>
-                      ))}
-                    </span>
-                    <span className="agent-create-fan__label">
-                      <Plus aria-hidden="true" />
-                      <span>新建专家</span>
-                    </span>
-                  </ButtonPrimitive>
-                </li>
-                <li className="min-w-0">
-                  <ButtonPrimitive
-                    disabled={importing}
-                    onClick={(e) => openCreate(e.currentTarget, '数字分身')}
-                    className="agent-create-fan h-full min-h-44 w-full disabled:pointer-events-none disabled:opacity-60"
-                  >
-                    <span className="agent-create-fan__art flex items-center justify-center" aria-hidden="true">
+                      )),
+                      '新建专家',
+                    ],
+                    [
+                      '数字分身',
+                      'flex items-center justify-center',
                       <img
+                        key="twin"
                         src={digitalTwinPortrait}
                         alt=""
                         className="agent-create-fan__portrait size-16 rounded-full object-cover"
-                      />
-                    </span>
-                    <span className="agent-create-fan__label">
-                      <Plus aria-hidden="true" />
-                      <span>创建数字分身</span>
-                    </span>
-                  </ButtonPrimitive>
-                </li>
+                      />,
+                      '创建数字分身',
+                    ],
+                  ] as const
+                ).map(([nextRole, artCls, art, label]) => (
+                  <li key={label} className="min-w-0">
+                    <ButtonPrimitive
+                      disabled={importing}
+                      onClick={(e) => openCreate(e.currentTarget, nextRole)}
+                      className={`agent-create-fan ${CLS.fanExtra}`}
+                    >
+                      <span className={`agent-create-fan__art ${artCls}`} aria-hidden="true">
+                        {art}
+                      </span>
+                      <span className="agent-create-fan__label">
+                        <L.Plus aria-hidden="true" />
+                        <span>{label}</span>
+                      </span>
+                    </ButtonPrimitive>
+                  </li>
+                ))}
               </>
             )}
             {filtered.map((a) => {
-              const roleLabel = a.role?.trim() || '通用助手';
-              const [archived, deleted] = [a.archivedAt != null, a.deletedAt != null];
-              const tags = a.tags ?? [];
-              const lastUsed = formatLastUsed(a.lastUsedAt);
+              const [rl, archived, deleted, tags, lastUsed] = [
+                roleOf(a),
+                a.archivedAt != null,
+                a.deletedAt != null,
+                a.tags ?? [],
+                formatLastUsed(a.lastUsedAt),
+              ];
               const badge = deleted ? '已删除' : archived ? '已归档' : !a.enabled ? '已停用' : null;
-              const unavailable =
+              const unavail =
                 deleted || archived
                   ? `专家${deleted ? '已删除' : '已归档'}，恢复后才能开始对话`
                   : a.enabled
                     ? '当前账户没有使用该专家的权限'
                     : '专家已停用，启用后才能开始对话';
+              const chatLabel = `与 ${a.name} 开始对话`;
               return (
                 <li key={a.id} className="min-w-0">
                   <C.Card gap="sm" className="h-full min-h-44">
@@ -470,7 +486,7 @@ export function AgentsPage() {
                                 search={{ backTo: location.href }}
                                 title={a.name}
                                 disabled={importing}
-                                className={LINK_TITLE_CLS}
+                                className={CLS.title}
                               >
                                 {a.name}
                               </Link>
@@ -478,20 +494,20 @@ export function AgentsPage() {
                           </h2>
                         </C.CardTitle>
                         <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                          <span className="min-w-0 truncate" title={roleLabel}>
-                            {roleLabel}
+                          <span className="min-w-0 truncate" title={rl}>
+                            {rl}
                           </span>
                           {badge && <StatusBadge className="shrink-0">{badge}</StatusBadge>}
                         </div>
                         {tags.length > 0 && (
                           <div className="flex flex-wrap gap-1">
                             {tags.slice(0, 3).map((t) => (
-                              <span key={t} className={TAG_CLS}>
+                              <span key={t} className={CLS.tag}>
                                 {t}
                               </span>
                             ))}
                             {tags.length > 3 && (
-                              <span title={tags.slice(3).join('、')} className={TAG_CLS}>
+                              <span title={tags.slice(3).join('、')} className={CLS.tag}>
                                 +{tags.length - 3}
                               </span>
                             )}
@@ -502,12 +518,12 @@ export function AgentsPage() {
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={a.isFavorite ? `取消收藏 ${a.name}` : `收藏 ${a.name}`}
+                          aria-label={`${a.isFavorite ? '取消收藏' : '收藏'} ${a.name}`}
                           aria-pressed={a.isFavorite}
                           disabled={pendingFavs.has(a.id) || archived || deleted}
-                          onClick={() => toggleFavorite(a)}
+                          onClick={() => toggleFav(a)}
                         >
-                          <Star className={a.isFavorite ? 'fill-current' : undefined} />
+                          <L.Star className={a.isFavorite ? 'fill-current' : undefined} />
                         </Button>
                         <RowActionTrigger menu={rowMenu} row={a} label={`操作 ${a.name}`} onTrigger={trigger.capture} />
                       </C.CardAction>
@@ -523,14 +539,14 @@ export function AgentsPage() {
                       )}
                       {lastUsed && <p className="text-xs text-muted-foreground">最近使用 {lastUsed}</p>}
                     </C.CardContent>
-                    <C.CardContent className="flex items-center justify-between gap-2 [&>:last-child[data-variant=ghost]]:-mr-2.5">
+                    <C.CardContent className={CLS.cardFoot}>
                       {lifecycle === 'active' && a.enabled && canUse ? (
                         <Link
                           to="/chat"
                           search={{ agent: a.id }}
                           disabled={importing}
-                          aria-label={`与 ${a.name} 开始对话`}
-                          className={buttonVariants({ variant: 'secondary' })}
+                          aria-label={chatLabel}
+                          className={secBtn}
                         >
                           开始对话
                         </Link>
@@ -538,11 +554,11 @@ export function AgentsPage() {
                         <Button
                           variant="outline"
                           disabled
-                          aria-label={`与 ${a.name} 开始对话`}
+                          aria-label={chatLabel}
                           aria-describedby={
                             lifecycle === 'active' && a.enabled ? `agent-use-denied-${a.id}` : undefined
                           }
-                          title={unavailable}
+                          title={unavail}
                         >
                           开始对话
                         </Button>
@@ -551,12 +567,9 @@ export function AgentsPage() {
                         variant="ghost"
                         aria-label={`查看 ${a.name} 工牌`}
                         title="数字员工工牌"
-                        onClick={(e) => {
-                          badgeTrigger.track(e);
-                          setBadgeId(a.id);
-                        }}
+                        onClick={(e) => (badgeTrigger.track(e), setBadgeId(a.id))}
                       >
-                        <IdCard data-icon="inline-start" /> 工牌
+                        <L.IdCard data-icon="inline-start" /> 工牌
                       </Button>
                     </C.CardContent>
                   </C.Card>
@@ -573,7 +586,7 @@ export function AgentsPage() {
           variant="bare"
           showCloseButton={false}
           finalFocus={() => badgeTrigger.finalFocus() ?? document.getElementById('agents-search')}
-          className="pointer-events-none top-0 left-1/2 flex h-[100dvh] max-h-none w-[calc(100vw-32px)] max-w-[520px] origin-top -translate-x-1/2 translate-y-0 flex-col overflow-hidden sm:max-w-[520px]"
+          className={CLS.bDlg}
         >
           <D.DialogTitle className="sr-only">{badgeAgent ? `${badgeAgent.name} 的工牌` : '数字员工工牌'}</D.DialogTitle>
           <D.DialogClose
@@ -581,9 +594,7 @@ export function AgentsPage() {
           >
             关闭
           </D.DialogClose>
-          <div className="pointer-events-none flex min-h-0 w-full flex-1 flex-col items-center overscroll-contain">
-            {badgeAgent && <AgentEmployeeBadge agent={badgeAgent} />}
-          </div>
+          <div className={CLS.bWrap}>{badgeAgent && <AgentEmployeeBadge agent={badgeAgent} />}</div>
         </D.DialogContent>
       </D.Dialog>
 
@@ -594,25 +605,19 @@ export function AgentsPage() {
         description="专家会移入「已删除」并停止被发现，会话、消息与绑定关系都会保留，可随时恢复。"
         finalFocus={trigger.finalFocus}
         onConfirm={async () => {
-          if (deleting) {
-            await remove.mutateAsync(deleting.id);
-            setDeleting(null);
-          }
+          if (!deleting) return;
+          await remove.mutateAsync(deleting.id);
+          setDeleting(null);
         }}
       />
-
       {createRole && (
         <CreateAgentDialog
           initialRole={createRole}
           finalFocus={trigger.finalFocus}
           onClose={() => setCreateRole(null)}
-          onCreated={(a) => {
-            setCreateRole(null);
-            void navigate({ to: '/agents/$agentId', params: { agentId: a.id }, search: { backTo: location.href } });
-          }}
+          onCreated={(a) => (setCreateRole(null), goDetail(a.id))}
         />
       )}
-
       {pendingImport && (
         <FormDialog
           title="导入专家包"
@@ -634,20 +639,16 @@ export function AgentsPage() {
               control={form.control}
               name="environmentId"
               label="目标运行环境"
-              options={[
-                { value: 'match', label: '按包中名称匹配' },
-                ...(runtimeEnvs.data ?? []).map((e) => ({ value: e.id, label: e.name })),
-              ]}
+              options={envOpts}
               description={runtimeEnvs.isError ? '运行环境列表没有加载出来，只能按包中名称匹配。' : undefined}
             />
           )}
         </FormDialog>
       )}
-
       <RowActionsMenu
         menu={rowMenu}
         items={(a) => {
-          const canDel = canDeleteAny && (a.ownerBusinessId === currentBusinessId || can(me.data, 'agents.transfer'));
+          const canDel = canDeleteAny && (a.ownerBusinessId === currentBizId || can(me.data, 'agents.transfer'));
           const [archived, deleted] = [a.archivedAt != null, a.deletedAt != null];
           const run = (m: typeof restore, msg: string) => () =>
             m.mutate(a.id, { onSuccess: () => toastSuccess(msg), onError: toastError });
@@ -655,19 +656,14 @@ export function AgentsPage() {
             !archived &&
               !deleted && {
                 label: '配置',
-                icon: SlidersHorizontal,
+                icon: L.SlidersHorizontal,
                 disabled: importing,
-                onSelect: () =>
-                  void navigate({
-                    to: '/agents/$agentId',
-                    params: { agentId: a.id },
-                    search: { tab: 'config', backTo: location.href },
-                  }),
+                onSelect: () => goDetail(a.id, { tab: 'config' }),
               },
             canDel &&
               (archived || deleted) && {
                 label: '恢复',
-                icon: ArchiveRestore,
+                icon: L.ArchiveRestore,
                 disabled: restore.isPending,
                 onSelect: run(restore, '已恢复专家'),
               },
@@ -675,11 +671,11 @@ export function AgentsPage() {
               !archived &&
               !deleted && {
                 label: '归档',
-                icon: Archive,
+                icon: L.Archive,
                 disabled: archive.isPending,
                 onSelect: run(archive, '已归档专家'),
               },
-            canDel && !deleted && { label: '删除', icon: Trash2, danger: true, onSelect: () => setDeleting(a) },
+            canDel && !deleted && { label: '删除', icon: L.Trash2, danger: true, onSelect: () => setDeleting(a) },
           ];
         }}
       />
@@ -687,15 +683,15 @@ export function AgentsPage() {
   );
 }
 
-function AgentEmployeeBadge({ agent }: { agent: AgentSummary }) {
+function AgentEmployeeBadge({ agent }: { agent: S.AgentSummary }) {
   const createdAt = badgeCreatedAt(agent.createdAt);
+  const dotCls = cn('size-1.5 rounded-full', agent.enabled ? 'bg-badge-accent' : 'bg-subtle');
+  const stCls = cn('inline-flex items-center gap-1.5', agent.enabled ? 'text-badge-accent' : 'text-muted-foreground');
   return (
     <div className="badge-swing pointer-events-none flex h-full w-full flex-col items-center">
       <div aria-hidden="true" className="flex shrink-0 flex-col items-center">
-        <div className="flex h-[22vh] min-h-24 w-24 flex-col items-center rounded-b-xl bg-badge-accent pt-4">
-          <span className="text-xs font-semibold tracking-badge-lanyard text-primary-foreground/95 [writing-mode:vertical-rl]">
-            PACE
-          </span>
+        <div className={CLS.lanyard}>
+          <span className={CLS.lanyardTxt}>PACE</span>
         </div>
         <svg
           viewBox="0 0 64 44"
@@ -717,17 +713,10 @@ function AgentEmployeeBadge({ agent }: { agent: AgentSummary }) {
           <path d="M25 28 H39" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
         </svg>
       </div>
-      <section
-        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- 滚动容器必须进入键盘序列才能滚动
-        tabIndex={0}
-        aria-label="工牌内容"
-        className="pointer-events-auto flex min-h-0 w-full flex-1 items-start justify-center overflow-y-auto overscroll-contain px-6 pt-1.5 pb-8"
-      >
-        <div className="relative z-0 flex min-h-[480px] w-full max-w-[360px] flex-col gap-5 rounded-3xl border border-line bg-surface p-6 shadow-sm">
-          <div
-            aria-hidden="true"
-            className="absolute -top-1.5 left-1/2 h-3 w-24 -translate-x-1/2 rounded-full border border-line bg-sunken"
-          />
+      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- 滚动容器必须进入键盘序列才能滚动 */}
+      <section tabIndex={0} aria-label="工牌内容" className={CLS.bSec}>
+        <div className={CLS.bCard}>
+          <div aria-hidden="true" className={CLS.slot} />
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-fg">
               <img src="/brand/pace-mark.svg" alt="" aria-hidden="true" className="size-6" />
@@ -750,16 +739,8 @@ function AgentEmployeeBadge({ agent }: { agent: AgentSummary }) {
                 ·
               </span>
               <span className="sr-only">状态：</span>
-              <span
-                className={cn(
-                  'inline-flex items-center gap-1.5',
-                  agent.enabled ? 'text-badge-accent' : 'text-muted-foreground',
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn('size-1.5 rounded-full', agent.enabled ? 'bg-badge-accent' : 'bg-subtle')}
-                />
+              <span className={stCls}>
+                <span aria-hidden="true" className={dotCls} />
                 {agent.enabled ? '在职' : '已停用'}
               </span>
             </div>
@@ -767,19 +748,17 @@ function AgentEmployeeBadge({ agent }: { agent: AgentSummary }) {
           </div>
           <div className="flex items-start justify-between gap-4">
             <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <div className="text-3xl font-semibold tracking-tight break-words text-fg [overflow-wrap:anywhere]">
-                {agent.name}
-              </div>
-              <p className="text-base break-words text-muted-foreground [overflow-wrap:anywhere]">
+              <div className={CLS.bName}>{agent.name}</div>
+              <p className={CLS.bRole}>
                 <span className="sr-only">角色：</span>
-                {agent.role?.trim() || '通用助手'}
+                {roleOf(agent)}
               </p>
             </div>
             <AgentAvatar agent={agent} variant="badge" className="size-24" />
           </div>
           <div className="rounded-dialog bg-badge-accent-soft p-4">
             <div className="text-sm font-medium text-badge-accent">职责简介</div>
-            <p className="mt-1.5 text-base break-words whitespace-pre-wrap text-fg [overflow-wrap:anywhere]">
+            <p className={CLS.bDesc}>
               <span className="sr-only">介绍：</span>
               {agent.description.trim() || '未填写介绍'}
             </p>
@@ -787,7 +766,7 @@ function AgentEmployeeBadge({ agent }: { agent: AgentSummary }) {
           <dl className="flex flex-col text-base">
             <div className="flex items-center justify-between gap-4 border-t border-line py-3">
               <dt className="inline-flex items-center gap-2 text-muted-foreground">
-                <Calendar aria-hidden="true" className="text-badge-accent" /> 入职日期
+                <L.Calendar aria-hidden="true" className="text-badge-accent" /> 入职日期
               </dt>
               <dd className="min-w-0 text-right break-words text-fg">
                 {createdAt.iso ? (

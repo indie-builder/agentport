@@ -3,7 +3,7 @@ import { isRecord } from '@agentport/core/record';
 
 import * as K from './connector-kit.js';
 
-const BASE = 'https://ima.qq.com';
+const AUTH_CODES = new Set([110030]);
 const MEDIA_EXTS: Record<number, readonly string[]> = {
   1: ['pdf'],
   2: ['html'],
@@ -22,15 +22,8 @@ function authenticate(config: K.SourceConfig, signal?: AbortSignal) {
   const clientId = K.reqVal(config.settings.clientId, 'ima settings.clientId is required');
   const kbId = K.reqVal(config.settings.knowledgeBaseId, 'ima settings.knowledgeBaseId is required');
   const apiKey = K.reqVal(config.credentials.apiKey, 'ima credentials.apiKey is required');
-  return {
-    kbId,
-    http: K.createClient(
-      BASE,
-      { 'ima-openapi-clientid': clientId, 'ima-openapi-apikey': apiKey },
-      K.netOpts(config),
-      signal,
-    ),
-  };
+  const hdrs = { 'ima-openapi-clientid': clientId, 'ima-openapi-apikey': apiKey };
+  return { kbId, http: K.createClient('https://ima.qq.com', hdrs, K.netOpts(config), signal) };
 }
 type Auth = ReturnType<typeof authenticate>;
 
@@ -38,10 +31,7 @@ async function callIma(a: Auth, path: string, body: Record<string, unknown>, lab
   const o = await a.http.post(path, body, label);
   const code = K.reqNum(o.code, label);
   if (!Number.isInteger(code)) K.badSchema(label);
-  if (code !== 0) {
-    const msg = K.redactUrls(`ima ${label} error: code=${code}${K.optStr(o.msg) ? ` msg=${K.str(o.msg)}` : ''}`);
-    throw code === 110030 ? new K.SourceAuthError(msg) : new Error(msg);
-  }
+  K.assertApiCode(code, K.optStr(o.msg), label, 'ima', AUTH_CODES, true);
   try {
     return K.asObj(o.data ?? {}, label);
   } catch {
@@ -50,17 +40,11 @@ async function callIma(a: Auth, path: string, body: Record<string, unknown>, lab
 }
 
 async function listKnowledge(a: Auth, folderId: string, cursor: string) {
-  const o = await callIma(
-    a,
-    '/openapi/wiki/v1/get_knowledge_list',
-    { knowledge_base_id: a.kbId, ...(folderId ? { folder_id: folderId } : {}), cursor, limit: 50 },
-    'get_knowledge_list',
-  );
-  const [items, isEnd, next] = [
-    K.asArr(o.knowledge_list, 'get_knowledge_list'),
-    K.reqBool(o.is_end, 'get_knowledge_list'),
-    K.optStr(o.next_cursor)?.trim() ?? '',
-  ];
+  const body = { knowledge_base_id: a.kbId, ...(folderId ? { folder_id: folderId } : {}), cursor, limit: 50 };
+  const o = await callIma(a, '/openapi/wiki/v1/get_knowledge_list', body, 'get_knowledge_list');
+  const items = K.asArr(o.knowledge_list, 'get_knowledge_list');
+  const isEnd = K.reqBool(o.is_end, 'get_knowledge_list');
+  const next = K.optStr(o.next_cursor)?.trim() ?? '';
   if (!items.length && !isEnd) throw new Error('ima get_knowledge_list returned an empty page before the end');
   if (!isEnd && !next) throw new Error('ima get_knowledge_list set is_end=false without a next_cursor');
   return { items, isEnd, next };
@@ -81,7 +65,8 @@ const unknownId = (a: Auth, raw: unknown) => {
 
 export async function readIma({ config, signal, col }: K.ReadCtx): Promise<void> {
   const auth = authenticate(config, signal);
-  const [seen, queue] = [K.once(), [{ id: '', path: [] as string[] }]];
+  const seen = K.once();
+  const queue = [{ id: '', path: [] as string[] }];
   seen(auth.kbId);
   const enqueue = (id: string, name: string, parent: string[]) => {
     if (seen(id)) queue.push({ id, path: [...parent, K.sanitizeSegment(name, id)] });
@@ -117,7 +102,8 @@ export async function readIma({ config, signal, col }: K.ReadCtx): Promise<void>
             bad(raw, 'unknown item', 'ima knowledge item had no media_id');
             continue;
           }
-          const [title, extId] = [K.str(raw.title).trim() || mediaId, `ima:media:${auth.kbId}:${mediaId}`];
+          const title = K.str(raw.title).trim() || mediaId;
+          const extId = `ima:media:${auth.kbId}:${mediaId}`;
           await col.guard(extId, title, signal, async () => {
             const info = await callIma(
               auth,
@@ -132,16 +118,13 @@ export async function readIma({ config, signal, col }: K.ReadCtx): Promise<void>
             if (mt === 11) {
               const nbId = K.str(K.rec(info.notebook_ext_info)?.notebook_id).trim();
               if (!nbId) throw K.itemErr('ima note had no notebook_id', 'invalid_response');
-              const content = K.str(
-                (
-                  await callIma(
-                    auth,
-                    '/openapi/note/v1/get_doc_content',
-                    { note_id: nbId, target_content_format: 0 },
-                    'get_doc_content',
-                  )
-                ).content,
+              const note = await callIma(
+                auth,
+                '/openapi/note/v1/get_doc_content',
+                { note_id: nbId, target_content_format: 0 },
+                'get_doc_content',
               );
+              const content = K.str(note.content);
               if (!content.trim()) throw K.itemErr('ima note body was empty', 'empty_content');
               const outTitle = K.titleWithExt(K.sanitizeSegment(title, mediaId), 'txt');
               return col.bin(
@@ -168,11 +151,8 @@ export async function readIma({ config, signal, col }: K.ReadCtx): Promise<void>
             const name = K.sanitizeSegment(title, mediaId);
             const ext = resolveExt(mt, contentType, name);
             const outTitle = K.titleWithExt(name, ext);
-            const mime =
-              K.mimeForExt(`.${ext}`) ??
-              K.declaredMime(contentType) ??
-              (allowed[0] ? K.mimeForExt(`.${allowed[0]}`) : undefined) ??
-              'application/octet-stream';
+            const fbMime = allowed[0] ? K.mimeForExt(`.${allowed[0]}`) : undefined;
+            const mime = K.mimeForExt(`.${ext}`) ?? K.declaredMime(contentType) ?? fbMime ?? 'application/octet-stream';
             col.bin(extId, outTitle, col.path(folder.path, outTitle, mediaId), bytes, mime);
           });
         }

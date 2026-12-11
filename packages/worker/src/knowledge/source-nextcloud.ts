@@ -25,10 +25,9 @@ function childrenOf(value: unknown, parent: Ns): XmlEl[] {
       let ns: Ns = parent;
       if (isRecord(item)) {
         let scoped: Map<string, string> | undefined;
-        for (const [k, v] of Object.entries(item)) {
-          if (k !== '@xmlns' && !k.startsWith('@xmlns:')) continue;
-          (scoped ??= new Map(parent)).set(k === '@xmlns' ? '' : k.slice(7), xmlText(v) ?? '');
-        }
+        for (const [k, v] of Object.entries(item))
+          if (k === '@xmlns' || k.startsWith('@xmlns:'))
+            (scoped ??= new Map(parent)).set(k === '@xmlns' ? '' : k.slice(7), xmlText(v) ?? '');
         if (scoped) ns = scoped;
       }
       out.push({ uri: ns.get(prefix), local, value: item, ns });
@@ -63,12 +62,13 @@ function parseResponse(el: XmlEl) {
           true,
           childrenOf(rt.value, rt.ns).some((e) => e.uri === DAV && e.local === 'collection'),
         ];
-      etag = propVal(props, DAV, 'getetag') || etag;
-      const len = propVal(props, DAV, 'getcontentlength');
+      const p = (u: string, l: string) => propVal(props, u, l);
+      etag = p(DAV, 'getetag') || etag;
+      const len = p(DAV, 'getcontentlength');
       if (len && /^\d+$/.test(len)) size = Number(len);
-      modified = propVal(props, DAV, 'getlastmodified') || modified;
-      contentType = propVal(props, DAV, 'getcontenttype') || contentType;
-      id = propVal(props, OC, 'id') || id;
+      modified = p(DAV, 'getlastmodified') || modified;
+      contentType = p(DAV, 'getcontenttype') || contentType;
+      id = p(OC, 'id') || id;
     } else if (code === 404) {
       const req =
         prop &&
@@ -272,7 +272,7 @@ export async function readNextcloud({ config, signal, col }: K.ReadCtx): Promise
       const mime = K.mimeOf(baseName, entry.contentType);
       const title = K.ensureFileExt(baseName, mime);
       if (!mime) {
-        col.failRaw(extId, title, 'unsupported_type', `unsupported file type ${K.extDot(title) || '(none)'}`);
+        col.unsupported(extId, title);
         continue;
       }
       const ifMatch = strongEtag(entry.etag);
@@ -288,8 +288,9 @@ export async function readNextcloud({ config, signal, col }: K.ReadCtx): Promise
           throw K.itemErr('nextcloud download ETag differs from the listing', 'fetch_failed', true);
         const resStrong = strongEtag(resEtag);
         if (!ifMatch || !resStrong || ifMatch !== resStrong) await revalidate(auth, child, entry);
-        const rev = entry.etag ?? (entry.modified ? `${entry.modified}:${entry.size}` : undefined);
-        col.bin(extId, title, child, bytes, mime, rev ? { rev } : undefined);
+        col.bin(extId, title, child, bytes, mime, {
+          rev: entry.etag ?? (entry.modified ? `${entry.modified}:${entry.size}` : undefined),
+        });
       });
     }
   };

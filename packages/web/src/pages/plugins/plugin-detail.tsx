@@ -13,7 +13,7 @@ import { Markdown } from '../../components/markdown.js';
 import { Collapsible, CollapsibleContent } from '../../components/motion-collapsible.js';
 import * as P from '../../components/page.js';
 import { ReaderToolbar } from '../../components/reader-toolbar.js';
-import { type RecordRow, RecordRows } from '../../components/record-rows.js';
+import { RecordRows } from '../../components/record-rows.js';
 import * as ST from '../../components/states.js';
 import { Badge } from '../../components/ui/badge.js';
 import * as BC from '../../components/ui/breadcrumb.js';
@@ -105,13 +105,12 @@ function PluginDoc(p: {
         : undefined,
     [p.file.path, p.files, p.onSelectFile],
   );
-  if (!isMd(p.file.path) || p.mode === 'source') {
+  if (!isMd(p.file.path) || p.mode === 'source')
     return p.file.content.length ? (
       <CodeBlock key={p.file.path} code={p.file.content} lineNumbers maxHeight="65vh" />
     ) : (
       idleState('文件内容为空')
     );
-  }
   const md = readPluginMarkdown(p.file.content, fileTitle(p.file.path));
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -243,14 +242,14 @@ export function PluginDetailPage() {
 function PluginDetailContent(p: {
   plugin: PluginWithAgentCount;
   tab: Tab;
-  file: string | undefined;
-  mode: Mode | undefined;
+  file?: string | undefined;
+  mode?: Mode | undefined;
   onNavigate: (n: { tab: Tab; file?: string | undefined; mode?: Mode | undefined }) => void;
   refetchError: unknown;
   onRetry: () => void;
 }) {
   const { plugin, file, mode, onNavigate } = p;
-  const me = useQuery(meQuery);
+  const me = useQuery(meQuery).data;
   const { capabilities: cap, files } = plugin;
   const hasFiles = files.length > 0;
   const activeTab = hasFiles ? p.tab : 'intro';
@@ -270,8 +269,7 @@ function PluginDetailContent(p: {
     if (cap.hasHooks && !hooks.length) hooks.push({ name: '钩子', path: undefined, description: '钩子配置' });
     const mcpFile = find('.mcp.json');
     const mcpObj = parseJson(mcpFile?.content);
-    const mcpList = keysOf(mcpObj?.mcpServers ?? mcpObj);
-    const inlineMcp = keysOf(manifest?.mcpServers);
+    const [mcpList, inlineMcp] = [keysOf(mcpObj?.mcpServers ?? mcpObj), keysOf(manifest?.mcpServers)];
     const mdRow = (name: string, path: string) => {
       const f = find(path);
       return { name, path: f?.path, description: f && readPluginMarkdown(f.content, name).description };
@@ -316,31 +314,49 @@ function PluginDetailContent(p: {
     filesTab.current?.focus();
     onNavigate({ tab: 'content', file: path });
   };
-  const aside: [string, RecordRow[]][] = [
-    [
-      '包含',
+  const r = (label: string, value: ReactNode, mono?: boolean) => ({ label, value, ...(mono ? { mono } : {}) });
+  const impact = [
+    cap.hasHooks && '包含钩子',
+    execCount > 0 && `可执行文件 ${execCount} 个`,
+    mcpCount > 0 && `MCP ${mcpCount} 个`,
+  ].filter(Boolean) as string[];
+  const asideNodes: [string, ReactNode][] = [
+    ...(
       [
-        ...groups.map((g) => ({ label: g.title, value: g.rows.length })),
-        { label: '文件', value: files.length },
-        { label: '关联专家', value: plugin.agentCount },
-      ],
-    ],
-    [
-      '来源',
-      [
-        plugin.sourceId ? { label: '市场来源', value: plugin.sourceId } : { label: '导入方式', value: '本地 ZIP 导入' },
-        { label: '运行时名', value: plugin.runtimeName, mono: true },
-      ],
-    ],
-    [
-      '版本',
-      [
-        { label: '版本号', value: plugin.version || '未标注' },
-        { label: '更新于', value: formatDate(plugin.updatedAt) },
-        { label: '导入于', value: formatDate(plugin.createdAt) },
-      ],
-    ],
-    ['标识', [{ label: 'slug', value: plugin.slug, mono: true }]],
+        [
+          '包含',
+          [...groups.map((g) => r(g.title, g.rows.length)), r('文件', files.length), r('关联专家', plugin.agentCount)],
+        ],
+        [
+          '来源',
+          [
+            plugin.sourceId ? r('市场来源', plugin.sourceId) : r('导入方式', '本地 ZIP 导入'),
+            r('运行时名', plugin.runtimeName, true),
+          ],
+        ],
+        [
+          '版本',
+          [
+            r('版本号', plugin.version || '未标注'),
+            r('更新于', formatDate(plugin.updatedAt)),
+            r('导入于', formatDate(plugin.createdAt)),
+          ],
+        ],
+        ['标识', [r('slug', plugin.slug, true)]],
+      ] as const
+    ).map(([t, rows]): [string, ReactNode] => [t, <RecordRows key={t} rows={[...rows]} />]),
+    ...(impact.length
+      ? ([
+          [
+            '运行影响',
+            <div key="i" className="flex flex-wrap gap-2">
+              {impact.map((t) => (
+                <Badge key={t}>{t}</Badge>
+              ))}
+            </div>,
+          ],
+        ] as [string, ReactNode][])
+      : []),
   ];
 
   return (
@@ -364,7 +380,7 @@ function PluginDetailContent(p: {
             eyebrow={plugin.version ? <Badge variant="outline">{plugin.version}</Badge> : null}
             subtitle={<span title={subtitle}>{subtitle}</span>}
             actions={
-              can(me.data, 'plugins.export') ? (
+              can(me, 'plugins.export') ? (
                 <DM.DropdownMenu>
                   <DM.DropdownMenuTrigger
                     render={
@@ -461,24 +477,7 @@ function PluginDetailContent(p: {
                   )}
                 </div>
                 <aside aria-label="插件信息" className="flex min-w-0 max-w-[320px] flex-col gap-6">
-                  {[
-                    ...aside.map(([title, rows]): [string, ReactNode] => [
-                      title,
-                      <RecordRows key={title} rows={rows} />,
-                    ]),
-                    ...(cap.hasHooks || execCount > 0 || mcpCount > 0
-                      ? [
-                          [
-                            '运行影响',
-                            <div key="impact" className="flex flex-wrap gap-2">
-                              {cap.hasHooks && <Badge>包含钩子</Badge>}
-                              {execCount > 0 && <Badge>可执行文件 {execCount} 个</Badge>}
-                              {mcpCount > 0 && <Badge>MCP {mcpCount} 个</Badge>}
-                            </div>,
-                          ] as [string, ReactNode],
-                        ]
-                      : []),
-                  ].map(([title, body]) => (
+                  {asideNodes.map(([title, body]) => (
                     <P.PageSection
                       key={title}
                       title={title}
@@ -517,7 +516,7 @@ function PluginDetailContent(p: {
 
 function PluginContent(p: {
   files: PluginFileInput[];
-  file: string | undefined;
+  file?: string | undefined;
   mode: Mode;
   onSelectFile: (path: string) => void;
   onSelectMode: (mode: Mode) => void;
@@ -531,7 +530,6 @@ function PluginContent(p: {
   const focusOnOpen = useRef(false);
   const docScroll = useRef<HTMLDivElement>(null);
   const requested = p.file ? p.files.find((i) => i.path === p.file) : undefined;
-  const stale = p.file !== undefined && !requested;
   const selected = requested ?? defaultFile(p.files);
   const selectedPath = selected?.path;
   const { items, filePaths } = useMemo(
@@ -561,55 +559,59 @@ function PluginContent(p: {
     p.onSelectFile(v);
   };
   const toggleLabel = open ? '收起文件列表' : '展开文件列表';
+  const toggle = (e: React.MouseEvent<HTMLElement>) => {
+    if (open) e.currentTarget.focus();
+    else focusOnOpen.current = e.detail === 0;
+    (wide ? setFilesOpenWide : setFilesOpen)(!open);
+  };
+  const toggleBtn = (
+    <Button
+      ref={filesBtn}
+      variant="muted"
+      size="icon"
+      aria-label={toggleLabel}
+      title={toggleLabel}
+      aria-expanded={open}
+      aria-controls={PANEL_ID}
+      onClick={toggle}
+    >
+      <I.PanelLeftDashed />
+    </Button>
+  );
+  const crumb = (
+    <BC.Breadcrumb aria-label="文件路径">
+      <BC.BreadcrumbList size="sm">
+        {selected.path.split('/').map((seg, i, arr) => (
+          <Fragment key={arr.slice(0, i + 1).join('/')}>
+            {i > 0 && <BC.BreadcrumbSeparator />}
+            <BC.BreadcrumbItem className="min-w-0 break-all">
+              {i === arr.length - 1 ? (
+                <BC.BreadcrumbPage className="break-all">{seg}</BC.BreadcrumbPage>
+              ) : (
+                <span className="break-all text-muted-foreground">{seg}</span>
+              )}
+            </BC.BreadcrumbItem>
+          </Fragment>
+        ))}
+      </BC.BreadcrumbList>
+    </BC.Breadcrumb>
+  );
   const docPane = (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <div className="max-w-[75ch] shrink-0 ps-4 pb-4">
         <ReaderToolbar
-          identity={
-            <BC.Breadcrumb aria-label="文件路径">
-              <BC.BreadcrumbList size="sm">
-                {selected.path.split('/').map((seg, i, arr) => (
-                  <Fragment key={arr.slice(0, i + 1).join('/')}>
-                    {i > 0 && <BC.BreadcrumbSeparator />}
-                    <BC.BreadcrumbItem className="min-w-0 break-all">
-                      {i === arr.length - 1 ? (
-                        <BC.BreadcrumbPage className="break-all">{seg}</BC.BreadcrumbPage>
-                      ) : (
-                        <span className="break-all text-muted-foreground">{seg}</span>
-                      )}
-                    </BC.BreadcrumbItem>
-                  </Fragment>
-                ))}
-              </BC.BreadcrumbList>
-            </BC.Breadcrumb>
-          }
+          identity={crumb}
           {...(selected.executable ? { meta: <Badge variant="outline">可执行</Badge> } : {})}
           {...(isMd(selected.path) ? { mode: p.mode, onModeChange: p.onSelectMode } : {})}
           copy={{ value: selected.content, label: `复制 ${selected.path}` }}
-          actions={
-            <Button
-              ref={filesBtn}
-              variant="muted"
-              size="icon"
-              aria-label={toggleLabel}
-              title={toggleLabel}
-              aria-expanded={open}
-              aria-controls={PANEL_ID}
-              onClick={(e) => {
-                if (open) e.currentTarget.focus();
-                else focusOnOpen.current = e.detail === 0;
-                if (wide) setFilesOpenWide(!open);
-                else setFilesOpen(!open);
-              }}
-            >
-              <I.PanelLeftDashed />
-            </Button>
-          }
+          actions={toggleBtn}
         />
       </div>
       <div ref={docScroll} data-slot="plugin-content-scroll" className="min-h-0 flex-1 overflow-y-auto ps-4 pb-4">
         <div className="flex min-w-0 max-w-[75ch] flex-col gap-4">
-          {stale && <P.PageNote title="找不到这个文件" description={`插件里没有 ${p.file}，已显示默认文件。`} />}
+          {p.file !== undefined && !requested && (
+            <P.PageNote title="找不到这个文件" description={`插件里没有 ${p.file}，已显示默认文件。`} />
+          )}
           <CodeBlockCopyAllowed.Provider value={false}>
             <PluginDoc file={selected} mode={p.mode} files={p.files} onSelectFile={p.onSelectFile} />
           </CodeBlockCopyAllowed.Provider>

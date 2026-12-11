@@ -19,38 +19,36 @@ import {
   type SourceItem,
 } from './connector-kit.js';
 import * as ing from './ingestion.js';
+import { probeSource, syncSource } from './sources.js';
 
 const kr = repo.knowledge;
 type SourceRow = typeof schema.knowledgeSources.$inferSelect;
 class SourceSnapshotStale extends Error {}
 class ProfileMismatch extends Error {}
 
-async function loadSourceCtx(deps: ing.KnowledgeDeps, sourceId: string, emptyRangeMsg: string, requireProbe = false) {
+async function loadSourceCtx(deps: ing.KnowledgeDeps, sourceId: string, emptyRangeMsg: string) {
   const read = await kr.getSourceReadSnapshot(deps.db, sourceId);
   if (!read) throw new Error(core.KNOWLEDGE_SOURCE_NOT_FOUND_MESSAGE);
   const { source, snapshot } = read;
-  const connector = deps.connectors[source.type];
-  if (!connector || (requireProbe && !connector.probe)) throw new Error(`不支持的来源类型 ${source.type}`);
   const ranges = snapshot.ranges.filter((r) => r.enabled);
   if (!ranges.length) throw new Error(emptyRangeMsg);
   const secrets = snapshot.secretsEncrypted ? await deps.decrypt(snapshot.secretsEncrypted) : {};
   const net = netOpts(deps);
   const network: ConnectorNetwork | undefined = Object.keys(net).length ? net : undefined;
-  return { source, snapshot, connector, ranges, secrets, network };
+  return { source, snapshot, ranges, secrets, network };
 }
 
 async function reembedMissing(deps: ing.KnowledgeDeps, doc: ing.DocRow, signal: AbortSignal) {
+  const { db, knowledgeDir } = deps;
   const vid = doc.currentVersionId;
   if (!vid) throw new Error('文档没有当前版本');
-  const [base, ver] = await Promise.all([kr.getBase(deps.db, doc.baseId), kr.getVersion(deps.db, vid)]);
+  const [base, ver] = await Promise.all([kr.getBase(db, doc.baseId), kr.getVersion(db, vid)]);
   if (!base) throw new Error('知识库不存在');
   if (!ver) throw new Error('文档当前版本不存在');
   if (ver.embeddingProfileId !== base.embeddingProfileId)
     throw new ProfileMismatch('当前版本使用的 embedding profile 与知识库不一致，请完整重建该文档');
-  const [client, chunks] = [
-    await ing.embeddingClient(deps, base.embeddingProfileId),
-    await ing.listAllPages((c) => kr.listChunks(deps.db, vid, { limit: 200, cursor: c })),
-  ];
+  const client = await ing.embeddingClient(deps, base.embeddingProfileId);
+  const chunks = await ing.listAllPages((c) => kr.listChunks(db, vid, { limit: 200, cursor: c }));
   const imgOn = knowledgeBaseSettingsSchema.parse(base.settings).imageProcessing.enabled;
   const imgMeta = (c: (typeof chunks)[number]) => knowledgeImageChunkMetadataSchema.safeParse(c.metadata).data ?? null;
   const cands = chunks.filter((c) => c.embedding === null && c.indexRole !== 'parent' && (imgOn || !imgMeta(c)));
@@ -63,7 +61,7 @@ async function reembedMissing(deps: ing.KnowledgeDeps, doc: ing.DocRow, signal: 
     );
     ing.checkAborted(signal);
     await kr.patchChunkEmbeddings(
-      deps.db,
+      db,
       textLike.map((c, i) => ({ id: c.id, embedding: vecs[i] ?? null })),
     );
   }
@@ -81,60 +79,62 @@ async function reembedMissing(deps: ing.KnowledgeDeps, doc: ing.DocRow, signal: 
       ing.checkAborted(ts);
       const mimeType = whitelist.get(image.name);
       if (!mimeType) throw new Error(`图片 ${image.name} 不在版本清单中`);
-      const data = await Bun.file(core.knowledgeVersionImagePath(deps.knowledgeDir, doc.id, vid, image.name))
+      const path = core.knowledgeVersionImagePath(knowledgeDir, doc.id, vid, image.name);
+      const buf = await Bun.file(path)
         .arrayBuffer()
-        .then((b) => Buffer.from(b))
         .catch(() => null);
-      if (!data) throw new Error(`图片 ${image.name} 的文件缺失`);
-      return {
-        id: chunk.id,
-        embedding: await client.embedImage({ mimeType, dataBase64: data.toString('base64') }, ts),
-      };
+      if (!buf) throw new Error(`图片 ${image.name} 的文件缺失`);
+      const dataBase64 = Buffer.from(buf).toString('base64');
+      return { id: chunk.id, embedding: await client.embedImage({ mimeType, dataBase64 }, ts) };
     },
     4,
   );
   ing.checkAborted(signal);
-  await kr.patchChunkEmbeddings(deps.db, imgUpdates);
+  await kr.patchChunkEmbeddings(db, imgUpdates);
 }
 
 async function rebuildFaq(deps: ing.KnowledgeDeps, doc: ing.DocRow, jobId: string, signal: AbortSignal) {
-  const cur = doc.currentVersionId ? await kr.getVersion(deps.db, doc.currentVersionId) : null;
+  const { db } = deps;
+  const cur = doc.currentVersionId ? await kr.getVersion(db, doc.currentVersionId) : null;
   if (!cur?.faq) throw new Error('FAQ 文档没有可重建的已发布问答数据');
-  const base = await kr.getBase(deps.db, doc.baseId);
+  const base = await kr.getBase(db, doc.baseId);
   if (!base) throw new Error('知识库不存在，文档可能已删除');
-  const ver = await kr.createVersion(deps.db, {
+  const { blobSha256, markdownSha256, originalFilename, mimeType, sizeBytes, faq, pageMap, images } = cur;
+  const ver = await kr.createVersion(db, {
     documentId: doc.id,
-    blobSha256: cur.blobSha256,
-    markdownSha256: cur.markdownSha256,
-    originalFilename: cur.originalFilename,
-    mimeType: cur.mimeType,
-    sizeBytes: cur.sizeBytes,
+    blobSha256,
+    markdownSha256,
+    originalFilename,
+    mimeType,
+    sizeBytes,
     sourceRevision: null,
     origin: 'faq',
     parentVersionId: cur.id,
-    faq: cur.faq,
+    faq,
     parseStatus: 'parsed',
-    pageMap: cur.pageMap,
-    images: cur.images,
+    pageMap,
+    images,
     embeddingProfileId: base.embeddingProfileId,
   });
-  await kr.insertChunks(deps.db, {
+  const chunks = await ing.buildFaqChunks(deps, doc, jobId, ver.id, signal);
+  await kr.insertChunks(db, {
     baseId: doc.baseId,
     documentId: doc.id,
     versionId: ver.id,
     folderId: doc.folderId,
-    chunks: await ing.buildFaqChunks(deps, doc, jobId, ver.id, signal),
+    chunks,
   });
   await ing.ensureRunning(deps, jobId, signal);
+  const imageProcessingJson = JSON.stringify(knowledgeBaseSettingsSchema.parse(base.settings).imageProcessing);
   const pub = await kr.setCurrentVersion(
-    deps.db,
+    db,
     doc.id,
     ver.id,
     {
       jobId,
       baseId: doc.baseId,
       embeddingProfileId: base.embeddingProfileId,
-      imageProcessingJson: JSON.stringify(knowledgeBaseSettingsSchema.parse(base.settings).imageProcessing),
+      imageProcessingJson,
       expectedCurrentVersionId: cur.id,
       isAborted: () => signal.aborted,
     },
@@ -147,18 +147,17 @@ async function rebuildFaq(deps: ing.KnowledgeDeps, doc: ing.DocRow, jobId: strin
 }
 
 async function runReindex(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSignal): Promise<void> {
+  const { db, logger, knowledgeDir } = deps;
   const p = ing.requirePayload(job);
   if (p.type !== 'reindex') throw new Error('job 类型不是 reindex');
   const docs = p.documentIds?.length
-    ? (await Promise.all(p.documentIds.map((id) => kr.getDocument(deps.db, id)))).filter(
-        (r): r is ing.DocRow => r !== null,
-      )
-    : await ing.listAllPages((c) => kr.listDocuments(deps.db, { baseId: p.baseId, limit: 200, cursor: c }));
+    ? (await Promise.all(p.documentIds.map((id) => kr.getDocument(db, id)))).filter((r): r is ing.DocRow => r !== null)
+    : await ing.listAllPages((c) => kr.listDocuments(db, { baseId: p.baseId, limit: 200, cursor: c }));
 
   let failed = 0;
   for (const [i, doc] of docs.entries()) {
     ing.checkAborted(signal);
-    const skip = (msg: string) => deps.logger.warn({ documentId: doc.id }, msg);
+    const skip = (msg: string) => logger.warn({ documentId: doc.id }, msg);
     try {
       if (p.chunksOnly) {
         if (!doc.currentVersionId) skip('chunksOnly skipped: document has no current version');
@@ -168,7 +167,7 @@ async function runReindex(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: Abor
       const skipReason =
         doc.status === 'disabled' || doc.disabledReason !== null
           ? 'reindex skipped disabled document'
-          : (await kr.hasUnpublishedDraft(deps.db, doc))
+          : (await kr.hasUnpublishedDraft(db, doc))
             ? 'reindex skipped: unpublished draft requires explicit publish'
             : doc.sourceType === 'manual' && doc.contentKind === 'document' && doc.currentVersionId === null
               ? 'reindex skipped: manual document requires explicit ingest'
@@ -184,31 +183,28 @@ async function runReindex(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: Abor
         continue;
       }
       if (!doc.contentHash) throw new Error('文档没有已上传的原件');
-      if (!doc.currentVersionId) await kr.updateDocument(deps.db, doc.id, { status: 'processing' });
-      const data = Buffer.from(
-        await Bun.file(core.knowledgeBlobPath(deps.knowledgeDir, doc.contentHash)).arrayBuffer(),
-      );
+      if (!doc.currentVersionId) await kr.updateDocument(db, doc.id, { status: 'processing' });
+      const data = Buffer.from(await Bun.file(core.knowledgeBlobPath(knowledgeDir, doc.contentHash)).arrayBuffer());
       const snap = doc.sourceConnectionId
-        ? (await kr.getSourceReadSnapshot(deps.db, doc.sourceConnectionId))?.snapshot
+        ? (await kr.getSourceReadSnapshot(db, doc.sourceConnectionId))?.snapshot
         : undefined;
       if (doc.sourceConnectionId && !snap) throw new Error('来源不存在，未发布本次结果');
       await ing.setStep(deps, job.id, `reindex:${i + 1}/${docs.length}`, Math.round((i / docs.length) * 100));
       const wikiVer =
-        doc.contentKind === 'wiki' && doc.currentVersionId ? await kr.getVersion(deps.db, doc.currentVersionId) : null;
+        doc.contentKind === 'wiki' && doc.currentVersionId ? await kr.getVersion(db, doc.currentVersionId) : null;
+      const versionMetadata = {
+        ...(typeof doc.metadata.contentCompleteness === 'string'
+          ? { contentCompleteness: doc.metadata.contentCompleteness }
+          : {}),
+        ...(wikiVer ? { wikiPageId: wikiVer.metadata.wikiPageId, wikiVersionId: wikiVer.metadata.wikiVersionId } : {}),
+      };
       await ing.ingestContent(deps, doc, {
         filename: ing.filenameOf(doc),
         mimeType: doc.mimeType,
         data,
         sourceRevision: null,
         origin: ing.originOf(doc),
-        versionMetadata: {
-          ...(typeof doc.metadata.contentCompleteness === 'string'
-            ? { contentCompleteness: doc.metadata.contentCompleteness }
-            : {}),
-          ...(wikiVer
-            ? { wikiPageId: wikiVer.metadata.wikiPageId, wikiVersionId: wikiVer.metadata.wikiVersionId }
-            : {}),
-        },
+        versionMetadata,
         expectedCurrentVersionId: doc.currentVersionId,
         forbidUnpublishedDraft: true,
         ...(snap ? { sourceSnapshot: snap } : {}),
@@ -219,7 +215,7 @@ async function runReindex(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: Abor
       if (!doc.currentVersionId) await ing.settleDocumentStatus(deps, doc, 'failed');
       if (err instanceof KnowledgeCancelled || err instanceof ProfileMismatch) throw err;
       failed += 1;
-      deps.logger.warn({ err, documentId: doc.id }, 'reindex document failed');
+      logger.warn({ err, documentId: doc.id }, 'reindex document failed');
       if (ing.isRetryableKnowledgeError(err)) throw err;
     }
   }
@@ -236,11 +232,10 @@ async function upsertSourceItem(
   rangeIds: ReadonlySet<string>,
   signal: AbortSignal,
 ): Promise<boolean> {
+  const { db, logger } = deps;
   const data = Buffer.isBuffer(item.content) ? item.content : Buffer.from(item.content.markdown, 'utf8');
-  const [contentHash, existing] = [
-    core.sha256Hex(data),
-    await kr.findSourceDocument(deps.db, source.baseId, source.type, item.sourceId),
-  ];
+  const contentHash = core.sha256Hex(data);
+  const existing = await kr.findSourceDocument(db, source.baseId, source.type, item.sourceId);
   const keepFull = item.completeness === 'summary' && existing?.metadata.contentCompleteness === 'full';
   const patch: repo.knowledge.SourceDocumentPatch = {
     title: item.title,
@@ -254,10 +249,10 @@ async function upsertSourceItem(
       ...(item.completeness && !keepFull ? { contentCompleteness: item.completeness } : {}),
     },
   };
-  if (!existing) await repo.governance.assertKnowledgeDocumentQuota(deps.db, source.baseId);
+  if (!existing) await repo.governance.assertKnowledgeDocumentQuota(db, source.baseId);
   const doc =
     existing ??
-    (await kr.createDocument(deps.db, {
+    (await kr.createDocument(db, {
       baseId: source.baseId,
       folderId: null,
       sourceType: source.type,
@@ -265,12 +260,12 @@ async function upsertSourceItem(
       sourceConnectionId: source.id,
       ...patch,
     }));
-  if (!existing) await repo.governance.notifyKnowledgeDocumentQuota(deps.db, source.baseId);
-  const authDoc = await kr.setDocumentSourceRanges(deps.db, doc.id, [...rangeIds], snapshot, patch);
+  if (!existing) await repo.governance.notifyKnowledgeDocumentQuota(db, source.baseId);
+  const authDoc = await kr.setDocumentSourceRanges(db, doc.id, [...rangeIds], snapshot, patch);
   if (!authDoc) throw new SourceSnapshotStale('来源配置已变化，本轮同步中止');
   if (existing?.contentHash === contentHash) return false;
   if (existing && keepFull) {
-    deps.logger.warn(
+    logger.warn(
       { sourceId: source.id, itemId: item.sourceId, documentId: existing.id },
       'feed summary skipped: existing full text kept',
     );
@@ -292,8 +287,8 @@ async function upsertSourceItem(
           }
         : null;
   if (skip && existing) {
-    deps.logger.warn({ sourceId: source.id, itemId: item.sourceId, documentId: existing.id }, skip.log);
-    await kr.recordSyncItem(deps.db, {
+    logger.warn({ sourceId: source.id, itemId: item.sourceId, documentId: existing.id }, skip.log);
+    await kr.recordSyncItem(db, {
       syncRunId,
       sourceId: source.id,
       rangeId: item.rangeId ?? null,
@@ -328,23 +323,21 @@ async function upsertSourceItem(
 }
 
 async function runSync(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSignal) {
+  const { db, logger } = deps;
   const p = ing.requirePayload(job);
   if (p.type !== 'sync') throw new Error('job 类型不是 sync');
-  const { source, snapshot, connector, ranges, secrets, network } = await loadSourceCtx(
-    deps,
-    p.sourceId,
-    '来源没有启用的范围',
-  );
+  const { source, snapshot, ranges, secrets, network } = await loadSourceCtx(deps, p.sourceId, '来源没有启用的范围');
   if (source.status !== 'active') throw new KnowledgeCancelled();
 
   const stats = { listed: 0, created: 0, updated: 0, disabled: 0, failed: 0 };
-  const [seen, rangeMap] = [new Set<string>(), new Map<string, Set<string>>()];
+  const seen = new Set<string>();
+  const rangeMap = new Map<string, Set<string>>();
   let [complete, hadIssues, lastCp] = [false, false, Date.now()];
   let cursorAfter: Record<string, unknown> = source.cursor;
   const checkpoint = async (cursor: Record<string, unknown>, st: { complete: boolean }) => {
     cursorAfter = cursor;
     complete = st.complete && stats.failed === 0 && !hadIssues;
-    await deps.db
+    await db
       .update(schema.knowledgeSyncRuns)
       .set({ cursorAfter: cursor })
       .where(eq(schema.knowledgeSyncRuns.id, p.syncRunId));
@@ -354,7 +347,7 @@ async function runSync(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSi
     item: SourceItem,
     extra: { status: 'failed' | 'skipped'; code: string; message: string; retryable: boolean },
   ) =>
-    kr.recordSyncItem(deps.db, {
+    kr.recordSyncItem(db, {
       syncRunId: p.syncRunId,
       sourceId: source.id,
       rangeId: item.rangeId ?? null,
@@ -363,8 +356,8 @@ async function runSync(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSi
       ...extra,
     });
   const disableDoc = async (docId: string) => {
-    await kr.updateDocument(deps.db, docId, { status: 'disabled', disabledReason: 'source' });
-    await kr.markWikiStaleByDocument(deps.db, docId);
+    await kr.updateDocument(db, docId, { status: 'disabled', disabledReason: 'source' });
+    await kr.markWikiStaleByDocument(db, docId);
     stats.disabled += 1;
   };
 
@@ -379,19 +372,19 @@ async function runSync(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSi
       ...(network ? { network } : {}),
       onCheckpoint: checkpoint,
     };
-    for await (const item of connector.sync(syncIn)) {
+    for await (const item of syncSource(source.type, syncIn)) {
       ing.checkAborted(signal);
       stats.listed += 1;
       try {
         if (item.failure) {
           hadIssues = true;
           if (item.failure.retryable) stats.failed += 1;
-          deps.logger.warn({ sourceId: source.id, itemId: item.sourceId, code: item.failure.code }, 'sync item failed');
+          logger.warn({ sourceId: source.id, itemId: item.sourceId, code: item.failure.code }, 'sync item failed');
           await recItem(item, { status: item.failure.retryable ? 'failed' : 'skipped', ...item.failure });
           continue;
         }
         if (item.deleted === true) {
-          const ex = await kr.findSourceDocument(deps.db, source.baseId, source.type, item.sourceId);
+          const ex = await kr.findSourceDocument(db, source.baseId, source.type, item.sourceId);
           if (ex && ex.status !== 'disabled') await disableDoc(ex.id);
           continue;
         }
@@ -407,7 +400,7 @@ async function runSync(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSi
           throw err;
         stats.failed += 1;
         hadIssues = true;
-        deps.logger.warn({ err, sourceId: source.id, itemId: item.sourceId }, 'sync item failed');
+        logger.warn({ err, sourceId: source.id, itemId: item.sourceId }, 'sync item failed');
         const retryable = ing.isRetryableKnowledgeError(err);
         await recItem(item, {
           status: 'failed',
@@ -424,9 +417,9 @@ async function runSync(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSi
     const authErr = err instanceof SourceAuthError;
     if (authErr || (err instanceof core.KnowledgeModelError && err.kind === 'auth')) {
       try {
-        await kr.updateSource(deps.db, source.id, { status: 'auth_error' });
+        await kr.updateSource(db, source.id, { status: 'auth_error' });
       } finally {
-        if (authErr) await kr.disableDocumentsBySource(deps.db, source.id);
+        if (authErr) await kr.disableDocumentsBySource(db, source.id);
       }
     }
     throw err;
@@ -435,7 +428,7 @@ async function runSync(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSi
   if (stats.failed > 0) throw new Error(`${stats.failed} 个条目同步失败，游标未推进`);
   if (snapshot.config.syncDeletions === true && complete) {
     const docs = await ing.listAllPages((c) =>
-      kr.listDocuments(deps.db, {
+      kr.listDocuments(db, {
         baseId: source.baseId,
         sourceConnectionId: source.id,
         status: 'ready',
@@ -458,64 +451,52 @@ async function runSourceProbe(
 ): Promise<KnowledgeSourceProbeResult> {
   const p = ing.requirePayload(job);
   if (p.type !== 'source_probe') throw new Error('job 类型不是 source_probe');
-  const { snapshot, connector, ranges, secrets, network } = await loadSourceCtx(
+  const { source, snapshot, ranges, secrets, network } = await loadSourceCtx(
     deps,
     p.sourceId,
     '来源没有启用的范围，无法探测',
-    true,
   );
   const checks: KnowledgeSourceProbeResult['checks'] = [];
   for (const r of ranges) {
     ing.checkAborted(signal);
     try {
-      await connector.probe?.({
+      const range = { kind: r.kind, externalId: r.externalId, ref: r.ref, paths: r.paths };
+      await probeSource(source.type, {
         config: snapshot.config,
         secrets,
-        range: { kind: r.kind, externalId: r.externalId, ref: r.ref, paths: r.paths },
+        range,
         signal,
         ...(network ? { network } : {}),
       });
       checks.push({ rangeId: r.id, ok: true });
     } catch (err) {
       if (err instanceof KnowledgeCancelled || signal.aborted) throw err;
-      checks.push({
-        rangeId: r.id,
-        ok: false,
-        code: err instanceof SourceAuthError ? 'auth_failed' : 'probe_failed',
-        message: ing.describeKnowledgeError(err),
-      });
+      const code = err instanceof SourceAuthError ? 'auth_failed' : 'probe_failed';
+      checks.push({ rangeId: r.id, ok: false, code, message: ing.describeKnowledgeError(err) });
     }
   }
   return { ok: checks.every((c) => c.ok), checks };
 }
 
-async function runCleanup(deps: ing.KnowledgeDeps, signal: AbortSignal): Promise<void> {
+async function runCleanup({ db, knowledgeDir }: ing.KnowledgeDeps, signal: AbortSignal): Promise<void> {
   const { knowledgeDocumentVersions: tVer, knowledgeDocuments: tDocs, knowledgeJobs: tJobs } = schema;
-  const vers = await deps.db.select({ id: tVer.id, blob: tVer.blobSha256 }).from(tVer);
+  const vers = await db.select({ id: tVer.id, blob: tVer.blobSha256 }).from(tVer);
   const blobs = new Set(vers.map((r) => r.blob));
-  for (const r of await deps.db.selectDistinct({ blob: tDocs.contentHash }).from(tDocs)) if (r.blob) blobs.add(r.blob);
-  for (const { payload } of await deps.db
+  for (const r of await db.selectDistinct({ blob: tDocs.contentHash }).from(tDocs)) if (r.blob) blobs.add(r.blob);
+  const activeJobs = await db
     .select({ payload: tJobs.payload })
     .from(tJobs)
-    .where(inArray(tJobs.status, ['queued', 'running'])))
+    .where(inArray(tJobs.status, ['queued', 'running']));
+  for (const { payload } of activeJobs)
     if (isRecord(payload.input) && typeof payload.input.blobSha256 === 'string') blobs.add(payload.input.blobSha256);
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  const isBlobRef = async (sha: string) =>
-    (
-      await deps.db.execute<{ ok: boolean }>(sql`
-        select (
-          exists (select 1 from ${tVer} where ${tVer.blobSha256} = ${sha})
-          or exists (select 1 from ${tDocs} where ${tDocs.contentHash} = ${sha})
-          or exists (select 1 from ${tJobs} where ${tJobs.status} in ('queued', 'running') and ${tJobs.payload}->'input'->>'blobSha256' = ${sha})
-        ) as ok
-      `)
-    )[0]?.ok === true;
-  const isVerRef = async (verId: string) =>
-    (
-      await deps.db.execute<{ ok: boolean }>(
-        sql`select exists (select 1 from ${tVer} where ${tVer.id} = ${verId}) as ok`,
-      )
-    )[0]?.ok === true;
+  const exists = async (q: ReturnType<typeof sql>) => (await db.execute<{ ok: boolean }>(q))[0]?.ok === true;
+  const isBlobRef = (sha: string) =>
+    exists(sql`select (exists (select 1 from ${tVer} where ${tVer.blobSha256} = ${sha})
+      or exists (select 1 from ${tDocs} where ${tDocs.contentHash} = ${sha})
+      or exists (select 1 from ${tJobs} where ${tJobs.status} in ('queued', 'running') and ${tJobs.payload}->'input'->>'blobSha256' = ${sha})) as ok`);
+  const isVerRef = (verId: string) =>
+    exists(sql`select exists (select 1 from ${tVer} where ${tVer.id} = ${verId}) as ok`);
   const prune = async (
     root: string,
     keep: Set<string>,
@@ -534,8 +515,8 @@ async function runCleanup(deps: ing.KnowledgeDeps, signal: AbortSignal): Promise
       }
     }
   };
-  await prune(core.knowledgeBlobsRoot(deps.knowledgeDir), blobs, false, isBlobRef);
-  await prune(core.knowledgeDocsRoot(deps.knowledgeDir), new Set(vers.map((r) => r.id)), true, isVerRef);
+  await prune(core.knowledgeBlobsRoot(knowledgeDir), blobs, false, isBlobRef);
+  await prune(core.knowledgeDocsRoot(knowledgeDir), new Set(vers.map((r) => r.id)), true, isVerRef);
 }
 
 export async function runKnowledgeJob(

@@ -9,12 +9,12 @@ const optStatus = (v: unknown, l: string) =>
   v === undefined || typeof v === 'string' || (typeof v === 'number' && Number.isInteger(v)) ? v : K.badSchema(l);
 
 const parseDoc = (raw: unknown, l: string) => {
-  const o = K.asObj(raw, l);
+  const o = K.reqObj(raw, l, ['type', 'title']);
   return {
     id: posInt(o.id, l),
-    type: K.reqStr(o.type, l),
+    type: o.type,
     slug: K.optStr(o.slug),
-    title: K.reqStr(o.title, l),
+    title: o.title,
     status: optStatus(o.status, l),
     updatedAt: K.optStr(o.content_updated_at),
     format: K.optStr(o.format),
@@ -26,10 +26,8 @@ const parseDoc = (raw: unknown, l: string) => {
 
 const parseList = (raw: unknown) => {
   const o = K.asObj(raw, 'yuque docs');
-  const [data, total] = [
-    K.asArr(o.data, 'yuque docs').map((x) => parseDoc(x, 'yuque docs')),
-    K.optNum(K.rec(o.meta)?.total),
-  ];
+  const data = K.asArr(o.data, 'yuque docs').map((x) => parseDoc(x, 'yuque docs'));
+  const total = K.optNum(K.rec(o.meta)?.total);
   if (total !== undefined && (!Number.isSafeInteger(total) || total < 0)) K.badSchema('yuque docs');
   return { data, total };
 };
@@ -45,9 +43,8 @@ async function initYuque(config: K.SourceConfig, signal?: AbortSignal) {
   const parsed = Number(val);
   if (!Number.isSafeInteger(parsed)) throw new Error(`yuque repoId is not a safe integer: ${val}`);
   const token = K.reqVal(config.credentials.apiToken, 'yuque credentials.apiToken is required');
-  const [base, net] = [K.trimSlash(config.url.trim() || YUQUE_API), K.netOpts(config)];
-  await K.validateSourceUrl(base, net);
-  return { base, repoId: String(parsed), http: K.createClient(base, { 'x-auth-token': token }, net, signal) };
+  const { base, http } = await K.authClient(config.url.trim() || YUQUE_API, { 'x-auth-token': token }, config, signal);
+  return { base, repoId: String(parsed), http };
 }
 
 export async function readYuque({ config, signal, col }: K.ReadCtx): Promise<void> {
@@ -91,13 +88,17 @@ export async function readYuque({ config, signal, col }: K.ReadCtx): Promise<voi
   );
 
   for (const s of summaries) {
-    const [extId, title] = [`yuque:doc:${s.id}`, s.title.trim() || 'Untitled'];
-    if (s.type !== 'Doc') {
-      col.failRaw(extId, title, 'skipped', `unsupported yuque doc type ${s.type}`);
-      continue;
-    }
-    if (!isPub(s.status)) {
-      col.failRaw(extId, title, 'skipped', `yuque doc ${s.id} is not published`);
+    const extId = `yuque:doc:${s.id}`;
+    const title = s.title.trim() || 'Untitled';
+    const skip = (type: string, status: string | number | undefined) =>
+      type !== 'Doc'
+        ? `unsupported yuque doc type ${type}`
+        : !isPub(status)
+          ? `yuque doc ${s.id} is not published`
+          : null;
+    const sReason = skip(s.type, s.status);
+    if (sReason) {
+      col.failRaw(extId, title, 'skipped', sReason);
       continue;
     }
     await col.guard(extId, title, signal, async () => {
@@ -106,18 +107,15 @@ export async function readYuque({ config, signal, col }: K.ReadCtx): Promise<voi
         'yuque doc',
       );
       if (d.id !== s.id) throw new Error(`yuque detail id ${d.id} did not match listed doc ${s.id}`);
-      if (d.type !== 'Doc') return col.failRaw(extId, title, 'skipped', `unsupported yuque doc type ${d.type}`);
-      if (!isPub(d.status ?? s.status))
-        return col.failRaw(extId, title, 'skipped', `yuque doc ${s.id} is not published`);
+      const dReason = skip(d.type, d.status ?? s.status);
+      if (dReason) return col.failRaw(extId, title, 'skipped', dReason);
       const clean = K.sanitizeSegment(d.title.trim() || title, String(s.id));
-      const [path, slug, rev] = [
-        col.uniquePath(`${clean}.md`, String(s.id)),
-        d.slug ?? s.slug,
-        d.updatedAt ?? s.updatedAt,
-      ];
+      const path = col.uniquePath(`${clean}.md`, String(s.id));
+      const slug = d.slug ?? s.slug;
       const url = d.bookNs && slug ? `${ctx.base}/${K.encodeSegments(d.bookNs)}/${K.enc(slug)}` : '';
-      const [body, html] = [d.body?.trim() ? d.body : undefined, d.bodyHtml?.trim() ? d.bodyHtml : undefined];
-      const meta = { url, ...(rev ? { rev } : {}) };
+      const body = d.body?.trim() ? d.body : undefined;
+      const html = d.bodyHtml?.trim() ? d.bodyHtml : undefined;
+      const meta = { url, rev: d.updatedAt ?? s.updatedAt };
       if (d.format === 'markdown' || d.format === 'lake') {
         if (body) col.md(extId, clean, path, body, meta);
         else if (html) col.bin(extId, clean, path, Buffer.from(html, 'utf8'), 'text/html', meta);
@@ -133,8 +131,7 @@ export async function readYuque({ config, signal, col }: K.ReadCtx): Promise<voi
 
 export async function probeYuque(config: K.SourceConfig, signal?: AbortSignal): Promise<void> {
   const ctx = await initYuque(config, signal);
-  const d = K.asObj((await ctx.http.obj('/api/v2/user', 'yuque user')).data, 'yuque user');
+  const d = K.reqObj((await ctx.http.obj('/api/v2/user', 'yuque user')).data, 'yuque user', ['login']);
   posInt(d.id, 'yuque user');
-  K.reqStr(d.login, 'yuque user');
   await ctx.http.json(`/api/v2/repos/${ctx.repoId}/docs?offset=0&limit=1`, parseList, 'yuque docs');
 }

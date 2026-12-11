@@ -2,41 +2,30 @@ import { isRecord } from '@agentport/core/record';
 
 import * as K from './connector-kit.js';
 
-const [BASE, BLOCK_PAGE_SIZE] = ['https://api.dingtalk.com', 100];
-const BINARY_MIME: Record<string, string | undefined> = {
-  pdf: K.BIN_MIME['.pdf'],
-  docx: K.BIN_MIME['.docx'],
-  pptx: K.BIN_MIME['.pptx'],
-  xlsx: K.BIN_MIME['.xlsx'],
-};
+const [BASE, BLOCK_PAGE] = ['https://api.dingtalk.com', 100];
+const BINARY_MIME: Record<string, string | undefined> = Object.fromEntries(
+  ['pdf', 'docx', 'pptx', 'xlsx'].map((e) => [e, K.BIN_MIME[`.${e}`]]),
+);
 
 const parseNode = (raw: unknown, l: string) => {
-  const o = K.asObj(raw, l);
-  const rev = K.idStr(o.modifiedTimestamp).trim() || K.optStr(o.modifiedTime)?.trim() || '';
-  return {
-    nodeId: K.reqStr(o.nodeId, l) || K.badSchema(l),
-    workspaceId: K.optStr(o.workspaceId),
-    name: K.optStr(o.name),
-    type: K.optStr(o.type),
-    category: K.optStr(o.category),
-    extension: K.optStr(o.extension),
-    url: K.optStr(o.url),
-    hasChildren: K.optBool(o.hasChildren),
-    revision: rev || undefined,
-  };
+  const o = K.reqObj(raw, l, ['nodeId']);
+  if (!o.nodeId) K.badSchema(l);
+  return o;
 };
 type Node = ReturnType<typeof parseNode>;
+const nodeRev = (n: Node) => K.idStr(n.modifiedTimestamp).trim() || K.optStr(n.modifiedTime)?.trim() || undefined;
 
 async function authenticate(config: K.SourceConfig, signal?: AbortSignal) {
-  const clientId = K.reqVal(config.settings.clientId, 'dingtalk settings.clientId is required');
-  const operatorId = K.reqVal(config.settings.operatorUnionId, 'dingtalk settings.operatorUnionId is required');
+  const { settings: s, credentials: c } = config;
+  const clientId = K.reqVal(s.clientId, 'dingtalk settings.clientId is required');
+  const operatorId = K.reqVal(s.operatorUnionId, 'dingtalk settings.operatorUnionId is required');
   const rangeKind = K.oneOf(
-    config.settings.rangeKind,
+    s.rangeKind,
     ['dingtalk_workspace', 'dingtalk_node'] as const,
     'invalid dingtalk rangeKind',
   );
-  const resourceId = K.reqVal(config.settings.resourceId, 'dingtalk settings.resourceId is required');
-  const appSecret = K.reqVal(config.credentials.clientSecret, 'dingtalk credentials.clientSecret is required');
+  const resourceId = K.reqVal(s.resourceId, 'dingtalk settings.resourceId is required');
+  const appSecret = K.reqVal(c.clientSecret, 'dingtalk credentials.clientSecret is required');
   const net = K.netOpts(config);
   const tokObj = await K.postJson(
     `${BASE}/v1.0/oauth2/accessToken`,
@@ -51,32 +40,31 @@ async function authenticate(config: K.SourceConfig, signal?: AbortSignal) {
 }
 type Auth = Awaited<ReturnType<typeof authenticate>>;
 
-const isFolder = (n: Node) => n.type?.toUpperCase() === 'FOLDER';
+const isFolder = (n: Node) => K.str(n.type).toUpperCase() === 'FOLDER';
 const isOnline = (n: Node) =>
-  n.type?.toUpperCase() === 'FILE' && n.category?.toUpperCase() === 'ALIDOC' && n.extension?.toLowerCase() === 'adoc';
+  K.str(n.type).toUpperCase() === 'FILE' &&
+  K.str(n.category).toUpperCase() === 'ALIDOC' &&
+  K.str(n.extension).toLowerCase() === 'adoc';
 const isUploaded = (n: Node) =>
-  n.type?.toUpperCase() === 'FILE' &&
-  n.category?.toUpperCase() === 'DOCUMENT' &&
-  BINARY_MIME[n.extension?.toLowerCase() ?? ''] !== undefined;
-const inWs = (n: Node, wsId: string) => !n.workspaceId || !wsId || n.workspaceId === wsId;
+  K.str(n.type).toUpperCase() === 'FILE' &&
+  K.str(n.category).toUpperCase() === 'DOCUMENT' &&
+  BINARY_MIME[K.str(n.extension).toLowerCase()] !== undefined;
+const inWs = (n: Node, wsId: string) => !K.optStr(n.workspaceId) || !wsId || n.workspaceId === wsId;
 
 const listChildren = (a: Auth, parentNodeId: string, firstOnly = false) =>
   K.paginate(
     'dingtalk wiki pagination',
     '',
     async (tok) => {
+      const l = 'dingtalk wiki nodes';
       const o = await a.http.obj(
         `/v2.0/wiki/nodes?${K.qs({ parentNodeId, operatorId: a.operatorId, maxResults: 50, nextToken: tok })}`,
-        'dingtalk wiki nodes',
+        l,
       );
-      const [items, next] = [
-        K.asArr(o.nodes, 'dingtalk wiki nodes').map((n) => parseNode(n, 'dingtalk wiki nodes')),
-        K.optStr(o.nextToken)?.trim() ?? '',
-      ];
-      if (!items.length && next) throw new Error('dingtalk wiki nodes returned an empty page with a nextToken');
-      return { items, next, hasMore: !firstOnly && Boolean(next) };
+      const next = K.optStr(o.nextToken)?.trim() ?? '';
+      return { items: K.asArr(o.nodes, l).map((n) => parseNode(n, l)), next, hasMore: Boolean(next) };
     },
-    { cursorName: 'nextToken' },
+    { cursorName: 'nextToken', firstOnly, rejectEmpty: 'dingtalk wiki nodes returned an empty page with a nextToken' },
   );
 
 async function queryDentry(a: Auth, url: string) {
@@ -85,17 +73,13 @@ async function queryDentry(a: Auth, url: string) {
       .dentry,
   );
   if (!d) throw K.itemErr('dingtalk document metadata had no dentry', 'invalid_response');
-  return {
-    docKey: K.optStr(d.docKey),
-    dentryUuid: K.optStr(d.dentryUuid),
-    spaceId: K.idStr(d.spaceId).trim(),
-    dentryId: K.idStr(d.dentryId).trim(),
-  };
+  return d;
 }
 
-async function resolveStorage(a: Auth, d: Awaited<ReturnType<typeof queryDentry>>) {
-  if (/^\d+$/.test(d.spaceId) && /^\d+$/.test(d.dentryId)) return { spaceId: d.spaceId, dentryId: d.dentryId };
-  const uuid = d.dentryUuid?.trim() ?? '';
+async function resolveStorage(a: Auth, d: Record<string, unknown>) {
+  const [sid, did] = [K.idStr(d.spaceId).trim(), K.idStr(d.dentryId).trim()];
+  if (/^\d+$/.test(sid) && /^\d+$/.test(did)) return { spaceId: sid, dentryId: did };
+  const uuid = K.str(d.dentryUuid).trim();
   if (!uuid) throw K.itemErr('dingtalk document has no storage location', 'missing_storage_id');
   const o = await a.http.obj(
     `/v2.0/doc/dentries/${K.enc(uuid)}/queryDentryId?${K.qs({ operatorId: a.operatorId })}`,
@@ -144,27 +128,29 @@ function renderInlines(value: unknown): string {
   if (value == null) return '';
   if (!Array.isArray(value)) throw K.itemErr('dingtalk inline children were not an array', 'unsupported_block');
   let out = '';
-  for (const child of value) {
-    if (!isRecord(child)) throw K.itemErr('dingtalk inline element was not an object', 'unsupported_block');
-    if (typeof child.blockType === 'string')
-      throw K.itemErr(`unsupported nested block ${child.blockType} inside inline content`, 'unsupported_block');
-    const [props, type] = [K.rec(child.properties), K.str(child.elementType).toLowerCase()];
+  for (const ch of value) {
+    if (!isRecord(ch)) throw K.itemErr('dingtalk inline element was not an object', 'unsupported_block');
+    if (typeof ch.blockType === 'string')
+      throw K.itemErr(`unsupported nested block ${ch.blockType} inside inline content`, 'unsupported_block');
+    const props = K.rec(ch.properties);
+    const type = K.str(ch.elementType).toLowerCase();
     if (type === '' || type === 'text') {
-      let t = escText(K.str(child.text));
-      if (t) {
-        if (K.str(child.fonts).toLowerCase() === 'monospace') t = `\`${t}\``;
-        if (child.bold === true) t = `**${t}**`;
-        if (child.italic === true) t = `*${t}*`;
-        if (child.strike === true || child.stike === true) t = `~~${t}~~`;
-        out += t;
-      }
+      const t = escText(K.str(ch.text));
+      if (t)
+        out += K.wrapMd(
+          t,
+          K.str(ch.fonts).toLowerCase() === 'monospace',
+          ch.bold === true,
+          ch.italic === true,
+          ch.strike === true || ch.stike === true,
+        );
     } else if (type === 'sticker') out += escText(K.str(props?.code));
     else if (type === 'image') {
       const src = safeUrl(K.str(props?.src));
       if (!src) throw K.itemErr('dingtalk image element had no usable source', 'unsupported_block');
       out += `![image](${src})`;
     } else if (type === 'link') {
-      const [label, href] = [renderInlines(child.children) || escText(K.str(child.text)), safeUrl(K.str(props?.href))];
+      const [label, href] = [renderInlines(ch.children) || escText(K.str(ch.text)), safeUrl(K.str(props?.href))];
       out += href ? `[${label}](${href})` : label;
     } else throw K.itemErr(`unsupported dingtalk inline element type ${type}`, 'unsupported_block');
   }
@@ -179,7 +165,8 @@ function cellText(v: unknown): string {
 
 function renderBlock(value: unknown): string {
   if (!isRecord(value)) throw K.itemErr('dingtalk block was not an object', 'invalid_response');
-  const [type, sub] = [K.str(value.blockType).toLowerCase(), (k: string) => K.rec(value[k])];
+  const type = K.str(value.blockType).toLowerCase();
+  const sub = (k: string) => K.rec(value[k]);
   const textOf = (k: string) => renderInlines(value.children) || escText(K.str(sub(k)?.text));
 
   if (type === 'paragraph') {
@@ -204,35 +191,33 @@ function renderBlock(value: unknown): string {
     const list = sub(ordered ? 'orderedList' : 'unorderedList');
     const text = renderInlines(value.children) || escText(K.str(list?.text));
     if (!text) throw K.itemErr('dingtalk list block had no readable text', 'unsupported_block');
-    const [indent, marker] = ['  '.repeat(levelOf(K.rec(list?.list)?.level ?? 0)), ordered ? '1. ' : '- '];
+    const indent = '  '.repeat(levelOf(K.rec(list?.list)?.level ?? 0));
+    const marker = ordered ? '1. ' : '- ';
     const [first = '', ...rest] = text.split('\n');
+    const pad = `${indent}${' '.repeat(marker.length)}`;
     return `${indent}${marker}${first}\n${rest
       .filter((l) => l.trim())
-      .map((l) => `${indent}${' '.repeat(marker.length)}${l}\n`)
+      .map((l) => `${pad}${l}\n`)
       .join('')}`;
   }
   if (type === 'code') {
     const code = sub('code');
     const text = K.str(code?.text);
     if (!text) throw K.itemErr('dingtalk code block was empty', 'unsupported_block');
-    const [title, syntax] = [
-      K.str(code?.title)
-        .replace(/[\r\n]+/g, ' ')
-        .trim(),
-      K.str(code?.syntax)
-        .replace(/[`\r\n]/g, '')
-        .trim(),
-    ];
+    const title = K.str(code?.title)
+      .replace(/[\r\n]+/g, ' ')
+      .trim();
+    const syntax = K.str(code?.syntax)
+      .replace(/[`\r\n]/g, '')
+      .trim();
     const fence = '`'.repeat(Math.max(3, text.split(/[^`]+/).reduce((m, r) => Math.max(m, r.length), 0) + 1));
     return `${title ? `**${escText(title)}**\n\n` : ''}${fence}${syntax}\n${text}${text.endsWith('\n') ? '' : '\n'}${fence}\n\n`;
   }
   if (type === 'table') {
     const cells = sub('table')?.cells;
     if (!Array.isArray(cells)) return '';
-    const md = K.renderMarkdownTable(
-      cells.map((r) => (Array.isArray(r) ? r.map(cellText) : [])),
-      (c) => c.replace(/\r?\n/g, '<br>').replace(/\|/g, '\\|'),
-    );
+    const rows = cells.map((r) => (Array.isArray(r) ? r.map(cellText) : []));
+    const md = K.renderMarkdownTable(rows, (c) => c.replace(/\r?\n/g, '<br>').replace(/\|/g, '\\|'));
     return md ? `${md}\n\n` : '';
   }
   if (type === 'attachment') {
@@ -241,26 +226,24 @@ function renderBlock(value: unknown): string {
       .replace(/[\r\n]+/g, ' ')
       .trim();
     if (!name) throw K.itemErr('dingtalk attachment block had no name', 'unsupported_block');
-    const size = typeof att?.size === 'number' ? att.size : 0;
-    return `Attachment: ${escText(name)}${size > 0 ? ` (${size} bytes)` : ''}\n\n`;
+    return `Attachment: ${escText(name)}${typeof att?.size === 'number' && att.size > 0 ? ` (${att.size} bytes)` : ''}\n\n`;
   }
   throw K.itemErr(`unsupported dingtalk block type ${type || '(missing)'}`, 'unsupported_block');
 }
 
 async function readOnlineDoc(a: Auth, node: Node, firstOnly = false) {
-  const url = node.url?.trim() ?? '';
+  const url = K.str(node.url).trim();
   if (!url) throw K.itemErr('dingtalk node has no document URL', 'missing_node_url');
-  const docKey = (await queryDentry(a, url)).docKey?.trim() ?? '';
+  const docKey = K.str((await queryDentry(a, url)).docKey).trim();
   if (!docKey) throw K.itemErr('dingtalk document metadata had no docKey', 'missing_document_key');
-
   const [seenIds, seenPages] = [K.once(), K.once()];
   const blocks = await K.paginate(
     'dingtalk document block pagination',
     0,
     async (page) => {
-      const start = page * BLOCK_PAGE_SIZE;
+      const start = page * BLOCK_PAGE;
       const o = await a.http.obj(
-        `/v1.0/doc/suites/documents/${K.enc(docKey)}/blocks?${K.qs({ operatorId: a.operatorId, startIndex: start, endIndex: start + BLOCK_PAGE_SIZE - 1 })}`,
+        `/v1.0/doc/suites/documents/${K.enc(docKey)}/blocks?${K.qs({ operatorId: a.operatorId, startIndex: start, endIndex: start + BLOCK_PAGE - 1 })}`,
         'dingtalk document blocks',
       );
       const result = K.rec(o.result);
@@ -272,9 +255,9 @@ async function readOnlineDoc(a: Auth, node: Node, firstOnly = false) {
         const id = K.idStr(K.rec(b)?.id).trim();
         if (id && !seenIds(id)) throw new Error(`dingtalk document repeated block id ${id}`);
       }
-      return { items: data, next: page + 1, hasMore: !firstOnly && data.length >= BLOCK_PAGE_SIZE };
+      return { items: data, next: page + 1, hasMore: data.length >= BLOCK_PAGE };
     },
-    { cursorName: 'page' },
+    { cursorName: 'page', firstOnly },
   );
   if (firstOnly) return '';
   const md = K.normMd(blocks.map(renderBlock).join(''));
@@ -309,10 +292,12 @@ async function resolveRoot(a: Auth) {
 
 export async function readDingtalk({ config, signal, col }: K.ReadCtx): Promise<void> {
   const auth = await authenticate(config, signal);
-  const [root, seenFolder] = [await resolveRoot(auth), K.once()];
+  const root = await resolveRoot(auth);
+  const seenFolder = K.once();
 
   const emitNode = async (node: Node, pre: string[]): Promise<void> => {
-    const [name, id] = [K.sanitizeSegment(node.name?.trim() ?? '', node.nodeId), `dingtalk:node:${node.nodeId}`];
+    const name = K.sanitizeSegment(K.str(node.name).trim(), node.nodeId);
+    const id = `dingtalk:node:${node.nodeId}`;
     if (!inWs(node, root.workspaceId))
       return col.failRaw(id, name, 'invalid_response', 'dingtalk node belongs to another workspace');
     const visitKids = async () => {
@@ -321,44 +306,34 @@ export async function readDingtalk({ config, signal, col }: K.ReadCtx): Promise<
     };
     if (isFolder(node)) return visitKids();
     await col.guard(id, name, signal, async () => {
-      const meta = {
-        ...(node.url?.trim() ? { url: node.url.trim() } : {}),
-        ...(node.revision ? { rev: node.revision } : {}),
-      };
+      const meta = { url: K.optStr(node.url)?.trim(), rev: nodeRev(node) };
       if (isOnline(node))
-        col.md(id, name, col.path(pre, `${name}.md`, node.nodeId), await readOnlineDoc(auth, node), meta);
-      else if (isUploaded(node)) {
-        const [ext, nodeUrl] = [node.extension?.toLowerCase() ?? '', node.url?.trim() ?? ''];
-        if (!nodeUrl) throw K.itemErr('dingtalk node has no document URL', 'missing_node_url');
-        const storage = await resolveStorage(auth, await queryDentry(auth, nodeUrl));
-        let dl: { bytes: Buffer; contentType: string | null } | undefined;
-        let lastErr: unknown;
-        for (let i = 0; i < 2; i += 1) {
-          try {
-            const info = await requestDownloadInfo(auth, storage);
-            dl = await K.fetchDownload(config, info.url, info.headers, signal, 'dingtalk document');
-            break;
-          } catch (err) {
-            K.rethrowAuth(err);
-            if (err instanceof K.SourceItemError || K.isAbort(err, signal)) throw err;
-            lastErr = err;
-          }
-        }
-        if (!dl) throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
-        const title = K.titleWithExt(name, ext);
-        col.bin(
-          id,
-          title,
-          col.path(pre, title, node.nodeId),
-          dl.bytes,
-          BINARY_MIME[ext] ?? K.declaredMime(dl.contentType) ?? 'application/octet-stream',
-          meta,
-        );
-      } else
+        return col.md(id, name, col.path(pre, `${name}.md`, node.nodeId), await readOnlineDoc(auth, node), meta);
+      if (!isUploaded(node))
         throw K.itemErr(
-          `unsupported dingtalk node type ${node.type ?? ''}/${node.category ?? ''}/${node.extension ?? ''}`,
+          `unsupported dingtalk node type ${K.str(node.type)}/${K.str(node.category)}/${K.str(node.extension)}`,
           'unsupported_type',
         );
+      const [ext, nodeUrl] = [K.str(node.extension).toLowerCase(), K.str(node.url).trim()];
+      if (!nodeUrl) throw K.itemErr('dingtalk node has no document URL', 'missing_node_url');
+      const storage = await resolveStorage(auth, await queryDentry(auth, nodeUrl));
+      let dl: { bytes: Buffer; contentType: string | null } | undefined;
+      let lastErr: unknown;
+      for (let i = 0; i < 2; i += 1) {
+        try {
+          const info = await requestDownloadInfo(auth, storage);
+          dl = await K.fetchDownload(config, info.url, info.headers, signal, 'dingtalk document');
+          break;
+        } catch (err) {
+          K.rethrowAuth(err);
+          if (err instanceof K.SourceItemError || K.isAbort(err, signal)) throw err;
+          lastErr = err;
+        }
+      }
+      if (!dl) throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+      const title = K.titleWithExt(name, ext);
+      const mime = BINARY_MIME[ext] ?? K.declaredMime(dl.contentType) ?? 'application/octet-stream';
+      col.bin(id, title, col.path(pre, title, node.nodeId), dl.bytes, mime, meta);
     });
     if (node.hasChildren === true) await visitKids();
   };

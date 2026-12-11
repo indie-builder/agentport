@@ -40,19 +40,13 @@ const strArgs = (a: unknown) => (Array.isArray(a) ? a.filter((v): v is string =>
 const strVal = (v: unknown) => (typeof v === 'string' ? v : '');
 const selfMcp = (u: string, id: string) => `${u.replace(/\/$/, '')}${S.mcpEndpointPath(id)}`;
 const exportUrl = (v: string) => {
-  try {
-    const u = new URL(v);
-    if (u.username || u.password) {
-      u.username = '';
-      u.password = '';
-      return u.toString();
-    }
-  } catch {}
-  return v;
+  const u = URL.parse(v);
+  if (!u || (!u.username && !u.password)) return v;
+  u.username = u.password = '';
+  return u.toString();
 };
 const managedEntry = (r: Pick<ServerRow, 'id' | 'name' | 'description' | 'kind'>, selfUrl: string) => {
-  const url = selfMcp(selfUrl, r.id);
-  const env = r.kind === 'knowledge' ? S.knowledgeTokenEnv(r.name) : ddToken(r.name);
+  const [url, env] = [selfMcp(selfUrl, r.id), r.kind === 'knowledge' ? S.knowledgeTokenEnv(r.name) : ddToken(r.name)];
   return {
     server: { name: r.name, description: r.description, kind: 'http' as const, url, secretKeys: [env] },
     mcp: { type: 'http' as const, url, headers: { Authorization: `Bearer \${${env}}` } },
@@ -116,17 +110,19 @@ export function toPreviewEntry(r: ServerRow, selfUrl: string): S.McpJsonArtifact
 export async function authExportedServers(db: Database, allServers: readonly ServerRow[], auth?: PkgAuth) {
   const ddSlugBySrv = new Map<string, string>();
   for (const s of allServers) {
-    if (s.kind === 'data_domain') {
-      const domId = strVal(s.config.dataDomainId);
-      const dom = domId ? await repo.platform.getDataDomain(db, domId) : null;
-      if (!dom) C.fail('CONFLICT', '该专家绑定的数据域已不存在，无法导出；请重新选择数据域');
-      await authResources(auth, 'data_domain', [dom]);
-      ddSlugBySrv.set(s.id, dom.slug);
-    } else if (s.kind === 'knowledge') {
-      const kbId = strVal(s.config.knowledgeBaseId);
-      const kb = kbId ? await repo.knowledge.getBase(db, kbId) : null;
-      if (!kb) C.fail('CONFLICT', '该专家绑定的知识库已不存在，无法导出；请重新选择知识库');
-      await authResources(auth, 'knowledge_base', [kb]);
+    if (s.kind === 'data_domain' || s.kind === 'knowledge') {
+      const isDd = s.kind === 'data_domain';
+      const refId = strVal(s.config[isDd ? 'dataDomainId' : 'knowledgeBaseId']);
+      const target = refId
+        ? await (isDd ? repo.platform.getDataDomain(db, refId) : repo.knowledge.getBase(db, refId))
+        : null;
+      if (!target)
+        C.fail(
+          'CONFLICT',
+          `该专家绑定的${isDd ? '数据域' : '知识库'}已不存在，无法导出；请重新选择${isDd ? '数据域' : '知识库'}`,
+        );
+      await authResources(auth, isDd ? 'data_domain' : 'knowledge_base', [target]);
+      if (isDd) ddSlugBySrv.set(s.id, target.slug);
     } else await authResources(auth, 'server', [s]);
   }
   return ddSlugBySrv;
@@ -138,9 +134,11 @@ export async function resolveImportedServers(
   opts: { nodeEnv: string; selfUrl: string; privateHostAllowlist?: string | undefined },
   auth?: PkgAuth,
 ) {
-  const preAuthorizedServers = new Set<string>();
-  const ddEntries = pkgServers.filter(isDataDomainPackageServer);
-  const ddResolvedBySrvName = new Map<string, ServerRow>();
+  const [preAuthorizedServers, ddEntries, ddResolved] = [
+    new Set<string>(),
+    pkgServers.filter(isDataDomainPackageServer),
+    new Map<string, ServerRow>(),
+  ];
   if (ddEntries.length) {
     const [domRows, ddSrvRows] = await Promise.all([
       db
@@ -152,8 +150,10 @@ export async function resolveImportedServers(
         .from(servers)
         .where(and(inArray(servers.name, [...new Set(ddEntries.map((e) => e.name))]), eq(servers.kind, 'data_domain'))),
     ]);
-    const domBySlug = new Map(domRows.map((d) => [d.slug, d]));
-    const srvByName = new Map(ddSrvRows.map((s) => [s.name, s]));
+    const [domBySlug, srvByName] = [
+      new Map(domRows.map((d) => [d.slug, d])),
+      new Map(ddSrvRows.map((s) => [s.name, s])),
+    ];
     for (const e of ddEntries) {
       const slug = ddSlugOf(e);
       const [dom, srv] = [domBySlug.get(slug), srvByName.get(e.name)];
@@ -161,12 +161,11 @@ export async function resolveImportedServers(
         C.fail('INVALID_REFERENCE', `目标环境缺少对应数据域：${slug}，请先创建对应数据域后再导入`);
       await authResources(auth, 'data_domain', [dom]);
       preAuthorizedServers.add(srv.id);
-      ddResolvedBySrvName.set(e.name, srv);
+      ddResolved.set(e.name, srv);
     }
   }
-
   const srvEntries = pkgServers.map((e) => {
-    const ddSrv = ddResolvedBySrvName.get(e.name);
+    const ddSrv = ddResolved.get(e.name);
     if (ddSrv)
       return {
         input: {
@@ -197,7 +196,6 @@ export async function resolveImportedServers(
       dataDomain: false,
     };
   });
-
   const knownKb = new Map<string, string>();
   const kbNames = srvEntries.filter((e) => e.knowledge).map((e) => e.input.name);
   if (kbNames.length) {
@@ -207,12 +205,13 @@ export async function resolveImportedServers(
       .where(and(inArray(servers.name, kbNames), eq(servers.kind, 'knowledge')));
     for (const r of rows) {
       knownKb.set(r.name, selfMcp(opts.selfUrl, r.id));
-      if (typeof r.config.knowledgeBaseId === 'string') {
-        const kb = await repo.knowledge.getBase(db, r.config.knowledgeBaseId);
-        if (kb) {
-          await authResources(auth, 'knowledge_base', [kb]);
-          preAuthorizedServers.add(r.id);
-        }
+      const kb =
+        typeof r.config.knowledgeBaseId === 'string'
+          ? await repo.knowledge.getBase(db, r.config.knowledgeBaseId)
+          : null;
+      if (kb) {
+        await authResources(auth, 'knowledge_base', [kb]);
+        preAuthorizedServers.add(r.id);
       }
     }
   }

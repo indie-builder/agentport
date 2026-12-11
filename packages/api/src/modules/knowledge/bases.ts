@@ -32,6 +32,8 @@ const supportsImg = (p: ImgCap) =>
     model: p.model,
     supportsImageInput: p.imageInputEnabled,
   });
+const encryptKey = (c: Ctx, apiKey: string | null | undefined) =>
+  apiKey === undefined ? undefined : apiKey ? C.encryptSecrets({ apiKey }, c.config.APP_SECRET_KEY) : null;
 
 async function validateProfiles(
   c: Ctx,
@@ -370,7 +372,7 @@ export const modelProfileHandlers = {
   create: H.modelProfiles.create.handler(async ({ input: { body: b }, context: c }) => {
     assertImgCap(b);
     await assertUrl(c, b.endpointUrl);
-    const secretsEncrypted = b.apiKey ? await C.encryptSecrets({ apiKey: b.apiKey }, c.config.APP_SECRET_KEY) : null;
+    const secretsEncrypted = (await encryptKey(c, b.apiKey)) ?? null;
     const dimensions = b.kind === 'embedding' ? S.KNOWLEDGE_EMBEDDING_DIMENSIONS : null;
     return toProfile(
       await K.createModelProfile(c.db, { ...b, dimensions, secretsEncrypted }).catch((e) =>
@@ -378,45 +380,47 @@ export const modelProfileHandlers = {
       ),
     );
   }),
-  update: H.modelProfiles.update.handler(async ({ input: { params, body }, context: c }) => {
-    const { apiKey, ...rest } = body;
-    if (rest.endpointUrl !== undefined) await assertUrl(c, rest.endpointUrl);
-    const cur = (await K.getModelProfileWithSecret(c.db, params.profileId)) ?? M.notFound('模型 profile');
-    if (cur.kind === 'asr' && rest.embeddingProtocol !== undefined && rest.embeddingProtocol !== 'openai')
-      M.bad('ASR profile 固定使用 openai 转录协议');
-    assertImgCap({
-      kind: cur.kind,
-      model: rest.model ?? cur.model,
-      embeddingProtocol: rest.embeddingProtocol ?? cur.embeddingProtocol,
-      imageInputEnabled: rest.imageInputEnabled ?? cur.imageInputEnabled,
-    });
-    if (
-      (['model', 'embeddingProtocol', 'imageInputEnabled'] as const).some(
-        (k) => rest[k] !== undefined && rest[k] !== cur[k],
-      )
-    ) {
-      const [ref] = await c.db.execute<{ referenced: boolean }>(sql`
+  update: H.modelProfiles.update.handler(
+    async ({
+      input: {
+        params,
+        body: { apiKey, ...rest },
+      },
+      context: c,
+    }) => {
+      if (rest.endpointUrl !== undefined) await assertUrl(c, rest.endpointUrl);
+      const cur = (await K.getModelProfileWithSecret(c.db, params.profileId)) ?? M.notFound('模型 profile');
+      if (cur.kind === 'asr' && rest.embeddingProtocol !== undefined && rest.embeddingProtocol !== 'openai')
+        M.bad('ASR profile 固定使用 openai 转录协议');
+      assertImgCap({
+        kind: cur.kind,
+        model: rest.model ?? cur.model,
+        embeddingProtocol: rest.embeddingProtocol ?? cur.embeddingProtocol,
+        imageInputEnabled: rest.imageInputEnabled ?? cur.imageInputEnabled,
+      });
+      if (
+        (['model', 'embeddingProtocol', 'imageInputEnabled'] as const).some(
+          (k) => rest[k] !== undefined && rest[k] !== cur[k],
+        )
+      ) {
+        const [ref] = await c.db.execute<{ referenced: boolean }>(sql`
         select exists(
           select 1 from knowledge_bases where embedding_profile_id = ${cur.id}
           union all select 1 from knowledge_bases where asr_profile_id = ${cur.id}
           union all select 1 from knowledge_document_versions where embedding_profile_id = ${cur.id}
         ) as referenced`);
-      if (ref?.referenced)
-        M.conf('该 profile 已被知识库引用，不能原地更换模型、协议或图片能力；请新建 profile 后切换并重建');
-    }
-    const secretsEncrypted =
-      apiKey === undefined
-        ? undefined
-        : apiKey === null
-          ? null
-          : await C.encryptSecrets({ apiKey }, c.config.APP_SECRET_KEY);
-    return toProfile(
-      (await K.updateModelProfile(c.db, params.profileId, {
-        ...rest,
-        ...(secretsEncrypted !== undefined && { secretsEncrypted }),
-      })) ?? M.notFound('模型 profile'),
-    );
-  }),
+        if (ref?.referenced)
+          M.conf('该 profile 已被知识库引用，不能原地更换模型、协议或图片能力；请新建 profile 后切换并重建');
+      }
+      const secretsEncrypted = await encryptKey(c, apiKey);
+      return toProfile(
+        (await K.updateModelProfile(c.db, params.profileId, {
+          ...rest,
+          ...(secretsEncrypted !== undefined && { secretsEncrypted }),
+        })) ?? M.notFound('模型 profile'),
+      );
+    },
+  ),
   test: H.modelProfiles.test.handler(async ({ input: { params }, context: c }) => {
     const row = (await K.getModelProfileWithSecret(c.db, params.profileId)) ?? M.notFound('模型 profile');
     if (row.kind === 'asr') M.conf('ASR 请通过显式音频上传验证');

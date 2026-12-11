@@ -15,15 +15,14 @@ import { toOpts } from '../../components/crud-collection.js';
 import { FormDialog, FormField, FormFieldArray, SelectField, TextareaField } from '../../components/form-dialog.js';
 import { RequiredMark } from '../../components/required-mark.js';
 import { SearchInput } from '../../components/search-input.js';
-import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
+import * as St from '../../components/states.js';
 import * as Fd from '../../components/ui/field.js';
 import * as IG from '../../components/ui/input-group.js';
 import { Input } from '../../components/ui/input.js';
-import { Listbox, ListboxItem, ListboxItemIndicator } from '../../components/ui/listbox.js';
+import * as Lb from '../../components/ui/listbox.js';
 import { defined } from '../../components/ui/part-class.js';
 import * as PW from '../../components/ui/password-input.js';
-import type { DataDomain, DataDomainIdentity, DataDomainQueryApproval } from '../../lib/api.js';
-import { errorMessage } from '../../lib/api.js';
+import { type DataDomain, type DataDomainIdentity, type DataDomainQueryApproval, errorMessage } from '../../lib/api.js';
 import { shortId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
@@ -68,9 +67,9 @@ const emptyConn = (ds: S.DataDomainDatasource): ConnObj => ({
   url: '',
   format: '',
 });
-
 type KvRow = { key: string; value: string };
 const kvSchema = z.array(z.object({ key: str, value: str }));
+type TrigRef = RefObject<HTMLElement | null> | undefined;
 
 function parseKv(
   rows: KvRow[],
@@ -96,14 +95,17 @@ function parseKv(
       seen.set(k, i);
       entries.push([k, value]);
       if (opts?.rec) {
-        const kr = opts.rec.keyType.safeParse(k);
-        if (!kr.success) issues.push({ path: [i, 'key'], message: kr.error.issues[0]?.message ?? '格式无效' });
-        const vr = opts.rec.valueType.safeParse(value);
-        if (!vr.success) issues.push({ path: [i, 'value'], message: vr.error.issues[0]?.message ?? '格式无效' });
+        for (const [k2, t, val] of [
+          ['key', opts.rec.keyType, k],
+          ['value', opts.rec.valueType, value],
+        ] as const) {
+          const r = t.safeParse(val);
+          if (!r.success) issues.push({ path: [i, k2], message: r.error.issues[0]?.message ?? '格式无效' });
+        }
       }
     }
   }
-  if (entries.length === 0 && issues.length === 0 && opts?.emptyMsg) issues.push({ path: [], message: opts.emptyMsg });
+  if (!entries.length && !issues.length && opts?.emptyMsg) issues.push({ path: [], message: opts.emptyMsg });
   return { issues, record: Object.fromEntries(entries) as Record<string, string> };
 }
 
@@ -132,14 +134,15 @@ function KvFieldArray<T extends FieldValues, N extends ArrayPath<T>>(p: {
       error={err?.root?.message ?? err?.message}
       renderRow={(_item, i, { disabled }) => {
         const [ke, ve] = [err?.[i]?.key?.message, err?.[i]?.value?.message];
-        const cols = [
-          ['key', p.keyLabel, 'w-40 shrink-0', ke, false],
-          ['value', p.valLabel, 'min-w-0 flex-1', ve, p.secret],
-        ] as const;
         return (
           <div className="flex flex-col gap-1">
             <div className="flex items-center gap-2">
-              {cols.map(([f, lbl, cls, msg, sec]) => (
+              {(
+                [
+                  ['key', p.keyLabel, 'w-40 shrink-0', ke, false],
+                  ['value', p.valLabel, 'min-w-0 flex-1', ve, p.secret],
+                ] as const
+              ).map(([f, lbl, cls, msg, sec]) => (
                 <Input
                   key={f}
                   {...p.form.register(`${p.name}.${i}.${f}` as FieldPath<T>)}
@@ -167,13 +170,14 @@ const sameRecord = (a: Record<string, string>, b: Record<string, string>) => {
   return ak.length === Object.keys(b).length && ak.every((k) => Object.hasOwn(b, k) && a[k] === b[k]);
 };
 
-const domainSchema = (initialDatasource: S.DataDomainDatasource | null) =>
+const ddShape = S.dataDomainInputSchema.shape;
+const domainSchema = (initialDs: S.DataDomainDatasource | null) =>
   z
     .object({
-      name: S.dataDomainInputSchema.shape.name,
-      slug: S.dataDomainInputSchema.shape.slug,
-      description: S.dataDomainInputSchema.shape.description.unwrap(),
-      datasource: S.dataDomainInputSchema.shape.datasource,
+      name: ddShape.name,
+      slug: ddShape.slug,
+      description: ddShape.description.unwrap(),
+      datasource: ddShape.datasource,
       conn: connObjSchema,
       extraConnection: kvSchema,
       queryApprovalMode: S.dataDomainQueryApprovalModeSchema,
@@ -181,7 +185,7 @@ const domainSchema = (initialDatasource: S.DataDomainDatasource | null) =>
     .superRefine((v, ctx) => {
       const add = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
       const { issues, record: extra } = parseKv(v.extraConnection, '参数名', {
-        rec: S.dataDomainInputSchema.shape.connection,
+        rec: ddShape.connection,
         blocked: GUIDED_KEYS[v.datasource],
       });
       for (const i of issues) add(['extraConnection', ...i.path], i.message);
@@ -197,8 +201,8 @@ const domainSchema = (initialDatasource: S.DataDomainDatasource | null) =>
         else if (url.includes('\0') || url.replaceAll('\\', '/').split('/').includes('..'))
           add(['conn', 'url'], 'DuckDB 路径不能包含空字节或 .. 目录穿越');
       }
-      const parsed = S.dataDomainInputSchema.shape.connection.safeParse(buildConnection(v));
-      if (!parsed.success && (initialDatasource === null || initialDatasource !== v.datasource))
+      const parsed = ddShape.connection.safeParse(buildConnection(v));
+      if (!parsed.success && (initialDs === null || initialDs !== v.datasource))
         add(['extraConnection'], parsed.error.issues[0]?.message ?? '请至少填写一项连接配置');
     });
 
@@ -221,8 +225,7 @@ function defaultsFromDomain(dm: DataDomain | null): DomainForm {
   const ds = dm?.datasource ?? 'duckdb';
   const mc = dm?.maskedConnection ?? {};
   const guided = GUIDED_KEYS[ds];
-  const conn: ConnObj = { ...emptyConn(ds) };
-  if (ds === 'postgres' && dm) conn.port = mc.port ?? '';
+  const conn: ConnObj = { ...emptyConn(ds), ...(ds === 'postgres' && dm ? { port: mc.port ?? '' } : {}) };
   for (const k of guided) if (mc[k] !== undefined) conn[k as keyof ConnObj] = mc[k];
   return {
     name: dm?.name ?? '',
@@ -237,7 +240,14 @@ function defaultsFromDomain(dm: DataDomain | null): DomainForm {
   };
 }
 
-function DomainFields(p: {
+function DomainFields({
+  form,
+  domain,
+  canTest,
+  canTestSaved,
+  pending: d,
+  onTesting,
+}: {
   form: UseFormReturn<DomainForm>;
   domain: DataDomain | null;
   canTest: boolean;
@@ -245,12 +255,9 @@ function DomainFields(p: {
   pending: boolean;
   onTesting: (b: boolean) => void;
 }) {
-  const [testDraft, testSaved] = [
-    Q.useTestDataDomainConnection(),
-    Q.useTestSavedDataDomainConnection(p.domain?.id ?? ''),
-  ];
+  const testDraft = Q.useTestDataDomainConnection();
+  const testSaved = Q.useTestSavedDataDomainConnection(domain?.id ?? '');
   const [res, setRes] = useState<{ ok: boolean; error?: string | undefined } | null>(null);
-  const { form, domain, onTesting, pending: d } = p;
   const c = form.control;
   const v = form.watch();
   const testingNow = testDraft.isPending || testSaved.isPending;
@@ -263,17 +270,17 @@ function DomainFields(p: {
     return () => sub.unsubscribe();
   }, [form]);
 
-  const handleDatasourceChange = (next: S.DataDomainDatasource) => {
+  const handleDsChange = (next: S.DataDomainDatasource) => {
     if (next === form.getValues('datasource')) return;
-    form.setValue('datasource', next, { shouldDirty: true });
-    form.setValue('conn', emptyConn(next), { shouldDirty: true });
-    form.setValue('extraConnection', [], { shouldDirty: true });
+    const dirty = { shouldDirty: true };
+    form.setValue('datasource', next, dirty);
+    form.setValue('conn', emptyConn(next), dirty);
+    form.setValue('extraConnection', [], dirty);
     form.clearErrors(['conn', 'extraConnection']);
     setRes(null);
   };
 
-  const showTestBtn = domain && !isConnModified(v, domain) ? p.canTestSaved : p.canTest;
-
+  const showTestBtn = domain && !isConnModified(v, domain) ? canTestSaved : canTest;
   const runTest = async () => {
     const cur = form.getValues();
     setRes(null);
@@ -283,7 +290,7 @@ function DomainFields(p: {
       const { issues } = parseKv(cur.extraConnection, '参数名');
       if (issues[0]) return setRes({ ok: false, error: issues[0].message });
       const connection = buildConnection(cur);
-      if (Object.keys(connection).length === 0) return setRes({ ok: false, error: '请先填写连接配置' });
+      if (!Object.keys(connection).length) return setRes({ ok: false, error: '请先填写连接配置' });
       if (Object.values(connection).some((val) => val === S.SECRET_MASK))
         return setRes({ ok: false, error: '请重新填写脱敏密码，或先保存更改后再测试已保存连接' });
       const parsed = S.dataDomainConnectionTestInputSchema.safeParse({ datasource: cur.datasource, connection });
@@ -327,11 +334,10 @@ function DomainFields(p: {
             disabled={d}
             invalid={invalid}
             describedBy={describedBy}
-            onValueChange={(next) => handleDatasourceChange(next as S.DataDomainDatasource)}
+            onValueChange={(next) => handleDsChange(next as S.DataDomainDatasource)}
           />
         )}
       </FormField>
-
       <Fd.FieldGroup className="grid gap-3 sm:grid-cols-2">
         {GUIDED[v.datasource].map(([k, label, placeholder, required]) => (
           <FormField
@@ -386,7 +392,6 @@ function DomainFields(p: {
           </FormField>
         )}
       </Fd.FieldGroup>
-
       <KvFieldArray
         form={form}
         name="extraConnection"
@@ -421,7 +426,7 @@ export function DataDomainFormDialog(p: {
   domain: DataDomain | null;
   canTest: boolean;
   canTestSaved?: boolean;
-  triggerRef?: RefObject<HTMLElement | null> | undefined;
+  triggerRef?: TrigRef;
   onClose: () => void;
 }) {
   const [create, update] = [Q.useCreateDataDomain(), Q.useUpdateDataDomain()];
@@ -440,8 +445,10 @@ export function DataDomainFormDialog(p: {
       onSubmit={async (v) => {
         const { conn: _c, extraConnection: _e, ...base } = v;
         if (dm) {
-          const patch = { ...base, ...(isConnModified(v, dm) ? { connection: buildConnection(v) } : {}) };
-          await update.mutateAsync({ id: dm.id, patch });
+          await update.mutateAsync({
+            id: dm.id,
+            patch: { ...base, ...(isConnModified(v, dm) ? { connection: buildConnection(v) } : {}) },
+          });
           toastSuccess('已保存');
         } else {
           const created = await create.mutateAsync({ ...base, connection: buildConnection(v) });
@@ -472,7 +479,12 @@ const idSchema = z.object({ businessId: S.businessIdSchema, properties: kvSchema
 });
 type IdForm = z.infer<typeof idSchema>;
 
-function IdentityFields(p: {
+function IdentityFields({
+  form,
+  identity,
+  canReadAccounts,
+  pending: d,
+}: {
   form: UseFormReturn<IdForm>;
   identity: DataDomainIdentity | null;
   canReadAccounts: boolean;
@@ -481,13 +493,12 @@ function IdentityFields(p: {
   const [query, setQuery] = useState('');
   const acc = useQuery({
     ...Q.accountQuery({ q: useDebouncedValue(query.trim(), 300), limit: 20, offset: 0 }),
-    enabled: !p.identity && p.canReadAccounts,
+    enabled: !identity && canReadAccounts,
   });
-  const err = p.form.formState.errors.businessId?.message;
-  const d = p.pending;
+  const err = form.formState.errors.businessId?.message;
   return (
     <>
-      {!p.identity && p.canReadAccounts ? (
+      {!identity && canReadAccounts ? (
         <Fd.FieldSet data-disabled={d} className="gap-2">
           <Fd.FieldLegend variant="label" tone={err ? 'danger' : 'default'} className="mb-0">
             业务用户
@@ -500,23 +511,23 @@ function IdentityFields(p: {
             value={query}
             onChange={setQuery}
           />
-          {acc.isPending && <LoadingState rows={2} />}
-          {acc.isError && <ErrorState error={acc.error} onRetry={() => void acc.refetch()} />}
-          {acc.data?.items.length === 0 && <EmptyState variant="filter" scale="inline" title="没有匹配的业务用户" />}
+          {acc.isPending && <St.LoadingState rows={2} />}
+          {acc.isError && <St.ErrorState error={acc.error} onRetry={() => void acc.refetch()} />}
+          {acc.data?.items.length === 0 && <St.EmptyState variant="filter" scale="inline" title="没有匹配的业务用户" />}
           {acc.data && acc.data.items.length > 0 && (
-            <Listbox
+            <Lb.Listbox
               aria-label="可选择的业务用户"
-              value={p.form.watch('businessId') || null}
+              value={form.watch('businessId') || null}
               disabled={d}
               aria-invalid={Boolean(err) || undefined}
               aria-describedby={err ? 'dd-id-biz-err' : undefined}
-              onValueChange={(n) =>
-                n !== null && p.form.setValue('businessId', n, { shouldDirty: true, shouldValidate: true })
-              }
               className="max-h-48 overflow-y-auto"
+              onValueChange={(n) =>
+                n !== null && form.setValue('businessId', n, { shouldDirty: true, shouldValidate: true })
+              }
             >
               {acc.data.items.map((a) => (
-                <ListboxItem key={a.businessId} value={a.businessId} label={a.name || a.businessId} size="md">
+                <Lb.ListboxItem key={a.businessId} value={a.businessId} label={a.name || a.businessId} size="md">
                   <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-start">
                     <span className="truncate">{a.name || a.businessId}</span>
                     <span className="truncate font-mono text-xs text-muted-foreground">
@@ -524,24 +535,24 @@ function IdentityFields(p: {
                       {a.status === 'active' ? '' : ' · 已停用'}
                     </span>
                   </span>
-                  <ListboxItemIndicator />
-                </ListboxItem>
+                  <Lb.ListboxItemIndicator />
+                </Lb.ListboxItem>
               ))}
-            </Listbox>
+            </Lb.Listbox>
           )}
           <Fd.FieldError id="dd-id-biz-err">{err}</Fd.FieldError>
         </Fd.FieldSet>
-      ) : p.identity ? (
+      ) : identity ? (
         <Fd.Field data-disabled={d}>
           <Fd.FieldLabel htmlFor="dd-id-biz">
             业务用户
             <RequiredMark />
           </Fd.FieldLabel>
-          <Input id="dd-id-biz" value={p.identity.businessId} readOnly className="font-mono" />
+          <Input id="dd-id-biz" value={identity.businessId} readOnly className="font-mono" />
         </Fd.Field>
       ) : (
         <FormField
-          control={p.form.control}
+          control={form.control}
           name="businessId"
           label="业务用户"
           required
@@ -551,7 +562,7 @@ function IdentityFields(p: {
         />
       )}
       <KvFieldArray
-        form={p.form}
+        form={form}
         name="properties"
         label="属性"
         addLabel="添加属性"
@@ -568,7 +579,7 @@ export function IdentityDialog(p: {
   dataDomainId: string;
   identity: DataDomainIdentity | null;
   canReadAccounts: boolean;
-  triggerRef?: RefObject<HTMLElement | null> | undefined;
+  triggerRef?: TrigRef;
   onClose: () => void;
 }) {
   const upsert = Q.useUpsertDataDomainIdentity();
@@ -607,7 +618,7 @@ export function ApprovalDecisionDialog(p: {
   dataDomainId: string;
   approval: DataDomainQueryApproval;
   decision: 'approve' | 'reject';
-  triggerRef?: RefObject<HTMLElement | null> | undefined;
+  triggerRef?: TrigRef;
   onClose: () => void;
 }) {
   const decide = Q.useDecideDataDomainApproval();

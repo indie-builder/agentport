@@ -6,11 +6,9 @@ import * as Z from '../../lib/package-zip.js';
 
 export const PKG_FMT = 'pace/knowledge@1';
 export const MAX_ORIG = 32 * 1024 * 1024;
-const MAX_IMG = 16 * 1024 * 1024;
-const MAX_VER_IMG = 64 * 1024 * 1024;
+const [MAX_IMG, MAX_VER_IMG] = [16 * 1024 * 1024, 64 * 1024 * 1024];
 const bad: typeof Z.invalid = Z.invalid;
 const conf: typeof Z.conflict = Z.conflict;
-
 const [s, nn, pi, int] = [z.string(), z.number().int().nonnegative(), z.number().int().positive(), z.number().int()];
 const [idS, optS, sha, rec] = [s.min(1), s.nullable(), s.regex(/^[a-f0-9]{64}$/), z.record(s, z.unknown())];
 const [optId, idMax, dNull] = [
@@ -54,13 +52,9 @@ const imgS = z.object({
   warnings: z.array(s.max(500)).default([]),
   path: s,
 });
-const chunkS = S.knowledgeChunkSchema.omit({ documentId: true, versionId: true }).extend({
-  id: idS,
-  ordinal: nn,
-  parentOrdinal: dNull(nn),
-  heading: s.max(300).nullable(),
-  tokenCount: nn,
-});
+const chunkS = S.knowledgeChunkSchema
+  .omit({ documentId: true, versionId: true })
+  .extend({ id: idS, ordinal: nn, parentOrdinal: dNull(nn), heading: s.max(300).nullable(), tokenCount: nn });
 const verS = z.object({
   id: idS,
   version: pi,
@@ -117,7 +111,6 @@ const wikiS = z.object({
   versions: z.array(wikiVerS),
   sources: z.array(z.object({ documentId: optId, versionId: optId, chunkId: optId, stale: z.boolean() })),
 });
-
 export const manifestSchema = z.object({
   format: z.literal(PKG_FMT),
   version: z.literal(1),
@@ -131,14 +124,11 @@ export const manifestSchema = z.object({
 });
 export type Manifest = z.infer<typeof manifestSchema>;
 
-export const assertEntry = (p: string) => {
-  Z.assertPackagePath(p);
-  if (p.endsWith('/')) bad(Z.PACKAGE_PATH_SEGMENT_MESSAGE, p);
-};
-const uniq = <T>(set: Set<T>, val: T, msg: string, p?: string) => {
-  if (set.has(val)) bad(msg, p);
-  set.add(val);
-};
+export const assertEntry = (p: string) => (
+  Z.assertPackagePath(p),
+  p.endsWith('/') ? bad(Z.PACKAGE_PATH_SEGMENT_MESSAGE, p) : undefined
+);
+const uniq = <T>(set: Set<T>, val: T, msg: string, p?: string) => (set.has(val) ? bad(msg, p) : void set.add(val));
 
 export async function checkImages<T extends { name: string; sha256: string }>(
   imgs: readonly T[],
@@ -254,7 +244,6 @@ export async function validateRefs(m: Manifest, contents: Map<string, Uint8Array
     (t) => t.name,
     (t) => bad(`标签「${t.name}」重复`),
   );
-
   const [docIds, verIds, chunkIds] = [new Set<string>(), new Set<string>(), new Set<string>()];
   for (const doc of m.documents) {
     const dp = `文档「${doc.title}」`;
@@ -262,30 +251,25 @@ export async function validateRefs(m: Manifest, contents: Map<string, Uint8Array
     if (doc.folderId !== null && !fIds.has(doc.folderId)) bad(`${dp}引用了包内不存在的文件夹`);
     for (const n of doc.tags) if (!tagNames.has(n)) bad(`${dp}引用了未声明的标签「${n}」`);
     if (!doc.versions.length) {
-      const pend = doc.pending;
-      if (!pend) bad(`${dp}没有版本或待处理原件`);
+      const pend = doc.pending ?? bad(`${dp}没有版本或待处理原件`);
       if (doc.currentVersionId !== null) bad(`${dp}没有版本却声明了当前版本`);
       if (doc.contentKind === 'wiki') bad(`Wiki 索引${dp}不能只有待处理原件`);
       assertEntry(pend.originalPath);
-      const orig = contents.get(pend.originalPath);
-      if (!orig) bad(`${dp}的待处理原件缺失`, pend.originalPath);
+      const orig = contents.get(pend.originalPath) ?? bad(`${dp}的待处理原件缺失`, pend.originalPath);
       if (doc.sizeBytes !== orig.length || pend.sizeBytes !== orig.length)
         bad(`${dp}的声明大小与待处理原件不符`, pend.originalPath);
       if (C.sha256Hex(orig) !== pend.blobSha256) bad(`${dp}的待处理原件与 sha256 不符`, pend.originalPath);
     } else if (doc.pending) bad(`${dp}同时包含版本与待处理原件`);
-
     const [nums, dVerIds] = [new Set<number>(), new Set(doc.versions.map((v) => v.id))];
     for (const v of doc.versions) {
       const vp = `版本「${v.id}」`;
       uniq(verIds, v.id, `${vp}ID 重复`);
       uniq(nums, v.version, `${dp}版本号重复`);
       if (v.parentVersionId !== null && !dVerIds.has(v.parentVersionId)) bad(`${vp}的父版本不在同一文档内`);
-      const orig = contents.get(v.originalPath);
-      if (!orig) bad(`${vp}缺少原件`, v.originalPath);
+      const orig = contents.get(v.originalPath) ?? bad(`${vp}缺少原件`, v.originalPath);
       if (v.sizeBytes !== orig.length) bad(`${vp}声明大小与原件不符`, v.originalPath);
       if (v.markdownPath !== null) {
-        const md = contents.get(v.markdownPath);
-        if (!md) bad(`${vp}缺少解析正文`, v.markdownPath);
+        const md = contents.get(v.markdownPath) ?? bad(`${vp}缺少解析正文`, v.markdownPath);
         if (v.markdownSha256 === null) bad(`${vp}有解析正文但缺少 sha256`, v.markdownPath);
         if (C.sha256Hex(md) !== v.markdownSha256) bad(`${vp}解析正文与 sha256 不符`, v.markdownPath);
       }
@@ -307,8 +291,7 @@ export async function validateRefs(m: Manifest, contents: Map<string, Uint8Array
         }));
         if (c.kind !== 'image') bad(`${vp}的分块 ${c.ordinal} 带图片 metadata 但 kind 不是 image`);
         if (!hasImg) bad(`${vp}的分块 ${c.ordinal} 有 imageRole 但缺少 image`);
-        const img = imgByName.get(p.image.name);
-        if (!img) bad(`${vp}的分块引用了清单外的图片「${p.image.name}」`);
+        const img = imgByName.get(p.image.name) ?? bad(`${vp}的分块引用了清单外的图片「${p.image.name}」`);
         if (img.mimeType !== p.image.mimeType) bad(`${vp}的分块 MIME 与图片清单不符`);
         if (img.page !== p.image.page) bad(`${vp}的分块页码与图片清单不符`);
       }
@@ -324,7 +307,6 @@ export async function validateRefs(m: Manifest, contents: Map<string, Uint8Array
     if (doc.contentKind === 'faq' && doc.pending === null && !doc.versions.some((v) => v.faq !== null))
       bad(`FAQ ${dp}缺少问答数据`);
   }
-
   const wikiIds = Z.assertUnique(
     m.wikiPages,
     (p) => p.id,

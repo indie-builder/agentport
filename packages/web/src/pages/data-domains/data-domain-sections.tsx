@@ -5,14 +5,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Controller } from 'react-hook-form';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import {
-  col,
-  mkChip,
-  RowActionsMenu,
-  RowActionTrigger,
-  toOpts,
-  useRowActionsMenu,
-} from '../../components/crud-collection.js';
+import * as CC from '../../components/crud-collection.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { type DataColumn, DataTable } from '../../components/data-table.js';
 import { FilterSelect } from '../../components/filter-select.js';
@@ -27,12 +20,7 @@ import * as C from '../../components/ui/card.js';
 import * as CB from '../../components/ui/combobox.js';
 import * as Fd from '../../components/ui/field.js';
 import { can } from '../../lib/access.js';
-import type {
-  DataDomainEnrichmentProposal,
-  DataDomainIdentity,
-  DataDomainQueryApproval,
-  DataDomainVersion,
-} from '../../lib/api.js';
+import type * as Api from '../../lib/api.js';
 import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import { useFormBlocker } from '../../lib/form.js';
 import { formatDateTime, formatDuration, formatRelative, shortId } from '../../lib/format.js';
@@ -54,15 +42,15 @@ export type DetailSearch = {
 export type PatchSearch = (patch: Partial<DetailSearch>) => void;
 type QueryLog = DataDomainQueryLogList['items'][number];
 
-const APPROVAL_OPTS = toOpts({ pending: '待审批', approved: '已批准', rejected: '已拒绝', all: '全部状态' });
+const APPROVAL_OPTS = CC.toOpts({ pending: '待审批', approved: '已批准', rejected: '已拒绝', all: '全部状态' });
 const APPROVAL_META = {
   pending: ['待审批', 'warn'],
   approved: ['已批准', 'success'],
   rejected: ['已拒绝', 'outline'],
 } as const;
-const LOG_OPTS = toOpts({ ok: '成功', error: '失败' }, '全部状态');
+const LOG_OPTS = CC.toOpts({ ok: '成功', error: '失败' }, '全部状态');
 const PROPOSAL_META: Record<
-  DataDomainEnrichmentProposal['status'],
+  Api.DataDomainEnrichmentProposal['status'],
   readonly [string, 'default' | 'brand' | 'success' | 'outline' | 'danger', typeof L.CircleCheck, boolean?]
 > = {
   queued: ['排队中', 'default', L.Clock],
@@ -72,6 +60,10 @@ const PROPOSAL_META: Record<
   rejected: ['已拒绝', 'outline', L.XCircle],
   failed: ['失败', 'danger', L.CircleAlert],
 };
+const ERR_PRE =
+  'max-h-60 max-w-full overflow-y-auto overscroll-contain rounded-lg bg-danger-soft p-3 font-mono text-xs leading-5 break-words whitespace-pre-wrap text-danger';
+const SQL_PRE =
+  'max-h-40 overflow-auto rounded-item bg-code p-3 font-mono text-xs whitespace-pre-wrap break-words text-fg';
 
 export function IdentitiesSection(p: { id: string; canUpdate: boolean }) {
   const canReadAcc = can(useQuery(Q.meQuery).data, 'accounts.read');
@@ -81,46 +73,68 @@ export function IdentitiesSection(p: { id: string; canUpdate: boolean }) {
     enabled: p.canUpdate && canReadAcc,
   });
   const remove = Q.useRemoveDataDomainIdentity();
-  const rowMenu = useRowActionsMenu<DataDomainIdentity>();
-  const focus = useTriggerFocus();
-  const [editing, setEditing] = useState<DataDomainIdentity | null | undefined>(undefined);
-  const [removing, setRemoving] = useState<DataDomainIdentity | null>(null);
+  const [rowMenu, focus] = [CC.useRowActionsMenu<Api.DataDomainIdentity>(), useTriggerFocus()];
+  const [editing, setEditing] = useState<Api.DataDomainIdentity | null | undefined>(undefined);
+  const [removing, setRemoving] = useState<Api.DataDomainIdentity | null>(null);
   const names = new Map((accounts.data?.items ?? []).map((a) => [a.businessId, a.name]));
-  const openAdd = (e: { currentTarget: HTMLElement }) => {
-    focus.track(e);
-    setEditing(null);
+  const openAdd = (e: { currentTarget: HTMLElement }) => (focus.track(e), setEditing(null));
+  const emptyId = {
+    variant: 'stage' as const,
+    icon: <L.Users aria-hidden="true" />,
+    title: '配置行级身份属性',
+    description: '配置后，查询会按当前业务用户自动应用对应过滤条件。',
+    action: p.canUpdate ? (
+      <SmBtn onClick={openAdd}>
+        <L.Plus data-icon="inline-start" aria-hidden="true" /> 新增身份
+      </SmBtn>
+    ) : undefined,
   };
 
-  const userCell = (r: DataDomainIdentity) => (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      {names.get(r.businessId) && <span className="truncate">{names.get(r.businessId)}</span>}
-      {mono(r.businessId)}
-    </div>
-  );
-  const propsCell = (r: DataDomainIdentity) => (
-    <div className="flex flex-wrap gap-x-3 gap-y-1">
-      {Object.entries(r.properties).map(([k, v]) => (
-        <code key={k} className="min-w-0 font-mono text-xs text-fg wrap-anywhere">
-          {muted(`${k}=`)}
-          {v || '—'}
-        </code>
-      ))}
-    </div>
-  );
-  const actCell = (r: DataDomainIdentity) => (
-    <RowActionTrigger
-      menu={rowMenu}
-      row={r}
-      label={`身份操作：${names.get(r.businessId) || r.businessId}`}
-      onTrigger={focus.capture}
-    />
-  );
-
-  const cols: DataColumn<DataDomainIdentity>[] = [
-    col('businessId', '业务用户', userCell, { width: 'minmax(140px,1fr)', locked: true }),
-    col('properties', '属性', propsCell, { width: 'minmax(200px,2fr)' }),
-    col('updatedAt', '更新时间', (r) => muted(formatRelative(r.updatedAt)), { width: '120px' }),
-    ...(p.canUpdate ? [col('actions', '操作', actCell, { width: '56px', locked: true, align: 'end' })] : []),
+  const cols: DataColumn<Api.DataDomainIdentity>[] = [
+    CC.col(
+      'businessId',
+      '业务用户',
+      (r) => (
+        <div className="flex min-w-0 flex-col gap-0.5">
+          {names.get(r.businessId) && <span className="truncate">{names.get(r.businessId)}</span>}
+          {mono(r.businessId)}
+        </div>
+      ),
+      { width: 'minmax(140px,1fr)', locked: true },
+    ),
+    CC.col(
+      'properties',
+      '属性',
+      (r) => (
+        <div className="flex flex-wrap gap-x-3 gap-y-1">
+          {Object.entries(r.properties).map(([k, v]) => (
+            <code key={k} className="min-w-0 font-mono text-xs text-fg wrap-anywhere">
+              {muted(`${k}=`)}
+              {v || '—'}
+            </code>
+          ))}
+        </div>
+      ),
+      { width: 'minmax(200px,2fr)' },
+    ),
+    CC.col('updatedAt', '更新时间', (r) => muted(formatRelative(r.updatedAt)), { width: '120px' }),
+    ...(p.canUpdate
+      ? [
+          CC.col<Api.DataDomainIdentity>(
+            'actions',
+            '操作',
+            (r) => (
+              <CC.RowActionTrigger
+                menu={rowMenu}
+                row={r}
+                label={`身份操作：${names.get(r.businessId) || r.businessId}`}
+                onTrigger={focus.capture}
+              />
+            ),
+            { width: '56px', locked: true, align: 'end' },
+          ),
+        ]
+      : []),
   ];
 
   return (
@@ -134,24 +148,10 @@ export function IdentitiesSection(p: { id: string; canUpdate: boolean }) {
         )
       }
     >
-      <AsyncGate
-        q={identities}
-        count={identities.data?.length ?? 0}
-        empty={{
-          variant: 'stage',
-          icon: <L.Users aria-hidden="true" />,
-          title: '配置行级身份属性',
-          description: '配置后，查询会按当前业务用户自动应用对应过滤条件。',
-          action: p.canUpdate ? (
-            <SmBtn onClick={openAdd}>
-              <L.Plus data-icon="inline-start" aria-hidden="true" /> 新增身份
-            </SmBtn>
-          ) : undefined,
-        }}
-      >
+      <AsyncGate q={identities} count={identities.data?.length ?? 0} empty={emptyId}>
         {(rows) => <DataTable rows={rows} columns={cols} rowKey={(r) => r.businessId} label="身份属性" hideRowCount />}
       </AsyncGate>
-      <RowActionsMenu
+      <CC.RowActionsMenu
         menu={rowMenu}
         items={(r) => [
           { label: '编辑', icon: L.Pencil, onSelect: () => setEditing(r) },
@@ -189,13 +189,13 @@ export function ApprovalsSection(p: { id: string; canUpdate: boolean; search: De
   const approvals = Q.useDataDomainQueryApprovals(p.id, { limit: 50, ...(status === 'all' ? {} : { status }) });
   const rows = approvals.data?.pages.flatMap((pg) => pg.items) ?? [];
   const [deciding, setDeciding] = useState<{
-    approval: DataDomainQueryApproval;
+    approval: Api.DataDomainQueryApproval;
     decision: 'approve' | 'reject';
   } | null>(null);
   const decideFocus = useTriggerFocus();
   const setStatus = (n: string) =>
     p.patch({ approvalStatus: n === 'pending' ? undefined : (n as 'all' | 'approved' | 'rejected') });
-  const chips = mkChip(
+  const chips = CC.mkChip(
     'status',
     '状态',
     status !== 'pending' && (APPROVAL_OPTS.find((o) => o.value === status)?.label ?? status),
@@ -269,9 +269,7 @@ export function ApprovalsSection(p: { id: string; canUpdate: boolean; search: De
                           ...(a.decidedAt ? [{ label: '决策时间', value: formatDateTime(a.decidedAt) }] : []),
                         ]}
                       />
-                      <pre className="max-h-40 overflow-auto rounded-item bg-code p-3 font-mono text-xs whitespace-pre-wrap break-words text-fg">
-                        {a.sqlText}
-                      </pre>
+                      <pre className={SQL_PRE}>{a.sqlText}</pre>
                     </C.CardContent>
                     {a.status === 'pending' && p.canUpdate && (
                       <C.CardFooter className="justify-end gap-2">
@@ -279,10 +277,7 @@ export function ApprovalsSection(p: { id: string; canUpdate: boolean; search: De
                           <SmBtn
                             key={d}
                             variant={d === 'reject' ? 'outline' : 'default'}
-                            onClick={(e) => {
-                              decideFocus.track(e);
-                              setDeciding({ approval: a, decision: d });
-                            }}
+                            onClick={(e) => (decideFocus.track(e), setDeciding({ approval: a, decision: d }))}
                           >
                             {d === 'approve' ? '批准' : '拒绝'}
                           </SmBtn>
@@ -315,45 +310,51 @@ export function ApprovalsSection(p: { id: string; canUpdate: boolean; search: De
   );
 }
 
-const sqlCell = (l: QueryLog) => (
-  <code className="block truncate font-mono text-xs text-fg" title={l.sqlSummary}>
-    {l.sqlSummary || '—'}
-  </code>
-);
-const errCell = (l: QueryLog) =>
-  l.status === 'error' && l.errorMessage ? (
-    <span className="block truncate text-xs text-danger" title={l.errorMessage}>
-      {l.errorMessage}
-    </span>
-  ) : (
-    muted('—')
-  );
-const okCell = (l: QueryLog) => (
-  <StatusBadge tone={l.status === 'ok' ? 'success' : 'danger'}>{l.status === 'ok' ? '成功' : '失败'}</StatusBadge>
-);
-
 const LOG_COLS: DataColumn<QueryLog>[] = [
-  col(
-    'createdAt',
-    '时间',
-    (l) => <span className="text-xs text-muted-foreground">{formatDateTime(l.createdAt)}</span>,
-    {
-      width: '132px',
-      locked: true,
-      sortValue: (l) => l.createdAt,
-    },
+  CC.col('createdAt', '时间', (l) => muted(formatDateTime(l.createdAt)), {
+    width: '132px',
+    locked: true,
+    sortValue: (l) => l.createdAt,
+  }),
+  CC.col('actor', '发起人', (l) => mono(l.actorBusinessId ?? '—'), { width: 'minmax(100px,0.9fr)' }),
+  CC.col('version', '版本', (l) => (l.versionId ? mono(shortId(l.versionId)) : muted('—')), { width: '96px' }),
+  CC.col('rowCount', '行数', (l) => l.rowCount ?? '—', { width: '76px', numeric: true }),
+  CC.col(
+    'status',
+    '状态',
+    (l) => (
+      <StatusBadge tone={l.status === 'ok' ? 'success' : 'danger'}>{l.status === 'ok' ? '成功' : '失败'}</StatusBadge>
+    ),
+    { width: '80px' },
   ),
-  col('actor', '发起人', (l) => mono(l.actorBusinessId ?? '—'), { width: 'minmax(100px,0.9fr)' }),
-  col('version', '版本', (l) => (l.versionId ? mono(shortId(l.versionId)) : muted('—')), { width: '96px' }),
-  col('rowCount', '行数', (l) => l.rowCount ?? '—', { width: '76px', numeric: true }),
-  col('status', '状态', okCell, { width: '80px' }),
-  col('durationMs', '耗时', (l) => formatDuration(l.durationMs), {
+  CC.col('durationMs', '耗时', (l) => formatDuration(l.durationMs), {
     width: '84px',
     numeric: true,
     sortValue: (l) => l.durationMs,
   }),
-  col('sqlSummary', 'SQL 摘要', sqlCell, { width: 'minmax(180px,2fr)' }),
-  col('errorMessage', '错误信息', errCell, { width: 'minmax(160px,1.4fr)' }),
+  CC.col(
+    'sqlSummary',
+    'SQL 摘要',
+    (l) => (
+      <code className="block truncate font-mono text-xs text-fg" title={l.sqlSummary}>
+        {l.sqlSummary || '—'}
+      </code>
+    ),
+    { width: 'minmax(180px,2fr)' },
+  ),
+  CC.col(
+    'errorMessage',
+    '错误信息',
+    (l) =>
+      l.status === 'error' && l.errorMessage ? (
+        <span className="block truncate text-xs text-danger" title={l.errorMessage}>
+          {l.errorMessage}
+        </span>
+      ) : (
+        muted('—')
+      ),
+    { width: 'minmax(160px,1.4fr)' },
+  ),
 ];
 
 export function QueryLogsSection(p: { id: string; search: DetailSearch; patch: PatchSearch }) {
@@ -367,10 +368,10 @@ export function QueryLogsSection(p: { id: string; search: DetailSearch; patch: P
   });
   const rows = logs.data?.pages.flatMap((pg) => pg.items) ?? [];
   const chips = [
-    ...mkChip('status', '状态', status !== 'all' && (status === 'ok' ? '成功' : '失败'), () =>
+    ...CC.mkChip('status', '状态', status !== 'all' && (status === 'ok' ? '成功' : '失败'), () =>
       p.patch({ queryStatus: undefined }),
     ),
-    ...mkChip('run', '运行 ID', settledRun || false, () => p.patch({ run: undefined })),
+    ...CC.mkChip('run', '运行 ID', settledRun || false, () => p.patch({ run: undefined })),
   ];
 
   return (
@@ -420,9 +421,7 @@ export function QueryLogsSection(p: { id: string; search: DetailSearch; patch: P
                 {l.status === 'error' && l.errorMessage && (
                   <div>
                     <p className="mb-1 text-xs font-medium text-danger">错误信息</p>
-                    <pre className="max-h-60 max-w-full overflow-y-auto overscroll-contain rounded-lg bg-danger-soft p-3 font-mono text-xs leading-5 break-words whitespace-pre-wrap text-danger">
-                      {l.errorMessage}
-                    </pre>
+                    <pre className={ERR_PRE}>{l.errorMessage}</pre>
                   </div>
                 )}
               </div>
@@ -440,11 +439,13 @@ export function QueryLogsSection(p: { id: string; search: DetailSearch; patch: P
   );
 }
 
-export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVersion[]; canBuild: boolean }) {
+export function EnrichmentSection(p: { id: string; readyVersions: Api.DataDomainVersion[]; canBuild: boolean }) {
   const canReadKb = can(useQuery(Q.meQuery).data, 'knowledge.read');
-  const kbs = Q.useKnowledgeBases(p.canBuild && canReadKb);
-  const proposals = Q.useDataDomainEnrichmentProposals(p.id);
-  const enrich = Q.useEnrichDataDomain();
+  const [kbs, proposals, enrich] = [
+    Q.useKnowledgeBases(p.canBuild && canReadKb),
+    Q.useDataDomainEnrichmentProposals(p.id),
+    Q.useEnrichDataDomain(),
+  ];
   const [viewing, setViewing] = useState<string | null>(null);
   const [deciding, setDeciding] = useState(false);
   const [kbAnchor, setKbAnchor] = useState<HTMLDivElement | null>(null);
@@ -493,8 +494,8 @@ export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVers
             label="源版本"
             placeholder="选择就绪版本"
             options={versionOpts}
-            disabled={enrich.isPending || versionOpts.length === 0}
-            description={versionOpts.length === 0 ? '需先有就绪版本才能生成提案。' : undefined}
+            disabled={enrich.isPending || !versionOpts.length}
+            description={!versionOpts.length ? '需先有就绪版本才能生成提案。' : undefined}
           />
           {canReadKb && kbOpts.length > 0 && (
             <Controller
@@ -507,15 +508,17 @@ export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVers
                     <Fd.FieldLabel>参考知识库（可选）</Fd.FieldLabel>
                     <CB.Combobox disabled={enrich.isPending} multiple value={selected} onValueChange={field.onChange}>
                       <CB.ComboboxChips aria-label="已选参考知识库" data-disabled={enrich.isPending} ref={setKbAnchor}>
-                        {selected
-                          .map((id) => kbOpts.find((o) => o.id === id))
-                          .filter((o): o is NonNullable<typeof o> => Boolean(o))
-                          .map((o) => (
-                            <CB.ComboboxChip key={o.id} value={o.id} aria-label={o.label}>
-                              {o.label}
-                              <CB.ComboboxChipRemove aria-label={`移除 ${o.label}`} />
-                            </CB.ComboboxChip>
-                          ))}
+                        {selected.flatMap((id) => {
+                          const o = kbOpts.find((x) => x.id === id);
+                          return o
+                            ? [
+                                <CB.ComboboxChip key={o.id} value={o.id} aria-label={o.label}>
+                                  {o.label}
+                                  <CB.ComboboxChipRemove aria-label={`移除 ${o.label}`} />
+                                </CB.ComboboxChip>,
+                              ]
+                            : [];
+                        })}
                         <CB.ComboboxInput aria-label="搜索参考知识库" placeholder="搜索并选择知识库（最多 10 个）…" />
                       </CB.ComboboxChips>
                       <CB.ComboboxContent anchor={kbAnchor}>
@@ -556,7 +559,7 @@ export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVers
           <div>
             <Button
               type="submit"
-              disabled={enrich.isPending || versionOpts.length === 0 || !instr.trim()}
+              disabled={enrich.isPending || !versionOpts.length || !instr.trim()}
               aria-busy={enrich.isPending}
             >
               <L.Sparkles data-icon="inline-start" aria-hidden="true" />
@@ -606,12 +609,7 @@ export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVers
                     </div>
                   </div>
                   {(pr.status === 'ready' || pr.status === 'approved' || pr.status === 'rejected') && (
-                    <SmBtn
-                      onClick={(e) => {
-                        viewFocus.track(e);
-                        setViewing(pr.id);
-                      }}
-                    >
+                    <SmBtn onClick={(e) => (viewFocus.track(e), setViewing(pr.id))}>
                       <L.Eye data-icon="inline-start" aria-hidden="true" /> 查看差异
                     </SmBtn>
                   )}

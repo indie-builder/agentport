@@ -7,15 +7,7 @@ import type { Control, FieldPath, FieldValues } from 'react-hook-form';
 import { z } from 'zod';
 
 import { CopyButton } from '../components/copy-button.js';
-import {
-  col,
-  CrudCollection,
-  mkChip,
-  RowActionsMenu,
-  RowActionTrigger,
-  toOpts,
-  useRowActionsMenu,
-} from '../components/crud-collection.js';
+import * as CC from '../components/crud-collection.js';
 import type { DataColumn } from '../components/data-table.js';
 import { type InspectorSectionSpec, useInspector } from '../components/detail-inspector.js';
 import { FilterSelect } from '../components/filter-select.js';
@@ -34,14 +26,17 @@ import * as Q from '../lib/queries.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
 
 type MP = ModelProvider;
-const { formatCost: cost, formatDateTime: dt, formatDuration: dur } = fmt;
-const { formatPercent: pct, formatRelative: rel, formatTokens: tok } = fmt;
-const HLTH = {
-  unknown: ['未检测', 'default'],
-  healthy: ['正常', 'success'],
-  unhealthy: ['异常', 'danger'],
-} as const;
-const STATUS_OPTS = toOpts({ enabled: '已启用', disabled: '已停用' }, '全部状态');
+type ColSpec = [string, string, (p: MP) => ReactNode, string, string?, ((p: MP) => string | number | null)?];
+const {
+  formatCost: cost,
+  formatDateTime: dt,
+  formatDuration: dur,
+  formatPercent: pct,
+  formatRelative: rel,
+  formatTokens: tok,
+} = fmt;
+const HLTH = { unknown: ['未检测', 'default'], healthy: ['正常', 'success'], unhealthy: ['异常', 'danger'] } as const;
+const STATUS_OPTS = CC.toOpts({ enabled: '已启用', disabled: '已停用' }, '全部状态');
 const cap = (ms: readonly string[]) => {
   const e = ms.some((m) => /embed/i.test(m));
   return ms.some((m) => !/embed/i.test(m)) && e ? '对话 · 向量' : e ? '向量' : '对话';
@@ -52,11 +47,10 @@ const splitModels = (v: string) =>
     .split(/[,，\n]/)
     .map((m) => m.trim())
     .filter(Boolean);
-const row = (label: string, value: ReactNode, mono?: boolean): RecordRow => ({
-  label,
-  value,
-  ...(mono ? { mono } : {}),
-});
+const rec = (xs: ([string, ReactNode, boolean?] | false)[]): RecordRow[] =>
+  xs
+    .filter((x): x is [string, ReactNode, boolean?] => Boolean(x))
+    .map(([label, value, mono]) => ({ label, value, ...(mono ? { mono } : {}) }));
 const trunc = (v: string, mono?: boolean) => (
   <span
     className={`block min-w-0 truncate text-xs text-muted-foreground${mono ? ' font-mono' : ''}`}
@@ -74,147 +68,130 @@ const Hlth = ({ s }: { s: MP['health']['state'] }) => <StatusBadge tone={HLTH[s]
 const SmBtn = ({ label, ...p }: { label?: string } & ComponentProps<typeof Button>) => (
   <Button size="sm" {...defined({ 'aria-label': label })} {...p} />
 );
+const mkCols = (xs: ColSpec[]): DataColumn<MP>[] =>
+  xs.map(([id, header, cell, w, f = '', sortValue]) => ({
+    id,
+    header,
+    cell,
+    width: w.includes('/') ? `minmax(${w.split('/')[0]}px,${w.split('/')[1]}fr)` : `${w}px`,
+    ...(f.includes('L') && { locked: true }),
+    ...(f.includes('H') && { hiddenByDefault: true }),
+    ...(f.includes('N') && { numeric: true }),
+    ...(f.includes('E') && { align: 'end' as const }),
+    ...(sortValue && { sortValue }),
+  }));
 
-function Badges({ models }: { models: readonly string[] }) {
-  if (!models.length) return <span className="text-xs text-muted-foreground">未配置模型</span>;
-  return (
-    <div className="flex flex-wrap items-center gap-1">
-      {models.map((m) => (
-        <StatusBadge key={m} tone="mono" title={m} className="max-w-full">
-          <span className="truncate">{m}</span>
-        </StatusBadge>
-      ))}
-    </div>
-  );
-}
+const nameCell = (p: MP) => (
+  <div className="flex min-w-0 items-center gap-2">
+    <span className="min-w-0 truncate font-medium text-fg" title={p.name}>
+      {p.name}
+    </span>
+    <On on={p.enabled} />
+  </div>
+);
+const capCell = (p: MP) => (
+  <span className="inline-flex min-w-0 items-center gap-1.5 text-xs">
+    <span className="truncate text-fg">{cap(p.models)}</span>
+    <span className="shrink-0 font-mono text-muted-foreground">{p.models.length} 个模型</span>
+  </span>
+);
+const usageCell = (p: MP) => (
+  <span
+    className="block truncate tabular-nums text-fg"
+    title={`${p.usage.requests} 次请求 · ${tok(p.usage.inputTokens)} 输入 / ${tok(p.usage.outputTokens)} 输出`}
+  >
+    {cost(p.usage.costUsd)}
+  </span>
+);
 
-const STATIC_COLS: DataColumn<MP>[] = [
-  col(
-    'name',
-    '名称',
-    (p) => (
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 truncate font-medium text-fg" title={p.name}>
-          {p.name}
-        </span>
-        <On on={p.enabled} />
-      </div>
-    ),
-    { width: 'minmax(180px,1.5fr)', locked: true, sortValue: (p) => p.name },
-  ),
-  col(
-    'capability',
-    '能力/类型',
-    (p) => (
-      <span className="inline-flex min-w-0 items-center gap-1.5 text-xs">
-        <span className="truncate text-fg">{cap(p.models)}</span>
-        <span className="shrink-0 font-mono text-muted-foreground">{p.models.length} 个模型</span>
-      </span>
-    ),
-    { width: 'minmax(140px,1fr)', sortValue: (p) => p.models.length },
-  ),
-  col('priority', '优先级', (p) => p.priority, { width: '84px', numeric: true, sortValue: (p) => p.priority }),
-  col(
+const STATIC_COLS = mkCols([
+  ['name', '名称', nameCell, '180/1.5', 'L', (p) => p.name],
+  ['capability', '能力/类型', capCell, '140/1', '', (p) => p.models.length],
+  ['priority', '优先级', (p) => p.priority, '84', 'N', (p) => p.priority],
+  [
     'monthlyBudget',
     '月预算',
     (p) =>
       p.monthlyBudgetUsd === null ? <span className="text-muted-foreground">未设预算</span> : cost(p.monthlyBudgetUsd),
-    { width: '108px', numeric: true, sortValue: (p) => p.monthlyBudgetUsd },
-  ),
-  col(
-    'usage',
-    '本月用量',
-    (p) => (
-      <span
-        className="block truncate tabular-nums text-fg"
-        title={`${p.usage.requests} 次请求 · ${tok(p.usage.inputTokens)} 输入 / ${tok(p.usage.outputTokens)} 输出`}
-      >
-        {cost(p.usage.costUsd)}
-      </span>
-    ),
-    { width: '116px', numeric: true, sortValue: (p) => p.usage.costUsd },
-  ),
-  col('baseUrl', '端点地址', (p) => trunc(host(p.baseUrl), true), {
-    width: 'minmax(160px,1fr)',
-    hiddenByDefault: true,
-    sortValue: (p) => host(p.baseUrl),
-  }),
-  col('models', '支持模型', (p) => trunc(p.models.join(', ') || '—', true), {
-    width: 'minmax(180px,1.2fr)',
-    hiddenByDefault: true,
-  }),
-  col('health', '健康状态', (p) => <Hlth s={p.health.state} />, {
-    width: '104px',
-    hiddenByDefault: true,
-    sortValue: (p) => p.health.state,
-  }),
-  col('lastError', '最近错误', (p) => trunc(p.lastError ?? '—'), { width: 'minmax(160px,1fr)', hiddenByDefault: true }),
-  col('credential', '凭证状态', (p) => trunc(p.hasCredential ? '已配置' : '未配置'), {
-    width: '92px',
-    hiddenByDefault: true,
-    sortValue: (p) => (p.hasCredential ? '已配置' : '未配置'),
-  }),
-  col('requests', '本月请求', (p) => p.usage.requests, {
-    width: '92px',
-    hiddenByDefault: true,
-    numeric: true,
-    sortValue: (p) => p.usage.requests,
-  }),
-  col('updatedAt', '更新时间', (p) => trunc(rel(p.updatedAt)), {
-    width: '108px',
-    hiddenByDefault: true,
-    sortValue: (p) => p.updatedAt,
-  }),
-];
+    '108',
+    'N',
+    (p) => p.monthlyBudgetUsd,
+  ],
+  ['usage', '本月用量', usageCell, '116', 'N', (p) => p.usage.costUsd],
+  ['baseUrl', '端点地址', (p) => trunc(host(p.baseUrl), true), '160/1', 'H', (p) => host(p.baseUrl)],
+  ['models', '支持模型', (p) => trunc(p.models.join(', ') || '—', true), '180/1.2', 'H'],
+  ['health', '健康状态', (p) => <Hlth s={p.health.state} />, '104', 'H', (p) => p.health.state],
+  ['lastError', '最近错误', (p) => trunc(p.lastError ?? '—'), '160/1', 'H'],
+  [
+    'credential',
+    '凭证状态',
+    (p) => trunc(p.hasCredential ? '已配置' : '未配置'),
+    '92',
+    'H',
+    (p) => (p.hasCredential ? '已配置' : '未配置'),
+  ],
+  ['requests', '本月请求', (p) => p.usage.requests, '92', 'HN', (p) => p.usage.requests],
+  ['updatedAt', '更新时间', (p) => trunc(rel(p.updatedAt)), '108', 'H', (p) => p.updatedAt],
+]);
 
 function providerSections(p: MP): InspectorSectionSpec[] {
   const b = p.monthlyBudgetUsd;
   const ratio = b && b > 0 ? p.usage.costUsd / b : null;
+  const endpoint = (
+    <span className="inline-flex min-w-0 items-start justify-end gap-1.5">
+      <span className="min-w-0 break-all font-mono text-xs">{p.baseUrl}</span>
+      <CopyButton value={p.baseUrl} label="复制端点地址" className="-my-1 -mr-1.5 shrink-0" />
+    </span>
+  );
   return [
     {
       title: '基本配置',
-      rows: [
-        row('状态', <On on={p.enabled} />),
-        row('优先级', p.priority, true),
-        row('能力/类型', cap(p.models)),
-        row('协议', p.protocol, true),
-        row(
-          '端点地址',
-          <span className="inline-flex min-w-0 items-start justify-end gap-1.5">
-            <span className="min-w-0 break-all font-mono text-xs">{p.baseUrl}</span>
-            <CopyButton value={p.baseUrl} label="复制端点地址" className="-my-1 -mr-1.5 shrink-0" />
-          </span>,
-        ),
-        row('凭证', p.hasCredential ? '已配置' : '未配置'),
-        row('更新时间', `${dt(p.updatedAt)} · ${rel(p.updatedAt)}`),
-      ],
+      rows: rec([
+        ['状态', <On key="on" on={p.enabled} />],
+        ['优先级', p.priority, true],
+        ['能力/类型', cap(p.models)],
+        ['协议', p.protocol, true],
+        ['端点地址', endpoint],
+        ['凭证', p.hasCredential ? '已配置' : '未配置'],
+        ['更新时间', `${dt(p.updatedAt)} · ${rel(p.updatedAt)}`],
+      ]),
     },
     {
       title: '支持模型',
       badge: <span className="font-mono text-xs text-muted-foreground">共 {p.models.length} 个</span>,
-      content: <Badges models={p.models} />,
+      content: p.models.length ? (
+        <div className="flex flex-wrap items-center gap-1">
+          {p.models.map((m) => (
+            <StatusBadge key={m} tone="mono" title={m} className="max-w-full">
+              <span className="truncate">{m}</span>
+            </StatusBadge>
+          ))}
+        </div>
+      ) : (
+        <span className="text-xs text-muted-foreground">未配置模型</span>
+      ),
     },
     {
       title: '月预算与本月用量',
-      rows: [
-        row('本月费用', cost(p.usage.costUsd), true),
-        row('月预算', b === null ? '未设预算' : cost(b), b !== null),
-        ...(ratio !== null ? [row('预算使用率', pct(ratio), true)] : []),
-        row('告警阈值', pct(p.alertRatio), true),
-        row('本月请求', p.usage.requests, true),
-        row('本月 Token', `${tok(p.usage.inputTokens)} 输入 / ${tok(p.usage.outputTokens)} 输出`, true),
-      ],
+      rows: rec([
+        ['本月费用', cost(p.usage.costUsd), true],
+        ['月预算', b === null ? '未设预算' : cost(b), b !== null],
+        ratio !== null && ['预算使用率', pct(ratio), true],
+        ['告警阈值', pct(p.alertRatio), true],
+        ['本月请求', p.usage.requests, true],
+        ['本月 Token', `${tok(p.usage.inputTokens)} 输入 / ${tok(p.usage.outputTokens)} 输出`, true],
+      ]),
     },
     {
       title: '连通与诊断',
       badge: <Hlth s={p.health.state} />,
-      rows: [
-        row('最近检测', dt(p.health.checkedAt), true),
-        row('检测延迟', dur(p.health.latencyMs), true),
-        row('检测信息', p.health.message ?? '—'),
-        row('最近成功', dt(p.lastSuccessAt), true),
-        row('最近错误时间', dt(p.lastErrorAt), true),
-      ],
+      rows: rec([
+        ['最近检测', dt(p.health.checkedAt), true],
+        ['检测延迟', dur(p.health.latencyMs), true],
+        ['检测信息', p.health.message ?? '—'],
+        ['最近成功', dt(p.lastSuccessAt), true],
+        ['最近错误时间', dt(p.lastErrorAt), true],
+      ]),
       content: p.lastError ? (
         <div role="alert" className="flex items-start gap-2.5 rounded-item border border-line bg-danger-soft p-3">
           <I.CircleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden="true" />
@@ -237,17 +214,16 @@ export function ModelsPage() {
   const search = useSearch({ from: '/_shell/models' });
   const navigate = useNavigate({ from: '/models' });
   const canManage = can(useQuery(Q.meQuery).data, 'models.manage');
-  const providers = Q.useModelProviders();
-  const remove = Q.useDeleteModelProvider();
-  const test = Q.useTestModelProvider();
-  const update = Q.useUpdateModelProvider();
-  const rowMenu = useRowActionsMenu<MP>();
+  const [providers, remove, test, update] = [
+    Q.useModelProviders(),
+    Q.useDeleteModelProvider(),
+    Q.useTestModelProvider(),
+    Q.useUpdateModelProvider(),
+  ];
+  const [rowMenu, insp] = [CC.useRowActionsMenu<MP>(), useInspector<MP>()];
   const [dialog, setDialog] = useState<'create' | MP | null>(null);
   const [deleting, setDeleting] = useState<MP | null>(null);
-  const insp = useInspector<MP>();
-  const menuFocus = useTriggerFocus();
-  const dialogFocus = useTriggerFocus();
-  const delFocus = useTriggerFocus();
+  const [menuFocus, dialogFocus, delFocus] = [useTriggerFocus(), useTriggerFocus(), useTriggerFocus()];
 
   const rows = providers.data ?? [];
   const trimmedQ = (search.q ?? '').trim();
@@ -266,8 +242,8 @@ export function ModelsPage() {
         p.models.some((m) => m.toLowerCase().includes(q))),
   );
   const chips = [
-    ...mkChip('q', '关键词', trimmedQ, () => patch({ q: undefined })),
-    ...mkChip('status', '状态', status !== 'all' && (status === 'enabled' ? '已启用' : '已停用'), () =>
+    ...CC.mkChip('q', '关键词', trimmedQ, () => patch({ q: undefined })),
+    ...CC.mkChip('status', '状态', status !== 'all' && (status === 'enabled' ? '已启用' : '已停用'), () =>
       patch({ status: undefined }),
     ),
   ];
@@ -280,10 +256,10 @@ export function ModelsPage() {
 
   const runTest = (p: MP) =>
     test.mutate(p.id, {
-      onSuccess: (res) =>
-        res.ok
-          ? toastSuccess(`连接正常${res.latencyMs === null ? '' : ` · ${res.latencyMs} ms`}`)
-          : toastError(new Error(res.message)),
+      onSuccess: (r) =>
+        r.ok
+          ? toastSuccess(`连接正常${r.latencyMs === null ? '' : ` · ${r.latencyMs} ms`}`)
+          : toastError(new Error(r.message)),
       onError: toastError,
     });
   const toggleOn = (p: MP) =>
@@ -307,7 +283,7 @@ export function ModelsPage() {
     </SmBtn>
   );
   const menuBtn = (p: MP) => (
-    <RowActionTrigger menu={rowMenu} row={p} label={`更多操作 ${p.name}`} onTrigger={menuFocus.capture} />
+    <CC.RowActionTrigger menu={rowMenu} row={p} label={`更多操作 ${p.name}`} onTrigger={menuFocus.capture} />
   );
   const createBtn = canManage ? (
     <Button
@@ -319,9 +295,23 @@ export function ModelsPage() {
       <I.Plus data-icon="inline-start" aria-hidden="true" /> 新建供应商
     </Button>
   ) : undefined;
+  const actCol = mkCols([
+    [
+      'actions',
+      '操作',
+      (p) => (
+        <div className="flex items-center justify-end gap-1">
+          {detailBtn(p)}
+          {canManage && menuBtn(p)}
+        </div>
+      ),
+      canManage ? '116' : '84',
+      'LE',
+    ],
+  ]);
 
   return (
-    <CrudCollection
+    <CC.CrudCollection
       title="模型供应商"
       description={
         rows.length ? `本月成本 ${cost(totalCost)}${budgets.length ? ` / 预算 ${cost(totalBudget)}` : ''}` : undefined
@@ -330,20 +320,7 @@ export function ModelsPage() {
       rows={filtered}
       rowKey={(p) => p.id}
       rowLabel={(p) => p.name}
-      columns={[
-        ...STATIC_COLS,
-        col<MP>(
-          'actions',
-          '操作',
-          (p) => (
-            <div className="flex items-center justify-end gap-1">
-              {detailBtn(p)}
-              {canManage && menuBtn(p)}
-            </div>
-          ),
-          { width: canManage ? '116px' : '84px', locked: true, align: 'end' },
-        ),
-      ]}
+      columns={[...STATIC_COLS, ...actCol]}
       tableLabel="模型供应商"
       storageKey="pace.models.columns"
       onRowClick={insp.open}
@@ -452,7 +429,7 @@ export function ModelsPage() {
       }
       extra={
         <>
-          <RowActionsMenu
+          <CC.RowActionsMenu
             menu={rowMenu}
             items={(p) =>
               canManage
@@ -554,8 +531,7 @@ function ProviderDialog({
   onClose: () => void;
   triggerRef: RefObject<HTMLElement | null>;
 }) {
-  const create = Q.useCreateModelProvider();
-  const update = Q.useUpdateModelProvider();
+  const [create, update] = [Q.useCreateModelProvider(), Q.useUpdateModelProvider()];
   return (
     <FormDialog
       onClose={onClose}

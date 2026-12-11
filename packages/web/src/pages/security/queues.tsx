@@ -74,13 +74,12 @@ export const opts = (m: Record<string, string | Pair>, all?: string) => [
 ];
 
 type ColSpec<T> = [string, string, (r: T) => ReactNode, string, string?, (keyof T)?];
-const pw = (w: string) => (w.includes('/') ? `minmax(${w.split('/')[0]}px,${w.split('/')[1]}fr)` : `${w}px`);
 const mkCols = <T,>(xs: ColSpec<T>[]): DataColumn<T>[] =>
   xs.map(([id, header, cell, w, f = '', sort]) => ({
     id,
     header,
     cell,
-    width: pw(w),
+    width: w.includes('/') ? `minmax(${w.split('/')[0]}px,${w.split('/')[1]}fr)` : `${w}px`,
     ...(f.includes('L') && { locked: true }),
     ...(f.includes('H') && { hiddenByDefault: true }),
     ...(f.includes('N') && { numeric: true }),
@@ -116,10 +115,10 @@ export const rel = (v: string, xs?: 1) => (
 const cpBtn = (value: string, label: string) => (
   <CopyButton value={value} label={label} className="-my-1 -mr-1.5 shrink-0" />
 );
-const withCopy = (node: ReactNode, value: string, label: string) => (
+const withCopy = (node: ReactNode, v: string, l: string) => (
   <span className="inline-flex min-w-0 items-center justify-end gap-1.5">
     {node}
-    {cpBtn(value, label)}
+    {cpBtn(v, l)}
   </span>
 );
 export const cp = (v: string, l: string) =>
@@ -208,18 +207,7 @@ export function useLive<T extends { id: string }>(rows: T[]) {
   return { ...insp, active, base: { item: active, onClose: insp.close, triggerRef: insp.triggerRef } };
 }
 
-export function SecList<T extends { id: string }>({
-  ctx,
-  q,
-  rows,
-  cols,
-  meta: [label, key, unit, errTitle],
-  empty: [eTitle, eDesc, fTitle, fBtn = '清除全部筛选'],
-  filters = [],
-  stageAction,
-  rowLabel,
-  onRow,
-}: {
+export function SecList<T extends { id: string }>(p: {
   ctx?: SecCtx;
   q: BaseQ & Partial<PagedQ>;
   rows: T[];
@@ -231,6 +219,9 @@ export function SecList<T extends { id: string }>({
   rowLabel: (r: T) => string;
   onRow: (r: T, el: HTMLElement) => void;
 }) {
+  const { ctx, q, rows, cols, filters = [], stageAction } = p;
+  const [label, key, unit, errTitle] = p.meta;
+  const [eTitle, eDesc, fTitle, fBtn = '清除全部筛选'] = p.empty;
   const isPaged = 'fetchNextPage' in q && typeof q.fetchNextPage === 'function';
   const clear = () => ctx?.go(Object.fromEntries(filters.map(([k]) => [k, undefined])));
   const chips = ctx
@@ -246,7 +237,14 @@ export function SecList<T extends { id: string }>({
     : q.isError
       ? '数量不可用'
       : `${q.hasNextPage ? '已加载' : '共'} ${rows.length} ${unit}`;
-  const isEmpty = Boolean(q.data) && rows.length === 0;
+  const isEmpty = Boolean(q.data) && !rows.length;
+  const filtered = chips.length > 0;
+  const clearBtn = (
+    <Button variant="outline" size="sm" onClick={clear}>
+      {fBtn}
+    </Button>
+  );
+
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {(filters.length > 0 || rows.length > 0) && (
@@ -267,30 +265,23 @@ export function SecList<T extends { id: string }>({
           </span>
         </div>
       )}
-      {!isEmpty && chips.length > 0 && <St.ActiveFilterChips filters={chips} onClearAll={clear} />}
+      {!isEmpty && filtered && <St.ActiveFilterChips filters={chips} onClearAll={clear} />}
       {q.isPending && <St.LoadingState rows={4} />}
       {q.isError && <St.ErrorState error={q.error} onRetry={() => void q.refetch()} title={errTitle} />}
       {isEmpty && (
         <St.EmptyState
           scale="section"
-          variant={chips.length > 0 ? 'filter' : stageAction !== undefined ? 'stage' : 'clear'}
-          title={chips.length > 0 ? (fTitle ?? '') : eTitle}
+          variant={filtered ? 'filter' : stageAction !== undefined ? 'stage' : 'clear'}
+          title={filtered ? (fTitle ?? '') : eTitle}
           {...defined({
-            description: chips.length > 0 ? undefined : eDesc,
-            activeFilters: chips.length > 0 ? chips : undefined,
-            specimen: chips.length === 0 && stageAction !== undefined ? ('security' as const) : undefined,
+            description: filtered ? undefined : eDesc,
+            activeFilters: filtered ? chips : undefined,
+            specimen: !filtered && stageAction !== undefined ? ('security' as const) : undefined,
             icon:
-              chips.length === 0 && stageAction === undefined ? (
+              !filtered && stageAction === undefined ? (
                 <ShieldCheck className="size-5" aria-hidden="true" />
               ) : undefined,
-            action:
-              chips.length > 0 ? (
-                <Button variant="outline" size="sm" onClick={clear}>
-                  {fBtn}
-                </Button>
-              ) : (
-                stageAction
-              ),
+            action: filtered ? clearBtn : stageAction,
           })}
         />
       )}
@@ -300,11 +291,11 @@ export function SecList<T extends { id: string }>({
             rows={rows}
             columns={mkCols(cols)}
             rowKey={(r) => r.id}
-            rowLabel={rowLabel}
+            rowLabel={p.rowLabel}
             label={label}
             storageKey={key}
             hideRowCount
-            onRowClick={onRow}
+            onRowClick={p.onRow}
           />
           {isPaged && (
             <CursorListFooter query={q as PagedQ} errorTitle="下一页加载失败，保留已加载的记录" showEndLabel />
@@ -315,10 +306,14 @@ export function SecList<T extends { id: string }>({
   );
 }
 
+const APPR_BTNS = [
+  ['reject', '拒绝', 'destructive', '拒绝这条外发审批请求'],
+  ['approve', '批准', undefined, '批准这条外发审批请求'],
+] as const;
+
 export function ApprovalsSection({ canManage, ctx }: { canManage: boolean; ctx: SecCtx }) {
   const status = ctx.s.approvalStatus ?? 'pending';
-  const q = Q.useSecurityApprovals(status);
-  const decide = Q.useDecideSecurityApproval();
+  const [q, decide] = [Q.useSecurityApprovals(status), Q.useDecideSecurityApproval()];
   const rows = q.data?.pages.flatMap((p) => p.items) ?? [];
   const insp = useLive(rows);
   const [note, setNote] = useState('');
@@ -382,22 +377,17 @@ export function ApprovalsSection({ canManage, ctx }: { canManage: boolean; ctx: 
               <Button variant="outline" size="sm" disabled={decide.isPending} onClick={insp.close}>
                 关闭
               </Button>
-              {(
-                [
-                  ['reject', '拒绝', 'destructive', '拒绝这条外发审批请求'],
-                  ['approve', '批准', undefined, '批准这条外发审批请求'],
-                ] as const
-              ).map(([decision, label, variant, confirm]) => (
+              {APPR_BTNS.map(([dec, lbl, variant, confirm]) => (
                 <Button
-                  key={decision}
+                  key={dec}
                   {...defined({ variant })}
                   size="sm"
                   disabled={decide.isPending}
                   aria-busy={decide.isPending}
                   data-agent-confirm={confirm}
-                  onClick={() => void act(a, decision)}
+                  onClick={() => void act(a, dec)}
                 >
-                  {label}
+                  {lbl}
                 </Button>
               ))}
             </div>
@@ -466,31 +456,22 @@ const violSchema = z.object({
   resolution: S.violationCaseUpdateSchema.shape.resolution.unwrap().unwrap(),
 });
 
-function ViolationInspector({
-  v,
-  canManage,
-  backTo,
-  triggerRef,
-  onClose,
-}: {
+function ViolationInspector(p: {
   v: S.ViolationCase;
   canManage: boolean;
   backTo: string;
   triggerRef: RefObject<HTMLElement | null>;
   onClose: () => void;
 }) {
+  const { v, canManage } = p;
   const update = Q.useUpdateSecurityViolation();
   const form = useZodForm(violSchema, {
-    defaultValues: {
-      status: v.status,
-      assigneeBusinessId: v.assigneeBusinessId ?? '',
-      resolution: v.resolution ?? '',
-    },
+    defaultValues: { status: v.status, assigneeBusinessId: v.assigneeBusinessId ?? '', resolution: v.resolution ?? '' },
   });
   const [err, setErr] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const pending = update.isPending && !saved;
-  const guard = useDraftGuard(canManage && !saved && form.formState.isDirty, pending, onClose);
+  const guard = useDraftGuard(canManage && !saved && form.formState.isDirty, pending, p.onClose);
   const f = { control: form.control, disabled: pending };
   const formId = 'security-violation-form';
   const submit = form.handleSubmit(
@@ -521,7 +502,7 @@ function ViolationInspector({
       <DetailInspector
         item={v}
         onClose={guard.close}
-        triggerRef={triggerRef}
+        triggerRef={p.triggerRef}
         closeDisabled={pending}
         title={v.policyName}
         eyebrow={
@@ -555,7 +536,7 @@ function ViolationInspector({
               ['更新时间', dt(v.updatedAt), true],
               ['记录 ID', cp(v.id, '复制记录 ID')],
               v.eventId ? ['关联事件', cp(v.eventId, '复制事件 ID')] : false,
-              v.runId ? ['关联运行', rLink(v.runId, backTo)] : false,
+              v.runId ? ['关联运行', rLink(v.runId, p.backTo)] : false,
             ]),
           },
           { title: '违规摘要', content: box(v.summary) },

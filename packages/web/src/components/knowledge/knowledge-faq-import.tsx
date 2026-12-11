@@ -5,28 +5,16 @@ import { type ReactNode, useState } from 'react';
 
 import { errorMessage, type KnowledgeFaqImportResponse } from '../../lib/api.js';
 import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
-import {
-  isTerminalKnowledgeJob,
-  knowledgeKeys,
-  summarizeFaqDrafts,
-  summarizeFaqJobs,
-  useDrainPages,
-  useImportKnowledgeFaqs,
-  useKnowledgeFaqDrafts,
-  useKnowledgeFaqImportJobs,
-  useKnowledgeFaqs,
-  usePublishKnowledgeFaqBatch,
-  useRetryKnowledgeJob,
-} from '../../lib/queries.js';
+import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { ConfirmDialog } from '../confirm-dialog.js';
 import { DialogShell } from '../dialog-shell.js';
 import { DraftGuardDialogs, useDraftGuard } from '../draft-guard.js';
 import { Button } from '../ui/button.js';
 import { Dialog } from '../ui/dialog.js';
-import { Field, FieldError, FieldGroup, FieldLabel } from '../ui/field.js';
+import * as Fd from '../ui/field.js';
 import { FileInput, FileInputTrigger } from '../ui/file-input.js';
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
+import * as Sel from '../ui/select.js';
 import { Textarea } from '../ui/textarea.js';
 import { metaStr } from './knowledge-faq-dialogs.js';
 
@@ -42,6 +30,8 @@ const MODE_OPTS = [
   { value: 'append', label: '追加' },
   { value: 'replace', label: '替换全部' },
 ] as const;
+const ACCEPT_FILES =
+  '.json,.csv,.xlsx,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 const refetchErrored = (qs: readonly { isError: boolean; refetch: () => unknown }[]) => {
   for (const q of qs) if (q.isError) void q.refetch();
@@ -59,14 +49,10 @@ function findRecoveredBatch(
   byDoc: ReadonlyMap<string, { id: string; createdAt: string; metadata: Record<string, unknown> } | null>,
   existingIds: ReadonlySet<string>,
 ) {
+  type Member = { documentId: string; versionId: string; expectedVersionId: string | null; jobId: string | null };
   const groups = new Map<
     string,
-    {
-      batchId: string;
-      mode: 'append' | 'replace';
-      newestAt: string;
-      members: Array<{ documentId: string; versionId: string; expectedVersionId: string | null; jobId: string | null }>;
-    }
+    { batchId: string; mode: 'append' | 'replace'; newestAt: string; members: Member[] }
   >();
   for (const [docId, draft] of byDoc) {
     if (!existingIds.has(docId) || !draft) continue;
@@ -80,7 +66,7 @@ function findRecoveredBatch(
       jobId: metaStr(draft.metadata, 'faqImportJobId'),
     });
     if (draft.createdAt > g.newestAt) g.newestAt = draft.createdAt;
-    groups.set(g.batchId, g);
+    groups.set(p.data.batchId, g);
   }
   return (
     [...groups.values()].sort((a, b) => (a.newestAt < b.newestAt ? 1 : a.newestAt > b.newestAt ? -1 : 0))[0] ?? null
@@ -102,29 +88,29 @@ const ImportSelect = (p: {
   onChange: (v: string) => void;
   hint?: ReactNode;
 }) => (
-  <Field className="gap-1.5">
-    <FieldLabel htmlFor={p.id}>{p.label}</FieldLabel>
-    <Select
+  <Fd.Field className="gap-1.5">
+    <Fd.FieldLabel htmlFor={p.id}>{p.label}</Fd.FieldLabel>
+    <Sel.Select
       value={p.value}
       disabled={p.disabled}
       items={[...p.options]}
       onValueChange={(v) => v !== null && p.onChange(v)}
     >
-      <SelectTrigger id={p.id} className="w-full">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectGroup>
+      <Sel.SelectTrigger id={p.id} className="w-full">
+        <Sel.SelectValue />
+      </Sel.SelectTrigger>
+      <Sel.SelectContent>
+        <Sel.SelectGroup>
           {p.options.map((o) => (
-            <SelectItem key={o.value} value={o.value}>
+            <Sel.SelectItem key={o.value} value={o.value}>
               {o.label}
-            </SelectItem>
+            </Sel.SelectItem>
           ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
+        </Sel.SelectGroup>
+      </Sel.SelectContent>
+    </Sel.Select>
     {p.hint}
-  </Field>
+  </Fd.Field>
 );
 
 function ImportSummary({ res }: { res: KnowledgeFaqImportResponse }) {
@@ -156,21 +142,28 @@ function ImportSummary({ res }: { res: KnowledgeFaqImportResponse }) {
   );
 }
 
-export function FaqImportDialog(p: {
+export function FaqImportDialog({
+  baseId,
+  canImport,
+  canPublish: hasPublishPerm,
+  canExecute,
+  onClose,
+}: {
   baseId: string;
   canImport: boolean;
   canPublish: boolean;
   canExecute: boolean;
   onClose: () => void;
 }) {
-  const { baseId, canImport, canPublish: hasPublishPerm, canExecute, onClose } = p;
-  const importer = useImportKnowledgeFaqs(baseId);
-  const publisher = usePublishKnowledgeFaqBatch(baseId);
-  const retryJob = useRetryKnowledgeJob(baseId);
-  const client = useQueryClient();
-  const existing = useKnowledgeFaqs(baseId, {});
-  useDrainPages(existing);
-  const existingItems = existing.data?.pages.flatMap((p) => p.items) ?? [];
+  const [importer, publisher, retryJob, client] = [
+    Q.useImportKnowledgeFaqs(baseId),
+    Q.usePublishKnowledgeFaqBatch(baseId),
+    Q.useRetryKnowledgeJob(baseId),
+    useQueryClient(),
+  ];
+  const existing = Q.useKnowledgeFaqs(baseId, {});
+  Q.useDrainPages(existing);
+  const existingItems = existing.data?.pages.flatMap((pg) => pg.items) ?? [];
   const existingDone = existing.isSuccess && !existing.isError && !existing.hasNextPage && !existing.isFetching;
   const [format, setFormat] = useState<ImportFmt>('json');
   const [content, setContent] = useState('');
@@ -182,19 +175,19 @@ export function FaqImportDialog(p: {
   const [error, setError] = useState<string | null>(null);
   const [retryingFrom, setRetryingFrom] = useState<Record<string, string>>({});
 
-  const { chunkIds: dChunks, results: dQs } = useKnowledgeFaqDrafts(
+  const { chunkIds: dChunks, results: dQs } = Q.useKnowledgeFaqDrafts(
     existingItems.map((x) => x.id),
     existingDone && existingItems.length > 0,
   );
-  const dSum = summarizeFaqDrafts(dQs, dChunks);
+  const dSum = Q.summarizeFaqDrafts(dQs, dChunks);
   const detailErr = dSum.errorCount + dSum.missing.size;
   const recReadyRead = existingDone && dSum.complete;
   const recovered = findRecoveredBatch(dSum.byDocumentId, new Set(existingItems.map((x) => x.id)));
   const recMembers = recovered?.members ?? [];
-  const { chunkIds: rjC, results: rjQ } = useKnowledgeFaqImportJobs(baseId, [
+  const { chunkIds: rjC, results: rjQ } = Q.useKnowledgeFaqImportJobs(baseId, [
     ...new Set(recMembers.flatMap((m) => (m.jobId ? [m.jobId] : []))),
   ]);
-  const rJobs = summarizeFaqJobs(rjQ, rjC);
+  const rJobs = Q.summarizeFaqJobs(rjQ, rjC);
   const rMissing = rJobs.missing.size > 0;
   const retryPending = (m: (typeof recMembers)[number]) => m.jobId !== null && retryingFrom[m.documentId] === m.jobId;
   const recovering = recMembers.some(retryPending);
@@ -210,22 +203,22 @@ export function FaqImportDialog(p: {
     recBase &&
     recMembers.some((m) => {
       const st = m.jobId ? rJobs.statuses.get(m.jobId) : undefined;
-      return st !== undefined && !isTerminalKnowledgeJob(st);
+      return st !== undefined && !Q.isTerminalKnowledgeJob(st);
     });
   const recLoad = recBase && recMembers.some((m) => m.jobId && rJobs.statuses.get(m.jobId) === undefined);
 
   const publishable =
     committed?.results.filter((r) => r.documentId && (r.status === 'success' || r.status === 'partial_failed')) ?? [];
   const jobIds = [...new Set(publishable.flatMap((r) => (r.jobId ? [r.jobId] : [])))];
-  const { chunkIds: jC, results: jQ } = useKnowledgeFaqImportJobs(baseId, jobIds);
-  const jSum = summarizeFaqJobs(jQ, jC);
+  const { chunkIds: jC, results: jQ } = Q.useKnowledgeFaqImportJobs(baseId, jobIds);
+  const jSum = Q.summarizeFaqJobs(jQ, jC);
   const jMissing = jSum.missing.size > 0;
   const jSettled =
-    jobIds.length > 0 && jobIds.every((id) => jSum.missing.has(id) || isTerminalKnowledgeJob(jSum.statuses.get(id)));
+    jobIds.length > 0 && jobIds.every((id) => jSum.missing.has(id) || Q.isTerminalKnowledgeJob(jSum.statuses.get(id)));
   const jOk = !jSum.error && !jMissing && jSettled && jobIds.every((id) => jSum.statuses.get(id) === 'succeeded');
   const docIds = jOk ? publishable.flatMap((r) => (r.documentId ? [r.documentId] : [])) : [];
-  const { chunkIds: cdC, results: cdQ } = useKnowledgeFaqDrafts(docIds, jOk);
-  const cdSum = summarizeFaqDrafts(cdQ, cdC);
+  const { chunkIds: cdC, results: cdQ } = Q.useKnowledgeFaqDrafts(docIds, jOk);
+  const cdSum = Q.summarizeFaqDrafts(cdQ, cdC);
   const cdErr = cdSum.errorCount + cdSum.missing.size;
   const pubItems = publishable.flatMap((r) => {
     const d = r.documentId ? cdSum.byDocumentId.get(r.documentId) : undefined;
@@ -238,7 +231,7 @@ export function FaqImportDialog(p: {
   const jPending =
     committed !== null &&
     !jSum.error &&
-    jobIds.some((id) => !jSum.missing.has(id) && !isTerminalKnowledgeJob(jSum.statuses.get(id)));
+    jobIds.some((id) => !jSum.missing.has(id) && !Q.isTerminalKnowledgeJob(jSum.statuses.get(id)));
   const pending = importer.isPending || publisher.isPending || jPending || recWait || retryJob.isPending;
   const locked = pending || committed !== null || published;
   const failedJob = jQ.flatMap((q) => q.data?.items ?? []).find((j) => j.status === 'failed');
@@ -247,13 +240,14 @@ export function FaqImportDialog(p: {
   const guard = useDraftGuard(content !== '' && !published, pending, dialog.close);
 
   const retryList = () => void (existing.hasNextPage ? existing.fetchNextPage() : existing.refetch());
-  const retryDetails = () => {
-    refetchErrored(dQs);
-    if (dSum.missing.size > 0) retryList();
-  };
-  const resetPrev = () => {
-    setPreview(null);
+  const retryDetails = () => (refetchErrored(dQs), dSum.missing.size > 0 && retryList());
+  const resetPrev = () => (setPreview(null), setError(null));
+  const publishBatch = (importBatchId: string, items: typeof pubItems, okMsg: string, onDone?: () => void) => {
     setError(null);
+    publisher.mutate(
+      { action: 'publish', importBatchId, items },
+      { onSuccess: () => (onDone?.(), toastSuccess(okMsg)), onError: (e) => setError(errorMessage(e)) },
+    );
   };
   const commit = () => {
     setError(null);
@@ -271,30 +265,25 @@ export function FaqImportDialog(p: {
     );
   };
 
-  const recMsg = !recReadyRead
+  const [recTone, recMsg]: [string, string] = !recReadyRead
     ? existing.isError || detailErr > 0
-      ? '批次成员读取不完整，暂不能整批发布。'
-      : '正在核对批次成员…'
+      ? ['text-danger', '批次成员读取不完整，暂不能整批发布。']
+      : ['text-muted-foreground', '正在核对批次成员…']
     : rMissing
-      ? '索引任务记录已被清理，无法确认索引结果，不能整批发布。'
+      ? ['text-danger', '索引任务记录已被清理，无法确认索引结果，不能整批发布。']
       : rJobs.error
-        ? '索引任务状态读取失败，重试后再发布。'
+        ? ['text-danger', '索引任务状态读取失败，重试后再发布。']
         : recReady
-          ? '索引已完成，可整批发布。'
+          ? ['text-success', '索引已完成，可整批发布。']
           : recovering
-            ? '重试已提交，等待新的索引任务…'
+            ? ['text-muted-foreground', '重试已提交，等待新的索引任务…']
             : retryTargets.length > 0
-              ? '有索引任务失败，重试完成后再发布。'
+              ? ['text-danger', '有索引任务失败，重试完成后再发布。']
               : recWait
-                ? '等待索引任务完成…'
+                ? ['text-muted-foreground', '等待索引任务完成…']
                 : recLoad
-                  ? '正在读取索引任务状态…'
-                  : '缺少可跟踪的索引任务，不能整批发布。';
-  const recTone = recReady
-    ? 'text-success'
-    : (!recReadyRead ? !existing.isError && !detailErr : !rMissing && (recovering || recWait || recLoad))
-      ? 'text-muted-foreground'
-      : 'text-danger';
+                  ? ['text-muted-foreground', '正在读取索引任务状态…']
+                  : ['text-danger', '缺少可跟踪的索引任务，不能整批发布。'];
 
   const retryReadBtns = (
     <>
@@ -327,26 +316,21 @@ export function FaqImportDialog(p: {
     if (dangerMsg) return <span className="text-sm text-danger">{dangerMsg}</span>;
     if (jSum.error || (jOk && cdErr > 0)) {
       const isJob = jSum.error;
+      const busy = isJob ? jSum.retrying : cdSum.retrying;
       return (
         <span className="flex flex-wrap items-center gap-2 text-sm text-danger">
           <span className="min-w-0 flex-1">
             {isJob ? '索引任务状态' : '草稿版本'}读取失败，重试后再发布；旧 FAQ 仍在线上。
           </span>
           <RetryBtn
-            disabled={isJob ? jSum.retrying : cdSum.retrying}
-            label={
-              (isJob ? jSum.retrying : cdSum.retrying)
-                ? '重试中…'
-                : isJob
-                  ? '重试读取任务状态'
-                  : `重试读取 ${cdErr} 条草稿版本`
-            }
+            disabled={busy}
+            label={busy ? '重试中…' : isJob ? '重试读取任务状态' : `重试读取 ${cdErr} 条草稿版本`}
             onClick={() =>
               isJob
                 ? refetchErrored(jQ)
-                : cdQ.forEach((q, i) => {
-                    if (q.isError || (cdC[i] ?? []).some((id) => cdSum.missing.has(id))) void q.refetch();
-                  })
+                : cdQ.forEach(
+                    (q, i) => (q.isError || (cdC[i] ?? []).some((id) => cdSum.missing.has(id))) && void q.refetch(),
+                  )
             }
           />
         </span>
@@ -371,18 +355,19 @@ export function FaqImportDialog(p: {
                 type="button"
                 variant="outline"
                 disabled={pending || !content.trim()}
-                onClick={() => {
-                  setError(null);
+                onClick={() => (
+                  setError(null),
                   importer.mutate(
                     { format, content, mode, dryRun: true },
                     { onSuccess: setPreview, onError: (e) => setError(errorMessage(e)) },
-                  );
-                }}
+                  )
+                )}
               >
                 {importer.isPending && !preview ? '预览中…' : '预览'}
               </Button>
               <Button
                 type="button"
+                aria-busy={importer.isPending}
                 disabled={
                   pending ||
                   !content.trim() ||
@@ -391,7 +376,6 @@ export function FaqImportDialog(p: {
                   preview.counts.failed > 0 ||
                   (mode === 'replace' && !existingDone)
                 }
-                aria-busy={importer.isPending}
                 onClick={() => (mode === 'replace' ? setConfirmReplace(true) : commit())}
               >
                 {importer.isPending ? '导入中…' : '确认导入'}
@@ -404,20 +388,10 @@ export function FaqImportDialog(p: {
               type="button"
               disabled={!canPub || publisher.isPending}
               aria-busy={publisher.isPending}
-              onClick={() => {
-                if (!committed.importBatchId) return;
-                setError(null);
-                publisher.mutate(
-                  { action: 'publish', importBatchId: committed.importBatchId, items: pubItems },
-                  {
-                    onSuccess: () => {
-                      setPublished(true);
-                      toastSuccess('本批 FAQ 已发布');
-                    },
-                    onError: (e) => setError(errorMessage(e)),
-                  },
-                );
-              }}
+              onClick={() =>
+                committed.importBatchId &&
+                publishBatch(committed.importBatchId, pubItems, '本批 FAQ 已发布', () => setPublished(true))
+              }
             >
               {publisher.isPending ? '发布中…' : `发布本批 ${publishable.length} 条 FAQ`}
             </Button>
@@ -455,21 +429,21 @@ export function FaqImportDialog(p: {
                     <RetryBtn
                       disabled={retryJob.isPending}
                       label={retryJob.isPending ? '重试中…' : '重试失败索引'}
-                      onClick={() => {
+                      onClick={() =>
                         void (async () => {
                           for (const t of retryTargets) {
                             try {
                               await retryJob.mutateAsync(t.jobId);
                               setRetryingFrom((c) => ({ ...c, [t.documentId]: t.jobId }));
-                              void client.invalidateQueries({ queryKey: knowledgeKeys.faq(t.documentId) });
-                              void client.invalidateQueries({ queryKey: knowledgeKeys.faqDrafts });
+                              void client.invalidateQueries({ queryKey: Q.knowledgeKeys.faq(t.documentId) });
+                              void client.invalidateQueries({ queryKey: Q.knowledgeKeys.faqDrafts });
                             } catch (e) {
                               setError(errorMessage(e));
                               return;
                             }
                           }
-                        })();
-                      }}
+                        })()
+                      }
                     />
                   )}
                   {hasPublishPerm && recBase && (
@@ -478,24 +452,17 @@ export function FaqImportDialog(p: {
                       size="sm"
                       disabled={!recReady || publisher.isPending}
                       aria-busy={publisher.isPending}
-                      onClick={() => {
-                        setError(null);
-                        publisher.mutate(
-                          {
-                            action: 'publish',
-                            importBatchId: recovered.batchId,
-                            items: recMembers.map(({ documentId, versionId, expectedVersionId }) => ({
-                              documentId,
-                              versionId,
-                              expectedVersionId,
-                            })),
-                          },
-                          {
-                            onSuccess: () => toastSuccess(`已发布批次 ${recMembers.length} 条 FAQ`),
-                            onError: (e) => setError(errorMessage(e)),
-                          },
-                        );
-                      }}
+                      onClick={() =>
+                        publishBatch(
+                          recovered.batchId,
+                          recMembers.map(({ documentId, versionId, expectedVersionId }) => ({
+                            documentId,
+                            versionId,
+                            expectedVersionId,
+                          })),
+                          `已发布批次 ${recMembers.length} 条 FAQ`,
+                        )
+                      }
                     >
                       {publisher.isPending ? '发布中…' : `发布批次 ${recMembers.length} 条 FAQ`}
                     </Button>
@@ -511,19 +478,14 @@ export function FaqImportDialog(p: {
             )}
             {canImport && (
               <>
-                <FieldGroup className="grid gap-3 sm:grid-cols-2">
+                <Fd.FieldGroup className="grid gap-3 sm:grid-cols-2">
                   <ImportSelect
                     id="faq-imp-fmt"
                     label="格式"
                     value={format}
                     disabled={locked}
                     options={FMT_OPTS}
-                    onChange={(v) => {
-                      if (v === 'json' || v === 'csv' || v === 'xlsx') {
-                        setFormat(v);
-                        resetPrev();
-                      }
-                    }}
+                    onChange={(v) => (v === 'json' || v === 'csv' || v === 'xlsx') && (setFormat(v), resetPrev())}
                   />
                   <ImportSelect
                     id="faq-imp-mode"
@@ -531,12 +493,7 @@ export function FaqImportDialog(p: {
                     value={mode}
                     disabled={locked}
                     options={MODE_OPTS}
-                    onChange={(v) => {
-                      if (v === 'append' || v === 'replace') {
-                        setMode(v);
-                        resetPrev();
-                      }
-                    }}
+                    onChange={(v) => (v === 'append' || v === 'replace') && (setMode(v), resetPrev())}
                     hint={
                       mode === 'replace' && (
                         <span className={existing.isError ? 'text-sm text-danger' : 'text-sm text-muted-foreground'}>
@@ -549,26 +506,23 @@ export function FaqImportDialog(p: {
                       )
                     }
                   />
-                </FieldGroup>
-                <Field className="gap-1.5">
-                  <FieldLabel htmlFor="faq-imp-content">内容</FieldLabel>
+                </Fd.FieldGroup>
+                <Fd.Field className="gap-1.5">
+                  <Fd.FieldLabel htmlFor="faq-imp-content">内容</Fd.FieldLabel>
                   <Textarea
                     id="faq-imp-content"
                     value={content}
                     rows={8}
                     disabled={locked}
-                    onChange={(e) => {
-                      setContent(e.target.value);
-                      resetPrev();
-                    }}
                     className="font-mono"
+                    onChange={(e) => (setContent(e.target.value), resetPrev())}
                     placeholder={format === 'xlsx' ? 'Excel 文件会以 base64 读取；也可直接粘贴 base64' : ''}
                   />
-                </Field>
-                <Field className="gap-1.5">
-                  <FieldLabel htmlFor="faq-imp-file">或选择文件</FieldLabel>
+                </Fd.Field>
+                <Fd.Field className="gap-1.5">
+                  <Fd.FieldLabel htmlFor="faq-imp-file">或选择文件</Fd.FieldLabel>
                   <FileInput
-                    accept=".json,.csv,.xlsx,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    accept={ACCEPT_FILES}
                     disabled={locked}
                     variant="inline"
                     onValueChange={(files, d) => {
@@ -578,11 +532,7 @@ export function FaqImportDialog(p: {
                       const ext = file.name.toLowerCase().split('.').pop();
                       const next: ImportFmt = ext === 'csv' ? 'csv' : ext === 'xlsx' ? 'xlsx' : 'json';
                       void readImportFile(file, next).then(
-                        (t) => {
-                          setFormat(next);
-                          setContent(t);
-                          resetPrev();
-                        },
+                        (t) => (setFormat(next), setContent(t), resetPrev()),
                         () => setError('文件读取失败，请重新选择。'),
                       );
                     }}
@@ -591,7 +541,7 @@ export function FaqImportDialog(p: {
                       <Upload data-icon="inline-start" aria-hidden="true" /> 选择文件
                     </FileInputTrigger>
                   </FileInput>
-                </Field>
+                </Fd.Field>
                 {preview && (
                   <div className="flex flex-col gap-1 rounded-item border border-line px-3 py-2">
                     <span className="text-xs font-medium text-fg">预览 · 未写入</span>
@@ -610,7 +560,7 @@ export function FaqImportDialog(p: {
                 {committedStatus()}
               </div>
             )}
-            <FieldError>{error}</FieldError>
+            <Fd.FieldError>{error}</Fd.FieldError>
           </div>
         </DialogShell>
       </Dialog>
@@ -622,10 +572,7 @@ export function FaqImportDialog(p: {
         confirmLabel="确认导入"
         confirmDisabled={pending}
         onClose={() => setConfirmReplace(false)}
-        onConfirm={async () => {
-          setConfirmReplace(false);
-          commit();
-        }}
+        onConfirm={async () => (setConfirmReplace(false), commit())}
       />
     </>
   );

@@ -184,49 +184,51 @@ export const memoryRouter = os.router({
       !pol.enabled ? '专家记忆已停用' : null,
     ];
     type B = S.AgentMemoryAssembly['blocks'][number];
-    type Opt = { lines?: number | null; globs?: string | null; active?: B['trigger'] };
-    const mkB = (a: [B['kind'], string, string, number, string | null], o?: Opt): B => {
-      const [kind, name, path, chars, reason] = a;
-      const [lines, globs] = [o?.lines ?? null, o?.globs ?? null];
-      return {
-        kind,
-        name,
-        path,
-        chars,
-        reason,
-        lines,
-        globs,
-        trigger: reason === null ? (o?.active ?? 'every-run') : 'skipped',
-      };
-    };
+    const mkB = (
+      kind: B['kind'],
+      name: string,
+      path: string,
+      chars: number,
+      reason: string | null,
+      o?: { lines?: number | null; globs?: string | null; active?: B['trigger'] },
+    ): B => ({
+      kind,
+      name,
+      path,
+      chars,
+      reason,
+      lines: o?.lines ?? null,
+      globs: o?.globs ?? null,
+      trigger: reason === null ? (o?.active ?? 'every-run') : 'skipped',
+    });
     const [dir, rDir, pFn] = [
       S.MEMORY_CONTAINER_DIR,
       `${S.WORKSPACE_CONTAINER_DIR}/.claude/rules`,
       S.PERSONAL_MEMORY_FILENAME,
     ];
-    const icL = ic === null ? null : S.countMemoryLines(ic);
-    const rBlks = rules.map((r) =>
-      mkB(['rule', r.slug, `${rDir}/${r.slug}.md`, utf8(r.content), rSkip], {
-        lines: S.countMemoryLines(r.content),
-        globs: r.globs,
-      }),
-    );
-    const tBlks = topics.map((t) => mkB(['topic', t.name, `${dir}/${t.name}`, t.size, tSkip], { active: 'on-demand' }));
     const blocks: B[] = [
-      mkB(['personal', pFn, `${S.USER_CONTAINER_DIR}/${pFn}`, pc, pSkip]),
-      mkB(['index', IDX, `${dir}/${IDX}`, utf8(ic), iSkip], { lines: icL }),
-      ...rBlks,
-      ...tBlks,
+      mkB('personal', pFn, `${S.USER_CONTAINER_DIR}/${pFn}`, pc, pSkip),
+      mkB('index', IDX, `${dir}/${IDX}`, utf8(ic), iSkip, { lines: ic === null ? null : S.countMemoryLines(ic) }),
+      ...rules.map((r) =>
+        mkB('rule', r.slug, `${rDir}/${r.slug}.md`, utf8(r.content), rSkip, {
+          lines: S.countMemoryLines(r.content),
+          globs: r.globs,
+        }),
+      ),
+      ...topics.map((t) => mkB('topic', t.name, `${dir}/${t.name}`, t.size, tSkip, { active: 'on-demand' })),
     ];
     const live = blocks.filter((b) => b.trigger !== 'skipped');
     const sum = (k: B['kind']) => live.filter((b) => b.kind === k).reduce((s, b) => s + b.chars, 0);
-    const totals = {
-      personalChars: sum('personal'),
-      indexBytes: sum('index'),
-      rulesBytes: sum('rule'),
-      topicBytes: sum('topic'),
+    return {
+      blocks,
+      totals: {
+        personalChars: sum('personal'),
+        indexBytes: sum('index'),
+        rulesBytes: sum('rule'),
+        topicBytes: sum('topic'),
+      },
+      notes: ['频道与服务主体由运行期固定不注入个人记忆。'],
     };
-    return { blocks, totals, notes: ['频道与服务主体由运行期固定不注入个人记忆。'] };
   }),
   updateAgentMemoryPolicy: os.updateAgentMemoryPolicy.handler(async ({ input: i, context: c }) => {
     const [{ id }, { policy }] = [i.params, i.body];

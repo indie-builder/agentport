@@ -15,9 +15,7 @@ import * as F from './faq-io.js';
 import { searchKnowledge } from './retrieval.js';
 
 const [K, H, D, V] = [repo.knowledge, M.os, schema.knowledgeDocuments, schema.knowledgeDocumentVersions];
-const FAQ_IMPORT_BODY_LIMIT = 3 * 1024 * 1024;
-const FAQ_BASE_DISABLED = '知识库已禁用，启用后再编辑 FAQ';
-
+const [FAQ_IMPORT_BODY_LIMIT, FAQ_BASE_DISABLED] = [3 * 1024 * 1024, '知识库已禁用，启用后再编辑 FAQ'];
 const faqMd = (f: S.KnowledgeFaq) => [`# ${f.question}`, ...f.answers.filter((a) => a.trim())].join('\n\n');
 const toFaqVer = (v: M.VersionRow, isCurrent: boolean) => ({ ...v, isCurrent });
 const authFaq = async (c: Ctx, id: string, perm: Parameters<typeof M.authDoc>[2] = 'knowledge.read') => {
@@ -25,7 +23,6 @@ const authFaq = async (c: Ctx, id: string, perm: Parameters<typeof M.authDoc>[2]
   if (doc.contentKind !== 'faq' || doc.sourceType !== 'manual') M.notFound('FAQ');
   return doc;
 };
-
 function faqEnabled(doc: M.DocumentRow, v: M.VersionRow) {
   if (v.id !== doc.currentVersionId && v.metadata?.publication === 'draft') {
     const imp = S.knowledgeFaqImportMetadataSchema.safeParse(v.metadata?.faqImport);
@@ -33,14 +30,12 @@ function faqEnabled(doc: M.DocumentRow, v: M.VersionRow) {
   }
   return doc.status !== 'disabled' && doc.disabledReason === null;
 }
-
 function cleanFaq(input: F.FaqInput) {
   const n = F.normalizeFaqEntry(input);
   if (!n.entry) M.bad(n.issues[0]?.message ?? 'FAQ 内容不合法');
   const { enabled: _e, ...faq } = n.entry;
   return { faq, issues: n.issues };
 }
-
 async function loadVersions(
   db: Database,
   docs: ReadonlyArray<{ id: string; currentVersionId: string | null }>,
@@ -75,7 +70,6 @@ async function loadVersions(
   }
   return { byId, draftByDoc, latestByDoc };
 }
-
 const latestDraft = async (db: Database, doc: M.DocumentRow) =>
   (await loadVersions(db, [doc], true)).draftByDoc.get(doc.id) ?? null;
 
@@ -89,20 +83,20 @@ async function loadExisting(db: Database, baseId: string): Promise<F.FaqExisting
   return docs.flatMap((doc) => {
     const draft = draftByDoc.get(doc.id) ?? null;
     const cur = draft ?? (doc.currentVersionId ? byId.get(doc.currentVersionId) : undefined);
-    if (!cur?.faq) return [];
-    return [
-      {
-        documentId: doc.id,
-        faq: cur.faq,
-        enabled: faqEnabled(doc, cur),
-        latestDraftVersionId: draft?.id ?? null,
-        publishedVersionId: doc.currentVersionId,
-        updatedAt: doc.updatedAt.toISOString(),
-      },
-    ];
+    return cur?.faq
+      ? [
+          {
+            documentId: doc.id,
+            faq: cur.faq,
+            enabled: faqEnabled(doc, cur),
+            latestDraftVersionId: draft?.id ?? null,
+            publishedVersionId: doc.currentVersionId,
+            updatedAt: doc.updatedAt.toISOString(),
+          },
+        ]
+      : [];
   });
 }
-
 async function assertNoConflict(db: Database, baseId: string, faq: S.KnowledgeFaq, ignoreId?: string) {
   const incoming = new Set([faq.question, ...faq.similarQuestions].map(F.normalizeFaqQuestion));
   for (const e of await loadExisting(db, baseId))
@@ -112,7 +106,6 @@ async function assertNoConflict(db: Database, baseId: string, faq: S.KnowledgeFa
     )
       M.conf('FAQ 正向问已存在，请修改问题或答案');
 }
-
 async function buildArtifact(dir: string, docId: string, faq: S.KnowledgeFaq, title: string) {
   const [id, md, json] = [newId('knowledgeVersion'), faqMd(faq), JSON.stringify(faq, null, 2)];
   const mdPath = C.knowledgeVersionMarkdownPath(dir, docId, id);
@@ -132,7 +125,6 @@ async function buildArtifact(dir: string, docId: string, faq: S.KnowledgeFaq, ti
     images: [],
   };
 }
-
 async function writeFaqVer(
   c: Ctx,
   p: {
@@ -147,8 +139,10 @@ async function writeFaqVer(
     docPatch?: Parameters<typeof K.updateDocument>[2];
   },
 ) {
-  const art = await buildArtifact(c.config.KNOWLEDGE_DIR, p.docId, p.faq, p.title);
-  const creating = p.createFolderId !== undefined;
+  const [art, creating] = [
+    await buildArtifact(c.config.KNOWLEDGE_DIR, p.docId, p.faq, p.title),
+    p.createFolderId !== undefined,
+  ];
   let job: Awaited<ReturnType<typeof M.createJob>>;
   try {
     job = await c.db.transaction(async (tx) => {
@@ -205,7 +199,6 @@ async function writeFaqVer(
   await M.enqueueAfterCommit(c.log, job);
   return job.id;
 }
-
 async function publishVer(c: Ctx, doc: M.DocumentRow, verId: string, expId: string | null) {
   if (doc.currentVersionId !== expId) M.stale('FAQ 版本已变化，请刷新后重试');
   const ver = await K.getVersion(c.db, verId);
@@ -229,53 +222,52 @@ async function publishVer(c: Ctx, doc: M.DocumentRow, verId: string, expId: stri
     M.conf('FAQ 已停用、批次草稿或版本不可发布，请刷新后重试')
   );
 }
-
 const setEnabled = async (c: Ctx, doc: M.DocumentRow, enabled: boolean) => {
   const patch = {
     status: enabled ? (doc.currentVersionId ? ('ready' as const) : ('pending' as const)) : ('disabled' as const),
     disabledReason: enabled ? null : ('manual' as const),
   };
-  return (
-    (await K.updateDocument(
-      c.db,
-      doc.id,
-      patch,
-      M.auditEntry(c, 'knowledge.faq.status_updated', doc.id, { baseId: doc.baseId, enabled }),
-    )) ?? C.fail('NOT_FOUND', 'FAQ 不存在，可能已被删除')
-  );
+  const audit = M.auditEntry(c, 'knowledge.faq.status_updated', doc.id, { baseId: doc.baseId, enabled });
+  return (await K.updateDocument(c.db, doc.id, patch, audit)) ?? C.fail('NOT_FOUND', 'FAQ 不存在，可能已被删除');
 };
-
 const reqPublishIds = (i: {
   documentId: string;
   versionId?: string | undefined;
   expectedVersionId?: string | null | undefined;
-}) => {
-  if (i.versionId === undefined || i.expectedVersionId === undefined) M.bad('发布需要 versionId 与 expectedVersionId');
-  return { documentId: i.documentId, versionId: i.versionId, expectedVersionId: i.expectedVersionId };
-};
+}) =>
+  i.versionId === undefined || i.expectedVersionId === undefined
+    ? M.bad('发布需要 versionId 与 expectedVersionId')
+    : { documentId: i.documentId, versionId: i.versionId, expectedVersionId: i.expectedVersionId };
 
 export const baseFaqHandlers = {
-  faqs: H.bases.faqs.handler(async ({ input: { params, query }, context: c }) => {
-    const base = await M.authBase(c, params.id);
-    const { folderId, status, q, isRecommended, ...rest } = query;
-    const opts = {
-      ...pageOptions(rest),
-      baseId: base.id,
-      ...M.defined({ folderId: folderId === 'null' ? null : folderId, status, q, isRecommended }),
-    };
-    const page = requireCursorPage(await K.listFaqDocuments(c.db, opts));
-    const [tags, { latestByDoc }] = await Promise.all([
-      K.getDocumentTagNames(
-        c.db,
-        page.items.map((r) => r.id),
-      ),
-      loadVersions(c.db, page.items),
-    ]);
-    return {
-      items: page.items.map((r) => ({ ...r, tags: tags.get(r.id) ?? [], faq: latestByDoc.get(r.id)?.faq ?? null })),
-      nextCursor: page.nextCursor,
-    };
-  }),
+  faqs: H.bases.faqs.handler(
+    async ({
+      input: {
+        params,
+        query: { folderId, status, q, isRecommended, ...rest },
+      },
+      context: c,
+    }) => {
+      const base = await M.authBase(c, params.id);
+      const opts = {
+        ...pageOptions(rest),
+        baseId: base.id,
+        ...M.defined({ folderId: folderId === 'null' ? null : folderId, status, q, isRecommended }),
+      };
+      const page = requireCursorPage(await K.listFaqDocuments(c.db, opts));
+      const [tags, { latestByDoc }] = await Promise.all([
+        K.getDocumentTagNames(
+          c.db,
+          page.items.map((r) => r.id),
+        ),
+        loadVersions(c.db, page.items),
+      ]);
+      return {
+        items: page.items.map((r) => ({ ...r, tags: tags.get(r.id) ?? [], faq: latestByDoc.get(r.id)?.faq ?? null })),
+        nextCursor: page.nextCursor,
+      };
+    },
+  ),
   createFaq: H.bases.createFaq.handler(async ({ input: { params, body: b }, context: c }) => {
     const base = await M.authBase(c, params.id, 'knowledge.content.manage');
     if (base.status !== 'active') M.conf(FAQ_BASE_DISABLED);
@@ -385,8 +377,10 @@ export const baseFaqHandlers = {
     const base = await M.authBase(c, params.id, 'knowledge.import');
     if (base.status !== 'active') M.conf(FAQ_BASE_DISABLED);
     M.assertBodyBytes(b.content, FAQ_IMPORT_BODY_LIMIT);
-    const rows = await F.parseFaqImport({ format: b.format, content: b.content });
-    const existing = await loadExisting(c.db, base.id);
+    const [rows, existing] = [
+      await F.parseFaqImport({ format: b.format, content: b.content }),
+      await loadExisting(c.db, base.id),
+    ];
     const plan = F.planFaqImport({ mode: b.mode, rows, existing, newDocumentId: () => newId('knowledgeDocument') });
     const res: S.KnowledgeFaqImportResponse = {
       dryRun: b.dryRun,
@@ -534,14 +528,23 @@ export const faqHandlers = {
     });
     return { documentId: doc.id, jobId, ...(cleaned.issues.length && { issues: cleaned.issues }) };
   }),
-  publish: H.faqs.publish.handler(async ({ input: { params, body }, context: c }) => {
-    const doc = await authFaq(c, params.documentId, 'knowledge.publish');
-    return M.documentWithTags(c.db, await publishVer(c, doc, body.versionId, body.expectedVersionId));
-  }),
-  status: H.faqs.status.handler(async ({ input: { params, body }, context: c }) => {
-    const doc = await authFaq(c, params.documentId, 'knowledge.content.manage');
-    return M.documentWithTags(c.db, await setEnabled(c, doc, body.enabled));
-  }),
+  publish: H.faqs.publish.handler(async ({ input: { params, body }, context: c }) =>
+    M.documentWithTags(
+      c.db,
+      await publishVer(
+        c,
+        await authFaq(c, params.documentId, 'knowledge.publish'),
+        body.versionId,
+        body.expectedVersionId,
+      ),
+    ),
+  ),
+  status: H.faqs.status.handler(async ({ input: { params, body }, context: c }) =>
+    M.documentWithTags(
+      c.db,
+      await setEnabled(c, await authFaq(c, params.documentId, 'knowledge.content.manage'), body.enabled),
+    ),
+  ),
 };
 
 export async function exportFaqs(

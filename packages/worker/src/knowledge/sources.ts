@@ -21,60 +21,59 @@ const htmlToMd = (s: string) =>
       .map((l) => l.replace(/[ \t]+/g, ' ').trimEnd())
       .join('\n'),
   );
-
-type FeedEntry = { id: string; title: string; link: string; html: string; summary: string };
-const mkEntry = (id: string, title: string, link: string, html: string, summary: string): FeedEntry[] =>
+const mkEntry = (id: string, title: string, link: string, html: string, summary: string) =>
   id ? [{ id, title, link, html, summary }] : [];
 
-function feedEntries(source: string): { feedTitle: string; entries: FeedEntry[] } {
+function feedEntries(source: string) {
   const p = source.trimStart().startsWith('{')
     ? { format: 'json' as const, feed: parseJsonFeed(source) }
     : parseFeed(source);
-  if (p.format === 'json') {
-    const entries = (p.feed.items ?? []).flatMap((i) => {
-      const link = i.url ?? i.external_url ?? '';
-      return mkEntry(
-        String(i.id ?? '') || link || i.title || '',
+  if (p.format === 'json')
+    return {
+      feedTitle: p.feed.title ?? '',
+      entries: (p.feed.items ?? []).flatMap((i) => {
+        const link = i.url ?? i.external_url ?? '';
+        return mkEntry(
+          String(i.id ?? '') || link || i.title || '',
+          i.title ?? '',
+          link,
+          i.content_html ?? i.content_text ?? '',
+          i.summary ?? '',
+        );
+      }),
+    };
+  if (p.format === 'atom')
+    return {
+      feedTitle: p.feed.title?.value ?? '',
+      entries: (p.feed.entries ?? []).flatMap((e) => {
+        const link = e.links?.find((l) => !l.rel || l.rel === 'alternate')?.href ?? '';
+        return mkEntry(
+          e.id || e.title?.value || '',
+          e.title?.value ?? '',
+          link,
+          e.content?.value ?? '',
+          e.summary?.value ?? '',
+        );
+      }),
+    };
+  return {
+    feedTitle: p.feed.title ?? '',
+    entries: (p.feed.items ?? []).flatMap((i) =>
+      mkEntry(
+        ('guid' in i ? i.guid?.value : undefined) ?? i.link ?? '',
         i.title ?? '',
-        link,
-        i.content_html ?? i.content_text ?? '',
-        i.summary ?? '',
-      );
-    });
-    return { feedTitle: p.feed.title ?? '', entries };
-  }
-  if (p.format === 'atom') {
-    const entries = (p.feed.entries ?? []).flatMap((e) => {
-      const link = e.links?.find((l) => l.rel === undefined || l.rel === 'alternate')?.href ?? '';
-      return mkEntry(
-        e.id || e.title?.value || '',
-        e.title?.value ?? '',
-        link,
-        e.content?.value ?? '',
-        e.summary?.value ?? '',
-      );
-    });
-    return { feedTitle: p.feed.title?.value ?? '', entries };
-  }
-  const entries = (p.feed.items ?? []).flatMap((i) => {
-    const link = i.link ?? '';
-    return mkEntry(
-      ('guid' in i ? i.guid?.value : undefined) ?? link,
-      i.title ?? '',
-      link,
-      i.content?.encoded || i.description || '',
-      i.description ?? '',
-    );
-  });
-  return { feedTitle: p.feed.title ?? '', entries };
+        i.link ?? '',
+        i.content?.encoded || i.description || '',
+        i.description ?? '',
+      ),
+    ),
+  };
 }
 
 async function fetchFeed(config: K.SourceConfig, signal?: AbortSignal) {
-  const [net, headers] = [
-    K.netOpts(config),
-    Object.fromEntries(Object.entries(config.credentials).filter(([k]) => k.trim() !== '')),
-  ];
+  const net = K.netOpts(config);
   const feedUrl = await K.validateSourceUrl(config.url, net);
+  const headers = Object.fromEntries(Object.entries(config.credentials).filter(([k]) => k.trim() !== ''));
   const res = await K.fetchChecked(feedUrl.href, {
     headers,
     authOrigin: feedUrl.origin,
@@ -93,12 +92,15 @@ async function readRss(
   if (prev && !isRecord(cursor?.itemHashes))
     throw new Error('invalid rss cursor; start from a cursor returned by readSource');
   const { net, feedUrl, feedTitle, entries } = await fetchFeed(config, signal);
-  const [feedDir, itemHashes] = [K.sanitizeSegment(feedTitle, 'feed'), {} as Record<string, string>];
+  const feedDir = K.sanitizeSegment(feedTitle, 'feed');
+  const itemHashes: Record<string, string> = {};
 
   for (const e of entries) {
     signal?.throwIfAborted();
-    const [title, extId] = [e.title.trim() || 'untitled', `${feedUrl.href}:${e.id}`];
-    let [body, comp]: [string, 'full' | 'summary'] = ['', 'summary'];
+    const title = e.title.trim() || 'untitled';
+    const extId = `${feedUrl.href}:${e.id}`;
+    let body = '';
+    let comp: 'full' | 'summary' = 'summary';
     if (e.link) {
       try {
         const page = await K.fetchChecked(e.link, { ...net, ...K.signalOpt(signal) });
@@ -119,10 +121,8 @@ async function readRss(
     }
     if (!body) body = htmlToMd(e.html) || htmlToMd(e.summary) || e.summary;
     itemHashes[extId] = sha256Hex(`${title}\u0000${body}`).slice(0, 16);
-    col.md(extId, title, col.uniquePath(`${feedDir}/${K.sanitizeSegment(title, 'untitled')}.md`, e.id), body, {
-      url: e.link || feedUrl.href,
-      comp,
-    });
+    const mdPath = col.uniquePath(`${feedDir}/${K.sanitizeSegment(title, 'untitled')}.md`, e.id);
+    col.md(extId, title, mdPath, body, { url: e.link || feedUrl.href, comp });
   }
   return col.snapshot(prev, { itemHashes }, false);
 }
@@ -130,10 +130,8 @@ async function readRss(
 function parseRepo(kind: 'gitlab' | 'github', config: K.SourceConfig) {
   const project = K.idStr(config.settings.project).trim();
   if (!project) throw new Error(`${kind} settings.project is required`);
-  const [token, paths] = [
-    K.reqVal(config.credentials.token, `${kind} credentials.token is required`),
-    K.strArr(config.settings.paths),
-  ];
+  const token = K.reqVal(config.credentials.token, `${kind} credentials.token is required`);
+  const paths = K.strArr(config.settings.paths);
   for (const p of paths)
     if (p.startsWith('/') || p.includes('..')) throw new Error(`${kind} path is not a repository-relative path: ${p}`);
   return { project, ref: K.optStr(config.settings.ref)?.trim(), paths, token, net: K.netOpts(config) };
@@ -152,27 +150,20 @@ async function emitRepoBlob(
 ) {
   const [title, ext] = [rel.slice(rel.lastIndexOf('/') + 1), K.extDot(rel)];
   const [textMime, binMime] = [K.REPO_TEXT_MIME[ext], K.REPO_TEXT_MIME[ext] ? undefined : K.BIN_MIME[ext]];
-  if (!textMime && !binMime) return col.fail(id, title, new Error(`unsupported file type ${ext || '(none)'}`), false);
-  try {
+  if (!textMime && !binMime) return col.unsupported(id, title);
+  await col.guard(id, title, undefined, async () => {
     const p = col.uniquePath(rel, rel);
     if (textMime) col.md(id, title, p, (await readText()) || `# ${rel}\n`, { url, mime: textMime });
     else col.bin(id, title, p, await readBytes(), binMime as string, { url });
-  } catch (err) {
-    K.rethrowAuth(err);
-    col.fail(id, title, err, true);
-  }
+  });
 }
 
 async function initGitlab(config: K.SourceConfig, signal?: AbortSignal) {
   const { project, ref: optRef, paths, token, net } = parseRepo('gitlab', config);
   const base = await K.validateSourceUrl(config.url, net);
   const clean = K.trimSlash(base.href);
-  const http = K.createClient(
-    /\/api\/v4\/?$/.test(base.pathname) ? clean : `${clean}/api/v4`,
-    { 'private-token': token },
-    net,
-    signal,
-  );
+  const api = /\/api\/v4\/?$/.test(base.pathname) ? clean : `${clean}/api/v4`;
+  const http = K.createClient(api, { 'private-token': token }, net, signal);
   const info = await http.obj(`/projects/${K.enc(project)}`, 'gitlab project');
   const [projectId, ref] = [K.reqId(info.id, 'gitlab project'), optRef || K.optStr(info.default_branch)];
   if (!ref) throw new Error('gitlab project has no default branch; set settings.ref');
@@ -185,13 +176,11 @@ async function readGitlab({ config, signal, col }: K.ReadCtx) {
     'gitlab tree',
     1,
     async (page) => {
-      const res = await gl.http.raw(
-        `/projects/${K.enc(gl.projectId)}/repository/tree?${K.qs({ ref: gl.ref, recursive: 'true', per_page: 100, page })}`,
+      const q = K.qs({ ref: gl.ref, recursive: 'true', per_page: 100, page });
+      const res = await gl.http.raw(`/projects/${K.enc(gl.projectId)}/repository/tree?${q}`);
+      const items = K.asArr(await K.jsonRes(res, 'gitlab tree'), 'gitlab tree').map((x) =>
+        K.reqObj(x, 'gitlab tree', ['path', 'type']),
       );
-      const items = K.asArr(await K.jsonRes(res, 'gitlab tree'), 'gitlab tree').map((x) => {
-        const o = K.asObj(x, 'gitlab tree');
-        return { path: K.reqStr(o.path, 'gitlab tree'), type: K.reqStr(o.type, 'gitlab tree') };
-      });
       const next = Number(res.headers.get('x-next-page') ?? '');
       if (!next) return { items, hasMore: false };
       if (next <= page) throw new Error(`gitlab pagination did not advance (page ${page} -> ${next})`);
@@ -203,50 +192,51 @@ async function readGitlab({ config, signal, col }: K.ReadCtx) {
     if (e.type !== 'blob' || !inScope(e.path, gl.paths)) continue;
     const p = `/projects/${K.enc(gl.projectId)}/repository/files/${K.enc(e.path)}/raw?ref=${K.enc(gl.ref)}`;
     const id = `gitlab:${gl.clean}:${gl.projectId}:${gl.ref}:${e.path}`;
-    const [rt, rb] = [() => gl.http.text(p, 'gitlab file'), () => gl.http.bytes(p, 'gitlab file')];
-    await emitRepoBlob(col, e.path, id, `${gl.webUrl}/-/blob/${gl.ref}/${e.path}`, rt, rb);
+    await emitRepoBlob(
+      col,
+      e.path,
+      id,
+      `${gl.webUrl}/-/blob/${gl.ref}/${e.path}`,
+      () => gl.http.text(p, 'gitlab file'),
+      () => gl.http.bytes(p, 'gitlab file'),
+    );
   }
 }
 
 async function initGithub(config: K.SourceConfig, signal?: AbortSignal) {
-  const { project, ref: optRef, paths, token, net } = parseRepo('github', config);
+  const { project, ref: optRef, paths, token } = parseRepo('github', config);
   const [owner, name, ...rest] = project.split('/');
   if (
     rest.length ||
     !/^[A-Za-z0-9-]+$/.test(owner ?? '') ||
     !/^[A-Za-z0-9._-]+$/.test(name ?? '') ||
-    name === '.' ||
-    name === '..'
+    /^\.\.?$/.test(name ?? '')
   )
     throw new Error(`github project must be owner/repo: ${project}`);
-  const base = await K.validateSourceUrl(config.url.trim() || 'https://api.github.com', net);
-  const apiBase = K.trimSlash(base.href);
   const hdrs = (accept = 'application/vnd.github+json') => ({
-    authorization: `Bearer ${token}`,
+    ...K.bearer(token),
     accept,
     'x-github-api-version': '2022-11-28',
   });
-  const http = K.createClient(apiBase, hdrs(), net, signal);
+  const { base: apiBase, http } = await K.authClient(
+    config.url.trim() || 'https://api.github.com',
+    hdrs(),
+    config,
+    signal,
+  );
   const repo = await http.obj(`/repos/${project}`, 'github repository');
   const [repoId, ref] = [K.reqId(repo.id, 'github repository'), optRef || K.optStr(repo.default_branch)];
   if (!ref) throw new Error('github repository has no default branch; set settings.ref');
   const rawTree = await http.obj(`/repos/${project}/git/trees/${K.enc(ref)}?recursive=1`, 'github tree');
-  const nodes = K.asArr(rawTree.tree, 'github tree').map((n) => {
-    const o = K.asObj(n, 'github tree');
-    return {
-      path: K.reqStr(o.path, 'github tree'),
-      type: K.reqStr(o.type, 'github tree'),
-      sha: K.reqStr(o.sha, 'github tree'),
-      mode: K.optStr(o.mode),
-    };
-  });
+  const nodes = K.asArr(rawTree.tree, 'github tree').map((n) => K.reqObj(n, 'github tree', ['path', 'type', 'sha']));
+  const htmlUrl = K.trimSlash(K.optStr(repo.html_url) ?? `${new URL(apiBase).origin}/${project}`);
   return {
     apiBase,
     project,
     paths,
     ref,
     repoId,
-    htmlUrl: K.trimSlash(K.optStr(repo.html_url) ?? `${base.origin}/${project}`),
+    htmlUrl,
     truncated: K.optBool(rawTree.truncated) === true,
     nodes,
     http,
@@ -263,8 +253,14 @@ async function readGithub({ config, signal, col }: K.ReadCtx) {
     const p = `/repos/${gh.project}/git/blobs/${K.enc(e.sha)}`;
     const url = `${gh.htmlUrl}/blob/${K.encodeSegments(gh.ref)}/${K.encodeSegments(e.path)}`;
     const id = `github:${gh.apiBase}:${gh.repoId}:${gh.ref}:${e.path}`;
-    const [rt, rb] = [() => gh.http.text(p, 'github file', rawHdrs), () => gh.http.bytes(p, 'github file', rawHdrs)];
-    await emitRepoBlob(col, e.path, id, url, rt, rb);
+    await emitRepoBlob(
+      col,
+      e.path,
+      id,
+      url,
+      () => gh.http.text(p, 'github file', rawHdrs),
+      () => gh.http.bytes(p, 'github file', rawHdrs),
+    );
   }
 }
 
@@ -288,9 +284,8 @@ const HANDLERS: Record<K.SourceType, Handler> = {
     read: readGitlab,
     probe: async (c, s) => {
       const gl = await initGitlab(c, s);
-      await gl.http.raw(
-        `/projects/${K.enc(gl.projectId)}/repository/tree?${K.qs({ ref: gl.ref, recursive: 'true', per_page: 1, page: 1 })}`,
-      );
+      const q = K.qs({ ref: gl.ref, recursive: 'true', per_page: 1, page: 1 });
+      await gl.http.raw(`/projects/${K.enc(gl.projectId)}/repository/tree?${q}`);
     },
   },
   github: {
@@ -330,7 +325,7 @@ function toSourceConfig(
   if (type === 'gitlab') return mk('gitlab', base, { project: eid || cfg.projectId, ref: ref ?? cfg.ref, paths });
   if (type === 'github')
     return mk('github', base, { project: eid || cfg.projectId, ...(ref?.trim() ? { ref: ref.trim() } : {}), paths });
-  if (type === 'feishu_wiki' || type === 'feishu_drive' || type === 'lark_wiki' || type === 'lark_drive') {
+  if (/^(feishu|lark)_(wiki|drive)$/.test(type)) {
     const lark = type.startsWith('lark_');
     const target = type.endsWith('_wiki')
       ? kind === 'wiki_node'
@@ -367,66 +362,58 @@ function toSourceConfig(
   throw new Error(`不支持的来源类型 ${type}`);
 }
 
-const KEYS = [
-  'feishu_wiki',
-  'feishu_drive',
-  'lark_wiki',
-  'lark_drive',
-  'gitlab',
-  'github',
-  'feed',
-  'notion',
-  'confluence',
-  'yuque',
-  'dingtalk',
-  'ima',
-  'seafile',
-  'nextcloud',
-] as const;
+export async function probeSource(
+  type: string,
+  inp: {
+    config: Record<string, unknown>;
+    secrets: Record<string, string>;
+    range: Omit<RangeIn, 'id'>;
+    signal: AbortSignal;
+    network?: K.ConnectorNetwork;
+  },
+): Promise<void> {
+  const cfg = toSourceConfig(type, inp.config, inp.secrets, inp.range, inp.network);
+  await HANDLERS[cfg.type].probe(cfg, inp.signal);
+}
 
-export const knowledgeConnectors = Object.fromEntries(
-  KEYS.map((type): [string, K.KnowledgeConnector] => [
-    type,
-    {
-      async probe(inp) {
-        const cfg = toSourceConfig(type, inp.config, inp.secrets, inp.range, inp.network);
-        await HANDLERS[cfg.type].probe(cfg, inp.signal);
-      },
-      async *sync(inp) {
-        const cursors: Record<string, unknown> = {};
-        let complete = true;
-        for (const r of inp.ranges) {
-          const parts = [
-            type,
-            r.kind,
-            r.externalId,
-            r.ref ?? '',
-            ...(type === 'gitlab' || type === 'github' || type === 'seafile' ? [r.paths.join(',')] : []),
-          ];
-          const key = parts.join('|');
-          const [cfg, col, cursor] = [
-            toSourceConfig(type, inp.config, inp.secrets, r, inp.network),
-            new K.SourceCollector(inp.connectionId, r.id),
-            inp.cursor[key] as Record<string, unknown> | undefined,
-          ];
-          const prev =
-            !cursor || !Object.keys(cursor).length
-              ? undefined
-              : cursor.version === 1 && typeof cursor.initial === 'boolean'
-                ? { version: 1 as const, initial: cursor.initial }
-                : (() => {
-                    throw new Error(`invalid ${cfg.type} cursor; start from a cursor returned by readSource`);
-                  })();
-          const snap =
-            (await HANDLERS[cfg.type].read({ config: cfg, signal: inp.signal, col }, cursor, prev)) ??
-            col.snapshot(prev);
-          cursors[key] = snap.cursor;
-          yield* snap.items;
-          complete &&= snap.complete;
-          await inp.onCheckpoint({ ...cursors }, { complete: false });
-        }
-        await inp.onCheckpoint({ ...cursors }, { complete });
-      },
-    },
-  ]),
-) as Record<(typeof KEYS)[number], K.KnowledgeConnector>;
+export async function* syncSource(
+  type: string,
+  inp: {
+    connectionId: string;
+    config: Record<string, unknown>;
+    secrets: Record<string, string>;
+    ranges: RangeIn[];
+    cursor: Record<string, unknown>;
+    signal: AbortSignal;
+    network?: K.ConnectorNetwork;
+    onCheckpoint(cursor: Record<string, unknown>, cp: { complete: boolean }): Promise<void>;
+  },
+): AsyncIterable<K.SourceItem> {
+  const cursors: Record<string, unknown> = {};
+  let complete = true;
+  for (const r of inp.ranges) {
+    const key = [
+      type,
+      r.kind,
+      r.externalId,
+      r.ref ?? '',
+      ...(type === 'gitlab' || type === 'github' || type === 'seafile' ? [r.paths.join(',')] : []),
+    ].join('|');
+    const cfg = toSourceConfig(type, inp.config, inp.secrets, r, inp.network);
+    const col = new K.SourceCollector(inp.connectionId, r.id);
+    const cursor = inp.cursor[key] as Record<string, unknown> | undefined;
+    let prev: { version: 1; initial: boolean } | undefined;
+    if (cursor && Object.keys(cursor).length) {
+      if (cursor.version !== 1 || typeof cursor.initial !== 'boolean')
+        throw new Error(`invalid ${cfg.type} cursor; start from a cursor returned by readSource`);
+      prev = { version: 1, initial: cursor.initial };
+    }
+    const snap =
+      (await HANDLERS[cfg.type].read({ config: cfg, signal: inp.signal, col }, cursor, prev)) ?? col.snapshot(prev);
+    cursors[key] = snap.cursor;
+    yield* snap.items;
+    complete &&= snap.complete;
+    await inp.onCheckpoint({ ...cursors }, { complete: false });
+  }
+  await inp.onCheckpoint({ ...cursors }, { complete });
+}

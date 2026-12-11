@@ -21,7 +21,7 @@ async function authenticate(config: K.SourceConfig, signal?: AbortSignal) {
   const { base: root } = await K.validateSiteUrl(config.url, network, 'seafile base URL');
   const token = K.reqVal(config.credentials.apiToken, 'seafile credentials.apiToken is required');
   const api = root.endsWith('/api2') ? root : `${root}/api2`;
-  return { repoId, paths, network, http: K.createClient(api, { authorization: `Bearer ${token}` }, network, signal) };
+  return { repoId, paths, network, http: K.createClient(api, K.bearer(token), network, signal) };
 }
 type Auth = Awaited<ReturnType<typeof authenticate>>;
 
@@ -72,7 +72,7 @@ export async function readSeafile({ config, signal, col }: K.ReadCtx): Promise<v
       const [fid, mime] = [extId('file', auth.repoId, child), K.mimeOf(name)];
       if (!seenFile(fid)) continue;
       if (!mime) {
-        col.failRaw(fid, name, 'unsupported_type', `unsupported file type ${K.extDot(name) || '(none)'}`);
+        col.unsupported(fid, name);
         continue;
       }
       await col.guard(fid, name, signal, async () => {
@@ -91,11 +91,10 @@ export async function readSeafile({ config, signal, col }: K.ReadCtx): Promise<v
           throw K.itemErr('seafile downloaded object ID differs from the listing', 'fetch_failed', true);
         K.checkBytes(bytes, 'seafile file', size);
         const parts = [listedOid ?? '', mtime, size].map((v) => (v === undefined ? '' : String(v)));
-        col.bin(fid, name, child, bytes, mime, parts.some(Boolean) ? { rev: parts.join(':') } : {});
+        col.bin(fid, name, child, bytes, mime, { rev: parts.some(Boolean) ? parts.join(':') : undefined });
       });
     }
   };
-
   for (const root of auth.paths.length ? [...new Set(auth.paths)] : ['']) await walk(root, true);
 }
 

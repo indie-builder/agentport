@@ -11,18 +11,20 @@ export type ConnectorNetwork = {
   allowLoopback?: boolean;
   nodeEnv?: Config['NODE_ENV'];
 };
-export type SourceType =
-  | 'rss'
-  | 'gitlab'
-  | 'github'
-  | 'feishu'
-  | 'notion'
-  | 'confluence'
-  | 'yuque'
-  | 'dingtalk'
-  | 'ima'
-  | 'seafile'
-  | 'nextcloud';
+const _SOURCE_TYPES = [
+  'rss',
+  'gitlab',
+  'github',
+  'feishu',
+  'notion',
+  'confluence',
+  'yuque',
+  'dingtalk',
+  'ima',
+  'seafile',
+  'nextcloud',
+] as const;
+export type SourceType = (typeof _SOURCE_TYPES)[number];
 export type SourceConfig = ConnectorNetwork & {
   type: SourceType;
   url: string;
@@ -43,26 +45,15 @@ export interface SourceItem {
   failure?: { code: string; message: string; retryable: boolean };
 }
 export type SourceSnapshot = { items: SourceItem[]; cursor: Record<string, unknown>; complete: boolean };
-type RangeArg = { id?: string; kind: string; externalId: string; ref: string | null; paths: string[] };
-export interface KnowledgeConnector {
-  sync(input: {
-    connectionId: string;
-    config: Record<string, unknown>;
-    secrets: Record<string, string>;
-    ranges: RangeArg[];
-    cursor: Record<string, unknown>;
-    signal: AbortSignal;
-    network?: ConnectorNetwork;
-    onCheckpoint(cursor: Record<string, unknown>, cp: { complete: boolean }): Promise<void>;
-  }): AsyncIterable<SourceItem>;
-  probe?(input: {
-    config: Record<string, unknown>;
-    secrets: Record<string, string>;
-    range: Omit<RangeArg, 'id'>;
-    signal: AbortSignal;
-    network?: ConnectorNetwork;
-  }): Promise<void>;
-}
+export type FetchOptions = ConnectorNetwork & {
+  method?: 'GET' | 'POST' | 'PROPFIND';
+  body?: string;
+  headers?: Record<string, string>;
+  authOrigin?: string;
+  authFailure?: 'source' | 'item';
+  signal?: AbortSignal;
+};
+export type ReadCtx = { config: SourceConfig; signal: AbortSignal | undefined; col: SourceCollector };
 
 export class KnowledgeCancelled extends Error {
   constructor() {
@@ -71,6 +62,9 @@ export class KnowledgeCancelled extends Error {
 }
 export class SourceAuthError extends Error {
   override name = 'SourceAuthError';
+}
+export class SourceTruncatedError extends Error {
+  override name = 'SourceTruncatedError';
 }
 export class SourceItemError extends Error {
   override name = 'ItemError';
@@ -82,14 +76,12 @@ export class SourceItemError extends Error {
     super(msg);
   }
 }
-export class SourceTruncatedError extends Error {
-  override name = 'SourceTruncatedError';
-}
 
 export const enc = encodeURIComponent;
 export const trimSlash = (v: string) => v.replace(/\/+$/, '');
 export const normMd = (s: string) => s.replace(/\n{3,}/g, '\n\n').trim();
 export const basicAuth = (u: string, p: string) => `Basic ${Buffer.from(`${u}:${p}`, 'utf8').toString('base64')}`;
+export const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
 export const itemErr = (msg: string, code: string, retryable = false) => new SourceItemError(msg, code, retryable);
 export const rethrowAuth = (err: unknown) => {
   if (err instanceof SourceAuthError) throw err;
@@ -116,12 +108,8 @@ export const qs = (params: Record<string, string | number | undefined>) => {
   return p.toString();
 };
 export function uniquePath(path: string, used: Set<string>, token: string): string {
-  const dot = path.lastIndexOf('.');
-  const out = used.has(path)
-    ? dot > 0
-      ? `${path.slice(0, dot)} [${token}]${path.slice(dot)}`
-      : `${path} [${token}]`
-    : path;
+  const d = path.lastIndexOf('.');
+  const out = used.has(path) ? (d > 0 ? `${path.slice(0, d)} [${token}]${path.slice(d)}` : `${path} [${token}]`) : path;
   used.add(out);
   return out;
 }
@@ -130,15 +118,20 @@ export const isSafeSegment = (s: string, rejectEncoded = false) =>
 export const assertCanonicalSegments = (segs: readonly string[], msg: string) => {
   for (const s of segs) if (!isSafeSegment(s, true)) throw new Error(msg);
 };
-export const sanitizeSegment = (value: string, fallback: string) =>
-  value
+export const sanitizeSegment = (value: string, fallback: string) => {
+  const s = value
     .replace(/[\\/:*?"<>|]+/g, '-')
-    .replace(/\p{Cc}+/gu, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/[\p{Cc}\s]+/gu, ' ')
     .trim()
-    .replace(/^\.+/, '')
-    .slice(0, 120)
-    .trim() || fallback;
+    .replace(/^\.+/, '');
+  return s.slice(0, 120).trim() || fallback;
+};
+export function wrapMd(t: string, code: boolean, bold: boolean, italic: boolean, strike: boolean) {
+  let r = code ? `\`${t}\`` : t;
+  if (bold) r = `**${r}**`;
+  if (italic) r = `*${r}*`;
+  return strike ? `~~${r}~~` : r;
+}
 
 export const rec = (v: unknown) => (isRecord(v) ? v : undefined);
 export const badSchema = (l: string): never => {
@@ -170,6 +163,24 @@ export const strRec = (v: unknown) =>
     ? Object.fromEntries(Object.entries(v).filter((e): e is [string, string] => typeof e[1] === 'string'))
     : {};
 export const strArr = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+export function reqObj<const R extends string>(raw: unknown, l: string, req: readonly R[]) {
+  const o = asObj(raw, l);
+  for (const k of req) reqStr(o[k], l);
+  return o as Record<string, unknown> & Record<R, string>;
+}
+export function assertApiCode(
+  code: number,
+  msg: string | undefined,
+  l: string,
+  vendor: string,
+  auth: ReadonlySet<number>,
+  redact = false,
+) {
+  if (code === 0) return;
+  const raw = `${vendor} ${l} error: code=${code}${msg !== undefined ? ` msg=${msg}` : ''}`;
+  const text = redact ? redactUrls(raw) : raw;
+  throw auth.has(code) ? new SourceAuthError(text) : new Error(text);
+}
 
 const pairs = (raw: string): Record<string, string> =>
   Object.fromEntries(raw.split(',').map((p) => p.split('=') as [string, string]));
@@ -204,8 +215,7 @@ export const extForMime = (mime: string | undefined, dot = false) => {
   return e ? (dot ? `.${e}` : e) : undefined;
 };
 export const mimeOf = (name: string, declared?: string) => {
-  const e = extDot(name);
-  const byExt = BIN_MIME[e] ?? TEXT_MIME[e];
+  const byExt = BIN_MIME[extDot(name)] ?? TEXT_MIME[extDot(name)];
   if (byExt) return byExt;
   const m = declaredMime(declared);
   return extForMime(m) ? m : undefined;
@@ -233,23 +243,14 @@ const FORBIDDEN_HDRS = new Set(
 );
 const HOP_HDRS = new Set([...FORBIDDEN_HDRS, ...'proxy-authenticate,te,trailer,keep-alive'.split(',')]);
 
-export type FetchOptions = ConnectorNetwork & {
-  method?: 'GET' | 'POST' | 'PROPFIND';
-  body?: string;
-  headers?: Record<string, string>;
-  authOrigin?: string;
-  authFailure?: 'source' | 'item';
-  signal?: AbortSignal;
-};
-
 export async function validateSourceUrl(raw: string, opts: ConnectorNetwork = {}): Promise<URL> {
   let url: URL | undefined;
   try {
     url = new URL(raw);
   } catch {}
   const hosts = [...(opts.trustedHosts ?? [])];
-  const devOrTest = opts.nodeEnv === 'development' || opts.nodeEnv === 'test';
-  if (url && opts.allowLoopback && devOrTest && isLoopbackAddress(url.hostname)) hosts.push(url.hostname);
+  const dev = opts.nodeEnv === 'development' || opts.nodeEnv === 'test';
+  if (url && opts.allowLoopback && dev && isLoopbackAddress(url.hostname)) hosts.push(url.hostname);
   await assertServerEndpoint(raw, {
     nodeEnv: opts.nodeEnv ?? 'production',
     allowlist: hosts.join(','),
@@ -274,7 +275,7 @@ export function checkOriginCtx(link: string, base: URL, label: string, mkErr = (
   return url;
 }
 
-export const redactUrls = (msg: string) =>
+const redactUrls = (msg: string) =>
   msg.replace(/https?:\/\/[^\s"'<>]+/g, (raw) => {
     try {
       const u = new URL(raw);
@@ -289,7 +290,8 @@ export async function fetchChecked(raw: string, opts: FetchOptions): Promise<Res
     if (FORBIDDEN_HDRS.has(k.toLowerCase())) throw new Error(`request header ${k} is not allowed`);
     if (/[\r\n]/.test(k) || /[\r\n]/.test(v)) throw new Error('request headers must not contain CR/LF');
   }
-  let [cur, tainted] = [new URL(raw), false];
+  let cur = new URL(raw);
+  let tainted = false;
   const label = `${cur.origin}${cur.pathname}`;
   const timeout = opts.signal
     ? AbortSignal.any([opts.signal, AbortSignal.timeout(20_000)])
@@ -299,7 +301,8 @@ export async function fetchChecked(raw: string, opts: FetchOptions): Promise<Res
     await validateSourceUrl(cur.href, netOpts(opts));
     if (opts.authOrigin !== undefined && cur.origin !== opts.authOrigin) tainted = true;
     const sendAuth = opts.authOrigin !== undefined && !tainted && cur.origin === opts.authOrigin;
-    const [method, bodyAbort] = [sendAuth ? (opts.method ?? 'GET') : 'GET', new AbortController()];
+    const method = sendAuth ? (opts.method ?? 'GET') : 'GET';
+    const bodyAbort = new AbortController();
     const res = await fetch(cur.href, {
       method,
       redirect: 'manual',
@@ -345,8 +348,6 @@ export async function fetchChecked(raw: string, opts: FetchOptions): Promise<Res
 
 export const readCapped = (r: Response, l: string) => readCappedText(r, MAX_BYTES, l);
 export const readBytesCapped = (r: Response, l: string) => readCappedBytes(r, MAX_BYTES, l);
-const fetchText = async (u: string, o: FetchOptions, l: string) => readCapped(await fetchChecked(u, o), l);
-const fetchBytes = async (u: string, o: FetchOptions, l: string) => readBytesCapped(await fetchChecked(u, o), l);
 export const jsonRes = async (r: Response, l: string): Promise<unknown> => {
   try {
     return JSON.parse(await readCapped(r, l));
@@ -379,12 +380,13 @@ export async function fetchDownload(
     }),
   );
   try {
-    const target = await validateSourceUrl(url, netOpts(config));
+    const net = netOpts(config);
+    const target = await validateSourceUrl(url, net);
     const res = await fetchChecked(target.href, {
       headers,
       authOrigin: target.origin,
       authFailure: 'item',
-      ...netOpts(config),
+      ...net,
       ...signalOpt(signal),
     });
     return { bytes: await readBytesCapped(res, label), contentType: res.headers.get('content-type') };
@@ -412,8 +414,9 @@ export function createClient(
   const obj = (p: string, l: string, x?: Partial<FetchOptions>) => fetchJson(u(p), (r) => asObj(r, l), o(x), l);
   return {
     raw: (p: string, x?: Partial<FetchOptions>) => fetchChecked(u(p), o(x)),
-    text: (p: string, l: string, x?: Partial<FetchOptions>) => fetchText(u(p), o(x), l),
-    bytes: (p: string, l: string, x?: Partial<FetchOptions>) => fetchBytes(u(p), o(x), l),
+    text: async (p: string, l: string, x?: Partial<FetchOptions>) => readCapped(await fetchChecked(u(p), o(x)), l),
+    bytes: async (p: string, l: string, x?: Partial<FetchOptions>) =>
+      readBytesCapped(await fetchChecked(u(p), o(x)), l),
     json: <T>(p: string, fn: (r: unknown) => T, l: string, x?: Partial<FetchOptions>) => fetchJson(u(p), fn, o(x), l),
     obj,
     arr: (p: string, l: string, x?: Partial<FetchOptions>) => fetchJson(u(p), (r) => asArr(r, l), o(x), l),
@@ -427,6 +430,18 @@ export function createClient(
   };
 }
 
+export async function authClient(
+  rawUrl: string,
+  headers: Record<string, string>,
+  config: SourceConfig,
+  signal?: AbortSignal,
+) {
+  const base = trimSlash(rawUrl);
+  const net = netOpts(config);
+  await validateSourceUrl(base, net);
+  return { base, net, http: createClient(base, headers, net, signal) };
+}
+
 type Widen<C> = C extends string ? string : number;
 export async function paginate<T, C extends string | number = string>(
   label: string,
@@ -435,30 +450,32 @@ export async function paginate<T, C extends string | number = string>(
     cursor: Widen<C>,
     count: number,
   ) => Promise<{ items: readonly T[]; next?: Widen<C> | undefined; hasMore?: boolean }>,
-  opts?: { cursorName?: string; maxPages?: number },
+  opts?: { cursorName?: string; maxPages?: number; firstOnly?: boolean; rejectEmpty?: string },
 ): Promise<T[]> {
   let cur = initial as Widen<C>;
-  const [max, cname, items, seen] = [
-    opts?.maxPages ?? 1000,
-    opts?.cursorName ?? 'cursor',
-    [] as T[],
-    new Set<Widen<C>>(cur === '' ? [] : [cur]),
-  ];
+  const max = opts?.maxPages ?? 1000;
+  const cname = opts?.cursorName ?? 'cursor';
+  const items: T[] = [];
+  const seen = new Set<Widen<C>>(cur === '' ? [] : [cur]);
   for (let p = 0; p < max; p += 1) {
     const res = await page(cur, items.length);
+    const more = res.hasMore ?? (res.next !== undefined && res.next !== '');
+    if (opts?.rejectEmpty && !res.items.length && more) throw new Error(opts.rejectEmpty);
     items.push(...res.items);
-    if (res.hasMore === false) return items;
-    if (res.next === undefined || res.next === '') {
-      if (res.hasMore === true) throw new Error(`${label} set hasMore without a ${cname}`);
-      return items;
-    }
+    if (opts?.firstOnly || !more) return items;
+    if (res.next === undefined || res.next === '') throw new Error(`${label} set hasMore without a ${cname}`);
     if (seen.has(res.next)) throw new Error(`${label} repeated ${cname} ${String(res.next)}`);
     seen.add((cur = res.next));
   }
   throw new SourceTruncatedError(`${label} exceeded ${max} pages`);
 }
 
-type EmitOpt = { url?: string; rev?: string; comp?: 'full' | 'summary'; mime?: string };
+type EmitOpt = {
+  url?: string | undefined;
+  rev?: string | undefined;
+  comp?: 'full' | 'summary' | undefined;
+  mime?: string | undefined;
+};
 
 export class SourceCollector {
   readonly items: SourceItem[] = [];
@@ -505,6 +522,8 @@ export class SourceCollector {
     this.complete = false;
     this.add(id, title, { failure: { code, message: msg.slice(0, 500), retryable } });
   }
+  unsupported = (id: string, title: string, label = 'file') =>
+    this.failRaw(id, title, 'unsupported_type', `unsupported ${label} type ${extDot(title) || '(none)'}`);
   fail(id: string, title: string, err: unknown, retryable = true): void {
     if (err instanceof SourceItemError) return this.failRaw(id, title, err.code, errorText(err), err.retryable);
     const trunc = err instanceof SourceTruncatedError;
@@ -513,7 +532,7 @@ export class SourceCollector {
       title,
       trunc ? 'truncated' : retryable ? 'fetch_failed' : 'unsupported_type',
       errorText(err),
-      trunc ? false : retryable,
+      !trunc && retryable,
     );
   }
   async guard<T>(
@@ -544,11 +563,9 @@ export class SourceCollector {
   }
 }
 
-export type ReadCtx = { config: SourceConfig; signal: AbortSignal | undefined; col: SourceCollector };
-
 export function renderMarkdownTable(
   rows: string[][],
-  cellFn: (c: string) => string = (c) =>
+  cellFn = (c: string) =>
     c
       .trim()
       .replace(/\s*\n\s*/g, ' ')

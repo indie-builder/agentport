@@ -85,11 +85,9 @@ const scheduleSchema = z
       const r = sh.cron.safeParse(v.cron);
       if (!r.success)
         for (const i of r.error.issues) ctx.addIssue({ code: 'custom', path: ['cron'], message: i.message });
-    } else if (!parseTime(v.time)) {
-      ctx.addIssue({ code: 'custom', path: ['time'], message: '请选择时间' });
-    } else if (v.frequency === 'weekly' && !v.weekdays.length) {
+    } else if (!parseTime(v.time)) ctx.addIssue({ code: 'custom', path: ['time'], message: '请选择时间' });
+    else if (v.frequency === 'weekly' && !v.weekdays.length)
       ctx.addIssue({ code: 'custom', path: ['weekdays'], message: '至少选择一天' });
-    }
   });
 
 type FormValues = z.infer<typeof scheduleSchema>;
@@ -138,9 +136,9 @@ const sc = <T,>(
   col(id, header, cell, {
     width,
     ...defined({ sortValue }),
-    ...(f.includes('l') ? { locked: true } : {}),
-    ...(f.includes('n') ? { numeric: true } : {}),
-    ...(f.includes('e') ? { align: 'end' as const } : {}),
+    ...(f.includes('l') && { locked: true }),
+    ...(f.includes('n') && { numeric: true }),
+    ...(f.includes('e') && { align: 'end' as const }),
   });
 const iconBtn = (
   label: string,
@@ -161,11 +159,13 @@ const a11y = (m: { id: string; invalid: boolean; describedBy: string | undefined
 function syncFreq(form: UseFormReturn<FormValues>, cur: Freq, next: Freq, firstWeekly: { current: boolean }) {
   const set = { shouldDirty: true } as const;
   if (next === 'custom') {
-    const g =
-      cur === 'custom'
+    form.setValue(
+      'cron',
+      (cur === 'custom'
         ? form.getValues('cron')
-        : serializeCron(cur, form.getValues('time'), form.getValues('weekdays'));
-    form.setValue('cron', g ?? '', set);
+        : serializeCron(cur, form.getValues('time'), form.getValues('weekdays'))) ?? '',
+      set,
+    );
     return form.clearErrors(['time', 'weekdays']);
   }
   form.clearErrors('cron');
@@ -183,20 +183,14 @@ function syncFreq(form: UseFormReturn<FormValues>, cur: Freq, next: Freq, firstW
   form.setValue('cron', '', set);
 }
 
+const nameCell = (s: Schedule) => (
+  <div className="min-w-0">
+    <span className="block truncate font-medium text-fg">{s.name}</span>
+    <span className="block truncate text-xs text-muted-foreground">{s.agentName ?? '已删除的专家'}</span>
+  </div>
+);
 const BASE_COLS: DataColumn<Schedule>[] = [
-  sc(
-    'name',
-    '名称',
-    'minmax(180px,2fr)',
-    (s) => (
-      <div className="min-w-0">
-        <span className="block truncate font-medium text-fg">{s.name}</span>
-        <span className="block truncate text-xs text-muted-foreground">{s.agentName ?? '已删除的专家'}</span>
-      </div>
-    ),
-    'l',
-    (s) => s.name,
-  ),
+  sc('name', '名称', 'minmax(180px,2fr)', nameCell, 'l', (s) => s.name),
   sc('plan', '执行计划', 'minmax(140px,1.2fr)', (s) => muted(`${s.description}（${s.timezone}）`)),
   sc(
     'nextDue',
@@ -212,13 +206,17 @@ export function SchedulesPage() {
   const navigate = useNavigate();
   const search = useSearch({ from: '/_shell/schedules' });
   const view: ListView = search.view ?? 'cards';
-  const [schedules, agents] = [Q.useSchedules(), Q.useExperts()];
+  const [schedules, agents, toggle, remove] = [
+    Q.useSchedules(),
+    Q.useExperts(),
+    Q.useToggleSchedule(),
+    Q.useDeleteSchedule(),
+  ];
   const canManage = can(useQuery(Q.meQuery).data, 'schedules.manage');
   const [dialog, setDialog] = useState<'create' | Schedule | null>(null);
   const [deleting, setDeleting] = useState<Schedule | null>(null);
   const runsInsp = useInspector<Schedule>();
   const createBtnRef = useRef<HTMLButtonElement>(null);
-  const [toggle, remove] = [Q.useToggleSchedule(), Q.useDeleteSchedule()];
 
   const items = schedules.data?.pages.flatMap((p) => p.items) ?? [];
   const rowBusy = toggle.isPending || remove.isPending || !canManage;
@@ -371,6 +369,28 @@ function ScheduleRunsBody({ schedule, canManage }: { schedule: Schedule; canMana
       />
     );
   const zdt = (v: string | null) => fmt.formatZonedDateTime(v, schedule.timezone);
+  const actCell = (r: ScheduleRun) => (
+    <div className="flex items-center justify-end gap-2">
+      {canManage && schedule.enabled && (r.status === 'failed' || r.status === 'timeout') && (
+        <Button
+          {...OUT_SM}
+          disabled={retry.isPending}
+          aria-label={`重试 ${r.id}`}
+          onClick={() => retry.mutate(r.id, { onSuccess: () => toastSuccess('已重新排队执行'), onError: toastError })}
+        >
+          重试
+        </Button>
+      )}
+      <Link
+        to="/runs/$runId"
+        params={{ runId: r.id }}
+        search={{ backTo: location.href }}
+        className="text-xs text-link underline underline-offset-2"
+      >
+        查看
+      </Link>
+    </div>
+  );
   const cols: DataColumn<ScheduleRun>[] = [
     sc('status', '状态', '84px', (r) => <RunStatusBadge status={r.status} />, 'l'),
     sc('started', '开始时间', '148px', (r) =>
@@ -405,36 +425,7 @@ function ScheduleRunsBody({ schedule, canManage }: { schedule: Schedule; canMana
         {r.errorKind && <span className="block text-2xs">{r.errorKind}</span>}
       </div>
     )),
-    sc(
-      'actions',
-      '操作',
-      '108px',
-      (r) => (
-        <div className="flex items-center justify-end gap-2">
-          {canManage && schedule.enabled && (r.status === 'failed' || r.status === 'timeout') && (
-            <Button
-              {...OUT_SM}
-              disabled={retry.isPending}
-              aria-label={`重试 ${r.id}`}
-              onClick={() =>
-                retry.mutate(r.id, { onSuccess: () => toastSuccess('已重新排队执行'), onError: toastError })
-              }
-            >
-              重试
-            </Button>
-          )}
-          <Link
-            to="/runs/$runId"
-            params={{ runId: r.id }}
-            search={{ backTo: location.href }}
-            className="text-xs text-link underline underline-offset-2"
-          >
-            查看
-          </Link>
-        </div>
-      ),
-      'le',
-    ),
+    sc('actions', '操作', '108px', actCell, 'le'),
   ];
   return (
     <DataTable
@@ -496,7 +487,6 @@ function ScheduleDialog({
       : []),
     ...agents.map((agent) => ({ value: agent.id, label: agent.name, agent })),
   ];
-
   const onSubmit = async (v: FormValues) => {
     const { agentId, ...rest } = toInput(v);
     if (!schedule) {
@@ -560,11 +550,11 @@ function ScheduleDialog({
           }
         };
         const saveAsNew = form.handleSubmit(async (v) => {
-          if (pending) return;
-          await create.mutateAsync(toInput(v)).then(() => {
-            toastSuccess('定时任务已创建');
-            onClose();
-          }, toastError);
+          if (!pending)
+            await create.mutateAsync(toInput(v)).then(() => {
+              toastSuccess('定时任务已创建');
+              onClose();
+            }, toastError);
         });
         const isDel = conflict === 'deleted';
         const lockAgent = pending || Boolean(schedule);

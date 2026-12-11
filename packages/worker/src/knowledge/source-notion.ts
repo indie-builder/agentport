@@ -29,46 +29,33 @@ function fileNameFromUrl(raw: string): string {
 
 function parseFileObj(raw: unknown) {
   if (!isRecord(raw) || typeof raw.type !== 'string') return null;
-  const [f, ext, up] = [K.rec(raw.file), K.rec(raw.external), K.rec(raw.file_upload)];
+  const f = K.rec(raw.file);
   return {
     type: raw.type,
     name: K.optStr(raw.name),
-    url: K.optStr(f?.url) ?? K.optStr(ext?.url),
+    url: K.optStr(f?.url) ?? K.optStr(K.rec(raw.external)?.url),
     expiryTime: K.optStr(f?.expiry_time),
-    fileUploadId: K.optStr(up?.id),
+    fileUploadId: K.optStr(K.rec(raw.file_upload)?.id),
   };
 }
 type FileObj = NonNullable<ReturnType<typeof parseFileObj>>;
 type NotionProp = Record<string, unknown> & { id: string | undefined; type: string; has_more: boolean | undefined };
-type NotionBlock = Record<string, unknown> & { id: string; type: string; has_children: boolean | undefined };
+type NotionBlock = Record<string, unknown> & Record<'id' | 'type', string>;
+type NotionPage = Record<string, unknown> & { id: string; properties: Record<string, NotionProp> | undefined };
 
-function parsePage(raw: unknown, l: string) {
-  const o = K.asObj(raw, l);
+function parsePage(raw: unknown, l: string): NotionPage {
+  const o = K.reqObj(raw, l, ['id']);
   let properties: Record<string, NotionProp> | undefined;
   if (o.properties !== undefined) {
     properties = {};
     for (const [k, v] of Object.entries(K.asObj(o.properties, l))) {
-      const p = K.asObj(v, l);
-      properties[k] = { ...p, id: K.optStr(p.id), type: K.reqStr(p.type, l), has_more: K.optBool(p.has_more) };
+      const p = K.reqObj(v, l, ['type']);
+      properties[k] = { ...p, id: K.optStr(p.id), has_more: K.optBool(p.has_more) };
     }
   }
-  return {
-    object: K.optStr(o.object),
-    id: K.reqStr(o.id, l),
-    url: K.optStr(o.url),
-    lastEditedTime: K.optStr(o.last_edited_time),
-    archived: K.optBool(o.archived),
-    inTrash: K.optBool(o.in_trash),
-    properties,
-    title: Array.isArray(o.title) ? o.title : undefined,
-  };
+  return { ...o, properties };
 }
-type NotionPage = ReturnType<typeof parsePage>;
 
-const parseBlock = (raw: unknown, l: string): NotionBlock => {
-  const o = K.asObj(raw, l);
-  return { ...o, id: K.reqStr(o.id, l), type: K.reqStr(o.type, l), has_children: K.optBool(o.has_children) };
-};
 const richPlain = (items: unknown) =>
   Array.isArray(items) ? items.map((i) => K.str(K.rec(i)?.plain_text)).join('') : '';
 const joinRecs = (v: unknown, fn: (e: Record<string, unknown>) => string) =>
@@ -97,8 +84,9 @@ function propValue(prop: NotionProp): string {
           .join(', ')
       : '';
   if (t === 'unique_id') {
-    const [u, num] = [K.rec(v), K.optNum(K.rec(v)?.number)];
-    return num !== undefined ? `${K.str(u?.prefix)}${num}` : '';
+    const u = K.rec(v);
+    const n = K.optNum(u?.number);
+    return n !== undefined ? `${K.str(u?.prefix)}${n}` : '';
   }
   if (t === 'created_by' || t === 'last_edited_by') return K.optStr(K.rec(v)?.name) ?? K.optStr(K.rec(v)?.id) ?? '';
   if (t === 'formula' && isRecord(v))
@@ -125,19 +113,17 @@ const pageTitle = (p: NotionPage) => {
 };
 
 async function initNotion(config: K.SourceConfig, signal?: AbortSignal) {
-  const rangeKind = K.oneOf(
+  const rk = K.oneOf(
     config.settings.rangeKind,
     ['notion_page', 'notion_database', 'notion_data_source'] as const,
     'invalid notion rangeKind',
   );
   const resourceId = normalizeUuid(K.reqVal(config.settings.resourceId, 'notion resourceId is required'));
   const apiKey = K.reqVal(config.credentials.apiKey, 'notion credentials.apiKey is required');
-  const [base, net] = [K.trimSlash(config.url.trim() || NOTION_API), K.netOpts(config)];
-  await K.validateSourceUrl(base, net);
-  const headers = { authorization: `Bearer ${apiKey}`, 'notion-version': NOTION_VERSION };
-  return { rangeKind, resourceId, net, http: K.createClient(base, headers, net, signal) };
+  const hdrs = { ...K.bearer(apiKey), 'notion-version': NOTION_VERSION };
+  const { net, http } = await K.authClient(config.url.trim() || NOTION_API, hdrs, config, signal);
+  return { rangeKind: rk, resourceId, net, http };
 }
-
 type NotionCtx = Awaited<ReturnType<typeof initNotion>> & {
   signal: AbortSignal | undefined;
   col: K.SourceCollector;
@@ -149,24 +135,19 @@ type NotionCtx = Awaited<ReturnType<typeof initNotion>> & {
 const fetchPage = async (ctx: NotionCtx, id: string) =>
   parsePage(await ctx.http.obj(`/v1/pages/${K.enc(id)}`, 'notion page'), 'notion page');
 const fetchDb = async (http: NotionCtx['http'], dbId: string) => {
-  const o = await http.obj(`/v1/databases/${K.enc(dbId)}`, 'notion database');
-  K.reqStr(o.id, 'notion database');
-  return {
-    title: richPlain(o.title).trim(),
-    dsIds: K.asArr(o.data_sources, 'notion database').map((d) =>
-      K.reqStr(K.asObj(d, 'notion database').id, 'notion database'),
-    ),
-  };
+  const o = K.reqObj(await http.obj(`/v1/databases/${K.enc(dbId)}`, 'notion database'), 'notion database', ['id']);
+  const dsIds = K.asArr(o.data_sources, 'notion database').map((d) => K.reqObj(d, 'notion database', ['id']).id);
+  return { title: richPlain(o.title).trim(), dsIds };
 };
 
-function notionPaginate<T>(
+const notionPaginate = <T>(
   label: string,
   resLabel: string,
   fetchObj: (cur: string) => Promise<Record<string, unknown>>,
   mapResults: (results: unknown[], count: number) => Promise<T[]> | T[],
   opts?: { requireList?: boolean; incompleteMsg?: (r: string) => string },
-) {
-  return K.paginate(
+) =>
+  K.paginate(
     label,
     '',
     async (cur, count) => {
@@ -175,15 +156,20 @@ function notionPaginate<T>(
       const rs = K.rec(o.request_status);
       if (opts?.incompleteMsg && rs?.type === 'incomplete')
         throw new K.SourceTruncatedError(opts.incompleteMsg(K.optStr(rs.incomplete_reason) ?? 'unknown reason'));
-      const items = await mapResults(K.asArr(o.results, resLabel), count);
-      return { items, next: K.optStr(o.next_cursor) ?? '', hasMore: K.reqBool(o.has_more, resLabel) };
+      return {
+        items: await mapResults(K.asArr(o.results, resLabel), count),
+        next: K.optStr(o.next_cursor) ?? '',
+        hasMore: K.reqBool(o.has_more, resLabel),
+      };
     },
     { cursorName: 'next_cursor' },
   );
-}
 
 async function fetchBlockFile(ctx: NotionCtx, blockId: string): Promise<FileObj> {
-  const b = parseBlock(await ctx.http.obj(`/v1/blocks/${K.enc(blockId)}`, 'notion block'), 'notion block');
+  const b = K.reqObj(await ctx.http.obj(`/v1/blocks/${K.enc(blockId)}`, 'notion block'), 'notion block', [
+    'id',
+    'type',
+  ]);
   const f = parseFileObj(b[b.type]);
   if (!f) throw new Error(`notion block ${blockId} file upload has no readable shape`);
   if (!f.url) throw new Error(`notion block ${blockId} file upload did not resolve to a URL`);
@@ -207,19 +193,18 @@ async function completeProps(ctx: NotionCtx, pageId: string, page: NotionPage): 
     const values = await notionPaginate(
       `notion property ${name} on ${pageId}`,
       l,
-      (cur) =>
-        ctx.http.obj(
-          `/v1/pages/${K.enc(pageId)}/properties/${K.enc(pid)}?${K.qs({ page_size: 100, start_cursor: cur })}`,
-          l,
-        ),
+      (cur) => {
+        const q = K.qs({ page_size: 100, start_cursor: cur });
+        return ctx.http.obj(`/v1/pages/${K.enc(pageId)}/properties/${K.enc(pid)}?${q}`, l);
+      },
       (results) =>
         results.map((raw) => {
-          const item = K.asObj(raw, l);
-          const t = K.reqStr(item.type, l);
-          if (t !== prop.type)
-            throw new Error(`notion property ${name} on ${pageId} returned ${t} instead of ${prop.type}`);
-          if (item[t] === undefined) throw new Error(`notion property ${name} on ${pageId} has no ${t} value`);
-          return item[t];
+          const item = K.reqObj(raw, l, ['type']);
+          if (item.type !== prop.type)
+            throw new Error(`notion property ${name} on ${pageId} returned ${item.type} instead of ${prop.type}`);
+          if (item[item.type] === undefined)
+            throw new Error(`notion property ${name} on ${pageId} has no ${item.type} value`);
+          return item[item.type];
         }),
       { requireList: true },
     );
@@ -232,7 +217,9 @@ async function completeProps(ctx: NotionCtx, pageId: string, page: NotionPage): 
 }
 
 async function collectBlocks(ctx: NotionCtx, rootId: string): Promise<NotionBlock[]> {
-  const [result, pending, seen] = [[] as NotionBlock[], [rootId], K.once()];
+  const result: NotionBlock[] = [];
+  const pending = [rootId];
+  const seen = K.once();
   for (const cid of pending) {
     if (!seen(cid)) continue;
     const l = 'notion block children';
@@ -241,7 +228,7 @@ async function collectBlocks(ctx: NotionCtx, rootId: string): Promise<NotionBloc
       l,
       (cur) => ctx.http.obj(`/v1/blocks/${K.enc(cid)}/children?${K.qs({ page_size: 100, start_cursor: cur })}`, l),
       (results, count) => {
-        const items = results.map((b) => parseBlock(b, l));
+        const items = results.map((b) => K.reqObj(b, l, ['id', 'type']));
         if (count + items.length > MAX_BLOCKS)
           throw new K.SourceTruncatedError(`notion block tree exceeded ${MAX_BLOCKS} blocks`);
         return items;
@@ -292,42 +279,41 @@ async function emitAttachment(
   ctx: NotionCtx,
   extId: string,
   pageId: string,
-  pageUrl: string,
+  url: string,
   prefix: string[],
   initial: FileObj,
   refresh?: () => Promise<FileObj>,
 ) {
   let file = initial;
-  const reqUrl = (f: FileObj) =>
-    f.url ||
-    (() => {
-      throw new Error(`notion attachment ${extId} has no download URL`);
-    })();
-  let [url, refreshed] = [reqUrl(file), false];
+  const reqUrl = (f: FileObj) => {
+    if (!f.url) throw new Error(`notion attachment ${extId} has no download URL`);
+    return f.url;
+  };
+  let dlUrl = reqUrl(file);
+  let refreshed = false;
   const dlOpts: K.FetchOptions = { ...ctx.net, ...K.signalOpt(ctx.signal), authFailure: 'item' };
   const exp = file.expiryTime ? Date.parse(file.expiryTime) : Number.NaN;
   if (refresh && Number.isFinite(exp) && exp <= Date.now()) {
-    [file, refreshed] = [await refresh(), true];
-    url = reqUrl(file);
+    file = await refresh();
+    refreshed = true;
+    dlUrl = reqUrl(file);
   }
   let res: Response;
   try {
-    res = await K.fetchChecked(url, dlOpts);
+    res = await K.fetchChecked(dlUrl, dlOpts);
   } catch (err) {
     if (refreshed || !refresh || !(err instanceof Error && /^HTTP (401|403) /.test(err.message))) throw err;
     file = await refresh();
-    res = await K.fetchChecked((url = reqUrl(file)), dlOpts);
+    res = await K.fetchChecked((dlUrl = reqUrl(file)), dlOpts);
   }
   const bytes = await K.readBytesCapped(res, `notion attachment ${extId}`);
   if (!bytes.length) throw new Error(`notion attachment ${extId} is empty`);
-  const rawName = file.name?.trim() || fileNameFromUrl(url);
+  const rawName = file.name?.trim() || fileNameFromUrl(dlUrl);
   const ext = K.extDot(rawName);
-  const mime =
-    (UNSUPPORTED_TEXT_EXTS.has(ext) ? undefined : K.mimeForExt(ext)) ??
-    K.declaredMime(res.headers.get('content-type')) ??
-    'application/octet-stream';
+  const byExt = UNSUPPORTED_TEXT_EXTS.has(ext) ? undefined : K.mimeForExt(ext);
+  const mime = byExt ?? K.declaredMime(res.headers.get('content-type')) ?? 'application/octet-stream';
   const title = K.ensureFileExt(K.sanitizeSegment(rawName, 'attachment'), mime, '.bin');
-  ctx.col.bin(extId, title, ctx.col.path(prefix, title, compactId(pageId)), bytes, mime, { url: pageUrl });
+  ctx.col.bin(extId, title, ctx.col.path(prefix, title, compactId(pageId)), bytes, mime, { url });
 }
 
 async function walkPage(
@@ -336,6 +322,7 @@ async function walkPage(
   prefix: string[],
   opts: { knownPage?: NotionPage; root?: boolean } = {},
 ): Promise<void> {
+  const { col, http, signal } = ctx;
   const pageId = normalizeUuid(rawId);
   if (!ctx.seenPage(pageId)) return;
   const extId = `notion:page:${pageId}`;
@@ -345,35 +332,38 @@ async function walkPage(
     try {
       loaded = await fetchPage(ctx, pageId);
     } catch (err) {
-      if (err instanceof K.SourceAuthError || opts.root || K.isAbort(err, ctx.signal)) throw err;
-      return ctx.col.fail(extId, pageId, err, true);
+      if (err instanceof K.SourceAuthError || opts.root || K.isAbort(err, signal)) throw err;
+      return col.fail(extId, pageId, err, true);
     }
   }
-  if (loaded.archived === true || loaded.inTrash === true) {
+  if (loaded.archived === true || loaded.in_trash === true) {
     if (opts.root) throw new Error(`notion root page ${pageId} is archived or in trash`);
     return;
   }
-  const page = await ctx.col.guard(extId, pageTitle(loaded) || pageId, ctx.signal, () =>
-    completeProps(ctx, pageId, loaded),
-  );
+  const page = await col.guard(extId, pageTitle(loaded) || pageId, signal, () => completeProps(ctx, pageId, loaded));
   if (!page) return;
 
   const title = K.sanitizeSegment(pageTitle(page) || 'Untitled', pageId);
-  const [pagePath, pageUrl] = [[...prefix, title], page.url ?? `https://www.notion.so/${compactId(pageId)}`];
+  const pagePath = [...prefix, title];
+  const pageUrl = K.optStr(page.url) ?? `https://www.notion.so/${compactId(pageId)}`;
   const attPre = [...pagePath, 'attachments'];
 
-  const markdown = await ctx.col.guard(extId, title, ctx.signal, async () => {
+  const markdown = await col.guard(extId, title, signal, async () => {
     const l = 'notion page markdown';
-    const o = await ctx.http.obj(`/v1/pages/${K.enc(pageId)}/markdown?markdown_version=v2`, l);
-    const [id, text, truncated] = [K.reqStr(o.id, l), K.reqStr(o.markdown, l), K.reqBool(o.truncated, l)];
+    const o = K.reqObj(await http.obj(`/v1/pages/${K.enc(pageId)}/markdown?markdown_version=v2`, l), l, [
+      'id',
+      'markdown',
+    ]);
+    const truncated = K.reqBool(o.truncated, l);
     const unknownIds = K.strArr(K.asArr(o.unknown_block_ids, l));
-    if (compactId(id) !== compactId(pageId)) throw new Error(`notion markdown id ${id} did not match page ${pageId}`);
+    if (compactId(o.id) !== compactId(pageId))
+      throw new Error(`notion markdown id ${o.id} did not match page ${pageId}`);
     if (truncated) throw new K.SourceTruncatedError(`notion markdown for ${pageId} is truncated`);
     if (unknownIds.length)
       throw new K.SourceTruncatedError(`notion markdown for ${pageId} has unknown blocks: ${unknownIds.join(', ')}`);
     if (Array.isArray(o.warnings) && o.warnings.length)
       throw new K.SourceTruncatedError(`notion markdown for ${pageId} returned warnings`);
-    return text;
+    return o.markdown;
   });
 
   if (markdown !== undefined) {
@@ -389,25 +379,15 @@ async function walkPage(
       }),
       ...(markdown.trim() ? ['', markdown.trim()] : []),
     ];
-    ctx.col.md(
-      extId,
-      title,
-      ctx.col.uniquePath(`${pagePath.join('/')}.md`, compactId(pageId)),
-      `${lines.join('\n')}\n`,
-      {
-        url: pageUrl,
-        ...(page.lastEditedTime ? { rev: page.lastEditedTime } : {}),
-      },
-    );
+    const mdPath = col.uniquePath(`${pagePath.join('/')}.md`, compactId(pageId));
+    col.md(extId, title, mdPath, `${lines.join('\n')}\n`, { url: pageUrl, rev: K.optStr(page.last_edited_time) });
     for (const [name, prop] of propEntries) {
       if (prop.type !== 'files' || !Array.isArray(prop.files)) continue;
       for (const [idx, rawFile] of prop.files.entries()) {
         const file = parseFileObj(rawFile);
         if (!file) continue;
-        const [fid, attId] = [
-          file.fileUploadId ?? String(idx),
-          `notion:file:${pageId}:${prop.id ?? name}:${file.fileUploadId ?? String(idx)}`,
-        ];
+        const fid = file.fileUploadId ?? String(idx);
+        const attId = `notion:file:${pageId}:${prop.id ?? name}:${fid}`;
         const refresh = async () => {
           const fp = (await fetchPage(ctx, pageId)).properties?.[name];
           if (fp?.type !== 'files' || !Array.isArray(fp.files))
@@ -418,14 +398,14 @@ async function walkPage(
           if (!hit) throw new Error(`notion page ${pageId} property ${name} no longer has attachment ${fid}`);
           return hit;
         };
-        await ctx.col.guard(attId, file.name ?? `${name} ${idx}`, ctx.signal, () =>
+        await col.guard(attId, file.name ?? `${name} ${idx}`, signal, () =>
           emitAttachment(ctx, attId, pageId, pageUrl, attPre, file, refresh),
         );
       }
     }
   }
 
-  const blocks = await ctx.col.guard(extId, title, ctx.signal, () => collectBlocks(ctx, pageId));
+  const blocks = await col.guard(extId, title, signal, () => collectBlocks(ctx, pageId));
   if (!blocks) return;
   for (const b of blocks) {
     if (b.type === 'child_page') await walkPage(ctx, b.id, pagePath);
@@ -433,15 +413,15 @@ async function walkPage(
     else if (markdown !== undefined && ['file', 'pdf', 'image', 'video', 'audio'].includes(b.type)) {
       const attId = `notion:file:${pageId}:${b.id}`;
       if (b.type === 'video' || b.type === 'audio') {
-        ctx.col.fail(attId, b.type, new Error(`unsupported notion block type ${b.type}`), false);
+        col.fail(attId, b.type, new Error(`unsupported notion block type ${b.type}`), false);
         continue;
       }
       const parsed = parseFileObj(b[b.type]);
       if (!parsed) {
-        ctx.col.fail(attId, b.type, new Error(`invalid notion ${b.type} block`), false);
+        col.fail(attId, b.type, new Error(`invalid notion ${b.type} block`), false);
         continue;
       }
-      await ctx.col.guard(attId, b.type, ctx.signal, async () => {
+      await col.guard(attId, b.type, signal, async () => {
         const file = parsed.url ? parsed : parsed.fileUploadId ? await fetchBlockFile(ctx, b.id) : null;
         if (!file) throw new Error(`notion block ${b.id} has no downloadable file URL`);
         await emitAttachment(ctx, attId, pageId, pageUrl, attPre, file, () => fetchBlockFile(ctx, b.id));
@@ -456,8 +436,8 @@ async function walkDatabase(ctx: NotionCtx, rawDbId: string, prefix: string[]): 
   const { title, dsIds } = await fetchDb(ctx.http, dbId);
   const nextPrefix = title ? [...prefix, K.sanitizeSegment(title, dbId)] : prefix;
   for (const dsId of dsIds)
-    for (const rec of await queryDataSource(ctx, dsId))
-      if (rec.archived !== true && rec.inTrash !== true) await walkPage(ctx, rec.id, nextPrefix, { knownPage: rec });
+    for (const r of await queryDataSource(ctx, dsId))
+      if (r.archived !== true && r.in_trash !== true) await walkPage(ctx, r.id, nextPrefix, { knownPage: r });
 }
 
 export async function readNotion({ config, signal, col }: K.ReadCtx): Promise<void> {
@@ -472,8 +452,8 @@ export async function readNotion({ config, signal, col }: K.ReadCtx): Promise<vo
   if (ctx.rangeKind === 'notion_page') await walkPage(ctx, ctx.resourceId, [], { root: true });
   else if (ctx.rangeKind === 'notion_database') await walkDatabase(ctx, ctx.resourceId, []);
   else
-    for (const rec of await queryDataSource(ctx, ctx.resourceId))
-      if (rec.archived !== true && rec.inTrash !== true) await walkPage(ctx, rec.id, [], { knownPage: rec });
+    for (const r of await queryDataSource(ctx, ctx.resourceId))
+      if (r.archived !== true && r.in_trash !== true) await walkPage(ctx, r.id, [], { knownPage: r });
 }
 
 export async function probeNotion(config: K.SourceConfig, signal?: AbortSignal): Promise<void> {
@@ -482,5 +462,7 @@ export async function probeNotion(config: K.SourceConfig, signal?: AbortSignal):
     parsePage(await http.obj(`/v1/pages/${K.enc(resourceId)}`, 'notion page'), 'notion page');
   else if (rangeKind === 'notion_database') await fetchDb(http, resourceId);
   else
-    K.reqStr((await http.obj(`/v1/data_sources/${K.enc(resourceId)}`, 'notion data source')).id, 'notion data source');
+    K.reqObj(await http.obj(`/v1/data_sources/${K.enc(resourceId)}`, 'notion data source'), 'notion data source', [
+      'id',
+    ]);
 }

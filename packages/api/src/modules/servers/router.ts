@@ -186,17 +186,17 @@ async function runToolTestInvoke(c: Ctx, id: string, toolId: string, args: Recor
   if (!toolRow || toolRow.serverId !== id) return notFound('tool');
   const tool = toApiTool(toolRow);
   const t0 = Date.now();
-  const mode = tool.approvalMode === 'deny' ? ('deny' as const) : ('allow' as const);
-  const checkOutbound = (n: string, a: Record<string, unknown>) =>
-    checkOutboundToolArgs({ db: c.db, agentId: null, runId: null, sourceId: `${id}/${n}`, args: a });
   const cfg = {
     name: srv.name,
     baseUrl: srv.baseUrl,
     headers: srv.headers,
-    tools: [{ ...tool, enabled: true, approvalMode: mode }],
+    tools: [
+      { ...tool, enabled: true, approvalMode: tool.approvalMode === 'deny' ? ('deny' as const) : ('allow' as const) },
+    ],
     nodeEnv: c.config.NODE_ENV,
     privateHostAllowlist: c.config.GENERATED_PRIVATE_HOST_ALLOWLIST,
-    checkOutbound,
+    checkOutbound: (n: string, a: Record<string, unknown>) =>
+      checkOutboundToolArgs({ db: c.db, agentId: null, runId: null, sourceId: `${id}/${n}`, args: a }),
   };
   let ok = false;
   try {
@@ -460,11 +460,10 @@ export const serversRouter = os.router({
       const tool = toApiTool(row);
       await audit(c, 'server.tool.updated', { target: id, input: { toolId, name: tool.name, ...patch } });
       if (i.body.approvalMode !== undefined && before?.serverId === id && before.approvalMode !== tool.approvalMode) {
-        const detail = { toolId, toolName: tool.name, from: before.approvalMode, to: tool.approvalMode };
         await audit(c, 'server.tool.approval_mode.changed', {
           target: id,
           input: { toolId, toolName: tool.name },
-          detail,
+          detail: { toolId, toolName: tool.name, from: before.approvalMode, to: tool.approvalMode },
         });
       }
       return tool;

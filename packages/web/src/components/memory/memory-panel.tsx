@@ -1,34 +1,14 @@
-import {
-  type MemoryChange,
-  memoryFileNameSchema,
-  outputStyleInputSchema,
-  ruleInputSchema,
-  validateMemoryContent,
-} from '@agentport/shared';
+import * as S from '@agentport/shared';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { Download, FileText, History, Plus, RotateCcw, Sparkles } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Controller, type UseFormReturn } from 'react-hook-form';
+import * as L from 'lucide-react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Controller, type FieldValues, type UseFormReturn } from 'react-hook-form';
 import { z } from 'zod';
 
 import { api, errorMessage } from '../../lib/api.js';
 import { type MemoryView, memoryViews } from '../../lib/detail-tabs.js';
 import { formatDateTime } from '../../lib/format.js';
-import {
-  agentMemoryFileQuery,
-  agentMemoryQuery,
-  agentOutputStylesQuery,
-  agentRulesQuery,
-  memoryVersionsQuery,
-  useDeleteAgentMemoryFile,
-  useDeleteAgentOutputStyle,
-  useDeleteAgentRule,
-  useRollbackMemoryChange,
-  useUnselectAgentOutputStyle,
-  useWriteAgentMemoryFile,
-  useWriteAgentOutputStyle,
-  useWriteAgentRule,
-} from '../../lib/queries.js';
+import * as Q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useEditStateNotify } from '../../lib/use-edit-state-notify.js';
 import { CodeBlock } from '../code-block.js';
@@ -36,12 +16,12 @@ import { ConfirmDialog } from '../confirm-dialog.js';
 import { DialogShell } from '../dialog-shell.js';
 import { FormField } from '../form-dialog.js';
 import { MarkdownFileCrudPanel } from '../markdown-file-crud-panel.js';
-import { EmptyState, ErrorState, LoadingState } from '../states.js';
+import * as St from '../states.js';
 import { Button, buttonVariants } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { Dialog } from '../ui/dialog.js';
 import { Field, FieldLabel } from '../ui/field.js';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.js';
+import * as TabsUI from '../ui/tabs.js';
 import { MemoryOverview, MemoryPolicyPanel } from './memory-overview-policy.js';
 
 type PanelProps = {
@@ -62,31 +42,42 @@ const qProps = (q: UseQueryResult<unknown>, p: PanelProps) => ({
   onDirtyChange: p.onDirtyChange,
   onPendingChange: p.onPendingChange,
 });
+const panelEmpty = (icon: ReactNode, title: string, description: string) => ({
+  variant: 'idle' as const,
+  scale: 'panel' as const,
+  icon,
+  title,
+  description,
+});
+const slugSave = <T extends { slug: string }>(v: T, creating: boolean, current?: { slug: string } | null) => ({
+  ...v,
+  slug: creating ? v.slug : (current?.slug ?? v.slug),
+});
 
 const styleSchema = z.object({
-  slug: outputStyleInputSchema.shape.slug,
-  description: outputStyleInputSchema.shape.description.unwrap(),
-  keepCodingInstructions: outputStyleInputSchema.shape.keepCodingInstructions.unwrap(),
-  body: outputStyleInputSchema.shape.body.unwrap(),
+  slug: S.outputStyleInputSchema.shape.slug,
+  description: S.outputStyleInputSchema.shape.description.unwrap(),
+  keepCodingInstructions: S.outputStyleInputSchema.shape.keepCodingInstructions.unwrap(),
+  body: S.outputStyleInputSchema.shape.body.unwrap(),
 });
 const ruleSchema = z.object({
-  slug: ruleInputSchema.shape.slug,
-  globs: ruleInputSchema.shape.globs.unwrap(),
-  content: ruleInputSchema.shape.content.unwrap(),
+  slug: S.ruleInputSchema.shape.slug,
+  globs: S.ruleInputSchema.shape.globs.unwrap(),
+  content: S.ruleInputSchema.shape.content.unwrap(),
 });
 const memSchemaOf = (existing: readonly string[]) =>
   z.object({ name: z.string(), content: z.string() }).superRefine((v, ctx) => {
     const add = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
     if (!v.name.trim()) return add('name', '请填写记忆文件名');
     const name = toMd(v.name);
-    const r = memoryFileNameSchema.safeParse(name);
+    const r = S.memoryFileNameSchema.safeParse(name);
     if (!r.success) return add('name', r.error.issues[0]?.message ?? '记忆文件名非法');
     if (existing.includes(name)) add('name', '同名记忆文件已存在，请换一个名字。');
-    const problem = validateMemoryContent(name, v.content);
+    const problem = S.validateMemoryContent(name, v.content);
     if (problem !== null) add('content', problem);
   });
 
-function changeMeta(c: MemoryChange, name?: string, personal = false) {
+function changeMeta(c: S.MemoryChange, name?: string, personal = false) {
   const same = !name || c.target.kind !== 'agent_memory' || c.target.name === name;
   const content = (same ? c.after.content : c.after.index?.content) ?? '';
   let preview = content.trim().split('\n')[0] ?? '';
@@ -99,8 +90,7 @@ function changeMeta(c: MemoryChange, name?: string, personal = false) {
   let desc = `将撤销 ${ts} 的这次${personal ? '保存，恢复到它保存前的内容。' : '变更：恢复此前的保存内容。'}`;
   const files = [{ key: 't', label: '变更后内容', content: c.after.content }];
   if (!personal && c.target.kind === 'agent_memory') {
-    const n = c.target.name;
-    const isIdx = n === 'MEMORY.md';
+    const [n, isIdx] = [c.target.name, c.target.name === 'MEMORY.md'];
     const idx = idxDiff ? '，并恢复此前的 MEMORY.md 索引' : '';
     const act =
       c.before.content === null && c.after.content !== null
@@ -117,32 +107,32 @@ function changeMeta(c: MemoryChange, name?: string, personal = false) {
 }
 
 export function MemoryVersionList(p: {
-  versions: UseQueryResult<{ items: MemoryChange[]; nextCursor: string | null }>;
+  versions: UseQueryResult<{ items: S.MemoryChange[]; nextCursor: string | null }>;
   name?: string;
   personal?: boolean;
   canWrite: boolean;
   dirty: boolean;
   pending: boolean;
   emptyTitle: string;
-  onRollback: (change: MemoryChange) => Promise<void>;
+  onRollback: (change: S.MemoryChange) => Promise<void>;
   onReload?: () => void;
 }) {
   const personal = p.personal ?? false;
-  const [viewing, setViewing] = useState<MemoryChange | null>(null);
-  const [target, setTarget] = useState<MemoryChange | null>(null);
+  const [viewing, setViewing] = useState<S.MemoryChange | null>(null);
+  const [target, setTarget] = useState<S.MemoryChange | null>(null);
   const [error, setError] = useState<string | null>(null);
   const items = p.versions.data?.items;
   const rbTitle = !p.canWrite ? '没有修改个人记忆的权限' : p.dirty ? '先保存或放弃当前草稿再回滚' : undefined;
 
   return (
     <>
-      {p.versions.isPending && <LoadingState rows={3} />}
-      {p.versions.isError && <ErrorState error={p.versions.error} onRetry={() => void p.versions.refetch()} />}
+      {p.versions.isPending && <St.LoadingState rows={3} />}
+      {p.versions.isError && <St.ErrorState error={p.versions.error} onRetry={() => void p.versions.refetch()} />}
       {items?.length === 0 && (
-        <EmptyState
+        <St.EmptyState
           variant="idle"
           scale="inline"
-          icon={<History className="size-4" aria-hidden="true" />}
+          icon={<L.History className="size-4" aria-hidden="true" />}
           title={p.emptyTitle}
         />
       )}
@@ -169,15 +159,12 @@ export function MemoryVersionList(p: {
                     variant="outline"
                     size="sm"
                     disabled={p.pending || p.dirty || !p.canWrite}
-                    aria-describedby={!personal && p.dirty ? 'memory-rollback-blocked' : undefined}
                     title={rbTitle}
+                    aria-describedby={!personal && p.dirty ? 'memory-rollback-blocked' : undefined}
                     aria-label={`回滚 ${m.ts} 的${personal ? '保存' : '变更'}`}
-                    onClick={() => {
-                      setError(null);
-                      setTarget(c);
-                    }}
+                    onClick={() => (setError(null), setTarget(c))}
                   >
-                    <RotateCcw data-icon="inline-start" aria-hidden="true" />
+                    <L.RotateCcw data-icon="inline-start" aria-hidden="true" />
                     回滚
                   </Button>
                 )}
@@ -262,7 +249,7 @@ function MemoryFileSync({
   onLoading: (v: boolean) => void;
 }) {
   const file = useQuery({
-    ...agentMemoryFileQuery(agentId, currentKey ?? ''),
+    ...Q.agentMemoryFileQuery(agentId, currentKey ?? ''),
     enabled: !creating && currentKey !== null,
   });
   const synced = useRef<string | null>(null);
@@ -290,34 +277,29 @@ function MemoryFileSync({
         className="gap-1.5"
       />
     );
-  if (file.isPending) return <LoadingState rows={2} />;
-  return file.isError ? <ErrorState error={file.error} onRetry={() => void file.refetch()} /> : null;
+  if (file.isPending) return <St.LoadingState rows={2} />;
+  return file.isError ? <St.ErrorState error={file.error} onRetry={() => void file.refetch()} /> : null;
 }
 
 function MemoryFilesPanel(p: PanelProps) {
   const canWrite = p.canWrite ?? true;
   const client = useQueryClient();
-  const memory = useQuery(agentMemoryQuery(p.agentId));
-  const save = useWriteAgentMemoryFile(p.agentId);
-  const remove = useDeleteAgentMemoryFile(p.agentId);
-  const rollback = useRollbackMemoryChange();
+  const memory = useQuery(Q.agentMemoryQuery(p.agentId));
+  const [save, remove, rollback] = [
+    Q.useWriteAgentMemoryFile(p.agentId),
+    Q.useDeleteAgentMemoryFile(p.agentId),
+    Q.useRollbackMemoryChange(),
+  ];
   const [active, setActive] = useState<string | null>(null);
   const [editorDirty, setEditorDirty] = useState(false);
   const [fileLoading, setFileLoading] = useState(false);
-
   const versions = useQuery(
-    memoryVersionsQuery({ kind: 'agent_memory', agentId: p.agentId, name: active ?? '' }, active !== null),
+    Q.memoryVersionsQuery({ kind: 'agent_memory', agentId: p.agentId, name: active ?? '' }, active !== null),
   );
   const { onDirtyChange } = p;
   const files = useMemo(() => memory.data?.files ?? [], [memory.data?.files]);
   const schema = useMemo(() => memSchemaOf(files.map((f) => f.name).filter((n) => n !== active)), [files, active]);
-  const onDirty = useCallback(
-    (d: boolean) => {
-      setEditorDirty(d);
-      onDirtyChange?.(d);
-    },
-    [onDirtyChange],
-  );
+  const onDirty = useCallback((d: boolean) => (setEditorDirty(d), onDirtyChange?.(d)), [onDirtyChange]);
   const reviewLink = (
     <a
       href={`/personal/reviews?${new URLSearchParams({ agent: p.agentId }).toString()}`}
@@ -327,13 +309,13 @@ function MemoryFilesPanel(p: PanelProps) {
     </a>
   );
 
-  if (memory.isPending) return <LoadingState rows={4} />;
-  if (!memory.data) return <ErrorState error={memory.error} onRetry={() => void memory.refetch()} />;
-  if (!memory.data.initialized && (canWrite || files.length === 0)) {
+  if (memory.isPending) return <St.LoadingState rows={4} />;
+  if (!memory.data) return <St.ErrorState error={memory.error} onRetry={() => void memory.refetch()} />;
+  if (!memory.data.initialized && (canWrite || !files.length)) {
     return (
       <div className="flex flex-col gap-4">
         <div className="flex justify-end">{reviewLink}</div>
-        <EmptyState
+        <St.EmptyState
           variant="stage"
           scale="section"
           specimen="memory"
@@ -351,7 +333,7 @@ function MemoryFilesPanel(p: PanelProps) {
                   )
                 }
               >
-                <Plus data-icon="inline-start" aria-hidden="true" /> 初始化 MEMORY.md
+                <L.Plus data-icon="inline-start" aria-hidden="true" /> 初始化 MEMORY.md
               </Button>
             ) : undefined
           }
@@ -365,7 +347,7 @@ function MemoryFilesPanel(p: PanelProps) {
       <div className="flex flex-wrap items-center justify-end gap-3">
         {reviewLink}
         <a href={api.agentMemoryDownloadUrl(p.agentId)} download className={buttonVariants({ variant: 'outline' })}>
-          <Download data-icon="inline-start" aria-hidden="true" />
+          <L.Download data-icon="inline-start" aria-hidden="true" />
           下载记忆
         </a>
       </div>
@@ -383,7 +365,7 @@ function MemoryFilesPanel(p: PanelProps) {
         emptyValues={{ name: '', content: '' }}
         toFormValues={(f) => ({
           name: f.key,
-          content: client.getQueryData(agentMemoryFileQuery(p.agentId, f.key).queryKey)?.content ?? '',
+          content: client.getQueryData(Q.agentMemoryFileQuery(p.agentId, f.key).queryKey)?.content ?? '',
         })}
         onSave={async (v, { creating, current }) => {
           const s = await save.mutateAsync({
@@ -405,13 +387,11 @@ function MemoryFilesPanel(p: PanelProps) {
             onLoading={setFileLoading}
           />
         )}
-        emptyState={{
-          variant: 'idle',
-          scale: 'panel',
-          icon: <FileText className="size-5" aria-hidden="true" />,
-          title: '选择左侧记忆文件查看或编辑',
-          description: 'MEMORY.md 作为索引，跨会话保留长期记忆。',
-        }}
+        emptyState={panelEmpty(
+          <L.FileText className="size-5" aria-hidden="true" />,
+          '选择左侧记忆文件查看或编辑',
+          'MEMORY.md 作为索引，跨会话保留长期记忆。',
+        )}
       />
       {active && (
         <section aria-label={`${active} 版本`} className="flex flex-col gap-2 border-t pt-3">
@@ -430,7 +410,7 @@ function MemoryFilesPanel(p: PanelProps) {
             emptyTitle="保存后会记录版本"
             onRollback={async (c) => {
               await rollback.mutateAsync(c.id);
-              await client.invalidateQueries({ queryKey: agentMemoryFileQuery(p.agentId, active).queryKey });
+              await client.invalidateQueries({ queryKey: Q.agentMemoryFileQuery(p.agentId, active).queryKey });
               toastSuccess('已回滚这次变更');
               await versions.refetch();
             }}
@@ -441,11 +421,27 @@ function MemoryFilesPanel(p: PanelProps) {
   );
 }
 
+const mkField =
+  <T extends FieldValues>(form: UseFormReturn<T, unknown, T>) =>
+  (name: keyof T & string, label: string, placeholder: string, disabled: boolean, mono = false) => (
+    <FormField
+      control={form.control}
+      name={name as never}
+      label={label}
+      placeholder={placeholder}
+      mono={mono}
+      disabled={disabled}
+      className="gap-1.5"
+    />
+  );
+
 export function OutputStylesPanel(p: PanelProps) {
-  const styles = useQuery(agentOutputStylesQuery(p.agentId));
-  const save = useWriteAgentOutputStyle(p.agentId);
-  const unselect = useUnselectAgentOutputStyle(p.agentId);
-  const remove = useDeleteAgentOutputStyle(p.agentId);
+  const styles = useQuery(Q.agentOutputStylesQuery(p.agentId));
+  const [save, unselect, remove] = [
+    Q.useWriteAgentOutputStyle(p.agentId),
+    Q.useUnselectAgentOutputStyle(p.agentId),
+    Q.useDeleteAgentOutputStyle(p.agentId),
+  ];
   const toItem = (s: NonNullable<typeof styles.data>[number]) => ({
     ...s,
     key: s.slug,
@@ -471,9 +467,7 @@ export function OutputStylesPanel(p: PanelProps) {
         keepCodingInstructions,
         body,
       })}
-      onSave={async (v, { creating, current }) =>
-        toItem(await save.mutateAsync({ ...v, slug: creating ? v.slug : (current?.slug ?? v.slug) }))
-      }
+      onSave={async (v, { creating, current }) => toItem(await save.mutateAsync(slugSave(v, creating, current)))}
       onDelete={(s) => remove.mutateAsync(s.slug)}
       deleteConfirm={(s) => ({ title: '删除输出风格', description: `将删除「${s.slug}」，此操作不可撤销。` })}
       headerActions={(it, disabled) =>
@@ -490,57 +484,42 @@ export function OutputStylesPanel(p: PanelProps) {
           </Button>
         ) : null
       }
-      renderFields={(form, { creating, disabled }) => (
-        <>
-          <FormField
-            control={form.control}
-            name="slug"
-            label="风格 slug"
-            placeholder="风格 slug，如 concise"
-            mono
-            disabled={!creating || disabled}
-            className="gap-1.5"
-          />
-          <FormField
-            control={form.control}
-            name="description"
-            label="风格描述"
-            placeholder="描述"
-            disabled={disabled}
-            className="gap-1.5"
-          />
-          <Field orientation="horizontal" data-disabled={disabled}>
-            <Controller
-              control={form.control}
-              name="keepCodingInstructions"
-              render={({ field }) => (
-                <Checkbox
-                  id="output-style-keep-coding"
-                  checked={field.value}
-                  disabled={disabled}
-                  onCheckedChange={field.onChange}
-                />
-              )}
-            />
-            <FieldLabel htmlFor="output-style-keep-coding">保留编码指令</FieldLabel>
-          </Field>
-        </>
-      )}
-      emptyState={{
-        variant: 'idle',
-        scale: 'panel',
-        icon: <Sparkles className="size-5" aria-hidden="true" />,
-        title: '选择左侧风格查看或编辑',
-        description: '启用后会替换专家默认的输出风格。',
+      renderFields={(form, { creating, disabled }) => {
+        const f = mkField(form);
+        return (
+          <>
+            {f('slug', '风格 slug', '风格 slug，如 concise', !creating || disabled, true)}
+            {f('description', '风格描述', '描述', disabled)}
+            <Field orientation="horizontal" data-disabled={disabled}>
+              <Controller
+                control={form.control}
+                name="keepCodingInstructions"
+                render={({ field }) => (
+                  <Checkbox
+                    id="output-style-keep-coding"
+                    checked={field.value}
+                    disabled={disabled}
+                    onCheckedChange={field.onChange}
+                  />
+                )}
+              />
+              <FieldLabel htmlFor="output-style-keep-coding">保留编码指令</FieldLabel>
+            </Field>
+          </>
+        );
       }}
+      emptyState={panelEmpty(
+        <L.Sparkles className="size-5" aria-hidden="true" />,
+        '选择左侧风格查看或编辑',
+        '启用后会替换专家默认的输出风格。',
+      )}
     />
   );
 }
 
 export function RulesPanel(p: PanelProps) {
-  const rules = useQuery(agentRulesQuery(p.agentId));
-  const save = useWriteAgentRule(p.agentId);
-  const remove = useDeleteAgentRule(p.agentId);
+  const rules = useQuery(Q.agentRulesQuery(p.agentId));
+  const [save, remove] = [Q.useWriteAgentRule(p.agentId), Q.useDeleteAgentRule(p.agentId)];
   const toItem = (r: NonNullable<typeof rules.data>[number]) => ({ ...r, key: r.slug, label: r.slug });
 
   return (
@@ -555,42 +534,23 @@ export function RulesPanel(p: PanelProps) {
       schema={ruleSchema}
       emptyValues={{ slug: '', globs: '', content: '' }}
       toFormValues={({ slug, globs, content }) => ({ slug, globs, content })}
-      onSave={async (v, { creating, current }) =>
-        toItem(await save.mutateAsync({ ...v, slug: creating ? v.slug : (current?.slug ?? v.slug) }))
-      }
+      onSave={async (v, { creating, current }) => toItem(await save.mutateAsync(slugSave(v, creating, current)))}
       onDelete={(r) => remove.mutateAsync(r.slug)}
       deleteConfirm={(r) => ({ title: '删除规则？', description: `将删除「${r.slug}」，此操作不可撤销。` })}
-      renderFields={(form, { creating, disabled }) => (
-        <>
-          {creating && (
-            <FormField
-              control={form.control}
-              name="slug"
-              label="规则 slug"
-              placeholder="no-console"
-              mono
-              disabled={disabled}
-              className="gap-1.5"
-            />
-          )}
-          <FormField
-            control={form.control}
-            name="globs"
-            label="路径作用域（可选）"
-            placeholder="src/**/*.ts, docs/**"
-            mono
-            disabled={disabled}
-            className="gap-1.5"
-          />
-        </>
-      )}
-      emptyState={{
-        variant: 'idle',
-        scale: 'panel',
-        icon: <FileText className="size-5" aria-hidden="true" />,
-        title: '选择左侧规则查看或编辑',
-        description: '规则会写入 .claude/rules/，按路径作用域在运行期自动加载。',
+      renderFields={(form, { creating, disabled }) => {
+        const f = mkField(form);
+        return (
+          <>
+            {creating && f('slug', '规则 slug', 'no-console', disabled, true)}
+            {f('globs', '路径作用域（可选）', 'src/**/*.ts, docs/**', disabled, true)}
+          </>
+        );
       }}
+      emptyState={panelEmpty(
+        <L.FileText className="size-5" aria-hidden="true" />,
+        '选择左侧规则查看或编辑',
+        '规则会写入 .claude/rules/，按路径作用域在运行期自动加载。',
+      )}
     />
   );
 }
@@ -605,14 +565,10 @@ export function MemoryPanel(
     policy: [false, false],
   });
   const [nextView, setNextView] = useState<MemoryView | null>(null);
-  const dirty = sub.files[0] || sub.policy[0];
-  const pending = sub.files[1] || sub.policy[1];
+  const [dirty, pending] = [sub.files[0] || sub.policy[0], sub.files[1] || sub.policy[1]];
   useEditStateNotify(dirty, pending, p.onDirtyChange, p.onPendingChange);
 
-  const applyView = (n: MemoryView) => {
-    setLocalView(n);
-    p.onViewChange?.(n);
-  };
+  const applyView = (n: MemoryView) => (setLocalView(n), p.onViewChange?.(n));
   const switchView = (n: MemoryView) => {
     if (n === view || pending) return;
     if (dirty) setNextView(n);
@@ -627,14 +583,14 @@ export function MemoryPanel(
 
   return (
     <div className="flex flex-col gap-4">
-      <Tabs
+      <TabsUI.Tabs
         className="gap-4"
         value={view}
         onValueChange={(n) => (n === 'overview' || n === 'files' || n === 'policy') && switchView(n)}
       >
-        <TabsList aria-label="专家记忆视图">
+        <TabsUI.TabsList aria-label="专家记忆视图">
           {memoryViews.map((it) => (
-            <TabsTrigger
+            <TabsUI.TabsTrigger
               key={it.id}
               value={it.id}
               aria-disabled={pending}
@@ -642,19 +598,19 @@ export function MemoryPanel(
               className={pending ? 'cursor-not-allowed aria-disabled:pointer-events-auto' : undefined}
             >
               {it.label}
-            </TabsTrigger>
+            </TabsUI.TabsTrigger>
           ))}
-        </TabsList>
-        <TabsContent value="overview">
+        </TabsUI.TabsList>
+        <TabsUI.TabsContent value="overview">
           <MemoryOverview agentId={p.agentId} onOpenFiles={() => switchView('files')} />
-        </TabsContent>
-        <TabsContent value="files">
+        </TabsUI.TabsContent>
+        <TabsUI.TabsContent value="files">
           <MemoryFilesPanel {...bind('files')} />
-        </TabsContent>
-        <TabsContent value="policy">
+        </TabsUI.TabsContent>
+        <TabsUI.TabsContent value="policy">
           <MemoryPolicyPanel {...bind('policy')} />
-        </TabsContent>
-      </Tabs>
+        </TabsUI.TabsContent>
+      </TabsUI.Tabs>
       <ConfirmDialog
         open={nextView !== null}
         onClose={() => !pending && setNextView(null)}

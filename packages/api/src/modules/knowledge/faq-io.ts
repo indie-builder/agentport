@@ -10,8 +10,7 @@ import * as Z from '../../lib/package-zip.js';
 const MAX_ITEMS = 500;
 export const FAQ_MAX_BYTES = 2 * 1024 * 1024;
 const XLSX_LIM = { maxEntries: 100, maxUncompressedBytes: 32 * 1024 * 1024 };
-const XLSX_ERR = 'FAQ xlsx 无法解析';
-const CELL_ERR = '只支持字符串或布尔常量单元格';
+const [XLSX_ERR, CELL_ERR] = ['FAQ xlsx 无法解析', '只支持字符串或布尔常量单元格'];
 const COLS = [
   'question',
   'similarQuestions',
@@ -21,7 +20,6 @@ const COLS = [
   'isRecommended',
   'enabled',
 ] as const;
-
 export type FaqTransferEntry = S.KnowledgeFaqTransferEntry;
 export type FaqInput = z.infer<typeof S.knowledgeFaqInputSchema>;
 export interface FaqExistingEntry {
@@ -91,12 +89,12 @@ export function normalizeFaqEntry(input: unknown): {
   const q = rawStr(input.question)?.trim() ?? '';
   if (!q) push('question', 'QUESTION_REQUIRED', '标准问不能为空');
   else if (q.length > 500) push('question', 'QUESTION_TOO_LONG', '标准问不能超过 500 字');
-
-  const simRaw = parseArr(input.similarQuestions ?? [], 'similarQuestions', issues);
-  const negRaw = parseArr(input.negativeQuestions ?? [], 'negativeQuestions', issues);
-  const ansRaw = parseArr(input.answers, 'answers', issues);
+  const [simRaw, negRaw, ansRaw] = [
+    parseArr(input.similarQuestions ?? [], 'similarQuestions', issues),
+    parseArr(input.negativeQuestions ?? [], 'negativeQuestions', issues),
+    parseArr(input.answers, 'answers', issues),
+  ];
   if (!ansRaw.length) push('answers', 'ANSWER_REQUIRED', FAQ_ANSWER_REQUIRED_MESSAGE);
-
   const st = blank(input.answerStrategy) ? 'all' : rawStr(input.answerStrategy)?.trim().toLowerCase();
   const answerStrategy = st === 'all' || st === 'random' ? st : null;
   if (!answerStrategy) push('answerStrategy', 'INVALID_STRATEGY', 'answerStrategy 只能是 all 或 random');
@@ -106,7 +104,6 @@ export function normalizeFaqEntry(input: unknown): {
     if (t === 'true' || t === 'false') flags[f] = t === 'true';
     else push(f, 'INVALID_BOOLEAN', `${f} 只能是 true 或 false`);
   }
-
   const qKey = normalizeFaqQuestion(q);
   const pos = new Set<string>([qKey]);
   const filterQ = (
@@ -134,8 +131,10 @@ export function normalizeFaqEntry(input: unknown): {
     if (out.length > 50) push(field, 'TOO_MANY_QUESTIONS', `${label}不能超过 50 条`);
     return out;
   };
-  const sim = filterQ(simRaw, 'similarQuestions', '相似问', pos);
-  const neg = filterQ(negRaw, 'negativeQuestions', '反例', new Set(), pos);
+  const [sim, neg] = [
+    filterQ(simRaw, 'similarQuestions', '相似问', pos),
+    filterQ(negRaw, 'negativeQuestions', '反例', new Set(), pos),
+  ];
   const [ans, ansKeys] = [[] as string[], new Set<string>()];
   for (const v of ansRaw) {
     if (v.length > 20_000) push('answers', 'DROPPED_INVALID', '超过 20000 字的答案已忽略');
@@ -147,7 +146,6 @@ export function normalizeFaqEntry(input: unknown): {
   }
   if (!ans.length && !issues.some((e) => e.field === 'answers'))
     push('answers', 'ANSWER_REQUIRED', FAQ_ANSWER_REQUIRED_MESSAGE);
-
   const ok =
     q.length > 0 &&
     q.length <= 500 &&
@@ -176,7 +174,6 @@ export function normalizeFaqEntry(input: unknown): {
 type RawRow = { row: number; value: Record<string, unknown> };
 type XRec = Record<string, unknown>;
 type SharedStr = { text: string } | { rich: true };
-
 const loc = (k: string) => k.slice(k.indexOf(':') + 1);
 const xVal = (n: XRec | null, name: string) =>
   n
@@ -193,10 +190,11 @@ const xList = (n: XRec | null, name: string): XRec[] => {
 const xAttr = (n: XRec, name: string, ns = false): string | undefined => {
   const direct = n[ns ? `@r:${name}` : `@${name}`];
   if (typeof direct === 'string') return direct;
-  if (!ns) return undefined;
-  return Object.entries(n).find(
-    ([k, v]) => k.startsWith('@') && !k.startsWith('@xmlns') && loc(k.slice(1)) === name && typeof v === 'string',
-  )?.[1] as string | undefined;
+  return ns
+    ? (Object.entries(n).find(
+        ([k, v]) => k.startsWith('@') && !k.startsWith('@xmlns') && loc(k.slice(1)) === name && typeof v === 'string',
+      )?.[1] as string | undefined)
+    : undefined;
 };
 const xText = (v: unknown) =>
   typeof v === 'string' ? v : Z.isObj(v) && typeof v['#text'] === 'string' ? v['#text'] : '';
@@ -212,7 +210,6 @@ function parseXml(e: Z.ZipFileEntry): XRec {
     bad(XLSX_ERR);
   }
 }
-
 function resolveTarget(t: string) {
   const parts: string[] = [];
   const norm = t.replace(/\\/g, '/');
@@ -225,7 +222,6 @@ function resolveTarget(t: string) {
   }
   return parts.join('/');
 }
-
 function parseAddr(ref: string) {
   const m = /^([A-Za-z]+)(\d+)$/.exec(ref);
   if (!m?.[1] || !m[2]) return null;
@@ -234,7 +230,6 @@ function parseAddr(ref: string) {
   const row = Number(m[2]);
   return Number.isSafeInteger(row) && row >= 1 && Number.isSafeInteger(col) && col >= 1 ? { row, col } : null;
 }
-
 const cellHasData = (c: XRec) => {
   const n = xRec(c, 'is');
   return (
@@ -243,7 +238,6 @@ const cellHasData = (c: XRec) => {
     Boolean(n && (xVal(n, 'r') !== undefined || xText(xVal(n, 't')) !== ''))
   );
 };
-
 function cellText(cell: XRec | undefined, merged: boolean, shared: readonly SharedStr[]) {
   if (merged) return { problem: '合并单元格' };
   if (!cell) return { text: '' };
@@ -278,7 +272,6 @@ function parseXlsxRows(content: string): RawRow[] {
   if (!data.length || data.toString('base64').replace(/=+$/u, '') !== compact.replace(/=+$/u, ''))
     bad('FAQ xlsx content 必须是 base64');
   if (data.length > FAQ_MAX_BYTES) tooBig('FAQ xlsx 文件超过 2MiB 上限');
-
   let entries: Map<string, Z.ZipFileEntry>;
   try {
     entries = Z.decodeZipEntries(data, XLSX_LIM);
@@ -294,8 +287,8 @@ function parseXlsxRows(content: string): RawRow[] {
     name: xAttr(i, 'name') ?? '',
     relId: xAttr(i, 'id', true),
   }));
-  if (!refs.length) bad('FAQ xlsx 没有工作表');
-
+  const [firstRef, ...restRefs] = refs;
+  if (!firstRef) bad('FAQ xlsx 没有工作表');
   const rels =
     xRec(parseXml(entries.get('xl/_rels/workbook.xml.rels') ?? bad(XLSX_ERR)), 'Relationships') ?? bad(XLSX_ERR);
   const relMap = new Map<string, string>();
@@ -307,12 +300,9 @@ function parseXlsxRows(content: string): RawRow[] {
     relMap.set(id, res);
     if (xAttr(r, 'Type')?.endsWith('/sharedStrings')) sstPath = res;
   }
-
   const sheetXml = (relId: string | undefined) =>
     xRec(parseXml((relId ? entries.get(relMap.get(relId) ?? '') : undefined) ?? bad(XLSX_ERR)), 'worksheet') ??
     bad(XLSX_ERR);
-  const [firstRef, ...restRefs] = refs;
-  if (!firstRef) bad('FAQ xlsx 没有工作表');
   const ws = sheetXml(firstRef.relId);
   const extras = restRefs
     .filter((ref) =>
@@ -320,7 +310,6 @@ function parseXlsxRows(content: string): RawRow[] {
     )
     .map((s) => s.name);
   if (extras.length) bad(`FAQ xlsx 只允许第一张工作表，额外非空工作表：${extras.join(', ')}`);
-
   const sstE = entries.get(sstPath);
   const sstRaw = sstE ? xVal(parseXml(sstE), 'sst') : undefined;
   const shared: SharedStr[] =
@@ -329,7 +318,6 @@ function parseXlsxRows(content: string): RawRow[] {
       : xList(Z.isObj(sstRaw) ? sstRaw : bad(XLSX_ERR), 'si').map((si): SharedStr =>
           xVal(si, 'r') !== undefined ? { rich: true } : { text: xText(xVal(si, 't')) },
         );
-
   const rows = new Map<number, Map<number, XRec>>();
   let nextRow = 1;
   for (const rn of xList(xRec(ws, 'sheetData'), 'row')) {
@@ -350,7 +338,6 @@ function parseXlsxRows(content: string): RawRow[] {
       cells.set(cNum, cn);
     }
   }
-
   let hProb = false;
   const rowNums = new Set<number>([...rows.keys()].filter((n) => n >= 2));
   const [seenM, maskByRow] = [new Set<string>(), new Map<number, number>()];
@@ -368,9 +355,8 @@ function parseXlsxRows(content: string): RawRow[] {
     ];
     if (r1 <= 1 && r2 >= 1) hProb = true;
     if (r2 < 2 || c1 > COLS.length || c2 < 1) continue;
-    const sc1 = Math.max(1, c1);
+    const [sc1, sRow] = [Math.max(1, c1), Math.max(2, r1)];
     const mask = ((1 << (Math.min(COLS.length, c2) - sc1 + 1)) - 1) << (sc1 - 1);
-    const sRow = Math.max(2, r1);
     const key = `${sRow}:${r2}:${mask}`;
     if (seenM.has(key)) continue;
     seenM.add(key);
@@ -380,9 +366,7 @@ function parseXlsxRows(content: string): RawRow[] {
       if (maskByRow.size > MAX_ITEMS) tooBig(`FAQ 导入最多 ${MAX_ITEMS} 条`);
     }
   }
-
-  const hCells = rows.get(1);
-  const header: string[] = [];
+  const [hCells, header] = [rows.get(1), [] as string[]];
   if (hCells && !hProb) {
     for (const col of [...hCells.keys()].sort((a, b) => a - b)) {
       const c = hCells.get(col);
@@ -398,7 +382,6 @@ function parseXlsxRows(content: string): RawRow[] {
   if (hProb) bad('FAQ xlsx 表头不允许公式、富文本或合并单元格');
   if (header.length !== COLS.length || header.some((c, i) => c !== COLS[i]))
     bad(`FAQ xlsx 表头必须依次为：${COLS.join(', ')}`);
-
   const out: RawRow[] = [];
   for (const rn of [...rowNums].sort((a, b) => a - b)) {
     const [cells, mask, val, probs] = [
@@ -451,8 +434,7 @@ export async function parseFaqImport(input: { format: 'json' | 'csv' | 'xlsx'; c
   if (!raw.length) bad('FAQ 导入内容为空');
   if (raw.length > MAX_ITEMS) tooBig(`FAQ 导入最多 ${MAX_ITEMS} 条`);
   const parsed = raw.map((r) => {
-    const probs = r.value.__problems;
-    const norm = normalizeFaqEntry(r.value);
+    const [probs, norm] = [r.value.__problems, normalizeFaqEntry(r.value)];
     return Array.isArray(probs) && probs.length
       ? {
           row: r.row,
@@ -461,13 +443,14 @@ export async function parseFaqImport(input: { format: 'json' | 'csv' | 'xlsx'; c
         }
       : { row: r.row, entry: norm.entry, issues: norm.issues };
   });
-  const totalBytes = parsed.reduce((sum, { entry: e }) => {
-    if (!e) return sum;
-    return (
+  const totalBytes = parsed.reduce(
+    (sum, { entry: e }) =>
       sum +
-      Buffer.byteLength([e.question, ...e.similarQuestions, ...e.negativeQuestions, ...e.answers].join(''), 'utf8')
-    );
-  }, 0);
+      (e
+        ? Buffer.byteLength([e.question, ...e.similarQuestions, ...e.negativeQuestions, ...e.answers].join(''), 'utf8')
+        : 0),
+    0,
+  );
   if (totalBytes > FAQ_MAX_BYTES) tooBig('FAQ 导入归一化后正文超过 2MiB 上限');
   return parsed;
 }
@@ -482,13 +465,16 @@ export function planFaqImport(input: {
   existing: FaqExistingEntry[];
   newDocumentId: () => string;
 }) {
-  const results: S.KnowledgeFaqImportResult[] = [];
-  const drafts: Array<{ operation: 'add' | 'merge'; documentId: string; faq: S.KnowledgeFaq; enabled: boolean }> = [];
-  const byHash = new Map(input.existing.map((s) => [faqHash(s.faq), s]));
-  const exPos = new Set(input.existing.flatMap((s) => posKeys(s.faq)));
+  const [results, drafts] = [
+    [] as S.KnowledgeFaqImportResult[],
+    [] as Array<{ operation: 'add' | 'merge'; documentId: string; faq: S.KnowledgeFaq; enabled: boolean }>,
+  ];
+  const [byHash, exPos] = [
+    new Map(input.existing.map((s) => [faqHash(s.faq), s])),
+    new Set(input.existing.flatMap((s) => posKeys(s.faq))),
+  ];
   const [seen, seenPos] = [new Map<string, string>(), new Set<string>()];
   const counts = { total: input.rows.length, success: 0, failed: 0, partialFailed: 0, skipped: 0, added: 0, merged: 0 };
-
   for (const row of input.rows) {
     const push = (
       status: S.KnowledgeFaqImportResult['status'],
@@ -538,17 +524,13 @@ export function planFaqImport(input: {
           }
           return out;
         };
-        drafts.push({
-          operation: 'merge',
-          documentId: ex.documentId,
-          enabled: e.enabled,
-          faq: {
-            ...e,
-            question: ex.faq.question,
-            similarQuestions: mergeF('similarQuestions'),
-            negativeQuestions: mergeF('negativeQuestions'),
-          },
-        });
+        const faq = {
+          ...e,
+          question: ex.faq.question,
+          similarQuestions: mergeF('similarQuestions'),
+          negativeQuestions: mergeF('negativeQuestions'),
+        };
+        drafts.push({ operation: 'merge', documentId: ex.documentId, enabled: e.enabled, faq });
         const issues = [...row.issues, ...mIssues];
         push(issues.length ? 'partial_failed' : 'success', 'merge', {
           documentId: ex.documentId,
@@ -556,9 +538,9 @@ export function planFaqImport(input: {
           issues,
         });
       }
-    } else if (input.mode === 'append' && pos.some((k) => exPos.has(k))) {
+    } else if (input.mode === 'append' && pos.some((k) => exPos.has(k)))
       reject('QUESTION_CONFLICT', '正向问与库内已有 FAQ 重复；修改答案请走逐条编辑');
-    } else {
+    else {
       const documentId = input.newDocumentId();
       drafts.push({ operation: 'add', documentId, faq: e, enabled: e.enabled });
       push(row.issues.length ? 'partial_failed' : 'success', 'add', { documentId, expectedVersionId: null });
@@ -571,7 +553,6 @@ export function planFaqImport(input: {
 
 export const newFaqImportBatchId = () => `kfib_${crypto.randomUUID()}`;
 const csvCell = (v: string) => (/[",\r\n]|^\s|\s$/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
-
 export function serializeFaqExport(format: 'json' | 'csv', items: FaqTransferEntry[]): string {
   if (items.length > MAX_ITEMS) tooBig(`FAQ 导出最多 ${MAX_ITEMS} 条，请缩小范围`);
   if (format === 'json') return JSON.stringify({ items }, null, 2);

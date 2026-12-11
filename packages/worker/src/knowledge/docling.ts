@@ -24,7 +24,9 @@ const refList = (raw: unknown) =>
 
 function itemLoc(it: Record<string, unknown>) {
   const first = recArr(it.prov)[0];
-  const [b, pageNo, selfRef] = [K.rec(first?.bbox), K.optNum(first?.page_no), K.optStr(it.self_ref)];
+  const b = K.rec(first?.bbox);
+  const pageNo = K.optNum(first?.page_no);
+  const selfRef = K.optStr(it.self_ref);
   const co = K.optStr(b?.coord_origin);
   const bbox =
     b && num(b.l) && num(b.t) && num(b.r) && num(b.b)
@@ -34,7 +36,8 @@ function itemLoc(it: Record<string, unknown>) {
 }
 
 function orderedRefs(raw: Record<string, unknown>, includeUnref = true): string[] {
-  const [groups, refs] = [recArr(raw.groups).map((g) => refList(g.children)), [] as string[]];
+  const groups = recArr(raw.groups).map((g) => refList(g.children));
+  const refs: string[] = [];
   const visit = (kids: string[], d = 0) => {
     if (d > 100) return;
     for (const ref of kids) {
@@ -56,12 +59,10 @@ function orderedRefs(raw: Record<string, unknown>, includeUnref = true): string[
 }
 
 function doclingBlocks(raw: Record<string, unknown>): core.ParsedBlock[] {
-  const [texts, tables, blocks, headings] = [
-    recArr(raw.texts),
-    recArr(raw.tables),
-    [] as core.ParsedBlock[],
-    [] as string[],
-  ];
+  const texts = recArr(raw.texts);
+  const tables = recArr(raw.tables);
+  const blocks: core.ParsedBlock[] = [];
+  const headings: string[] = [];
   let pending: Array<{ level: number; block: core.ParsedBlock }> = [];
   const flush = (lv: number) => {
     if (!pending.some((e) => e.level >= lv)) return;
@@ -72,7 +73,8 @@ function doclingBlocks(raw: Record<string, unknown>): core.ParsedBlock[] {
     const tm = /^#\/texts\/(\d+)$/.exec(ref);
     if (tm) {
       const it = texts[Number(tm[1])];
-      const [lbl, val] = [K.str(it?.label), K.str(it?.text).trim()];
+      const lbl = K.str(it?.label);
+      const val = K.str(it?.text).trim();
       if (!it || lbl === 'page_header' || lbl === 'page_footer' || !val) continue;
       if (lbl === 'section_header' || lbl === 'title') {
         const lv = lbl === 'title' ? 1 : Math.max(1, Math.min(6, K.optNum(it.level) ?? 1));
@@ -100,15 +102,10 @@ function doclingBlocks(raw: Record<string, unknown>): core.ParsedBlock[] {
         : [],
     );
     if (!tbl || !cells.length) continue;
-    const [rows, cols] = [
-      K.optNum(data?.num_rows) ?? Math.max(...cells.map((c) => c.row)) + 1,
-      K.optNum(data?.num_cols) ?? Math.max(...cells.map((c) => c.col)) + 1,
-    ];
+    const rows = K.optNum(data?.num_rows) ?? Math.max(...cells.map((c) => c.row)) + 1;
+    const cols = K.optNum(data?.num_cols) ?? Math.max(...cells.map((c) => c.col)) + 1;
     const grid = Array.from({ length: rows }, () => Array.from({ length: cols }, () => ''));
-    for (const c of cells) {
-      const row = grid[c.row];
-      if (row) row[c.col] = c.text;
-    }
+    for (const c of cells) if (grid[c.row]) (grid[c.row] as string[])[c.col] = c.text;
     const content = K.renderMarkdownTable(grid);
     if (!content) continue;
     pending = [];
@@ -171,9 +168,8 @@ function markdownDisplaySource(content: string, srcStart = 0) {
         i += dec.length;
       }
       append(val, node.type === 'inlineCode' ? [] : rs);
-    } else if (node.type === 'break') {
+    } else if (node.type === 'break')
       append('\n', [{ start: s === undefined ? null : srcStart + s, end: e === undefined ? null : srcStart + e }]);
-    }
     if (text.length > before && s !== undefined && e !== undefined) {
       if (ranges[before]) ranges[before].start = srcStart + s;
       const last = ranges.at(-1);
@@ -189,19 +185,19 @@ function markdownDisplaySource(content: string, srcStart = 0) {
 }
 
 function fingerprint(content: string): string {
-  if (core.isTableBlock(content))
-    return JSON.stringify(
-      content
-        .split('\n')
-        .filter((l) => !core.isTableDelimiterLine(l))
-        .map((l) =>
-          l
-            .trim()
-            .replace(/^\||(?<!\\)\|$/g, '')
-            .split(/(?<!\\)\|/)
-            .map((c) => norm(markdownDisplaySource(c).text)),
-        ),
-    );
+  if (core.isTableBlock(content)) {
+    const rows = content
+      .split('\n')
+      .filter((l) => !core.isTableDelimiterLine(l))
+      .map((l) =>
+        l
+          .trim()
+          .replace(/^\||(?<!\\)\|$/g, '')
+          .split(/(?<!\\)\|/)
+          .map((c) => norm(markdownDisplaySource(c).text)),
+      );
+    return JSON.stringify(rows);
+  }
   const lines = content.split('\n');
   const op = core.fenceStartMarker(lines[0] ?? '');
   return op && lines.length > 1 && core.fenceCloser(op).test(lines.at(-1) ?? '')
@@ -235,11 +231,9 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
         claims: [] as Array<Range & { locator: core.ParsedBlock['locator'] }>,
       };
     });
-  const [lineStarts, unlocated, matches] = [
-    core.splitLines(md).offsets,
-    [] as core.ParsedBlock[],
-    new Map<string, Range>(),
-  ];
+  const lineStarts = core.splitLines(md).offsets;
+  const unlocated: core.ParsedBlock[] = [];
+  const matches = new Map<string, Range>();
 
   for (const b of blocks) {
     const kind = core.isTableBlock(b.content) ? 'table' : core.isFenceStart(b.content) ? 'code' : 'text';
@@ -248,7 +242,8 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
       if (r.kind !== kind) continue;
       let range: Range | null = null;
       if (kind === 'text') {
-        const [needle, { text, ranges }] = [norm(b.content), r.display];
+        const needle = norm(b.content);
+        const { text, ranges } = r.display;
         for (let at = needle ? text.indexOf(needle) : -1; at !== -1; at = text.indexOf(needle, at + 1)) {
           const end = at + needle.length;
           const [f, l] = [ranges[at], ranges[end - 1]];
@@ -260,9 +255,8 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
             break;
           }
         }
-      } else if (!r.claims.length && fingerprint(r.content) === fingerprint(b.content)) {
+      } else if (!r.claims.length && fingerprint(r.content) === fingerprint(b.content))
         range = { start: r.start, end: r.end };
-      }
       if (!range) continue;
       r.claims.push({ ...range, locator: b.locator });
       if (typeof b.locator.ref === 'string') matches.set(b.locator.ref, range);
@@ -272,7 +266,8 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
     if (!hit) unlocated.push(b);
   }
 
-  const [anchored, pageMap] = [[] as core.ParsedBlock[], [] as core.PageRange[]];
+  const anchored: core.ParsedBlock[] = [];
+  const pageMap: core.PageRange[] = [];
   const emit = (
     r: (typeof regions)[number],
     s: number,
@@ -282,11 +277,8 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
     const raw = md.slice(s, e);
     const [from, to] = [s + raw.length - raw.trimStart().length, s + raw.trimEnd().length];
     if (from >= to) return;
-    anchored.push({
-      content: md.slice(from, to).replace(/\r\n?/g, '\n'),
-      heading: r.heading,
-      locator: { ...meta, startOffset: from, endOffset: to, line: core.lineAtOffset(lineStarts, from) },
-    });
+    const locator = { ...meta, startOffset: from, endOffset: to, line: core.lineAtOffset(lineStarts, from) };
+    anchored.push({ content: md.slice(from, to).replace(/\r\n?/g, '\n'), heading: r.heading, locator });
     if (num(meta.page)) pageMap.push({ page: meta.page, startOffset: from, endOffset: to });
   };
   for (const r of regions) {
@@ -299,7 +291,8 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
     if (cur < r.end) emit(r, cur, r.end);
   }
 
-  const [between, trailing] = [new Map<string, core.ParsedBlock[]>(), [] as core.ParsedBlock[]];
+  const between = new Map<string, core.ParsedBlock[]>();
+  const trailing: core.ParsedBlock[] = [];
   for (const b of unlocated) {
     const idx = typeof b.locator.ref === 'string' ? order.indexOf(b.locator.ref) : -1;
     const before = order.slice(0, Math.max(0, idx)).findLast((ref) => matches.has(ref));
@@ -311,16 +304,21 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
       between.set(after, list);
     } else trailing.push(b);
   }
-  return {
-    blocks: [
-      ...anchored.flatMap((b) => [...(typeof b.locator.ref === 'string' ? (between.get(b.locator.ref) ?? []) : []), b]),
-      ...trailing,
-    ],
-    pageMap,
-  };
+  const placed = anchored.flatMap((b) => [
+    ...(typeof b.locator.ref === 'string' ? (between.get(b.locator.ref) ?? []) : []),
+    b,
+  ]);
+  return { blocks: [...placed, ...trailing], pageMap };
 }
 
-export async function parseWithDocling(input: {
+export async function parseWithDocling({
+  bytes,
+  filename,
+  mimeType,
+  parserUrl,
+  parserKey,
+  signal,
+}: {
   bytes: Uint8Array;
   filename: string;
   mimeType: string;
@@ -328,13 +326,12 @@ export async function parseWithDocling(input: {
   parserKey?: string;
   signal?: AbortSignal;
 }): Promise<core.ParsedDocument> {
-  const endpoint = `${K.trimSlash(input.parserUrl)}/v1/convert/file`;
+  const endpoint = `${K.trimSlash(parserUrl)}/v1/convert/file`;
   const form = new FormData();
-  form.append('files', new Blob([input.bytes], { type: input.mimeType }), input.filename);
-  for (const p of 'to_formats=md,to_formats=json,do_ocr=true,do_table_structure=true,target_type=inbody,image_export_mode=embedded,include_images=true'.split(
-    ',',
-  ))
-    form.append(...(p.split('=') as [string, string]));
+  form.append('files', new Blob([bytes], { type: mimeType }), filename);
+  const fields =
+    'to_formats=md,to_formats=json,do_ocr=true,do_table_structure=true,target_type=inbody,image_export_mode=embedded,include_images=true';
+  for (const p of fields.split(',')) form.append(...(p.split('=') as [string, string]));
   const timeout = AbortSignal.timeout(DOCLING_TIMEOUT_MS);
   let res: Response;
   try {
@@ -342,11 +339,11 @@ export async function parseWithDocling(input: {
       method: 'POST',
       body: form,
       redirect: 'manual',
-      signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
-      ...(input.parserKey ? { headers: { 'X-Api-Key': input.parserKey } } : {}),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      ...(parserKey ? { headers: { 'X-Api-Key': parserKey } } : {}),
     });
   } catch (err) {
-    if (input.signal?.aborted) throw pErr('aborted', 'Docling 解析已取消');
+    if (signal?.aborted) throw pErr('aborted', 'Docling 解析已取消');
     if (timeout.aborted) throw pErr('upstream_http', `Docling 超过 ${DOCLING_TIMEOUT_MS}ms 未响应`);
     throw pErr('upstream_http', `请求 Docling 失败: ${errorText(err)}`);
   }
@@ -380,15 +377,16 @@ export async function parseWithDocling(input: {
   const embedded: Array<{ image: core.ParsedImage; payload: string }> = [];
   for (const [i, pic] of recArr(json.pictures).entries()) {
     const img = K.rec(pic.image);
-    const [m, page] = [DATA_URI.exec(K.str(img?.uri)), K.optNum(recArr(pic.prov)[0]?.page_no)];
+    const m = DATA_URI.exec(K.str(img?.uri));
+    const page = K.optNum(recArr(pic.prov)[0]?.page_no);
     if (!m || !num(page)) continue;
     const payload = m[2] ?? '';
-    const bytes = Buffer.from(payload, 'base64');
-    if (!bytes.length) continue;
-    const mimeType = m[1] ?? K.optStr(img?.mimetype) ?? 'application/octet-stream';
-    const ext = mimeType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'bin';
+    const imgBytes = Buffer.from(payload, 'base64');
+    if (!imgBytes.length) continue;
+    const imgMime = m[1] ?? K.optStr(img?.mimetype) ?? 'application/octet-stream';
+    const ext = imgMime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'bin';
     embedded.push({
-      image: { name: `image-${i + 1}.${ext}`, data: bytes, mimeType, page },
+      image: { name: `image-${i + 1}.${ext}`, data: imgBytes, mimeType: imgMime, page },
       payload: payload.replace(/\s+/g, ''),
     });
   }
@@ -402,7 +400,8 @@ export async function parseWithDocling(input: {
   const images = embedded.map((e) => e.image);
   if (!markdown) {
     const finalMd = blocks.map((b) => b.content).join('\n\n');
-    const [lineStarts, pageMap] = [core.splitLines(finalMd).offsets, [] as core.PageRange[]];
+    const lineStarts = core.splitLines(finalMd).offsets;
+    const pageMap: core.PageRange[] = [];
     let cur = 0;
     const located = blocks.map((b) => {
       const [s, e] = [cur, cur + b.content.length];

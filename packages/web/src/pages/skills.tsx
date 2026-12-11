@@ -2,26 +2,19 @@ import * as SH from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentProps, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../components/confirm-dialog.js';
-import {
-  col,
-  CrudCollection,
-  mkChip,
-  RowActionsMenu,
-  RowActionTrigger,
-  toOpts,
-  useRowActionsMenu,
-} from '../components/crud-collection.js';
+import * as CC from '../components/crud-collection.js';
 import type { DataColumn } from '../components/data-table.js';
 import { DialogShell } from '../components/dialog-shell.js';
 import { DraftGuardDialogs, useDraftGuard } from '../components/draft-guard.js';
 import { FilterSelect } from '../components/filter-select.js';
 import { FormDialog, FormField, TextareaField } from '../components/form-dialog.js';
 import { PageNote } from '../components/page.js';
+import type { RowActionItem } from '../components/row-actions-menu.js';
 import { SourceEditor } from '../components/source-editor.js';
 import { ErrorState, LoadingState } from '../components/states.js';
 import { StatusBadge } from '../components/status-badge.js';
@@ -50,66 +43,17 @@ type SkillRow = SH.SkillWithAgentCount;
 
 const EMPTY_SKILL: SH.SkillInput = { slug: '', name: '', description: '', body: '' };
 const EMPTY_FILE = { path: '', content: '' };
-const OUT_SM = { variant: 'outline', size: 'sm' } as const;
-const USAGE_OPTS = toOpts({ all: '全部技能', bound: '已绑定', unbound: '未绑定' });
-const SCOPE_OPTS = toOpts({ internal: '内部', market: '市场' });
-const MARKET_VIEWS = toOpts({ 'all-time': '总榜', trending: '趋势', hot: '新热' });
+const USAGE_OPTS = CC.toOpts({ all: '全部技能', bound: '已绑定', unbound: '未绑定' });
+const SCOPE_OPTS = CC.toOpts({ internal: '内部', market: '市场' });
+const MARKET_VIEWS = CC.toOpts({ 'all-time': '总榜', trending: '趋势', hot: '新热' });
 const STATUS_META: Record<Skill['status'], [string, 'outline' | 'warn' | 'success' | 'danger']> = {
   draft: ['草稿', 'outline'],
   pending: ['待审', 'warn'],
   published: ['已发布', 'success'],
   rejected: ['已驳回', 'danger'],
 };
-const STATUS_OPTS = toOpts(
-  Object.fromEntries((Object.keys(STATUS_META) as Skill['status'][]).map((k) => [k, STATUS_META[k][0]])) as Record<
-    Skill['status'],
-    string
-  >,
-  '全部状态',
-);
+const STATUS_OPTS = CC.toOpts({ draft: '草稿', pending: '待审', published: '已发布', rejected: '已驳回' }, '全部状态');
 const rejectSchema = z.object({ note: z.string().trim().min(1, '请填写驳回原因').max(500) });
-
-const shortSrc = (s: string) => s.split('/').slice(0, 2).join('/');
-const statusCell = (s: SkillRow) => (
-  <StatusBadge tone={STATUS_META[s.status][1]}>{STATUS_META[s.status][0]}</StatusBadge>
-);
-const agentsCell = (s: SkillRow) => (s.agentCount > 0 ? `${s.agentCount} 个专家` : '未绑定');
-
-const BASE_COLS: DataColumn<SkillRow>[] = [
-  col(
-    'name',
-    '名称',
-    (s) => (
-      <div className="min-w-0">
-        <div className="truncate font-medium text-fg" title={s.name}>
-          {s.name}
-        </div>
-        <p className="truncate text-xs text-muted-foreground">{s.description}</p>
-        {s.status === 'rejected' && s.reviewNote && (
-          <p className="truncate text-xs text-danger" title={s.reviewNote}>
-            {`驳回原因：${s.reviewNote}`}
-          </p>
-        )}
-      </div>
-    ),
-    { width: 'minmax(220px,2fr)', locked: true, sortValue: (s) => s.name },
-  ),
-  col('status', '状态', statusCell, { width: '96px', sortValue: (s) => s.status }),
-  col('agents', '专家', agentsCell, { width: '104px', numeric: true, sortValue: (s) => s.agentCount }),
-  col(
-    'source',
-    '来源',
-    (s) =>
-      s.sourceId ? (
-        <span className="block truncate font-mono text-xs text-muted-foreground" title={s.sourceId}>
-          {shortSrc(s.sourceId)}
-        </span>
-      ) : (
-        <span className="text-muted-foreground">—</span>
-      ),
-    { width: 'minmax(120px,1fr)' },
-  ),
-];
 const SHORT_EMPTY = {
   variant: 'idle' as const,
   scale: 'inline' as const,
@@ -117,13 +61,56 @@ const SHORT_EMPTY = {
   title: '请至少输入 2 个字符开始检索',
 };
 
+const oBtn = (label: ReactNode, onClick: () => void, p?: ComponentProps<typeof Button>) => (
+  <Button variant="outline" size="sm" onClick={onClick} {...p}>
+    {label}
+  </Button>
+);
+const act = (label: string, icon: I.LucideIcon, o: Partial<RowActionItem>): RowActionItem => ({ label, icon, ...o });
+
+const nameCell = (s: SkillRow) => (
+  <div className="min-w-0">
+    <div className="truncate font-medium text-fg" title={s.name}>
+      {s.name}
+    </div>
+    <p className="truncate text-xs text-muted-foreground">{s.description}</p>
+    {s.status === 'rejected' && s.reviewNote && (
+      <p className="truncate text-xs text-danger" title={s.reviewNote}>{`驳回原因：${s.reviewNote}`}</p>
+    )}
+  </div>
+);
+const srcCell = (s: SkillRow) =>
+  s.sourceId ? (
+    <span className="block truncate font-mono text-xs text-muted-foreground" title={s.sourceId}>
+      {s.sourceId.split('/').slice(0, 2).join('/')}
+    </span>
+  ) : (
+    <span className="text-muted-foreground">—</span>
+  );
+const statusCell = (s: SkillRow) => (
+  <StatusBadge tone={STATUS_META[s.status][1]}>{STATUS_META[s.status][0]}</StatusBadge>
+);
+const agentCell = (s: SkillRow) => (s.agentCount > 0 ? `${s.agentCount} 个专家` : '未绑定');
+const BASE_COLS: DataColumn<SkillRow>[] = [
+  CC.col('name', '名称', nameCell, { width: 'minmax(220px,2fr)', locked: true, sortValue: (s) => s.name }),
+  CC.col('status', '状态', statusCell, { width: '96px', sortValue: (s) => s.status }),
+  CC.col('agents', '专家', agentCell, { width: '104px', numeric: true, sortValue: (s) => s.agentCount }),
+  CC.col('source', '来源', srcCell, { width: 'minmax(120px,1fr)' }),
+];
+
 export function SkillsPage() {
   const me = useQuery(Q.meQuery).data;
   const allow = (p: SH.PermissionId) => can(me, p);
   const navigate = useNavigate();
   const search = useSearch({ from: '/_shell/skills' });
-  const [scope, query, sort] = [search.scope ?? 'internal', search.q ?? '', search.sort ?? 'newest'];
-  const [usage, skillStatus, view] = [search.usage ?? 'all', search.status, (search.view ?? 'cards') as ListView];
+  const [scope, query, sort, usage, skillStatus, view] = [
+    search.scope ?? 'internal',
+    search.q ?? '',
+    search.sort ?? 'newest',
+    search.usage ?? 'all',
+    search.status,
+    (search.view ?? 'cards') as ListView,
+  ];
   const skills = Q.useSkills({ status: skillStatus });
   const [dialog, setDialog] = useState<'create' | Skill | null>(null);
   const [deleting, setDeleting] = useState<SkillRow | null>(null);
@@ -131,13 +118,15 @@ export function SkillsPage() {
   const createBtnRef = useRef<HTMLButtonElement>(null);
   const focus = useTriggerFocus(createBtnRef);
   const [importCtrl] = useState(createFileInputController);
-  const rowMenu = useRowActionsMenu<SkillRow>();
-  const importSkill = Q.useImportSkillFile();
-  const submitSkill = Q.useSubmitSkill();
-  const approveSkill = Q.useApproveSkill();
-  const rejectSkill = Q.useRejectSkill();
-  const removeSkill = Q.useDeleteSkill();
-  const install = Q.useInstallMarketSkill();
+  const rowMenu = CC.useRowActionsMenu<SkillRow>();
+  const [importSkill, submitSkill, approveSkill, rejectSkill, removeSkill, install] = [
+    Q.useImportSkillFile(),
+    Q.useSubmitSkill(),
+    Q.useApproveSkill(),
+    Q.useRejectSkill(),
+    Q.useDeleteSkill(),
+    Q.useInstallMarketSkill(),
+  ];
 
   const patch = (p: Partial<typeof search>, replace = false) =>
     void navigate({ to: '/skills', search: { ...search, ...p }, replace });
@@ -147,10 +136,6 @@ export function SkillsPage() {
       to: '/skills',
       search: { scope: 'market', ...defined({ sort: search.sort, marketView: search.marketView }) },
     });
-  const openSkill = (s: SkillRow, el: HTMLElement) => {
-    focus.capture(el);
-    setDialog(s);
-  };
   const importMd = async (file: File) => {
     if (file.size > SH.MARKDOWN_FILE_MAX_BYTES)
       return toastError(new Error('SKILL.md 不能超过 128 KB，请精简后重试。'));
@@ -162,7 +147,7 @@ export function SkillsPage() {
       toastError(err);
     }
   };
-  const runAction = (m: typeof submitSkill, id: string, msg: (name: string) => string) =>
+  const runAct = (m: typeof submitSkill, id: string, msg: (n: string) => string) =>
     m.mutate(id, { onSuccess: (x) => toastSuccess(msg(x.name)), onError: toastError });
 
   const visible = useMemo(() => {
@@ -178,14 +163,13 @@ export function SkillsPage() {
   const drainSkills = Boolean(query.trim() || usage !== 'all' || sort !== 'newest');
   Q.useDrainPages({ ...skills, hasNextPage: drainSkills && skills.hasNextPage });
 
-  if (scope === 'market' || (!allow('skills.read') && allow('market.read'))) {
+  if (scope === 'market' || (!allow('skills.read') && allow('market.read')))
     return <MarketSkillsPage skills={skills} install={install} canInstall={allow('market.install')} />;
-  }
 
   const chips = [
-    ...mkChip('q', '关键词', query.trim(), () => patch({ q: undefined }, true)),
-    ...mkChip('status', '状态', skillStatus && STATUS_META[skillStatus][0], () => patch({ status: undefined })),
-    ...mkChip('usage', '使用情况', usage !== 'all' && (usage === 'bound' ? '已绑定' : '未绑定'), () =>
+    ...CC.mkChip('q', '关键词', query.trim(), () => patch({ q: undefined }, true)),
+    ...CC.mkChip('status', '状态', skillStatus && STATUS_META[skillStatus][0], () => patch({ status: undefined })),
+    ...CC.mkChip('usage', '使用情况', usage !== 'all' && (usage === 'bound' ? '已绑定' : '未绑定'), () =>
       patch({ usage: undefined }),
     ),
   ];
@@ -207,14 +191,15 @@ export function SkillsPage() {
     </Button>
   ) : undefined;
   const pendingDrain =
-    skills.status === 'success' &&
-    drainSkills &&
-    skills.hasNextPage &&
-    !skills.isFetchNextPageError &&
-    visible.length === 0;
+    skills.status === 'success' && drainSkills && skills.hasNextPage && !skills.isFetchNextPageError && !visible.length;
+  const moreTrig = (
+    <Button variant="ghost" size="icon" aria-label="更多操作" disabled={busyImp} aria-busy={busyImp}>
+      <I.EllipsisVertical aria-hidden="true" />
+    </Button>
+  );
 
   return (
-    <CrudCollection
+    <CC.CrudCollection
       section="skills"
       search={query}
       onSearchChange={(q) => patch({ q: q || undefined }, true)}
@@ -230,15 +215,18 @@ export function SkillsPage() {
       rowLabel={(s) => s.name}
       columns={[
         ...BASE_COLS,
-        col<SkillRow>(
+        CC.col<SkillRow>(
           'actions',
           '操作',
-          (s) => <RowActionTrigger menu={rowMenu} row={s} label={`操作 ${s.name}`} onTrigger={focus.capture} />,
+          (s) => <CC.RowActionTrigger menu={rowMenu} row={s} label={`操作 ${s.name}`} onTrigger={focus.capture} />,
           { width: '56px', locked: true, align: 'end' },
         ),
       ]}
       tableLabel="技能列表"
-      onRowClick={openSkill}
+      onRowClick={(s, el) => {
+        focus.capture(el);
+        setDialog(s);
+      }}
       view={view}
       onViewChange={visible.length ? (v) => patch({ view: v === 'cards' ? undefined : v }) : undefined}
       leadingFilters={<SegmentedToggle label="技能来源" value="internal" options={SCOPE_OPTS} onChange={openMarket} />}
@@ -279,13 +267,7 @@ export function SkillsPage() {
           {createBtn}
           {allow('skills.import') && (
             <DM.DropdownMenu>
-              <DM.DropdownMenuTrigger
-                render={
-                  <Button variant="ghost" size="icon" aria-label="更多操作" disabled={busyImp} aria-busy={busyImp}>
-                    <I.EllipsisVertical aria-hidden="true" />
-                  </Button>
-                }
-              />
+              <DM.DropdownMenuTrigger render={moreTrig} />
               <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
                 <DM.DropdownMenuGroup>
                   <DM.DropdownMenuItem disabled={busyImp} aria-busy={busyImp} onSelect={() => importCtrl.open()}>
@@ -312,11 +294,7 @@ export function SkillsPage() {
         variant: 'filter',
         scale: 'section',
         title: '没有匹配的技能',
-        action: (
-          <Button {...OUT_SM} onClick={clearFilters}>
-            清除全部筛选
-          </Button>
-        ),
+        action: oBtn('清除全部筛选', clearFilters),
       }}
       cursorFooter={{ query: skills, autoDrain: drainSkills, className: 'pt-2' }}
       confirm={
@@ -376,40 +354,30 @@ export function SkillsPage() {
               )}
             </FormDialog>
           )}
-          <RowActionsMenu
+          <CC.RowActionsMenu
             menu={rowMenu}
-            items={(s) => {
-              const canSub = allow('skills.update') && (s.status === 'draft' || s.status === 'rejected');
-              const canRev = allow('skills.review') && s.status === 'pending';
-              return [
-                allow('skills.update') && { label: '编辑', icon: I.Pencil, onSelect: () => setDialog(s) },
-                allow('skills.files.read') &&
-                  s.status === 'published' && {
-                    label: '导出 SKILL.md',
-                    icon: I.Download,
-                    href: `/api/skills/${s.id}/file`,
-                  },
-                canSub && {
-                  label: '提交审核',
-                  icon: I.Send,
+            items={(s) => [
+              allow('skills.update') && act('编辑', I.Pencil, { onSelect: () => setDialog(s) }),
+              allow('skills.files.read') &&
+                s.status === 'published' &&
+                act('导出 SKILL.md', I.Download, { href: `/api/skills/${s.id}/file` }),
+              allow('skills.update') &&
+                (s.status === 'draft' || s.status === 'rejected') &&
+                act('提交审核', I.Send, {
                   disabled: submitSkill.isPending,
-                  onSelect: () => runAction(submitSkill, s.id, (n) => `已提交「${n}」审核`),
-                },
-                canRev && {
-                  label: '批准',
-                  icon: I.Check,
+                  onSelect: () => runAct(submitSkill, s.id, (n) => `已提交「${n}」审核`),
+                }),
+              allow('skills.review') &&
+                s.status === 'pending' &&
+                act('批准', I.Check, {
                   disabled: approveSkill.isPending,
-                  onSelect: () => runAction(approveSkill, s.id, (n) => `已发布「${n}」`),
-                },
-                canRev && { label: '驳回', icon: I.X, danger: true, onSelect: () => setRejecting(s) },
-                allow('skills.delete') && {
-                  label: '删除',
-                  icon: I.Trash2,
-                  danger: true,
-                  onSelect: () => setDeleting(s),
-                },
-              ];
-            }}
+                  onSelect: () => runAct(approveSkill, s.id, (n) => `已发布「${n}」`),
+                }),
+              allow('skills.review') &&
+                s.status === 'pending' &&
+                act('驳回', I.X, { danger: true, onSelect: () => setRejecting(s) }),
+              allow('skills.delete') && act('删除', I.Trash2, { danger: true, onSelect: () => setDeleting(s) }),
+            ]}
           />
         </>
       }
@@ -417,19 +385,15 @@ export function SkillsPage() {
   );
 }
 
-function MarketSkillsPage({
-  skills,
-  install,
-  canInstall,
-}: {
+function MarketSkillsPage(p: {
   skills: ReturnType<typeof Q.useSkills>;
   install: ReturnType<typeof Q.useInstallMarketSkill>;
   canInstall: boolean;
 }) {
+  const { skills, install, canInstall } = p;
   const navigate = useNavigate();
   const search = useSearch({ from: '/_shell/skills' });
-  const view = (search.marketView ?? 'all-time') as SH.MarketView;
-  const query = search.q ?? '';
+  const [view, query] = [(search.marketView ?? 'all-time') as SH.MarketView, search.q ?? ''];
   const term = query.trim();
   const tooShort = term.length === 1;
   const market = Q.useMarketSkills(view, query);
@@ -444,7 +408,7 @@ function MarketSkillsPage({
         : 'success';
 
   return (
-    <CrudCollection
+    <CC.CrudCollection
       section="skills"
       search={query}
       onSearchChange={(q) => nav({ ...search, q: q || undefined }, true)}
@@ -467,7 +431,7 @@ function MarketSkillsPage({
         />
       }
       filters={
-        term === '' && (
+        !term && (
           <SegmentedToggle
             label="榜单"
             value={view}
@@ -489,11 +453,7 @@ function MarketSkillsPage({
               scale: 'section',
               icon: <I.Sparkles aria-hidden="true" />,
               title: '市场榜单暂时为空',
-              action: (
-                <Button {...OUT_SM} onClick={() => void market.refetch()}>
-                  刷新榜单
-                </Button>
-              ),
+              action: oBtn('刷新榜单', () => void market.refetch()),
             }
       }
       filteredEmpty={
@@ -503,18 +463,19 @@ function MarketSkillsPage({
               variant: 'filter',
               scale: 'section',
               title: `技能市场未找到「${term}」`,
-              action: (
-                <Button {...OUT_SM} onClick={clearSearch}>
-                  清除搜索
-                </Button>
-              ),
+              action: oBtn('清除搜索', clearSearch),
             }
       }
-      filterChips={term && !tooShort ? mkChip('q', '关键词', term, clearSearch) : undefined}
+      filterChips={term && !tooShort ? CC.mkChip('q', '关键词', term, clearSearch) : undefined}
       onClearFilters={clearSearch}
       renderCard={(item) => {
         const installed = installedIds.has(item.id);
         const pending = install.isPending && install.variables?.id === item.id;
+        const lbl = installed
+          ? `${item.name} 已安装`
+          : canInstall
+            ? `安装 ${item.name}`
+            : `${item.name} 无法安装：当前账户没有安装市场技能的权限`;
         return (
           <div className="flex min-w-0 items-center gap-3 px-2 py-2.5">
             <span className="flex size-9 shrink-0 items-center justify-center rounded-item bg-muted text-muted-foreground">
@@ -532,22 +493,16 @@ function MarketSkillsPage({
                 <span className="shrink-0">{formatTokens(item.installs)} 次安装</span>
               </p>
             </div>
-            <Button
-              {...OUT_SM}
-              disabled={installed || install.isPending || !canInstall}
-              aria-busy={pending}
-              aria-label={
-                installed
-                  ? `${item.name} 已安装`
-                  : canInstall
-                    ? `安装 ${item.name}`
-                    : `${item.name} 无法安装：当前账户没有安装市场技能的权限`
-              }
-              title={!installed && !canInstall ? '当前账户没有安装市场技能的权限' : undefined}
-              onClick={() => !install.isPending && install.mutate({ id: item.id })}
-            >
-              {installed ? '已安装' : pending ? '安装中…' : '安装'}
-            </Button>
+            {oBtn(
+              installed ? '已安装' : pending ? '安装中…' : '安装',
+              () => !install.isPending && install.mutate({ id: item.id }),
+              {
+                disabled: installed || install.isPending || !canInstall,
+                'aria-busy': pending,
+                'aria-label': lbl,
+                title: !installed && !canInstall ? '当前账户没有安装市场技能的权限' : undefined,
+              },
+            )}
           </div>
         );
       }}
@@ -555,14 +510,7 @@ function MarketSkillsPage({
   );
 }
 
-function SkillDialog({
-  skill,
-  readOnly = false,
-  canReadFiles = true,
-  canWriteFiles = true,
-  onClose: onClosed,
-  finalFocus,
-}: {
+function SkillDialog(p: {
   skill?: Skill;
   readOnly?: boolean;
   canReadFiles?: boolean;
@@ -570,9 +518,9 @@ function SkillDialog({
   onClose: () => void;
   finalFocus?: () => HTMLElement | null;
 }) {
-  const dialog = useDialogClose(onClosed);
-  const create = Q.useCreateSkill();
-  const update = Q.useUpdateSkill();
+  const { skill, readOnly = false, canReadFiles = true, canWriteFiles = true } = p;
+  const dialog = useDialogClose(p.onClose);
+  const [create, update] = [Q.useCreateSkill(), Q.useUpdateSkill()];
   const rhf = useZodForm(SH.skillInputSchema, {
     defaultValues: skill
       ? { slug: skill.slug, name: skill.name, description: skill.description, body: skill.body }
@@ -621,7 +569,7 @@ function SkillDialog({
       <DialogShell
         title={skill ? (readOnly ? `查看「${skill.name}」` : '编辑技能') : '新建技能'}
         closeDisabled={pending}
-        {...defined({ finalFocus })}
+        {...defined({ finalFocus: p.finalFocus })}
         footer={
           <div className={cn('flex justify-end gap-2', pending && 'opacity-80')}>
             <Button variant="outline" onClick={guard.close} disabled={pending}>
@@ -697,22 +645,19 @@ function SkillDialog({
 
 type FileConfirm = { kind: 'switch'; run: () => void } | { kind: 'delete'; path: string };
 
-function SkillFilesEditor({
-  skillId,
-  readOnly,
-  disabled,
-  onDirtyChange,
-  onSavingChange,
-}: {
+function SkillFilesEditor(p: {
   skillId: string;
   readOnly: boolean;
   disabled: boolean;
   onDirtyChange: (d: boolean) => void;
   onSavingChange: (s: boolean) => void;
 }) {
-  const files = Q.useSkillFiles(skillId, true);
-  const writeFile = Q.useWriteSkillFile(skillId);
-  const deleteFile = Q.useDeleteSkillFile(skillId);
+  const { skillId, readOnly, disabled, onDirtyChange, onSavingChange } = p;
+  const [files, writeFile, deleteFile] = [
+    Q.useSkillFiles(skillId, true),
+    Q.useWriteSkillFile(skillId),
+    Q.useDeleteSkillFile(skillId),
+  ];
   const rhf = useZodForm(SH.skillFileInputSchema, { defaultValues: EMPTY_FILE });
   const error = rhf.formState.errors.path?.message ?? rhf.formState.errors.content?.message ?? '';
   const [editingPath, setEditingPath] = useState<string | null>(null);
@@ -816,11 +761,7 @@ function SkillFilesEditor({
         {error && <FieldError id="skill-file-path-error">{error}</FieldError>}
         {!readOnly && (
           <div className="flex justify-end gap-2">
-            {editingPath && (
-              <Button {...OUT_SM} type="button" disabled={pending} onClick={() => resetTo(null)}>
-                新建文件
-              </Button>
-            )}
+            {editingPath && oBtn('新建文件', () => resetTo(null), { type: 'button', disabled: pending })}
             <Button type="button" size="sm" disabled={pending} onClick={() => void save()}>
               {busy ? '处理中…' : editingPath ? '保存文件' : '添加文件'}
             </Button>

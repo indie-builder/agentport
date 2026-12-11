@@ -311,18 +311,24 @@ export const documentHandlers = {
   get: H.documents.get.handler(async ({ input: { params }, context: c }) =>
     M.documentWithTags(c.db, await M.authDoc(c, params.documentId)),
   ),
-  update: H.documents.update.handler(async ({ input: { params, body }, context: c }) => {
-    await M.authDoc(c, params.documentId, 'knowledge.content.manage');
-    return updateDocument(c, params.documentId, body);
-  }),
-  remove: H.documents.remove.handler(async ({ input: { params }, context: c }) => {
-    await M.authDoc(c, params.documentId, 'knowledge.content.manage');
-    return deleteDocument(c, params.documentId);
-  }),
-  reprocess: H.documents.reprocess.handler(async ({ input: { params, body }, context: c }) => {
-    await M.authDoc(c, params.documentId, 'knowledge.execute');
-    return reprocessDocument(c, params.documentId, body.confirmOverwriteManualChunks);
-  }),
+  update: H.documents.update.handler(
+    async ({ input: { params, body }, context: c }) => (
+      await M.authDoc(c, params.documentId, 'knowledge.content.manage'),
+      updateDocument(c, params.documentId, body)
+    ),
+  ),
+  remove: H.documents.remove.handler(
+    async ({ input: { params }, context: c }) => (
+      await M.authDoc(c, params.documentId, 'knowledge.content.manage'),
+      deleteDocument(c, params.documentId)
+    ),
+  ),
+  reprocess: H.documents.reprocess.handler(
+    async ({ input: { params, body }, context: c }) => (
+      await M.authDoc(c, params.documentId, 'knowledge.execute'),
+      reprocessDocument(c, params.documentId, body.confirmOverwriteManualChunks)
+    ),
+  ),
   summary: H.documents.summary.handler(async ({ input: { params }, context: c }) => {
     const doc = await M.authDoc(c, params.documentId, 'knowledge.content.manage');
     if (doc.status === 'disabled' || doc.disabledReason !== null) M.conf(S.SUMMARY_DOCUMENT_DISABLED_MESSAGE);

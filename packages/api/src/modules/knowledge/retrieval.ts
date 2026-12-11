@@ -382,7 +382,6 @@ export async function evaluateBase(
     C.fail('PAYLOAD_TOO_LARGE', '评估内容超过 1MiB 上限');
   if (!body.cases.length) C.fail('INVALID_INPUT', '评估至少需要一条样本');
   if (body.cases.length > 100) C.fail('PAYLOAD_TOO_LARGE', '评估最多 100 条样本');
-
   for (const tc of body.cases) {
     for (const t of tc.expectedTargets) {
       if (t.kind === 'wiki') {
@@ -399,7 +398,6 @@ export async function evaluateBase(
       if (!ch || ch.baseId !== id) C.fail('INVALID_INPUT', `期望分块不属于该知识库：${cid}`);
     }
   }
-
   const results = [];
   for (const tc of body.cases) {
     if (!tc.expectedTargets.length) C.fail('INVALID_INPUT', `样本「${tc.q}」没有期望目标`);
@@ -425,7 +423,7 @@ export async function evaluateBase(
       const k = `${h.target.kind}:${h.target.id}`;
       if (expKeys.has(k)) {
         matched.add(k);
-        if (firstRank === null) firstRank = i + 1;
+        firstRank ??= i + 1;
       }
     });
     results.push({
