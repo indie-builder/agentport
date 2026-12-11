@@ -3,7 +3,7 @@ import { createDb } from '@agentport/db';
 import { SESSION_CLEANUP_TIMEOUT_MS } from '@agentport/shared';
 import { Hono } from 'hono';
 import { requestId } from 'hono/request-id';
-import { routePath } from 'hono/route';
+import { matchedRoutes, routePath } from 'hono/route';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 
 import { type Config, resolveRuntimeFlags } from './config.js';
@@ -92,7 +92,10 @@ export async function buildApp(
     if (c.req.path.startsWith('/api/') && c.get('requestFailed') !== true) {
       const responseTime = Math.round(performance.now() - req.startedAt);
       const details = {
-        route: req.route ?? routePath(c),
+        route:
+          req.route ??
+          matchedRoutes(c).findLast((r) => r.path !== '/*' && r.path !== '/api/*')?.path ??
+          routePath(c, -1),
         statusCode: c.res.status,
         responseTime,
       };

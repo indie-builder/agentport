@@ -5,7 +5,7 @@ import { createDb, isPgCode } from '@agentport/db';
 import { RedisClient } from 'bun';
 import { migrate } from 'drizzle-orm/bun-sql/migrator';
 
-const REDIS_IMAGE = 'redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434';
+const REDIS_IMAGE = 'redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2';
 const EPHEMERAL_REDIS_LABEL = 'agentport.test.ephemeral=1';
 const MIGRATIONS_DIR = Bun.fileURLToPath(new URL('../packages/db/migrations', import.meta.url));
 
