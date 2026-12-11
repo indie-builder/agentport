@@ -35,6 +35,7 @@
         "@agentport/shared": "workspace:*",
         "@bull-board/api": "^9.14.0",
         "@bull-board/hono": "^9.14.0",
+        "@hono/bun": "1.0.1",
         "@modelcontextprotocol/client": "catalog:",
         "@modelcontextprotocol/server": "2.5.0",
         "@orpc/contract": "catalog:",
@@ -46,7 +47,7 @@
         "csv-parse": "catalog:",
         "drizzle-orm": "catalog:",
         "fflate": "0.8.4",
-        "hono": "4.13.23",
+        "hono": "5.0.1",
         "lru-cache": "catalog:",
         "mdast-util-from-markdown": "catalog:",
         "opencc-js": "1.4.2",
@@ -208,7 +209,7 @@
     },
     "body-parser": "2.4.0",
     "cross-spawn": "7.1.2",
-    "hono": "4.13.23",
+    "hono": "5.0.1",
     "katex": "0.18.2",
     "uuid": "11.1.1",
   },
@@ -448,6 +449,8 @@
     "@fontsource-variable/inter": ["@fontsource-variable/inter@5.3.1", "https://registry.npmmirror.com/@fontsource-variable/inter/-/inter-5.3.1.tgz", {}, "sha512-McJ04rv2/XRd98ijTMKdCTKTDn3DLEiKQ3ZwZ2/DZ+SZPLDVyBkmECYEOV322SwIljiiUzis+IZ6NxZ7+bUPQQ=="],
 
     "@fontsource-variable/jetbrains-mono": ["@fontsource-variable/jetbrains-mono@5.3.1", "https://registry.npmmirror.com/@fontsource-variable/jetbrains-mono/-/jetbrains-mono-5.3.1.tgz", {}, "sha512-vMT6GZLekHGSS+WxmiIcIiA7rStudDPKVMNezDVonS/8cVB12vyF0bhGAHWWBJuTq4c8VYf36/N+eMLhlPsQBg=="],
+
+    "@hono/bun": ["@hono/bun@1.0.1", "https://registry.npmmirror.com/@hono/bun/-/bun-1.0.1.tgz", { "peerDependencies": { "hono": ">=4.13.9 || ^5.0.0-0" } }, "sha512-74m9j/JY6sPhjOnZZSSPFDRWWRVqO8jI7cDTrcjXP+qnlCMOu0BCLnjq31LrKsWGWW7SsRWDzqrf9vDfnwtStA=="],
 
     "@hono/node-server": ["@hono/node-server@2.1.11", "https://registry.npmmirror.com/@hono/node-server/-/node-server-2.1.11.tgz", { "peerDependencies": { "hono": "^4 || ^5.0.0-0" } }, "sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog=="],
 
@@ -1443,7 +1446,7 @@
 
     "highlightjs-vue": ["highlightjs-vue@1.0.0", "https://registry.npmmirror.com/highlightjs-vue/-/highlightjs-vue-1.0.0.tgz", {}, "sha512-PDEfEF102G23vHmPhLyPboFCD+BkMGu+GuJe2d9/eH4FsCwvgBpnc9n0pGE+ffKdph38s6foEZiEjdgHdzp+IA=="],
 
-    "hono": ["hono@4.13.23", "https://registry.npmmirror.com/hono/-/hono-4.13.23.tgz", {}, "sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg=="],
+    "hono": ["hono@5.0.1", "https://registry.npmmirror.com/hono/-/hono-5.0.1.tgz", {}, "sha512-siurwv4W+0FS3eK2HSrvq01HB3HPC4dQCKtjiKVArZfCFgZldKjAqjrSJwjGTFY3oDjOrholT29hcV/VzMiiWw=="],
 
     "html-url-attributes": ["html-url-attributes@3.0.1", "https://registry.npmmirror.com/html-url-attributes/-/html-url-attributes-3.0.1.tgz", {}, "sha512-ol6UPyBWqsrO6EJySPz2O7ZSr856WDrEzM5zMqp+FJJLGMW35cLYmmZnl0vztAZxRUoNZJFTCohfjuIJ8I4QBQ=="],
 
