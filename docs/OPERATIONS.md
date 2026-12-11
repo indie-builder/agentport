@@ -17,7 +17,8 @@
 ### 2.1 前置与一键部署
 
 - 前置：Bun、Node.js 24 LTS（版本锁见根 `package.json`）、Docker Engine + Compose。
-- 一键部署：`bun install && bun run up`（首次生成 `.env` 并随机填充密钥 → 启动 postgres/redis → 构建 `agentport/sandbox:dev` → `migrate` → 起 api/worker → `bun run smoke`）。强制重建沙盒镜像用 `bun run up --rebuild`；停止用 `bun run down`（`--clean` 清卷）。
+- 一键部署：`bun install && bun run up`（首次从 `.env.example` 生成 `.env` 并随机填充密钥与 `ADMIN_PASSWORD` → 启动 postgres/redis → 构建 `agentport/sandbox:dev` → `migrate` → 起 api/worker → `bun run smoke`）。强制重建沙盒镜像用 `bun run up --rebuild`；停止用 `bun run down`（`--clean` 清卷）。
+- 生产托管与凭据：生产模式 web 由 api 静态托管（`WEB_DIST=/app/web`），Cookie 带 `Secure`，请用 `http://localhost` 或 HTTPS 访问；运行智能体需配置模型供应商或 `.env` 的 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`。
 - 沙盒镜像单独构建：`docker build --target sandbox -t agentport/sandbox:dev .`（或 `bun run --filter @agentport/sandbox image`），必须从仓库根 context 构建。
 - **Docker socket 风险**：Compose 中 worker 挂载 `/var/run/docker.sock`（Linux 按需设 `DOCKER_GID`），等价宿主 root，仅适合单机自用；升级路径见 [SECURITY.md](SECURITY.md)。
 
@@ -37,9 +38,7 @@ bun run dev                                 # 打开 Portless 输出地址（默
 
 ## 3. 备份、恢复与维护
 
-### 3.1 备份
-
-- `bun run backup`（`scripts/backup.sh`）：打包一致性 `pg_dump` + `WORKSPACES_DIR` + `KNOWLEDGE_DIR` + `.env` + `manifest.json` 到 `backups/<timestamp>.tar.gz`，自动保留最近 7 份（可选 restic 异地推送）。宿主机建议用 cron 定时调用。
+- 备份：`bun run backup`（`scripts/backup.sh`）：打包一致性 `pg_dump` + `WORKSPACES_DIR` + `KNOWLEDGE_DIR` + `.env` + `manifest.json` 到 `backups/<timestamp>.tar.gz`，自动保留最近 7 份（可选 restic 异地推送）。宿主机建议用 cron 定时调用。
 - 恢复：`bun run restore <backup-file>`（`scripts/restore.sh`）：先留恢复前安全副本 → 单事务整库替换并补迁移 → 文件先暂存再换入。
 - 维护任务：worker 每日自动按 `platform_settings` 清理过期终态 run/孤立与频道消息/超额版本（保护线上版、`audit_log`、`eval_results`、带附件消息与会话成果）；手动触发 `bun run --filter @agentport/worker maintenance`。孤儿 run 与卡死构建/提案每 5 分钟对账收敛。
 
@@ -72,7 +71,6 @@ bun run dev                                 # 打开 Portless 输出地址（默
 
 ## 6. 测试运行前提与隔离
 
-<a id="92-后端集成测试与-e2e"></a>
 ### 6.1 E2E 测试与隔离资源
 
 - **前端静态与视觉验收**：`bun run --filter @agentport/web typecheck`、`build`、`lint:focus`、`lint:design`、`bun run visual:shots --full --route <路径>`（无需共享 PG/Redis）。

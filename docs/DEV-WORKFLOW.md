@@ -26,7 +26,7 @@
 5. **Review（风险分级）**：先过 `bun run ci:fast`，再交只读独立评审子代理并核对模块规则：
    - **轻量聚焦评审**：文档、纯测试、样式微调与单模块局部修复，且不涉及跨包契约、DB/迁移、安全、并发/状态机或大重构。
    - **深度独立终审**：涉及跨包契约、DB/迁移、鉴权安全、并发状态机、核心重构或大 diff，必须由高能力独立评审子代理终审；后续轮次只复核修复与新增影响。
-6. **验证与交付**：按 §5 三档契约验证。已批准的开发任务默认包含提交、推送、PR 与合并（更窄授权优先）。合并统一用 `gh pr merge <n> --squash`（不加 `--delete-branch`，防 main 被主 checkout 占用报错），合并后用 `gh pr view <n> --json state,mergeCommit` 确认 `MERGED`。可移植包必须导回核对正文（限额按正文 UTF-8 字节算）。受阻或未合并如实报告，不称交付完成。
+6. **验证与交付**：按 §5 三档契约验证。提交、推送、PR 与合并仅在当次明确授权范围内执行（commit 不自动推导 push/PR）；未明确授权停在已验证的未提交差异。合并统一用 `gh pr merge <n> --squash`（不加 `--delete-branch`，防 main 被主 checkout 占用报错），合并后用 `gh pr view <n> --json state,mergeCommit` 确认 `MERGED`。可移植包必须导回核对正文（限额按正文 UTF-8 字节算）。受阻或未合并如实报告，不称交付完成。
 7. **工作区收尾**：交付合并（或获准废弃）后默认清理本任务：停本任务后台服务与端口、确认 `git status --porcelain` 为空且无其他会话占用后退出回主 checkout 并 `git worktree remove`（仅 `node_modules` 挡住时 `--force`，保留分支），再在干净的 main 上执行 `git fetch origin && git merge --ff-only origin/main`。不顺手清扫其他任务或共享基础设施。
 
 ### 配置、启动与撤销
@@ -55,7 +55,7 @@
   - DAG 并行直连二进制（sidecar 并发默认 `clamp(floor(cores/2), 4, 6)`，`CI_SIDECAR_CONCURRENCY` 可覆写）；`emit:dist`（`scripts/emit-backend-dist.ts` 经 `Bun.Transpiler` 1:1 发射后端 JS）与 `bun check -b tsconfig.json` 解耦，4 路 `typecheck:*`（`backend` / `web` / `scripts` / `e2e`）无上游阻塞并行（各子包 `exports.types` 直指 `./src/*.ts`）。
   - 内容寻址缓存 `.cache/ci/v2/` 覆盖 18 个阶段（`e2e`/`audit:high` 始终活跑；`--no-cache` / `CI_NO_CACHE=1` 绕过缓存读）。
   - E2E 隔离通过 `scripts/e2e-infra.ts` 基于迁移哈希模板库（`backend_test_tpl_*`）创建/删除随机隔离 PG 库并启停临时 Redis 容器；残留资源用 `bun run test:clean` 清理。
-  - `scripts/verify-formal.ts` 配合 `formal/agent-run-lifecycle/AgentRunLifecycle.tla` 的等价 `VIEW`（`MainView` / `FindingView`）跑 TLA+ 状态机检验并复用主仓 JAR。收紧基线用 `bun run ratchet:tighten`。
+  - `scripts/verify-formal.ts` 配合 `formal/agent-run-lifecycle/AgentRunLifecycle.tla` 的等价 `VIEW`（`LifecycleView` / `FindingView`）跑 TLA+ 状态机检验并复用主仓 JAR。收紧基线用 `bun run ratchet:tighten`。
 
 ## 6. 依赖升级
 

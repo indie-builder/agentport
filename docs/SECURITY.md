@@ -19,11 +19,11 @@
   - `WEBHOOK_PRIVATE_HOST_ALLOWLIST`（webhook 端点与投递）
 - 已知限制：DNS 重绑定无法在应用层彻底消除，生产仍须配合网络层出站 allowlist。
 
-## 3. 沙盒与凭证信任边界（M12 / D-16 / D-17 / D-76）
+## 3. 沙盒与凭证信任边界
 
 - **容器隔离**：只读根文件系统、`/workspace:ro`、`--cap-drop ALL`、`no-new-privileges`、非 root（uid 1000）及内存/CPU/PID/输出截断上限（配额定义见 `packages/worker/src/config.ts` 与 `packages/shared/src/base.ts`）。`SANDBOX_EGRESS` 默认 `open`（bridge 直连，不隔离出站）；`proxy` 必须配 `HTTPS_PROXY`/`HTTP_PROXY` 否则 worker 启动 fail-closed；`none` 完全断网。
 - **平台签发短期凭据（已隔离）**：
-  - **模型凭证代理（M12a / D-17）**：worker 在 `MODEL_PROXY_PORT`（Compose 仅发宿主 `127.0.0.1`）转发白名单路径（`/v1/messages`、`/v1/models` 等）；沙盒只拿按 run 短期 token。代理要求 DB hash 匹配、`status='running'` 且存在于内存 `activeRuns`；run 结束立即从内存撤销并尝试清 DB hash。
-  - **generated / knowledge / data_domain MCP（M12b）**：按 run 签发短期 token（DB 存 sha256 与过期时间），结束时尝试清空；`.mcp.json` 目录 0700 / 文件 0600，runner 停稳后 best-effort 删除（删除失败则禁止复用并销毁容器）。
+  - **模型凭证代理**：worker 在 `MODEL_PROXY_PORT`（Compose 仅发宿主 `127.0.0.1`）转发白名单路径（`/v1/messages`、`/v1/models` 等）；沙盒只拿按 run 短期 token。代理要求 DB hash 匹配、`status='running'` 且存在于内存 `activeRuns`；run 结束立即从内存撤销并尝试清 DB hash。
+  - **generated / knowledge / data_domain MCP**：按 run 签发短期 token（DB 存 sha256 与过期时间），结束时尝试清空；`.mcp.json` 目录 0700 / 文件 0600，runner 停稳后 best-effort 删除（删除失败则禁止复用并销毁容器）。
 - **上游原生 MCP 长期凭据边界（D-76）**：用户为原生 stdio/HTTP MCP 配置的 env/headers 经 AES-256-GCM 加密入库、API 脱敏返回，运行时解密写入当轮 `.mcp.json`（0600）。同容器内相同 uid 的 Bash、技能/插件与 stdio 子进程可读取这些长期凭据；PreToolUse hook 只约束原生文件工具与 MCP 调用，不提供进程级 secret 隔离。只应向原生 MCP 绑定受信任代码与最小权限凭据。
-- **Docker socket 边界（M14 / D-16）**：Compose 中 worker 挂载 `/var/run/docker.sock`（等价宿主 root），仅适用于单机自用；若对外、多租户或运行不受信定义，须按 `socket proxy → 独立沙盒节点 → microVM` 升级（已预留 `SandboxProvider` 接口）。
+- **Docker socket 边界**：Compose 中 worker 挂载 `/var/run/docker.sock`（等价宿主 root），仅适用于单机自用；若对外、多租户或运行不受信定义，须按 `socket proxy → 独立沙盒节点 → microVM` 升级（已预留 `SandboxProvider` 接口）。

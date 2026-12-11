@@ -3,7 +3,7 @@ name: break-ui
 description: Try to break a piece of UI by feeding it worst-case data — long names, unbreakable emails, one-letter names, missing fields, huge counts, zero items, long labels, non-Latin text, emoji, extreme numbers — then render it behind a "Demo data / Worst case" toggle and report everything that broke, with the fix for each. Use when the user asks to stress-test, break, or find edge cases in a component or screen, or to "try the worst case". For visual design critique use emil-design-eng; for motion use review-animations.
 ---
 
-> **Project convention（适用于本文件及关联引用）：** 按桌面 Web 验证：组件真实容器宽度、浏览器 200% 缩放、键盘操作和长内容/极值数据；不强制移动端宽度、项目未支持的主题模式或 RTL。修复合入现有 shadcn/ui + Tailwind 4 token，不顺手改设计系统。
+> **Project convention（适用于本文件及关联引用）：** 按桌面 Web 验证：组件真实容器宽度、浏览器 200% 缩放、键盘操作和长内容/极值数据；不强制移动端宽度、项目未支持的主题模式或 RTL。修复合入现有 `@ui-sdk/react` + `shadcn/ui` + Tailwind 4 token，规范见 `packages/web/AGENTS.md` 与 `docs/DESIGN-SYSTEM.md`，不顺手改设计系统。
 
 # Breaking UI
 

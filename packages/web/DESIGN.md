@@ -69,7 +69,7 @@ spacing: { xs: "4px", sm: "8px", md: "12px", lg: "16px", xl: "20px", 2xl: "24px"
 components:
   button-default: { backgroundColor: "{colors.surface}", textColor: "{colors.fg}", borderColor: "{colors.line}", typography: "{typography.label-strong}", rounded: "{rounded.item}", padding: "0 10px", height: "32px" }
   button-solid: { backgroundColor: "{colors.surface}", textColor: "{colors.fg}", borderColor: "{colors.line}", typography: "{typography.label-strong}", rounded: "{rounded.item}", padding: "0 10px", height: "32px" }
-  button-outline: { backgroundColor: "{colors.surface}", textColor: "{colors.fg}", typography: "{typography.label-strong}", rounded: "{rounded.item}", padding: "0 10px", height: "32px" }
+  button-outline: { backgroundColor: "{colors.surface}", textColor: "{colors.fg}", borderColor: "{colors.line}", typography: "{typography.label-strong}", rounded: "{rounded.item}", padding: "0 10px", height: "32px" }
   button-ghost: { backgroundColor: "transparent", textColor: "{colors.fg}", typography: "{typography.label-strong}", rounded: "{rounded.icon}", height: "32px" }
   input: { backgroundColor: "{colors.surface}", textColor: "{colors.fg}", typography: "{typography.label}", rounded: "{rounded.item}", padding: "0 10px", height: "32px" }
   tab-list: { backgroundColor: "{colors.hover}", typography: "{typography.label-strong}", rounded: "{rounded.item}", height: "32px" }

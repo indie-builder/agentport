@@ -15,7 +15,7 @@ const JAR_SHA256 = '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e05
 const HEAVY_WORKERS = Math.min(8, Math.max(4, availableParallelism() - 2));
 
 type CheckSpec = { name: string; dir: string; tla: string; cfg: string; workers?: number; heavy?: boolean } & (
-  { kind: 'pass' } | { kind: 'expect-fail' | 'finding'; invariant: string }
+  { kind: 'pass' } | { kind: 'expect-fail'; invariant: string }
 );
 
 type FormalEnvCache = {
@@ -68,7 +68,7 @@ const CHECKS: CheckSpec[] = [
     workers: 2,
   },
   {
-    kind: 'finding',
+    kind: 'expect-fail',
     name: 'FindingNoStuckEnqueueFailure',
     dir: 'agent-run-lifecycle',
     tla: 'AgentRunLifecycle.tla',
@@ -76,7 +76,7 @@ const CHECKS: CheckSpec[] = [
     invariant: 'NoStuckEnqueueFailure',
   },
   {
-    kind: 'finding',
+    kind: 'expect-fail',
     name: 'FindingEnqueueOkImpliesJobWasActive',
     dir: 'agent-run-lifecycle',
     tla: 'AgentRunLifecycle.tla',
@@ -319,15 +319,11 @@ async function main() {
     const violated = `Invariant ${c.invariant} is violated`;
     if (res.exitCode === 0) {
       failed = true;
-      console.error(
-        c.kind === 'finding'
-          ? `FAIL ${c.name}: Finding 已修复，请将 ${c.invariant} 移回 AgentRunLifecycle.cfg`
-          : `FAIL ${c.name}: expected violation of ${c.invariant}, but TLC passed`,
-      );
+      console.error(`FAIL ${c.name}: expected violation of ${c.invariant}, but TLC passed`);
     } else if (!res.output.includes(violated)) {
       failed = true;
       console.error(`FAIL ${c.name}: expected "${violated}", got exit ${res.exitCode}\n${res.output}`);
-    } else console.log(`${c.kind === 'finding' ? 'FINDING' : 'BUG-RED'} ${c.name} (${violated}; ${summary})`);
+    } else console.log(`BUG-RED ${c.name} (${violated}; ${summary})`);
   }
 
   console.log(`formal verification finished in ${((performance.now() - started) / 1000).toFixed(1)}s`);

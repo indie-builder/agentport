@@ -4,7 +4,7 @@ description: Guide for creating high-quality MCP (Model Context Protocol) server
 license: Complete terms in LICENSE.txt
 ---
 
-> **Project convention（适用于本文件及关联引用）：** MCP 已运行在现有 Fastify API 内，入口为 `/mcp/:serverId`（`packages/api/src/features/servers/mcp-endpoint.ts`），使用已安装的 `@modelcontextprotocol/server` 2.4.0 与 `@modelcontextprotocol/node`；契约在 `packages/shared/src/mcp.ts`、`packages/shared/src/agent-package.ts` 与 `packages/core/src/mcp-json.ts`。改动沿用现有 Fastify 入口、zod/shared schema、`Problem` 错误形状、run-token/knowledge 鉴权与返回格式，不另起部署、鉴权或校验层，不引入 Python/FastMCP。按任务实际需求做最小完整改动；技能内脚本与业务依赖按当次授权和任务需要处理。
+> **Project convention（适用于本文件及关联引用）：** MCP 已运行在现有 Hono API 内，入口为 `/mcp/:serverId`（`packages/api/src/modules/servers/mcp-endpoint.ts`），使用已安装的 `@modelcontextprotocol/server`（版本以 `packages/api/package.json` 为准）；契约与官方文件渲染在 `packages/shared/src/agent.ts` 与 `packages/core/src/official-files.ts`。改动沿用现有 Hono 入口、zod/shared schema、`Problem` 错误形状、run-token/knowledge 鉴权与返回格式，不另起部署、鉴权或校验层，不引入 Python/FastMCP。按任务实际需求做最小完整改动；技能内脚本与业务依赖按当次授权和任务需要处理。
 
 # MCP Server Development Guide
 

@@ -3,7 +3,7 @@ name: tanstack-query-best-practices
 description: TanStack Query (React Query) best practices for data fetching, caching, mutations, and server state management. Activate when building data-driven React applications with server state.
 ---
 
-> **Project convention (applies to this file and the linked references):** This frontend is a React 19 + Vite SPA on TanStack Query 5.104.5, with no SSR/Start or hydration path. Use the existing singleton `queryClient` from `packages/web/src/lib/queries.ts` (provided once in `packages/web/src/App.tsx`) and follow its `queryOptions` and query-key conventions instead of creating another client. The SSR (`ssr-*`) rules describe architecture this project does not use; do not add server rendering or per-request clients.
+> **Project convention (applies to this file and the linked references):** This frontend is a React 19 + Vite SPA using TanStack Query (version per `package.json` / `bun.lock`), with no SSR/Start or hydration path. Use the existing singleton `queryClient` from `packages/web/src/lib/queries.ts` (provided once in `packages/web/src/App.tsx`) and follow its `queryOptions` and query-key conventions instead of creating another client. The SSR (`ssr-*`) rules describe architecture this project does not use; do not add server rendering or per-request clients.
 
 # TanStack Query Best Practices
 

@@ -5,7 +5,7 @@ license: Apache-2.0
 compatibility: Requires Docker 23.0+ (BuildKit default). On Docker 20.10–22.x, set DOCKER_BUILDKIT=1 before building.
 ---
 
-> **Project convention（适用于本文件及关联引用）：** 包管理与脚本统一用 pnpm。镜像由根 `Dockerfile` 的 `base`/`deps`/`build`/`sandbox`/`runtime` 目标产出共享 api+worker 镜像与沙盒镜像（`--target sandbox`），沿用这些目标名与现有构建命令，不另拆每包 Dockerfile。基础镜像固定 digest。保持沙盒边界：`/app` 只放 runner/supervisor 与官方 SDK，工作区只读，业务代码不进 sandbox 阶段。按任务实际需求做最小完整改动，现有文件细节不是不可变的架构约束；技能内脚本可按内容与当次授权使用，验证可用其脚本或等价命令，不固定禁用。
+> **Project convention（适用于本文件及关联引用）：** 包管理与脚本统一用 bun（`bun install --frozen-lockfile`）。镜像由根 `Dockerfile`（阶段包括 `bun`/`base`/`manifests`/`deps`/`source`/`build`/`build-sandbox`/`production-deps`/`production-app`/`production-sandbox`/`sandbox`/`runtime`）产出运行时镜像与沙盒镜像（`--target sandbox`），沿用这些目标名与现有构建命令，不另拆每包 Dockerfile。基础镜像固定 digest。保持沙盒边界：`/app` 只放 runner/supervisor 与官方 SDK，工作区只读，业务代码不进 sandbox 阶段。按任务实际需求做最小完整改动，现有文件细节不是不可变的架构约束；技能内脚本可按内容与当次授权使用，验证可用其脚本或等价命令，不固定禁用。
 
 # Docker Build Strategies
 

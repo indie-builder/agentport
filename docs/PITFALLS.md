@@ -5,12 +5,12 @@
 | 症状或任务类别 | 相关条目（`##` 节名） |
 |---|---|
 | UI、视觉与 ui-sdk | UI：全站减重压平共享卡片深度；UI：对齐间距与性能不量真实渲染；UI：ui-sdk `inert` 与隐藏表单字段；UI：ui-sdk `resizable`、`aria-disabled`、`createReorder` 与虚拟焦点；UI：表单 `reset`、`useBlocker` 卸载与 CodeMirror 无障碍名；UI：`streamdown` 锚点 `clobberPrefix` 前缀；UI：消息延迟布局与路由 `document.title` |
-| worktree、流程与构建 | 流程：worktree 起点、`.env` 残留与不要把资料写进 `.claude/worktrees/`；流程：shell 守卫、未加引号 glob 与 `gh pr merge --delete-branch`；构建：并行 `tsc -b`、LSP 陈旧诊断与根目录 `bun -e`；技能：`skills update` 报告最新不等于本地与上游一致 |
+| worktree、流程与构建 | 流程：worktree 起点、`.env` 残留与不要把资料写进 `.claude/worktrees/`；构建：并行 `tsc -b`、LSP 陈旧诊断与根目录 `bun -e`；技能：`skills update` 报告最新不等于本地与上游一致 |
 | 数据库与迁移 | 数据库：迁移账本漂移与重命名列误删；数据库：Drizzle `sql` 数组、子查询列限定与 `DESC NULLS LAST` 索引；数据库：复合外键、partial index `$1` 与 `ON DELETE RESTRICT`；数据库：事务内预读漏并发新增与先删父专家外键冲突 |
 | 沙盒、镜像与运行 | 沙盒：陈旧镜像、缺少真 bash 与恢复旧镜像 ID；运行：模型网关 loopback 改写与子进程 `close`；运行：环境变量 `RATE_LIMIT_DISABLED`、本地 CA 与运行环境基座冻结；运行：默认助手、渲染回退 live 表与追加指令 `delivered_at` |
 | 并发、队列与 Redis | Redis：共享实例切库清库、主动 `close` 与写入窗口丢流头；并发：入队 503 迟到投递、幂等重放 `jobId` 与行锁竞争；并发：SSE `subscribeRun` 定时器、频道游标与 `markRead` 回退 |
-| 安全、Wren 与知识库 | 安全：记忆挂载权限、`PreToolUse` 路径与原生 MCP 边界；安全：SSRF fake-IP、分享 fragment 锚点与内容策略正则；Wren：`read_only=False` 物理表绕过 RLAC/CLAC；知识库：COW 清理、Wiki 排序、ZIP 归档与 Docling/ASR 解析 |
-| 记忆、OpenUI 与测试 | 记忆：`UserPromptSubmit` 10k 上限与 `MEMORY.md` 200 行/25KB；OpenUI：补丁合并丢不可达节点与 JSON Schema 反编译失真；测试：跨文件共享身份、`tmpdir` 软链与 ESM/CJS 互操作 |
+| 安全与知识库 | 安全：记忆挂载权限、`PreToolUse` 路径与原生 MCP 边界；安全：SSRF fake-IP、分享 fragment 锚点与内容策略正则；知识库：COW 清理、Wiki 排序、ZIP 归档与 Docling/ASR 解析 |
+| 记忆与 OpenUI | 记忆：`UserPromptSubmit` 10k 上限；OpenUI：补丁合并丢不可达节点 |
 
 完整条目可用 `grep -n '^## ' docs/PITFALLS.md` 查看。
 
@@ -53,11 +53,6 @@
 
 - **现象 / 原因**：本地 `main` 常落后于 `origin/main`；`.worktreeinclude` 拷贝的 `.env` 可能是旧残留；多个 worktree 同跑 compose 会抢端口与卷；任务资料落进 `.claude/worktrees/` 会污染工作树。
 - **规避**：建树前先 `git fetch origin main` 并以 `origin/main` 为起点（ASCII slug）；以主 checkout 根 `.env` 和用户最新明确决定为准；验证隔离栈用独立随机库与端口。
-
-## 流程：shell 守卫、未加引号 glob 与 `gh pr merge --delete-branch`
-
-- **现象 / 原因**：zsh 中未加引号的 `*.ts` 无匹配会整条命令报错；worktree 守卫拒绝复杂复合命令与密钥拼接；主 checkout 占用 `main` 时 `gh pr merge --delete-branch` 本地删分支必报错。
-- **规避**：glob 一律加引号；树内用单条普通命令、git 写 `/usr/bin/git`；合并用 `gh pr merge <n> --squash`（不加 `--delete-branch`）并用 `gh pr view` 确认 `MERGED`。
 
 ## 构建：并行 `tsc -b`、LSP 陈旧诊断与根目录 `bun -e`
 
@@ -134,27 +129,17 @@
 - **现象 / 原因**：本机代理 fake-IP DNS 易触发 SSRF 误判；公开分享 token 放 URL `#fragment`，页面内 `#anchor` 链接点击会覆写 fragment 导致刷新失效；对 `JSON.stringify` 字符串跑原始正则会被转义字符绕过或触发回溯。
 - **规避**：SSRF 统一走 `net-guard.ts` `net.BlockList` + 显式部署 allowlist；分享页拦截/禁用改写 fragment 的锚点；内容策略对解码后文本做线性/有界匹配（防 V8 正则栈溢出）。
 
-## Wren：`read_only=False` 物理表绕过 RLAC/CLAC
-
-- **现象 / 原因**：Wren 默认 `read_only=False` 时，查询物理表全限定名可绕过 MDL 行/列级访问控制，单开 `strict_mode` 仍不足。
-- **规避**：所有平台查询强制 `WrenEngine(..., config=WrenConfig(strict_mode=True), fallback=False)` + `query(read_only=True)`，properties 仅由服务端按 `businessId` 注入。
-
 ## 知识库：COW 清理、Wiki 排序、ZIP 归档与 Docling/ASR 解析
 
 - **现象 / 原因**：COW 提交后失败清理误删共享文件会损坏已发布版；Wiki 最新版按 `created_at`/`now()` 同毫秒会并列；`fflate.zipSync` 用普通对象会吞 `__proto__` 键；ZIP 压缩/声明长度不等于真实解压大小；Docling `pageMap` 不可用整文 `indexOf`；`file-type` 会把 `FORM` 开头纯文本误判为 AIFF。
 - **规避**：COW 仅清理本次未提交临时目录；Wiki 版本按单调版本号/主键排；ZIP 校验 central/local 一致、真实解压字节与 `Object.create(null)`；重试只放 worker 摄取层，不放共享 HTTP 客户端。
 
-## 记忆：`UserPromptSubmit` 10k 上限与 `MEMORY.md` 200 行/25KB
+## 记忆：`UserPromptSubmit` 10k 上限
 
-- **现象 / 原因**：SDK `UserPromptSubmit` `additionalContext` 硬限 10,000 字符；`MEMORY.md` 启动仅加载前 200 行或 25KB。
-- **规避**：个人记忆注入限制在 9,000 字符 / 36 KiB；平台对 `MEMORY.md` 写入口强制 200 行 / 25KB 校验并拒绝超限，避免静默截断。
+- **现象 / 原因**：SDK `UserPromptSubmit` `additionalContext` 硬限 10,000 字符。
+- **规避**：个人记忆注入限制在 9,000 字符 / 36 KiB。
 
-## OpenUI：补丁合并丢不可达节点与 JSON Schema 反编译失真
+## OpenUI：补丁合并丢不可达节点
 
-- **现象 / 原因**：`mergeStatements` 会剪除从 root 不可达的语句（半个流式补丁勿提前覆盖完整 UI）；从 JSON Schema 反编译 Zod 会丢失 `default`/`min`/`refine`/`reactive()` 语义。
-- **规避**：流式补丁期间保留上轮完整 UI；`packages/shared/src/openui/definitions.ts` 保持手写 Zod。
-
-## 测试：跨文件共享身份、`tmpdir` 软链与 ESM/CJS 互操作
-
-- **现象 / 原因**：跨文件共享测试账号/队列会在并行下随机 401/撞车；macOS `os.tmpdir()` 为 `/var` 软链会导致 `safe-fs` 拒绝；回滚语义夹具仍改变 PG 堆表物理状态污染压测；测试转译器可能掩盖原生 ESM 导入 CJS 缺具名导出。
-- **规避**：跨测试文件各自隔离身份；测试工作区先 `realpathSync`；压测用只读计时库 + 独立克隆库跑夹具；产物必以实际构建运行验收。
+- **现象 / 原因**：`mergeStatements` 会剪除从 root 不可达的语句（半个流式补丁勿提前覆盖完整 UI）。
+- **规避**：流式补丁期间保留上轮完整 UI。

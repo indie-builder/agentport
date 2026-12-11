@@ -12,7 +12,7 @@ metadata:
   version: '1.0.0'
 ---
 
-> **Project convention（适用于本文件及关联引用）：** 本项目是 React 19 + Vite 桌面 SPA（TanStack Router/Query），不是 Next.js。组件沿用 `packages/web/src/components/ui/` 的 shadcn/Base UI 原语与 `packages/web/src/components/page.tsx` 骨架，样式只用 Tailwind 4 `@theme` token；状态归属按 `packages/web/CLAUDE.md`「状态与复用」：服务端状态用 Query，可导航状态（筛选、分页、选中的 tab/分区/文件）用 TanStack Router，跨组件非服务端的共享交互状态才用 Zustand（`packages/web/src/lib/chat-store.ts`），平台资源编辑表单用 `useZodForm`/RHF，生成式表单走 OpenUI 官方运行时，其余组件私有状态用本地 state。仅在真实复杂度出现时（多个同级组件共享状态或实际布尔属性膨胀）拆分 compound component/provider，保持 `docs/DESIGN-SYSTEM.md` 的视觉与几何；不按上游模式重写简单组件或现有 Base UI/shadcn 封装。按任务实际需求做最小完整改动，不为贴合技能新增 provider、组件库或状态库。
+> **Project convention（适用于本文件及关联引用）：** 本项目是 React 19 + Vite 桌面 SPA（TanStack Router/Query），不是 Next.js。组件沿用 `packages/web/src/components/ui/` 的 `@ui-sdk/react` + `shadcn/ui` 原语与 `packages/web/src/components/page.tsx` 骨架，样式只用 Tailwind 4 `@theme` token，动效采用 CSS transitions + WAAPI；状态与表单分工按 `packages/web/AGENTS.md`「表单、状态与验证」：服务端状态用 Query，可导航状态（筛选、分页、选中的 tab/分区/文件）用 TanStack Router，跨组件非服务端的共享交互状态才用 Zustand（`packages/web/src/lib/chat-store.ts`），平台资源编辑表单用 `useZodForm`/RHF，生成式表单走 OpenUI 官方运行时，其余组件私有状态用本地 state。仅在真实复杂度出现时（多个同级组件共享状态或实际布尔属性膨胀）拆分 compound component/provider，保持 `docs/DESIGN-SYSTEM.md` 的视觉与几何；不按上游模式重写简单组件或现有 `@ui-sdk/react`/`shadcn/ui` 封装。按任务实际需求做最小完整改动，不为贴合技能新增 provider、组件库或状态库。
 
 # React Composition Patterns
 

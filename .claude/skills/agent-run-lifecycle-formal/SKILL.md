@@ -15,7 +15,7 @@ description: "Agent Run 生命周期并发、重放、pendingFinish 与对账状
 bun run verify:formal
 ```
 
-- 执行脚本为 `scripts/verify-formal.ts`（已接入本地 CI `scripts/ci.ts`），依赖本机已安装 Java 17+；JAR 下载、SHA-256 校验与检查项判定（`PASS` / 历史 Bug 变体 / 开放 Finding）由该脚本统一执行。
+- 执行脚本为 `scripts/verify-formal.ts`（已接入本地 CI `scripts/ci.ts`），依赖本机已安装 Java 17+；JAR 下载、SHA-256 校验与检查项判定（`PASS` / `BUG-RED` 回归红灯守卫）由该脚本统一执行。
 
 ## 结果解读与状态图查看
 
@@ -23,7 +23,7 @@ bun run verify:formal
 
 ## 覆盖范围与同步基准
 
-- **同步 commit**：`15241b0a`
+- **同步 commit**：`903b70eb`
   - **推进规则**：只有确认 TLA+ 模型与最新源码语义完全一致并通过 `bun run verify:formal` 后，才可将此 commit SHA 向前推进。
 - **覆盖的源码文件与函数**：
   - `packages/api/src/modules/runs/enqueue.ts`：`enqueueRunJob`、`failQueuedRunEnqueue`
@@ -47,7 +47,7 @@ bun run verify:formal
   - `eval-runner` 与 `memory-review` 分支路径、Redis 集群脑裂以及真实物理时间超时/指数退避时长（模型用离散状态迁移代替计时等待）。
   - 跨 run、跨会话或跨频道的全局排队与调度竞争。
 
-## 6 条已证门禁不变量（`formal/agent-run-lifecycle/AgentRunLifecycle.cfg`）
+## 8 条已证门禁不变量（`formal/agent-run-lifecycle/AgentRunLifecycle.cfg`）
 
 1. `TypeOK`：所有状态变量始终落在合法的枚举集合与计数边界内，不会出现非法状态组合。
 2. `NoDoubleExecution`：同一条 run 在任意时刻最多只有一个 Worker 持有执行权，不会两个 Worker 同时执行同一任务导致重复扣费或消息覆盖。
@@ -55,6 +55,8 @@ bun run verify:formal
 4. `NoPendingFinishOverwrite`：一旦 Worker 交接了 `pendingFinish` 结果，对账器绝不会把它误判为失联失败并覆盖原来的成功或失败结论。
 5. `AtMostOneTerminalWinner`：已经启动过的 run 在整个生命周期最多只有一次胜出的终态结算写入，不会重复落终态或重发终态事件。
 6. `TerminalMonotonic`：已经启动过的 run 一旦落入终态，数据库状态和启动后终态就再也不会回退或被改写成别的终态。
+7. `NoStuckEnqueueFailure`：只要有生产者成功入队且任务已正常完成（未走“失联对账”），并发重投递回滚或异常恢复窗口就不会把数据库卡在未启动的 `failed (infra)`。
+8. `EnqueueOkImpliesJobWasActive`：生产者返回入队成功且数据库仍处于 `queued` 时，其必已真实写入等待任务或观察到活跃任务，不会因 BullMQ 终态去重而静默吞单。
 
 ## 3 个历史 Bug 变体（回归红灯守卫）
 
@@ -62,12 +64,12 @@ bun run verify:formal
 2. `BugPendingFinishOverwrite.tla`（`BugPendingFinishOverwrite.cfg`）：模拟对账器在 `ReconcileRunningFinalize` 去掉 `pendingFinish` 一致性检查，在并发交接窗口把已有结论覆盖为 `failed`，触发 `NoPendingFinishOverwrite` 违反。
 3. `BugDoubleTerminalClaim.tla`（`BugDoubleTerminalClaim.cfg`）：模拟 `WorkerFinalize` 去掉 `dbStatus = "running"` 的原子条件，导致已终结的 run 被再次写入终态，触发 `AtMostOneTerminalWinner` 违反。
 
-## 2 条当前开放真实发现（Findings）
+## 2 条已修复发现（D-93 / D-94，`BugMode` 回归红灯守卫）
 
-以下两条发现目前在源码中真实存在，不得通过削弱不变量或修改模型来隐藏：
+`D-93` 与 `D-94` 均已在 commit `3597b4b2` 修复，两条不变量已晋升至 `formal/agent-run-lifecycle/AgentRunLifecycle.cfg` 门禁检查（当前无开放 Finding）。以下两条配置现通过注入 `BugMode` 作为 `expect-fail`（`BUG-RED`）回归红灯守卫运行，防止两类并发缺陷回退：
 
-1. `FindingNoStuckEnqueueFailure.cfg`（`NoStuckEnqueueFailure`，见 `docs/DECISIONS-PENDING.md` `D-93`）：即使有生产者入队成功且队列任务已 `completed`（未走“失联对账”），并发重投递回滚 `queued` 与异常路径仍可能把 DB 卡在未启动的 `failed (infra)`。
-2. `FindingEnqueueOkImpliesJobWasActive.cfg`（`EnqueueOkImpliesJobWasActive`，见 `docs/DECISIONS-PENDING.md` `D-94`）：BullMQ 保留同 `jobId` 终态 job 期间并发执行 `enqueueRunJob`，后到的 `queue.add` 会命中去重并静默返回成功，导致生产者既没新建等待任务也没看到活跃任务却误以为入队成功。
+1. `FindingNoStuckEnqueueFailure.cfg`（`NoStuckEnqueueFailure`，注入 `BugMode = "stuck_enqueue_failure"`，对应已闭合 `docs/DECISIONS-PENDING.md` `D-93`）：复现旧实现下并发重投递回滚 `queued` 与异常路径把 DB 卡在未启动 `failed (infra)` 的场景，守卫 `D-93` 修复有效。
+2. `FindingEnqueueOkImpliesJobWasActive.cfg`（`EnqueueOkImpliesJobWasActive`，注入 `BugMode = "enqueue_terminal_dedup"`，对应已闭合 `docs/DECISIONS-PENDING.md` `D-94`）：复现旧实现下 BullMQ 保留同 `jobId` 终态 job 期间并发 `enqueueRunJob` 命中去重并静默返回成功导致吞单的场景，守卫 `D-94` 修复有效。
 
 ## 如何区分“真实源码竞态 Bug”与“建模/脚本误差”
 
@@ -83,9 +85,9 @@ bun run verify:formal
 
 ## 何时以及如何更新模型并推进同步 commit
 
-1. **触发时机**：改动了「覆盖范围」中列出的任意文件/函数、修改了 `runEnqueueOptions` 的重试/保留参数，或修复了 `D-93` / `D-94` 之一。
+1. **触发时机**：改动了「覆盖范围」中列出的任意文件/函数，或修改了 `runEnqueueOptions` 的重试/保留参数。
 2. **更新步骤**：
    - 按最新源码的控制流与原子边界同步更新 `formal/agent-run-lifecycle/AgentRunLifecycle.tla`（必要时同步更新 3 个 `Bug*.tla` 变体）。
-   - 若某个开放 Finding 已在源码中修复，按 `scripts/verify-formal.ts` 规则将对应不变量移回 `formal/agent-run-lifecycle/AgentRunLifecycle.cfg` 并删除对应的 `Finding*.cfg`。
+   - 若新增开放 Finding 并随后在源码中修复，将对应不变量晋升至 `formal/agent-run-lifecycle/AgentRunLifecycle.cfg`，并按 `scripts/verify-formal.ts` 规则转为 `BugMode` 回归红灯守卫或清理临时配置。
    - 运行 `bun run verify:formal` 确认门禁 `PASS`、历史 Bug 保持 `BUG-RED`，并用 `/statechart` 复核状态图符合预期。
    - 确认模型与源码完全对齐后，再把本文件中「覆盖范围与同步基准」的同步 commit 更新为当前最新 commit SHA。

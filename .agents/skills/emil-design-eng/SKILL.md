@@ -3,7 +3,7 @@ name: emil-design-eng
 description: This skill encodes Emil Kowalski's philosophy on UI polish, component design, animation decisions, and the invisible details that make software feel great.
 ---
 
-> **Project convention（适用于本文件及关联引用）：** 作为原则参考，具体数值和实现以 `docs/DESIGN-SYSTEM.md` 与现有组件为准：shadcn/ui、Base UI、Tailwind 4 的 `@theme` token、Motion（`motion/react`）。不按文中示例替换技术栈，不硬编码颜色，交互过渡保持 90–160ms / `--ease-out-soft`，并处理 `prefers-reduced-motion`。
+> **Project convention（适用于本文件及关联引用）：** 作为原则参考，具体数值、时长与实现以 `docs/DESIGN-SYSTEM.md`（及 `packages/web/AGENTS.md`）与现有组件为准：`@ui-sdk/react` + `shadcn/ui`、Tailwind 4 的 `@theme` token、CSS transitions + WAAPI。不按文中示例替换技术栈，不硬编码颜色，交互过渡遵循 `docs/DESIGN-SYSTEM.md` 动效规范（含 `--ease-out-soft` 与 `prefers-reduced-motion`）。
 
 # Design Engineering
 

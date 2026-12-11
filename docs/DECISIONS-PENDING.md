@@ -43,4 +43,4 @@
 
 - **外部真实服务与付费模型验收（P0）**：真实 Docling / ASR / 视觉 / Cohere / 企业知识源与 GraphRAG；付费真实模型下的记忆归纳、跨 run 召回、子智能体自有 MCP 调用与结果自检；公开分享页非图片/PDF 格式实屏验收。
 - **记忆已知缺口（P0）**：API/UI 暂仅支持平铺主题 `.md`（未管理嵌套子目录）；SDK 原生自动写入不进 `memory_changes` 账本；手工编辑缺旧稿基线保护；父会话子智能体材料不可回顾到子专家；run 保留清理会影响提案来源证据。
-- **暂缓与候选**：generated MCP 长期 `config.mcpToken` 加密/哈希存储（待 D-21 对外或有真实外部 Host 使用时重启）；OpenUI 链接 scheme 白名单与知识图片 SVG 处理；`index.html` favicon 替换与真实读屏/200% 缩放验收；SDK 层子智能体深度硬限（当前靠 API 父子校验 + `disallowedTools` 含 `Agent` 保证单层）。
+- **暂缓与候选**：generated MCP 长期 `config.mcpToken` 加密/哈希存储（待 D-21 对外或有真实外部 Host 使用时重启）；OpenUI 链接 scheme 白名单与知识图片 SVG 处理；真实读屏/200% 缩放验收。

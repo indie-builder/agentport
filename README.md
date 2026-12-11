@@ -11,28 +11,13 @@ PACE（仓库名 `agentport`）是一个单机优先的智能体运行平台：�
 
 ## 快速开始
 
-### 一键部署（Docker Compose）
-
 ```bash
 bun install
 bun run up            # 生成 .env、起 PG/Redis、构建沙盒镜像、迁移、起 api/worker 并冒烟
 # 打开 http://localhost:3000；停止用 bun run down（--clean 删除卷）
 ```
 
-> 首次部署会从 `.env.example` 生成 `.env` 并随机写入密钥与 `ADMIN_PASSWORD`（仅首次初始化生效，不覆盖已有密码）；运行智能体另需配置模型供应商或 `.env` 的 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`。生产模式 web 由 api 静态托管（`WEB_DIST=/app/web`），Cookie 带 `Secure`，请用 `http://localhost` 或 HTTPS 访问。
-
-### 本地开发
-
-```bash
-bun install && bun run build
-cp .env.example .env                    # 填 APP_SECRET_KEY / JWT_SECRET / ADMIN_PASSWORD / 模型凭据
-docker compose up -d --wait postgres redis
-bun run db:migrate                      # 可选：bun run db:seed 写入演示数据
-docker build --target sandbox -t agentport/sandbox:dev .
-bun run dev                             # 访问 Portless 输出地址（默认 https://agentport.localhost）
-```
-
-详细环境变量、Portless 配置与本地网关说明见 [docs/OPERATIONS.md §2.2](docs/OPERATIONS.md#22-本地开发)。
+前置要求（Bun / Node 24 LTS / Docker）、模型凭据配置、生产托管细节与本地热更新开发步骤见 [docs/OPERATIONS.md §2](docs/OPERATIONS.md#2-部署与本地开发)。
 
 ## 常用命令
 
