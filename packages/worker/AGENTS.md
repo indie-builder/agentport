@@ -4,7 +4,7 @@
 
 ## 入口、队列与运行状态
 
-- 入口只消费 BullMQ 队列、跑 reconciler 与 scheduler，不暴露业务 REST；唯一 HTTP 监听是固定端口的模型凭证代理（Bearer run token）。队列连接用 `createBunRedisClient(new RedisClient(...))`，业务 Redis 用 Bun `RedisClient`；日志走 `@agentport/core/logger`（`createServiceLogger` / `runScopedLogger`）。
+- 入口负责消费 BullMQ 队列、跑 reconciler 与 scheduler，以及固定端口的模型凭证代理（Bearer run token），不暴露业务 REST；队列连接用 `createBunRedisClient(new RedisClient(...))`，业务 Redis 用 Bun `RedisClient`。
 - 队列 payload、事件与 key 统一用 `@agentport/shared`；能直接调官方 SDK 的后台任务（知识 Wiki/图片、记忆审核、Wren enrich）直接 `query()`，聊天执行走 sandbox。
 - 只认领 `queued → running`（及未启动的 `failed/infra`），BullMQ 重投 `running` 不得重跑；执行前重查 DB 主体与权限，不信 job 字段。
 - 仅「停稳已确认 + 基础设施瞬时故障」允许重试（先改回 `queued` 再抛错）；终态用 CAS 只写一次，停稳、消息已存且不重试才发布产出，停止未确认交接 `pendingFinish` 等 reconcile 确认容器销毁。

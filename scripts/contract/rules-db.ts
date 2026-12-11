@@ -1,6 +1,16 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
 import type { RuleModule } from './context.js';
 
-const DB_RULES = ['db-no-process-env', 'db-like-call', 'db-like-sql', 'db-enum-check'] as const;
+const DB_RULES = [
+  'db-no-process-env',
+  'db-like-call',
+  'db-like-sql',
+  'db-enum-check',
+  'db-schema-index-sync',
+  'db-typeid-single-source',
+] as const;
 const likeFix = '改用 packages/db/src/repo/like.ts 的 ilikeContains / likePrefix / containsPattern';
 const DB_ENUM_CHECK_ALLOWLIST = new Set([
   'packages/db/src/schema/chat.ts:channel_wakes_status_check',
@@ -94,6 +104,51 @@ export const dbRulesModule: RuleModule = {
             }
           },
         });
+      }
+    }
+    if (ctx.hasRule('db-schema-index-sync')) {
+      const indexPath = join(ctx.packagesDir, 'db/src/schema/index.ts');
+      if (!existsSync(indexPath)) {
+        ctx.report(
+          'db-schema-index-sync',
+          'packages/db/src/schema/index.ts 不存在（须统一 re-export 所有 schema 文件）',
+        );
+      } else {
+        const exported = new Set<string>();
+        for (const stmt of ctx.readModule(indexPath).program.node.body) {
+          if (
+            (stmt.type === 'ExportAllDeclaration' || stmt.type === 'ExportNamedDeclaration') &&
+            stmt.exportKind !== 'type' &&
+            stmt.source
+          ) {
+            const target = ctx.resolveModule(indexPath, stmt.source.value);
+            if (target) exported.add(target);
+          }
+        }
+        for (const file of ctx.dbSchemaFiles) {
+          const dp = ctx.rel(file);
+          if (dp === 'packages/db/src/schema/index.ts' || dp === 'packages/db/src/schema/helpers.ts') continue;
+          if (!exported.has(file)) {
+            ctx.report(
+              'db-schema-index-sync',
+              `${dp}: 未在 packages/db/src/schema/index.ts 中 re-export（在 index.ts 添加 export * from './...'）`,
+            );
+          }
+        }
+      }
+    }
+    if (ctx.hasRule('db-typeid-single-source')) {
+      for (const file of ctx.allSrcFiles) {
+        const dp = ctx.rel(file);
+        if (dp === 'packages/db/src/id.ts') continue;
+        for (const imp of ctx.getModuleImports(file)) {
+          if (ctx.matchesPackage(imp.specifier, 'typeid-js')) {
+            ctx.report(
+              'db-typeid-single-source',
+              `${dp}:${imp.line}: 禁止在 packages/db/src/id.ts 之外导入 ${imp.specifier}（改用 @agentport/db 导出的 newId / idPrefixes / idSuffix）`,
+            );
+          }
+        }
       }
     }
   },

@@ -1,11 +1,11 @@
 # db 模块规则
 
-> 根规则见 [../../AGENTS.md](../../AGENTS.md)；运维与测试隔离见 [OPERATIONS](../../docs/OPERATIONS.md#92-后端集成测试与-e2e)。
+> 根规则见 [../../AGENTS.md](../../AGENTS.md)；运维与测试隔离见 [OPERATIONS §6.1](../../docs/OPERATIONS.md#61-e2e-测试与隔离资源)。
 
 ## 边界、Schema 与迁移
 
-- 只做 Drizzle schema、迁移、repo 与 TypeID 生成；连接与 `max` 由 `createDb(url, { max })` 经调用方传入；事务保持短小、不做外部 I/O。
-- 表定义在 `src/schema/<domain>.ts`，`src/schema.ts` 汇总导出；改动后走 `bun run db:generate` + 核对 SQL + `bun run db:migrate`，不回改已应用迁移、不留旧数据兼容层；同步更新对应 docs。
+- 只做 Drizzle schema、迁移、repo 与 TypeID；连接参数经 `createDb(url, { max })` 传入，事务保持短小、不做外部 I/O。
+- 表定义在 `src/schema/<domain>.ts`；改动后走 `bun run db:generate` + 核对 SQL + `bun run db:migrate`，不回改已应用迁移、不留旧数据兼容层，同步更新对应 docs。
 
 ## ID、主体、分页与事务
 

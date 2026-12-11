@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
 import { BACKEND_DIST_PACKAGES, findStaleDistPackages } from './check-dist-fresh.js';
 import {
   BACKEND_PACKAGES,
   DIST_TOOLING_FILES,
+  isContractExtraInput,
   isTypeAwareInput,
   type PlannedStage,
   type StageName,
@@ -115,7 +116,8 @@ const STAGE_PREDICATES: Partial<Record<StageName, (file: string, planned: Planne
     f === 'docker-compose.yml' ||
     f === 'package.json' ||
     /^packages\/[^/]+\/package\.json$/.test(f) ||
-    /^packages\/[^/]+\/src\/.*\.(?:tsx?|css)$/.test(f),
+    /^packages\/[^/]+\/src\/.*\.(?:tsx?|css)$/.test(f) ||
+    isContractExtraInput(f),
   'lint:db': (f) =>
     [
       'scripts/check-db-migrations.ts',
@@ -283,7 +285,7 @@ export async function createCiCache(root: string): Promise<CiCache> {
   ]);
   if (lsCode !== 0) throw new Error(lsErr.trim() || `git ls-files exited ${lsCode}`);
 
-  const statsByPath = new Map<string, { size: number; mtimeMs: number; ctimeMs: number }>();
+  const statsByPath = new Map<string, { size: number; mtimeMs: number; ctimeMs: number; isSymlink: boolean }>();
   const existingFiles: string[] = [];
   for (const rel of [
     ...new Set(
@@ -294,10 +296,9 @@ export async function createCiCache(root: string): Promise<CiCache> {
     ),
   ].sort(cmp)) {
     const abs = join(root, rel);
-    if (!existsSync(abs)) continue;
-    const st = statSync(abs);
-    if (!st.isFile()) continue;
-    statsByPath.set(rel, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs });
+    const st = lstatSync(abs, { throwIfNoEntry: false });
+    if (!st || (!st.isFile() && !st.isSymbolicLink())) continue;
+    statsByPath.set(rel, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, isSymlink: st.isSymbolicLink() });
     existingFiles.push(rel);
   }
   let cachedManifestHash: string | undefined;
@@ -334,6 +335,13 @@ export async function createCiCache(root: string): Promise<CiCache> {
     const p = (async () => {
       const st = statsByPath.get(rel);
       if (!st) return 'missing';
+      if (st.isSymlink) {
+        if (Object.hasOwn(persisted, rel)) {
+          delete persisted[rel];
+          indexDirty = true;
+        }
+        return new Bun.CryptoHasher('sha256').update(`symlink:${readlinkSync(join(root, rel))}`).digest('hex');
+      }
       const racy = st.mtimeMs >= nowMs - MTIME_RACE_MS;
       const c = persisted[rel];
       if (!racy && c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.ctimeMs === st.ctimeMs) return c.sha256;
@@ -344,7 +352,7 @@ export async function createCiCache(root: string): Promise<CiCache> {
           indexDirty = true;
         }
       } else {
-        persisted[rel] = { ...st, sha256 };
+        persisted[rel] = { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, sha256 };
         indexDirty = true;
       }
       return sha256;

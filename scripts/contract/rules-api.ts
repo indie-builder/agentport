@@ -2,7 +2,14 @@ import { dirname, join } from 'node:path';
 
 import type { NodePath } from '@babel/traverse';
 
-import { type AstNode, type PackageRef, resolveExports, resolvePackageRef } from './ast-utils.js';
+import {
+  type AstNode,
+  isInTypePosition,
+  nameOf,
+  type PackageRef,
+  resolveExports,
+  resolvePackageRef,
+} from './ast-utils.js';
 import { type ContractContext, matchesPackage, type RuleModule } from './context.js';
 
 const API_RULES = [
@@ -18,6 +25,9 @@ const API_RULES = [
   'error-message-duplicate',
   'contract-no-api-prefix',
   'bun-serve-idle-timeout',
+  'api-no-sdk-or-worker-queue',
+  'api-no-x-idempotency-key',
+  'queue-name-from-shared',
 ] as const;
 
 const routerRe = /^packages\/api\/src\/modules\/[^/]+\/router\.ts$/;
@@ -182,6 +192,89 @@ function checkApiStaticRules(ctx: ContractContext): void {
         `${dp}:${line}: 禁止在 config.ts 之外直接访问 ${src}.env（通过 packages/api/src/config.ts 的 Config 注入依赖）`,
       ),
     );
+  }
+  if (ctx.hasRule('api-no-sdk-or-worker-queue')) {
+    for (const file of ctx.apiFiles) {
+      const dp = ctx.rel(file);
+      let hasBullmqImport = false;
+      for (const imp of ctx.getModuleImports(file)) {
+        if (matchesPackage(imp.specifier, '@anthropic-ai/claude-agent-sdk')) {
+          ctx.report(
+            'api-no-sdk-or-worker-queue',
+            `${dp}:${imp.line}: API 层禁止导入 ${imp.specifier}（Agent SDK 执行仅归属于 @agentport/worker / @agentport/sandbox）`,
+          );
+        } else if (!imp.isTypeOnly && matchesPackage(imp.specifier, 'bullmq')) {
+          hasBullmqImport = true;
+        }
+      }
+      if (hasBullmqImport) {
+        ctx.traverseAst(file, {
+          ImportDeclaration({ node }) {
+            if (node.importKind === 'type' || !matchesPackage(node.source.value, 'bullmq')) return;
+            for (const s of node.specifiers) {
+              if (s.type === 'ImportSpecifier' && s.importKind !== 'type' && nameOf(s.imported) === 'Worker') {
+                ctx.report(
+                  'api-no-sdk-or-worker-queue',
+                  `${dp}:${s.loc?.start.line ?? node.loc?.start.line ?? 0}: API 层禁止从 bullmq 值导入 Worker（API 只通过 Queue 入队，消费 Worker 归属 @agentport/worker）`,
+                );
+              }
+            }
+          },
+        });
+      }
+    }
+  }
+}
+
+function checkIdempotencyAndQueueNames(ctx: ContractContext): void {
+  if (ctx.hasRule('api-no-x-idempotency-key')) {
+    for (const file of [...ctx.apiFiles, ...ctx.contractFiles, ...ctx.sharedFiles, ...ctx.webFiles]) {
+      const dp = ctx.rel(file);
+      if (!/x-idempotency-key/i.test(ctx.readStripped(file))) continue;
+      ctx.readModule(file).program.traverse({
+        StringLiteral(path) {
+          if (isInTypePosition(path)) return;
+          if (path.node.value.toLowerCase().includes('x-idempotency-key')) {
+            ctx.report(
+              'api-no-x-idempotency-key',
+              `${dp}:${path.node.loc?.start.line ?? 0}: 禁止使用非标准头 "x-idempotency-key"（统一改为标准 "Idempotency-Key"）`,
+            );
+          }
+        },
+        TemplateElement(path) {
+          if (isInTypePosition(path)) return;
+          const text = path.node.value.cooked ?? path.node.value.raw;
+          if (text.toLowerCase().includes('x-idempotency-key')) {
+            ctx.report(
+              'api-no-x-idempotency-key',
+              `${dp}:${path.node.loc?.start.line ?? 0}: 禁止使用非标准头 "x-idempotency-key"（统一改为标准 "Idempotency-Key"）`,
+            );
+          }
+        },
+      });
+    }
+  }
+  if (ctx.hasRule('queue-name-from-shared')) {
+    for (const file of [...ctx.apiFiles, ...ctx.workerFiles]) {
+      const dp = ctx.rel(file);
+      const stripped = ctx.readStripped(file);
+      if (!/\bnew\b/.test(stripped) || !/\b(?:Queue|Worker|QueueEvents)\b/.test(stripped)) continue;
+      ctx.readModule(file).program.traverse({
+        NewExpression(path) {
+          const ref = resolvePackageRef(path.get('callee'));
+          const cls = ref && matchesPackage(ref.source, 'bullmq') ? ref.path.at(-1) : undefined;
+          if (!cls || (cls !== 'Queue' && cls !== 'Worker' && cls !== 'QueueEvents')) return;
+          const arg0 = path.node.arguments[0];
+          const lit = ctx.stringLiteral(arg0);
+          if (lit !== undefined) {
+            ctx.report(
+              'queue-name-from-shared',
+              `${dp}:${path.node.loc?.start.line ?? 0}: new ${cls}(${JSON.stringify(lit)}, ...) 禁止硬编码队列名字面量（改用 @agentport/shared 导出的队列名常量）`,
+            );
+          }
+        },
+      });
+    }
   }
 }
 
@@ -496,5 +589,6 @@ export const apiRulesModule: RuleModule = {
     checkContractApiPrefix(ctx);
     checkBunServeIdleTimeout(ctx);
     checkDuplicateErrorMessages(ctx);
+    checkIdempotencyAndQueueNames(ctx);
   },
 };

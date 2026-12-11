@@ -46,7 +46,7 @@
   },
   "overrides": [
     {
-      "files": ["packages/*/test/**", "tests/**"],
+      "files": ["tests/**"],
       "rules": {
         "typescript/no-non-null-assertion": "off",
         "react/rules-of-hooks": "off"
@@ -57,6 +57,18 @@
       "rules": {
         "react/no-danger": "off",
         "react/no-array-index-key": "off"
+      }
+    },
+    {
+      "files": ["packages/sandbox/src/**"],
+      "rules": {
+        "no-console": ["error", { "allow": ["error", "warn"] }]
+      }
+    },
+    {
+      "files": ["packages/api/src/**", "packages/worker/src/**"],
+      "rules": {
+        "no-console": "error"
       }
     }
   ]

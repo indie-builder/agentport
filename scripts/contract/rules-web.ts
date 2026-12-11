@@ -1,12 +1,18 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { isInTypePosition } from './ast-utils.js';
+import { isInTypePosition, nameOf } from './ast-utils.js';
 import type { ContractContext, RuleModule } from './context.js';
 
 const WEB_RULES = [
   'web-banned-primitive',
   'web-no-openui-react-ui',
+  'web-ui-sdk-subpath-only',
+  'web-use-zod-form',
+  'web-no-nested-form',
+  'web-zustand-selector-required',
+  'web-protected-create-fan',
+  'web-markdown-clobber-prefix',
   'lucide-icon-size',
   'web-hardcoded-hex',
   'web-hardcoded-color-fn',
@@ -50,9 +56,28 @@ function readCssToken(ctx: ContractContext, css: string, name: string) {
 }
 
 function checkWebFiles(ctx: ContractContext): void {
-  const [chkPrim, chkOpenUi, chkIcon, chkHex, chkColorFn, chkTokenScope, chkBtn, chkStor, chkDark, chkTransAll] = [
+  const [
+    chkPrim,
+    chkOpenUi,
+    chkUiSdkSubpath,
+    chkUseZodForm,
+    chkNoNestedForm,
+    chkZustandSelector,
+    chkIcon,
+    chkHex,
+    chkColorFn,
+    chkTokenScope,
+    chkBtn,
+    chkStor,
+    chkDark,
+    chkTransAll,
+  ] = [
     'web-banned-primitive',
     'web-no-openui-react-ui',
+    'web-ui-sdk-subpath-only',
+    'web-use-zod-form',
+    'web-no-nested-form',
+    'web-zustand-selector-required',
     'lucide-icon-size',
     'web-hardcoded-hex',
     'web-hardcoded-color-fn',
@@ -65,6 +90,10 @@ function checkWebFiles(ctx: ContractContext): void {
   if (
     !chkPrim &&
     !chkOpenUi &&
+    !chkUiSdkSubpath &&
+    !chkUseZodForm &&
+    !chkNoNestedForm &&
+    !chkZustandSelector &&
     !chkIcon &&
     !chkHex &&
     !chkColorFn &&
@@ -78,7 +107,7 @@ function checkWebFiles(ctx: ContractContext): void {
 
   for (const file of ctx.webFiles) {
     const dp = ctx.rel(file);
-    if (chkPrim || chkOpenUi) {
+    if (chkPrim || chkOpenUi || chkUiSdkSubpath) {
       for (const imp of ctx.getModuleImports(file)) {
         if (
           chkPrim &&
@@ -93,6 +122,12 @@ function checkWebFiles(ctx: ContractContext): void {
           ctx.report(
             'web-no-openui-react-ui',
             `${dp}:${imp.line}: 禁止引入 ${imp.specifier}（改用 packages/web/src/openui/ 或 @openuidev/react-lang）`,
+          );
+        }
+        if (chkUiSdkSubpath && imp.specifier === '@ui-sdk/react') {
+          ctx.report(
+            'web-ui-sdk-subpath-only',
+            `${dp}:${imp.line}: 禁止从 '@ui-sdk/react' 根入口导入（改用子路径 @ui-sdk/react/<component>）`,
           );
         }
       }
@@ -126,37 +161,6 @@ function checkWebFiles(ctx: ContractContext): void {
           ctx.report('web-hardcoded-hex', `${dp}:${ctx.lineAt(src, m.index)}: 硬编码色值 ${m[0]}（用 @theme token）`);
       }
     }
-    const stripped =
-      (chkBtn && src.includes('buttonVariants')) || chkDark || chkTransAll || chkColorFn || chkTokenScope
-        ? ctx.readStripped(file)
-        : '';
-    if (chkBtn && stripped.includes('buttonVariants') && (stripped.includes('${') || stripped.includes('+'))) {
-      const lines = new Set<number>();
-      const isBtnCall = (n: { type: string; callee?: { type: string; name?: string } }) =>
-        (n.type === 'CallExpression' || n.type === 'OptionalCallExpression') &&
-        n.callee?.type === 'Identifier' &&
-        n.callee.name === 'buttonVariants';
-      ctx.traverseAst(file, {
-        TemplateLiteral({ node }) {
-          for (const e of node.expressions) {
-            if (isBtnCall(e) || src.slice(e.start ?? 0, e.end ?? 0).includes('buttonVariants(')) {
-              lines.add(node.loc?.start.line ?? 0);
-            }
-          }
-        },
-        BinaryExpression({ node }) {
-          if (node.operator === '+' && (isBtnCall(node.left) || isBtnCall(node.right))) {
-            lines.add(node.loc?.start.line ?? 0);
-          }
-        },
-      });
-      for (const line of [...lines].sort((a, b) => a - b)) {
-        ctx.report(
-          'button-variants-concat',
-          `${dp}:${line}: 拼接 buttonVariants 类名（改用 cn(buttonVariants(...), ...)（见 packages/web/src/lib/cn.ts））`,
-        );
-      }
-    }
     if (chkStor && dp !== 'packages/web/src/lib/storage.ts' && src.includes('localStorage')) {
       for (const m of src.matchAll(/\bwindow\.localStorage\b|\blocalStorage\./g)) {
         if (m.index !== undefined)
@@ -166,13 +170,43 @@ function checkWebFiles(ctx: ContractContext): void {
           );
       }
     }
+    const maybeBtn = chkBtn && src.includes('buttonVariants');
+    const maybeZodForm =
+      chkUseZodForm && dp !== 'packages/web/src/lib/use-zod-form.ts' && src.includes('react-hook-form');
+    const maybeNestedForm = chkNoNestedForm && src.includes('<form');
+    const maybeZustand = chkZustandSelector && src.includes('useChatStore');
+    const stripped =
+      maybeBtn ||
+      maybeZodForm ||
+      maybeNestedForm ||
+      maybeZustand ||
+      chkDark ||
+      chkTransAll ||
+      chkColorFn ||
+      chkTokenScope
+        ? ctx.readStripped(file)
+        : '';
+
+    const needBtn =
+      maybeBtn && stripped.includes('buttonVariants') && (stripped.includes('${') || stripped.includes('+'));
+    const needZodForm = maybeZodForm && stripped.includes('react-hook-form');
+    const needNestedForm = maybeNestedForm && stripped.includes('<form');
+    const needZustand = maybeZustand && stripped.includes('useChatStore');
     const needDark = chkDark && /dark:[a-z0-9![(\-@*]/i.test(stripped);
     const needTransAll = chkTransAll && transitionAllRe.test(stripped);
     const needColorFn = chkColorFn && !file.includes('/components/ui/') && colorFnRe.test(stripped);
     const forbidBadgeAccent = chkTokenScope && !badgeAccentAllowed.has(dp) && badgeAccentRe.test(stripped);
     const forbidChartRuns =
       chkTokenScope && !chartRunsAllowed.has(dp) && !/chart/i.test(dp) && chartRunsRe.test(stripped);
-    if (needDark || needTransAll || needColorFn || forbidBadgeAccent || forbidChartRuns) {
+    const needLiterals = needDark || needTransAll || needColorFn || forbidBadgeAccent || forbidChartRuns;
+
+    if (needBtn || needZodForm || needNestedForm || needZustand || needLiterals) {
+      const btnLines = new Set<number>();
+      let formDepth = 0;
+      const isBtnCall = (n: { type: string; callee?: { type: string; name?: string } }) =>
+        (n.type === 'CallExpression' || n.type === 'OptionalCallExpression') &&
+        n.callee?.type === 'Identifier' &&
+        n.callee.name === 'buttonVariants';
       const checkLiteral = (val: string, line: number) => {
         if (needDark && webDarkVariantRe.test(val)) {
           ctx.report('web-no-dark-variant', `${dp}:${line}: 禁止使用 dark: 变体类（本项目仅亮色，删除无用 dark: 类）`);
@@ -205,15 +239,77 @@ function checkWebFiles(ctx: ContractContext): void {
           );
         }
       };
+
       ctx.traverseAst(file, {
+        ImportDeclaration({ node }) {
+          if (!needZodForm || node.importKind === 'type' || node.source.value !== 'react-hook-form') return;
+          for (const s of node.specifiers) {
+            if (s.type === 'ImportSpecifier' && s.importKind !== 'type' && nameOf(s.imported) === 'useForm') {
+              ctx.report(
+                'web-use-zod-form',
+                `${dp}:${s.loc?.start.line ?? node.loc?.start.line ?? 0}: 禁止直接从 'react-hook-form' 导入 useForm（改用 packages/web/src/lib/use-zod-form.ts 的 useZodForm）`,
+              );
+            }
+          }
+        },
+        JSXElement: {
+          enter(path) {
+            if (!needNestedForm) return;
+            const name = path.node.openingElement.name;
+            if (name.type === 'JSXIdentifier' && name.name === 'form') {
+              if (formDepth > 0) {
+                ctx.report(
+                  'web-no-nested-form',
+                  `${dp}:${path.node.loc?.start.line ?? 0}: 禁止在 <form> 内嵌套 <form>（将内层或外层改为非表单容器，或拆出独立表单组件）`,
+                );
+              }
+              formDepth += 1;
+            }
+          },
+          exit(path) {
+            if (!needNestedForm) return;
+            const name = path.node.openingElement.name;
+            if (name.type === 'JSXIdentifier' && name.name === 'form') formDepth -= 1;
+          },
+        },
+        'CallExpression|OptionalCallExpression'({ node }) {
+          if (!needZustand || node.arguments.length !== 0) return;
+          const callee = ctx.unwrapExpression(node.callee);
+          if (callee?.type === 'Identifier' && callee.name === 'useChatStore') {
+            ctx.report(
+              'web-zustand-selector-required',
+              `${dp}:${node.loc?.start.line ?? 0}: 调用 useChatStore() 时禁止无参全量订阅（必须传入原子选择器，例如 useChatStore((s) => s.xxx) 或 useShallow）`,
+            );
+          }
+        },
+        TemplateLiteral({ node }) {
+          if (!needBtn) return;
+          for (const e of node.expressions) {
+            if (isBtnCall(e) || src.slice(e.start ?? 0, e.end ?? 0).includes('buttonVariants(')) {
+              btnLines.add(node.loc?.start.line ?? 0);
+            }
+          }
+        },
+        BinaryExpression({ node }) {
+          if (needBtn && node.operator === '+' && (isBtnCall(node.left) || isBtnCall(node.right))) {
+            btnLines.add(node.loc?.start.line ?? 0);
+          }
+        },
         StringLiteral(path) {
-          if (!isInTypePosition(path)) checkLiteral(path.node.value, path.node.loc?.start.line ?? 0);
+          if (needLiterals && !isInTypePosition(path)) checkLiteral(path.node.value, path.node.loc?.start.line ?? 0);
         },
         TemplateElement(path) {
-          if (!isInTypePosition(path))
+          if (needLiterals && !isInTypePosition(path))
             checkLiteral(path.node.value.cooked ?? path.node.value.raw, path.node.loc?.start.line ?? 0);
         },
       });
+
+      for (const line of [...btnLines].sort((a, b) => a - b)) {
+        ctx.report(
+          'button-variants-concat',
+          `${dp}:${line}: 拼接 buttonVariants 类名（改用 cn(buttonVariants(...), ...)（见 packages/web/src/lib/cn.ts））`,
+        );
+      }
     }
   }
 }
@@ -309,10 +405,55 @@ function checkStyles(ctx: ContractContext): void {
   }
 }
 
+function checkProtectedWebFiles(ctx: ContractContext): void {
+  if (ctx.hasRule('web-protected-create-fan')) {
+    const dp = 'packages/web/src/pages/agents/agents-page.tsx';
+    const file = join(ctx.root, dp);
+    if (!existsSync(file)) {
+      ctx.report(
+        'web-protected-create-fan',
+        `${dp}: 缺少受保护的创建入口页面（必须保留 agent-create-fan、新建专家 与 创建数字分身 双入口卡片）`,
+      );
+    } else {
+      const src = ctx.readStripped(file);
+      const bodyStart = src.indexOf('<PageBody');
+      const fanStart = src.indexOf('agent-create-fan', bodyStart >= 0 ? bodyStart : 0);
+      const endCandidates =
+        fanStart >= 0 ? [src.indexOf('</>', fanStart), src.indexOf('</ul>', fanStart)].filter((i) => i > fanStart) : [];
+      const fanEnd = endCandidates.length ? Math.min(...endCandidates) : src.length;
+      const fanBlock = fanStart >= 0 ? src.slice(fanStart, fanEnd) : '';
+      for (const token of ['agent-create-fan', '新建专家', '创建数字分身']) {
+        if (!fanBlock.includes(token)) {
+          ctx.report(
+            'web-protected-create-fan',
+            `${dp}: 缺少受保护的创建入口标记 "${token}"（禁止删除或合并 新建专家 / 创建数字分身 双入口卡片）`,
+          );
+        }
+      }
+    }
+  }
+  if (ctx.hasRule('web-markdown-clobber-prefix')) {
+    const dp = 'packages/web/src/components/markdown.tsx';
+    const file = join(ctx.root, dp);
+    if (!existsSync(file)) {
+      ctx.report(
+        'web-markdown-clobber-prefix',
+        `${dp}: 缺少 Markdown 组件文件，无法校验 clobberPrefix: ''（必须保留以防 rehype-sanitize 破坏 TOC 锚点）`,
+      );
+    } else if (!/clobberPrefix\s*:\s*(['"])\1/.test(ctx.readStripped(file))) {
+      ctx.report(
+        'web-markdown-clobber-prefix',
+        `${dp}: rehype-sanitize 配置必须保留 clobberPrefix: ''（防止破坏 Markdown TOC 锚点）`,
+      );
+    }
+  }
+}
+
 export const webRulesModule: RuleModule = {
   rules: WEB_RULES,
   run(ctx) {
     checkWebFiles(ctx);
+    checkProtectedWebFiles(ctx);
     checkStyles(ctx);
   },
 };

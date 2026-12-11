@@ -72,6 +72,26 @@ const isTsConfig = (f: string) =>
   /^tsconfig(?:\.[^/]+)?\.json$/.test(f) || /^packages\/[^/]+\/tsconfig(?:\.[^/]+)?\.json$/.test(f);
 export const isTypeAwareInput = (f: string) =>
   isTsConfig(f) || /^packages\/[^/]+\/package\.json$/.test(f) || f === 'packages/core/src/generated/openui.spec.json';
+export const isContractExtraInput = (f: string) =>
+  f === 'infra/wren-runtime/app.py' ||
+  f === 'skills-lock.json' ||
+  f.startsWith('.agents/skills/') ||
+  f.startsWith('.claude/skills/') ||
+  f === 'package-lock.json' ||
+  f === 'pnpm-lock.yaml' ||
+  f === 'yarn.lock' ||
+  f === 'npm-shrinkwrap.json' ||
+  f === '.pre-commit-config.yaml' ||
+  f === '.husky' ||
+  f.startsWith('.husky/') ||
+  f === '.lefthook' ||
+  f.startsWith('.lefthook/') ||
+  f === '.lefthook.yml' ||
+  f === '.lefthook.yaml' ||
+  f === 'lefthook.yml' ||
+  f === 'lefthook.yaml' ||
+  /^packages\/[^/]+\/test\//.test(f) ||
+  /\.(?:test|spec)\.[^/]+$/.test(f);
 
 export function parseCiArgs(argv: readonly string[]): CiOptions {
   const o: CiOptions = {
@@ -333,7 +353,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
         changedFiles.includes('Dockerfile') ||
         changedFiles.includes('docker-compose.yml') ||
         changedFiles.includes('scripts/check-project-contract.mjs') ||
-        changedFiles.some((f) => f.startsWith('scripts/contract/')),
+        changedFiles.some((f) => f.startsWith('scripts/contract/') || isContractExtraInput(f)),
       { exec: bunExec('scripts/check-project-contract.mjs') },
     ),
     mk('lint:db', ['run', 'lint:db'], dbActive, {
@@ -375,7 +395,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
       fullRun ||
         changedFiles.some((f) => f.toLowerCase().endsWith('.md')) ||
         changedFiles.includes('scripts/check-docs.mjs') ||
-        deleted.some((f) => /^(?:packages|scripts|tests)\//.test(f)),
+        deleted.some((f) => /^(?:packages|scripts|tests|docs|formal)\//.test(f)),
       { exec: bunExec('scripts/check-docs.mjs') },
     ),
     mk('emit:dist', ['scripts/emit-backend-dist.ts'], emitDistActive, {

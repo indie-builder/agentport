@@ -132,7 +132,7 @@ for (const r of results) {
   console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.label}  —  ${r.detail}`);
 }
 if (failed) {
-  console.log(`\n${failed} 项未通过：按 docs/OPENUI-UPGRADE.md 处理。`);
+  console.log(`\n${failed} 项未通过：按 docs/ARCHITECTURE.md#生成式-uiopenui接入与升级 处理。`);
   process.exit(1);
 }
 console.log('\nspec、官方元数据与兼容范围一致。');
