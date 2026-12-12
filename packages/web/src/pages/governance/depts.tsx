@@ -1,4 +1,4 @@
-import * as S from '@agentport/shared';
+import { type Department, departmentInputSchema, departmentMembersInputSchema } from '@agentport/shared';
 import { Pencil, Trash2, Users } from 'lucide-react';
 import { type RefObject, useRef, useState } from 'react';
 
@@ -21,7 +21,7 @@ import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
 import { dateCell, GovList, mkCols } from './budgets.js';
 
-const managersOf = (d: S.Department) =>
+const managersOf = (d: Department) =>
   d.members
     .filter((m) => m.isManager)
     .map((m) => m.name)
@@ -33,7 +33,7 @@ function DepartmentMembersSheet({
   onClose,
   triggerRef,
 }: {
-  department: S.Department;
+  department: Department;
   canManage: boolean;
   onClose: () => void;
   triggerRef: RefObject<HTMLElement | null>;
@@ -41,7 +41,7 @@ function DepartmentMembersSheet({
   const save = Q.useSetDepartmentMembers();
   const [query, setQuery] = useState('');
   const accounts = Q.useGovernanceIdentities(useDebouncedValue(canManage ? query.trim() : '', 300), canManage);
-  const { watch, setValue, handleSubmit, formState } = useZodForm(S.departmentMembersInputSchema, {
+  const { watch, setValue, handleSubmit, formState } = useZodForm(departmentMembersInputSchema, {
     defaultValues: { members: department.members.map(({ businessId, isManager }) => ({ businessId, isManager })) },
   });
   const members = watch('members');
@@ -231,13 +231,13 @@ export function DepartmentsSection({
   const create = Q.useCreateDepartment();
   const update = Q.useUpdateDepartment();
   const remove = Q.useDeleteDepartment();
-  const insp = useInspector<S.Department>();
-  const [renaming, setRenaming] = useState<S.Department | null>(null);
-  const [deleting, setDeleting] = useState<S.Department | null>(null);
+  const insp = useInspector<Department>();
+  const [renaming, setRenaming] = useState<Department | null>(null);
+  const [deleting, setDeleting] = useState<Department | null>(null);
   const rows = q.data ?? [];
   const activeDept = insp.item ? (rows.find((d) => d.id === insp.item?.id) ?? insp.item) : null;
 
-  const columns = mkCols<S.Department>([
+  const columns = mkCols<Department>([
     [
       'name',
       '部门',
@@ -314,7 +314,7 @@ export function DepartmentsSection({
               submitLabel={modal ? '保存' : '创建部门'}
               pendingLabel="正在保存…"
               draft="填写的内容会丢失。"
-              schema={S.departmentInputSchema}
+              schema={departmentInputSchema}
               defaultValues={{ name: modal?.name ?? '' }}
               onClose={() => (modal ? setRenaming(null) : onCreatingChange(false))}
               {...defined({ finalFocus: modal ? rowFocus.finalFocus : undefined })}

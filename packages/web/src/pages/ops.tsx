@@ -1,10 +1,10 @@
 import type { AgentSummary, CursorPage, Schedule, ScheduleInput, ScheduleRun } from '@agentport/shared';
-import * as SH from '@agentport/shared';
+import { DEFAULT_TIMEZONE, scheduleInputSchema, scheduleMissedPolicySchema } from '@agentport/shared';
 import { type InfiniteData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react';
-import type { UseFormReturn } from 'react-hook-form';
+import { type UseFormReturn, Watch } from 'react-hook-form';
 import { z } from 'zod';
 
 import { AgentPicker } from '../components/agent/agent-picker.js';
@@ -66,7 +66,7 @@ const decodeCron = (cron: string) => {
   return serializeCron(frequency, time, weekdays) === cron ? { frequency, time, weekdays } : null;
 };
 
-const sh = SH.scheduleInputSchema.shape;
+const sh = scheduleInputSchema.shape;
 const scheduleSchema = z
   .object({
     agentId: sh.agentId,
@@ -74,7 +74,7 @@ const scheduleSchema = z
     prompt: sh.prompt,
     cron: z.string(),
     timezone: sh.timezone.unwrap(),
-    missedPolicy: SH.scheduleMissedPolicySchema,
+    missedPolicy: scheduleMissedPolicySchema,
     enabled: z.boolean(),
     frequency: z.enum(['daily', 'weekly', 'custom']),
     time: z.string(),
@@ -95,7 +95,7 @@ const EMPTY_FORM: FormValues = {
   agentId: '',
   name: '',
   cron: '',
-  timezone: SH.DEFAULT_TIMEZONE,
+  timezone: DEFAULT_TIMEZONE,
   missedPolicy: 'skip',
   prompt: '',
   enabled: true,
@@ -520,11 +520,8 @@ function ScheduleDialog({
       onSubmit={onSubmit}
     >
       {(form, { pending }) => {
-        const w = form.watch();
         const fp = { control: form.control, disabled: pending };
         const sp = { ...fp, className: 'min-w-0' };
-        const tzChoices =
-          w.timezone && !KNOWN_TZ.has(w.timezone) ? [{ value: w.timezone, label: w.timezone }, ...TZ_OPTS] : TZ_OPTS;
         const reload = async () => {
           if (!schedule || pending) return;
           setReloading(true);
@@ -603,7 +600,7 @@ function ScheduleDialog({
                   {(f, m) => (
                     <AgentPicker
                       triggerVariant="field"
-                      agent={agents.find((a) => a.id === w.agentId) ?? null}
+                      agent={agents.find((a) => a.id === f.value) ?? null}
                       agentId={f.value}
                       agentOptions={agentOptions}
                       truncated={truncated}
@@ -621,76 +618,86 @@ function ScheduleDialog({
                   )}
                 </FD.FormField>
               </F.FieldGroup>
-              <F.FieldSet variant="aside" className="w-full gap-5 @min-[800px]:self-start">
-                <F.FieldLegend className="mb-0 flex h-8 items-center">执行计划</F.FieldLegend>
-                <F.FieldGroup className="gap-5">
-                  <div className={cn('grid gap-3', w.frequency === 'custom' ? 'grid-cols-1' : 'grid-cols-2')}>
-                    <FD.SelectField {...sp} name="frequency" label="频率" options={FREQ_OPTS} />
-                    {w.frequency !== 'custom' && (
-                      <FD.FormField {...sp} name="time" label="时间" required>
-                        {(f, m) => (
-                          <TimeInput
-                            controller={timeCtrl}
-                            ref={(n) => f.ref(n ? { focus: () => timeCtrl.focus() } : null)}
-                            hourCycle={24}
-                            value={f.value || null}
-                            onValueChange={(n) => f.onChange(n ?? '')}
-                            onBlur={(e) => !isInside(e) && f.onBlur()}
-                            disabled={pending}
+              <Watch
+                control={form.control}
+                name={['frequency', 'timezone']}
+                render={([frequency, timezone]) => {
+                  const tzChoices =
+                    timezone && !KNOWN_TZ.has(timezone) ? [{ value: timezone, label: timezone }, ...TZ_OPTS] : TZ_OPTS;
+                  return (
+                    <F.FieldSet variant="aside" className="w-full gap-5 @min-[800px]:self-start">
+                      <F.FieldLegend className="mb-0 flex h-8 items-center">执行计划</F.FieldLegend>
+                      <F.FieldGroup className="gap-5">
+                        <div className={cn('grid gap-3', frequency === 'custom' ? 'grid-cols-1' : 'grid-cols-2')}>
+                          <FD.SelectField {...sp} name="frequency" label="频率" options={FREQ_OPTS} />
+                          {frequency !== 'custom' && (
+                            <FD.FormField {...sp} name="time" label="时间" required>
+                              {(f, m) => (
+                                <TimeInput
+                                  controller={timeCtrl}
+                                  ref={(n) => f.ref(n ? { focus: () => timeCtrl.focus() } : null)}
+                                  hourCycle={24}
+                                  value={f.value || null}
+                                  onValueChange={(n) => f.onChange(n ?? '')}
+                                  onBlur={(e) => !isInside(e) && f.onBlur()}
+                                  disabled={pending}
+                                  required
+                                  {...a11y(m)}
+                                />
+                              )}
+                            </FD.FormField>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <FD.SelectField {...sp} name="timezone" label="时区" options={tzChoices} />
+                          <FD.SelectField {...sp} name="missedPolicy" label="错过触发" options={MISSED_OPTS} />
+                        </div>
+                        {frequency === 'weekly' && (
+                          <FD.FormField {...fp} name="weekdays" label="星期" required>
+                            {(f, m) => (
+                              <ToggleGroup
+                                ref={f.ref}
+                                multiple
+                                size="icon"
+                                spacing={2}
+                                tabIndex={-1}
+                                value={f.value}
+                                onValueChange={(n) => {
+                                  firstWeekly.current = false;
+                                  f.onChange(n);
+                                }}
+                                onBlur={f.onBlur}
+                                disabled={pending}
+                                aria-label="星期"
+                                {...a11y(m)}
+                                className="flex-wrap"
+                              >
+                                {WEEKDAYS.map(([val, label, name]) => (
+                                  <ToggleGroupItem key={val} value={val} aria-label={name}>
+                                    {label}
+                                  </ToggleGroupItem>
+                                ))}
+                              </ToggleGroup>
+                            )}
+                          </FD.FormField>
+                        )}
+                        {frequency === 'custom' && (
+                          <FD.FormField
+                            {...fp}
+                            name="cron"
+                            label="cron"
                             required
-                            {...a11y(m)}
+                            mono
+                            placeholder="0 9 * * *"
+                            description="五段：分 时 日 月 周，按任务时区解析；切换频率会替换此表达式。"
                           />
                         )}
-                      </FD.FormField>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <FD.SelectField {...sp} name="timezone" label="时区" options={tzChoices} />
-                    <FD.SelectField {...sp} name="missedPolicy" label="错过触发" options={MISSED_OPTS} />
-                  </div>
-                  {w.frequency === 'weekly' && (
-                    <FD.FormField {...fp} name="weekdays" label="星期" required>
-                      {(f, m) => (
-                        <ToggleGroup
-                          ref={f.ref}
-                          multiple
-                          size="icon"
-                          spacing={2}
-                          tabIndex={-1}
-                          value={f.value}
-                          onValueChange={(n) => {
-                            firstWeekly.current = false;
-                            f.onChange(n);
-                          }}
-                          onBlur={f.onBlur}
-                          disabled={pending}
-                          aria-label="星期"
-                          {...a11y(m)}
-                          className="flex-wrap"
-                        >
-                          {WEEKDAYS.map(([val, label, name]) => (
-                            <ToggleGroupItem key={val} value={val} aria-label={name}>
-                              {label}
-                            </ToggleGroupItem>
-                          ))}
-                        </ToggleGroup>
-                      )}
-                    </FD.FormField>
-                  )}
-                  {w.frequency === 'custom' && (
-                    <FD.FormField
-                      {...fp}
-                      name="cron"
-                      label="cron"
-                      required
-                      mono
-                      placeholder="0 9 * * *"
-                      description="五段：分 时 日 月 周，按任务时区解析；切换频率会替换此表达式。"
-                    />
-                  )}
-                  <FD.SwitchField {...fp} name="enabled" label="启用" />
-                </F.FieldGroup>
-              </F.FieldSet>
+                        <FD.SwitchField {...fp} name="enabled" label="启用" />
+                      </F.FieldGroup>
+                    </F.FieldSet>
+                  );
+                }}
+              />
             </div>
             <ConfirmDialog
               open={reloadDlg.open}

@@ -66,10 +66,19 @@ async function loadCfg() {
   return { configPath, config: await readCliConfig(configPath) };
 }
 
+function clientTransportOpts(s: Ctx['s']) {
+  const timeoutMs = parseIntOpt(s('timeout'), '--timeout', 1);
+  const maxRetries = parseIntOpt(s('max-retries'), '--max-retries', 0);
+  return {
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(maxRetries !== undefined ? { maxRetries } : {}),
+  };
+}
+
 async function createClient(s: Ctx['s']): Promise<AgentportClient> {
   const { configPath, config } = await loadCfg();
   const auth = resolveAuth({ url: s('url'), token: s('token'), profile: s('profile'), config, configPath });
-  return new AgentportClient({ baseUrl: auth.url, apiKey: auth.token });
+  return new AgentportClient({ baseUrl: auth.url, apiKey: auth.token, ...clientTransportOpts(s) });
 }
 
 const cmd = (
@@ -97,9 +106,9 @@ const apiCmd = (
 const GLOBAL_OPTIONS: OptionDefs = {
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
-  ...parseOpts('json?,url,token,profile'),
+  ...parseOpts('json?,url,token,profile,timeout,max-retries'),
 };
-const GLOBAL_VALUE_FLAGS = new Set(['--url', '--token', '--profile']);
+const GLOBAL_VALUE_FLAGS = new Set(['--url', '--token', '--profile', '--timeout', '--max-retries']);
 
 function parseIntOpt(raw: string | undefined, name: string, min: 0 | 1): number | undefined {
   if (raw === undefined) return undefined;
@@ -185,7 +194,8 @@ const COMMANDS: readonly CommandSpec[] = [
       const token = rawToken.trim();
       const profile = s('profile')?.trim() || DEFAULT_PROFILE;
       const noVerify = b('no-verify');
-      if (!noVerify) await new AgentportClient({ baseUrl: url, apiKey: token }).agents.list({ limit: 1 });
+      if (!noVerify)
+        await new AgentportClient({ baseUrl: url, apiKey: token, ...clientTransportOpts(s) }).agents.list({ limit: 1 });
       const { configPath, config } = await loadCfg();
       config.activeProfile = profile;
       config.profiles[profile] = { url, token };
@@ -241,12 +251,18 @@ const COMMANDS: readonly CommandSpec[] = [
   ),
   apiCmd(
     'runs create',
-    '<agentId> [<message>] [--message-file <path|->] [--conversation <id>] [--metadata k=v] [--idempotency-key <k>] [--stream]',
+    '<agentId> [<message>] [--message-file <path|->] [--conversation <id>] [--metadata k=v] [--idempotency-key <k>] [--stream | --wait] [--expand messages,outputs] [--poll-interval <ms>]',
     '发起一次专家运行（自动携带 Idempotency-Key）',
     async ({ s, b, arr, msgPair, json, c }) => {
       const [agentId, message] = await msgPair(
         'agentport runs create <agentId> [<message> | --message-file <path|->] [options]',
       );
+      const stream = b('stream');
+      const wait = b('wait');
+      if (stream && wait) throw new Error('--stream 与 --wait 不能同时使用');
+      const expand = parseExpandOpt(s('expand'));
+      const timeoutMs = parseIntOpt(s('timeout'), '--timeout', 1);
+      const pollIntervalMs = parseIntOpt(s('poll-interval'), '--poll-interval', 1);
       const metadata = parseMetadata(arr('metadata'));
       const conversationId = s('conversation');
       const { data, requestId, idempotencyKey, replayed } = await c.runs.create(
@@ -259,7 +275,16 @@ const COMMANDS: readonly CommandSpec[] = [
         { idempotencyKey: s('idempotency-key') },
       );
       const summary = { ...data, requestId, idempotencyKey, replayed };
-      if (!b('stream')) {
+      if (wait) {
+        if (!json)
+          errOut(`Run ${data.runId} (${data.status}) [conversation=${data.conversationId}, replayed=${replayed}]`);
+        const run = await withSignal((signal) =>
+          c.runs.wait(data.runId, { expand, timeoutMs, pollIntervalMs, signal }),
+        );
+        printRunDetail(run, json);
+        return run.status === 'succeeded' ? 0 : 1;
+      }
+      if (!stream) {
         const { runId, conversationId: cid, status } = data;
         return outKv(summary, json, {
           runId,
@@ -274,7 +299,7 @@ const COMMANDS: readonly CommandSpec[] = [
       else errOut(`Run ${data.runId} (${data.status}) [conversation=${data.conversationId}, replayed=${replayed}]`);
       return withSignal((signal) => streamRunToOutput(c.runs.streamEvents(data.runId, { signal }), json));
     },
-    'message-file,conversation,metadata*,idempotency-key,stream?',
+    'message-file,conversation,metadata*,idempotency-key,stream?,wait?,expand,poll-interval',
   ),
   apiCmd(
     'runs list',
@@ -338,7 +363,7 @@ const COMMANDS: readonly CommandSpec[] = [
       printRunDetail(run, json);
       return run.status === 'succeeded' ? 0 : 1;
     },
-    'expand,timeout,poll-interval',
+    'expand,poll-interval',
   ),
   apiCmd(
     'runs download',
@@ -510,7 +535,7 @@ const serializeCommand = (c: CommandSpec) => ({
 });
 
 const formatGlobalHelp = (version: string) =>
-  `agentport CLI v${version}\n\nUsage:\n  agentport <command> [options]\n\nCommands:\n${COMMANDS.map((c) => `  ${c.path.join(' ').padEnd(18)} ${c.summary}`).join('\n')}\n\nGlobal Options:\n  --url <url>        服务端地址（优先于 AGENTPORT_URL 与配置文件）\n  --token <atk_...>  API token（优先于 AGENTPORT_TOKEN 与配置文件）\n  --profile <name>   使用的配置 profile\n  --json             以 JSON / NDJSON 格式输出结果到 stdout（与 --help 联用输出命令结构）\n  -h, --help         显示帮助信息\n  -v, --version      显示版本号`;
+  `agentport CLI v${version}\n\nUsage:\n  agentport <command> [options]\n\nCommands:\n${COMMANDS.map((c) => `  ${c.path.join(' ').padEnd(18)} ${c.summary}`).join('\n')}\n\nGlobal Options:\n  --url <url>        服务端地址（优先于 AGENTPORT_URL 与配置文件）\n  --token <atk_...>  API token（优先于 AGENTPORT_TOKEN 与配置文件）\n  --profile <name>   使用的配置 profile\n  --timeout <ms>     请求或等待超时时间（毫秒，正整数）\n  --max-retries <n>  可重试请求最大重试次数（非负整数）\n  --json             以 JSON / NDJSON 格式输出结果到 stdout（与 --help 联用输出命令结构）\n  -h, --help         显示帮助信息\n  -v, --version      显示版本号`;
 
 function matchCommand(argv: readonly string[]) {
   const pos: { i: number; v: string }[] = [];

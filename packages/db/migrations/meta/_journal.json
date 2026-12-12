@@ -57,6 +57,13 @@
       "when": 1797039768084,
       "tag": "0007_perf_hot_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797067315590,
+      "tag": "0008_perf_index_cleanup",
+      "breakpoints": true
     }
   ]
 }

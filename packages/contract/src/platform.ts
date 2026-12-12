@@ -3,7 +3,26 @@ import { z } from 'zod';
 
 import * as B from './base.js';
 
-const { arr, C, cInt, crudA, ep, id, int, ne, nStr, obj, ok, pageOf, pq, rwA, scopeA, str, voidOut } = B;
+const {
+  arr,
+  C,
+  cInt,
+  crudA,
+  ep,
+  int,
+  ne,
+  nStr,
+  obj,
+  ok,
+  pageOf,
+  pq,
+  rwA,
+  scopeA,
+  str,
+  typeIdObj,
+  typeIdParam,
+  voidOut,
+} = B;
 
 export const loginBodySchema = obj({
   username: z.string({ error: '请输入用户名' }).min(1, '请输入用户名').max(128, '用户名不能超过 128 个字符'),
@@ -58,13 +77,17 @@ export const governanceContract = {
       q: S.adminPageQuerySchema,
       ce: C,
       ue: C,
+      entity: 'department',
     }),
-    members: govM('PUT /departments/{id}/members', deptS, { p: id, b: S.departmentMembersInputSchema }),
+    members: govM('PUT /departments/{id}/members', deptS, {
+      p: typeIdParam('department'),
+      b: S.departmentMembersInputSchema,
+    }),
   },
   budgets: {
     list: govR('GET /budgets', pageOf(S.budgetStatusSchema), { q: S.adminPageQuerySchema }),
     upsert: govM('PUT /budgets', S.budgetStatusSchema, { b: S.budgetInputSchema }),
-    remove: govM('DELETE /budgets/{id}', voidOut, { p: id }),
+    remove: govM('DELETE /budgets/{id}', voidOut, { p: typeIdParam('budgetLimit') }),
   },
   resourceGrants: {
     list: govR('GET /resource-grants', arr(S.resourceGrantSchema), { q: resQ }),
@@ -96,7 +119,9 @@ export const governanceContract = {
 const sec = rwA('/security', 'security');
 const [secR, secM] = sec;
 export const securityContract = {
-  policies: crudA(sec, '/policies', S.contentPolicySchema, S.contentPolicyCreateSchema, S.contentPolicyUpdateSchema),
+  policies: crudA(sec, '/policies', S.contentPolicySchema, S.contentPolicyCreateSchema, S.contentPolicyUpdateSchema, {
+    entity: 'contentPolicy',
+  }),
   events: {
     list: secR('GET /events', pageOf(S.policyEventSchema), {
       q: pq.extend({ sourceKind: S.policySourceKindSchema.optional(), action: S.contentPolicyActionSchema.optional() }),
@@ -107,7 +132,7 @@ export const securityContract = {
       q: pq.extend({ status: S.policyApprovalStatusSchema.default('pending') }),
     }),
     decide: secM('POST /approvals/{id}/decision', S.policyApprovalSchema, {
-      p: id,
+      p: typeIdParam('policyApproval'),
       b: S.policyApprovalDecisionSchema,
       e: C,
     }),
@@ -116,7 +141,10 @@ export const securityContract = {
     list: secR('GET /violations', pageOf(S.violationCaseSchema), {
       q: pq.extend({ status: S.violationCaseStatusSchema.optional() }),
     }),
-    update: secM('PATCH /violations/{id}', S.violationCaseSchema, { p: id, b: S.violationCaseUpdateSchema }),
+    update: secM('PATCH /violations/{id}', S.violationCaseSchema, {
+      p: typeIdParam('violationCase'),
+      b: S.violationCaseUpdateSchema,
+    }),
   },
   toolPolicies: crudA(
     sec,
@@ -124,12 +152,14 @@ export const securityContract = {
     S.toolApprovalPolicySchema,
     S.toolApprovalPolicyCreateSchema,
     S.toolApprovalPolicyUpdateSchema,
+    { entity: 'toolApprovalPolicy' },
   ),
 };
 
 const [opsR, opsM] = rwA('', 'operations');
 const sch = rwA('/schedules', 'schedules');
 const [schR, schM] = sch;
+const schP = typeIdParam('schedule');
 export const opsContract = {
   attention: opsR('GET /attention', S.attentionSchema),
   retention: opsR('GET /retention', S.retentionSettingsSchema),
@@ -138,12 +168,16 @@ export const opsContract = {
     ...crudA(sch, '', S.scheduleSchema, S.scheduleInputSchema, S.schedulePatchSchema, {
       q: pq,
       ue: ['CONFLICT_STALE'],
+      entity: 'schedule',
     }),
-    runs: schR('GET /{id}/runs', arr(S.scheduleRunSchema), { p: id, q: obj({ limit: cInt(1, 50, 20) }) }),
-    retry: schM('POST:201 /{id}/runs/{runId}/retry', S.scheduleRunSchema, { p: B.idObj('id runId'), e: C }),
+    runs: schR('GET /{id}/runs', arr(S.scheduleRunSchema), { p: schP, q: obj({ limit: cInt(1, 50, 20) }) }),
+    retry: schM('POST:201 /{id}/runs/{runId}/retry', S.scheduleRunSchema, {
+      p: typeIdObj({ id: 'schedule', runId: 'run' }),
+      e: C,
+    }),
   },
   agentStats: ep('GET /agents/{id}/stats', 'agents.read', S.agentStatsSchema, {
-    p: id,
+    p: typeIdParam('agent'),
     q: obj({ days: cInt(1, 365, 30) }),
   }),
 };
@@ -202,55 +236,60 @@ const unread = S.notificationUnreadCountSchema;
 export const notificationsContract = {
   list: nt('GET', S.notificationListSchema, { q: S.notificationListQuerySchema }),
   unreadCount: nt('GET /unread-count', unread, { empty: true }),
-  markRead: nt('POST /{id}/read', unread, { p: id }),
+  markRead: nt('POST /{id}/read', unread, { p: typeIdParam('notification') }),
   markAllRead: nt('POST /read-all', unread, { empty: true }),
 };
 
 const [intR, intM] = rwA('/integrations', 'integrations');
 const tokOut = S.apiTokenCreateResultSchema;
+const tokP = typeIdParam('apiToken');
+const whP = typeIdParam('webhookEndpoint');
 export const integrationsContract = {
   tokens: {
     list: intR('GET /tokens', pageOf(S.apiTokenSchema), { q: pq }),
     create: intM('POST:201 /tokens', tokOut, { b: S.apiTokenCreateInputSchema }),
-    rotate: intM('POST /tokens/{id}/rotate', tokOut, { p: id, b: S.apiTokenRotateInputSchema, e: C }),
-    revoke: intM('DELETE /tokens/{id}', voidOut, { p: id }),
+    rotate: intM('POST /tokens/{id}/rotate', tokOut, { p: tokP, b: S.apiTokenRotateInputSchema, e: C }),
+    revoke: intM('DELETE /tokens/{id}', voidOut, { p: tokP }),
   },
   webhooks: {
     list: intR('GET /webhooks', pageOf(S.webhookEndpointSchema), { q: pq }),
     create: intM('POST:201 /webhooks', S.webhookEndpointCreateResultSchema, { b: S.webhookEndpointCreateInputSchema }),
     update: intM('PATCH /webhooks/{id}', S.webhookEndpointSchema, {
-      p: id,
+      p: whP,
       b: S.webhookEndpointUpdateInputSchema,
       e: ['INVALID_URL', 'CONFLICT'],
     }),
     rotateSecret: intM('POST /webhooks/{id}/rotate-secret', S.webhookRotateSecretResultSchema, {
-      p: id,
+      p: whP,
       b: S.webhookRotateSecretInputSchema,
       e: C,
     }),
-    test: intM('POST /webhooks/{id}/test', S.webhookDeliverySchema, { p: id, empty: true, e: C }),
+    test: intM('POST /webhooks/{id}/test', S.webhookDeliverySchema, { p: whP, empty: true, e: C }),
     deliveries: intR('GET /webhooks/{id}/deliveries', pageOf(S.webhookDeliverySchema), {
-      p: id,
+      p: whP,
       q: S.webhookDeliveryListQuerySchema,
     }),
     redeliver: intM('POST /webhooks/{id}/deliveries/{deliveryId}/redeliver', S.webhookDeliverySchema, {
-      p: B.idObj('id deliveryId'),
+      p: typeIdObj({ id: 'webhookEndpoint', deliveryId: 'webhookDelivery' }),
       empty: true,
       e: C,
     }),
-    remove: intM('DELETE /webhooks/{id}', voidOut, { p: id }),
+    remove: intM('DELETE /webhooks/{id}', voidOut, { p: whP }),
   },
 };
 
 const mp = rwA('/model-providers', 'models', { e: ['INVALID_URL'] });
 export const modelProvidersContract = {
-  ...crudA(mp, '', S.modelProviderSchema, S.modelProviderCreateSchema, S.modelProviderUpdateSchema, { de: C }),
+  ...crudA(mp, '', S.modelProviderSchema, S.modelProviderCreateSchema, S.modelProviderUpdateSchema, {
+    de: C,
+    entity: 'modelProvider',
+  }),
   usage: mp[0]('GET /usage', arr(S.modelProviderUsageSchema)),
-  test: mp[1]('POST /{id}/test', S.modelProviderTestResultSchema, { p: id }),
+  test: mp[1]('POST /{id}/test', S.modelProviderTestResultSchema, { p: typeIdParam('modelProvider') }),
 };
 
 const CS_P = 'conversations.share';
-const osP = scopeA('/conversations/{id}/output-shares', CS_P, { p: obj({ id: S.outputOwnerIdSchema }) });
+const osP = scopeA('/conversations/{id}/output-shares', CS_P, { p: typeIdParam('conversation') });
 const pubSh = scopeA(
   '/public/output-shares/{id}',
   { kind: 'service', boundary: 'share-token', reason: 'public share authenticates with the link token, not a session' },
@@ -261,7 +300,7 @@ export const outputSharesContract = {
   list: osP('GET', B.itemsOf(S.outputShareSchema), {
     q: obj({ runId: S.outputOwnerIdSchema, path: S.outputPathSchema }),
   }),
-  revoke: ep('DELETE /output-shares/{id}', CS_P, voidOut, { p: shortIdP }),
+  revoke: ep('DELETE /output-shares/{id}', CS_P, voidOut, { p: typeIdParam('outputShare') }),
   publicMetadata: pubSh('GET', S.publicOutputShareSchema),
   publicContent: pubSh('GET /content', obj({ file: S.publicOutputShareSchema.shape.file, content: str })),
 };

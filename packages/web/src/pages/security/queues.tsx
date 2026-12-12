@@ -1,4 +1,16 @@
-import * as S from '@agentport/shared';
+import {
+  type ContentPolicyAction,
+  type ContentPolicyDirection,
+  type ContentPolicyMatchType,
+  type PolicyApproval,
+  type PolicyApprovalStatus,
+  type PolicySourceKind,
+  type ViolationCase,
+  type ViolationCaseStatus,
+  violationCaseStatusSchema,
+  violationCaseUpdateSchema,
+  type ViolationSeverity,
+} from '@agentport/shared';
 import { Link } from '@tanstack/react-router';
 import { ArrowUpRight, ShieldCheck } from 'lucide-react';
 import { type ComponentProps, type ReactNode, type RefObject, useState } from 'react';
@@ -31,42 +43,42 @@ type Pair = readonly [string, Tone];
 export type SecSearch = ReturnType<(typeof securitySearchSchema)['parse']>;
 export type SecCtx = { s: SecSearch; go: (p: Partial<SecSearch>) => void; backTo: string };
 
-export const DIR: Record<S.ContentPolicyDirection, string> = { inbound: '入站', outbound: '出站' };
-export const ACT: Record<S.ContentPolicyAction, Pair> = {
+export const DIR: Record<ContentPolicyDirection, string> = { inbound: '入站', outbound: '出站' };
+export const ACT: Record<ContentPolicyAction, Pair> = {
   block: ['拦截', 'danger'],
   redact: ['脱敏', 'default'],
   require_approval: ['人工审批', 'warn'],
 };
-export const MATCH: Record<S.ContentPolicyMatchType, string> = {
+export const MATCH: Record<ContentPolicyMatchType, string> = {
   keyword: '关键词',
   regex: '正则',
   secret: '密钥',
   pii: 'PII',
 };
-export const SRC: Record<S.PolicySourceKind, string> = {
+export const SRC: Record<PolicySourceKind, string> = {
   run_prompt: '运行输入',
   channel_message: '频道消息',
   model_request: '模型请求',
   assistant_output: '助手输出',
 };
-const APPR: Record<S.PolicyApprovalStatus, Pair> = {
+const APPR: Record<PolicyApprovalStatus, Pair> = {
   pending: ['待审批', 'warn'],
   approved: ['已批准', 'success'],
   rejected: ['已拒绝', 'danger'],
   expired: ['已过期', 'default'],
 };
-const VIOL: Record<S.ViolationCaseStatus, Pair> = {
+const VIOL: Record<ViolationCaseStatus, Pair> = {
   open: ['待处理', 'warn'],
   investigating: ['调查中', 'brand'],
   resolved: ['已解决', 'success'],
   dismissed: ['已忽略', 'default'],
 };
-const SEV: Record<S.ViolationSeverity, Pair> = {
+const SEV: Record<ViolationSeverity, Pair> = {
   low: ['低', 'default'],
   medium: ['中', 'warn'],
   high: ['高', 'danger'],
 };
-const SUBJ: Record<S.ViolationCase['subjectKind'], string> = { user: '用户', agent: '专家', channel: '频道' };
+const SUBJ: Record<ViolationCase['subjectKind'], string> = { user: '用户', agent: '专家', channel: '频道' };
 
 export const opts = (m: Record<string, string | Pair>, all?: string) => [
   ...(all ? [{ value: 'all', label: all }] : []),
@@ -318,12 +330,12 @@ export function ApprovalsSection({ canManage, ctx }: { canManage: boolean; ctx: 
   const insp = useLive(rows);
   const [note, setNote] = useState('');
   const [err, setErr] = useState<string | null>(null);
-  const open = (a: S.PolicyApproval, el: HTMLElement) => {
+  const open = (a: PolicyApproval, el: HTMLElement) => {
     setNote('');
     setErr(null);
     insp.open(a, el);
   };
-  const act = async (a: S.PolicyApproval, decision: 'approve' | 'reject') => {
+  const act = async (a: PolicyApproval, decision: 'approve' | 'reject') => {
     if (decide.isPending) return;
     setErr(null);
     try {
@@ -451,13 +463,13 @@ export function ApprovalsSection({ canManage, ctx }: { canManage: boolean; ctx: 
 }
 
 const violSchema = z.object({
-  status: S.violationCaseStatusSchema,
+  status: violationCaseStatusSchema,
   assigneeBusinessId: z.string().max(160),
-  resolution: S.violationCaseUpdateSchema.shape.resolution.unwrap().unwrap(),
+  resolution: violationCaseUpdateSchema.shape.resolution.unwrap().unwrap(),
 });
 
 function ViolationInspector(p: {
-  v: S.ViolationCase;
+  v: ViolationCase;
   canManage: boolean;
   backTo: string;
   triggerRef: RefObject<HTMLElement | null>;

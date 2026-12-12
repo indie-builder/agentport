@@ -65,7 +65,7 @@ function scopeSql(s: Scope): SQL {
   const wr = sql`exists (select 1 from knowledge_wiki_pages p where p.id = d.metadata ->> 'wikiPageId' and p.current_version_id = v.metadata ->> 'wikiVersionId' and ${K.readableWikiPageSql('p', baseId)})`;
   return sql`c.base_id = ${baseId} and c.enabled and d.current_version_id = c.version_id
     and ${K.readableDocumentSql('d')} and d.content_kind = any(${pgArr(q.kinds ?? ALL_KINDS, 'text')})
-    and coalesce(c.index_role, 'leaf') = 'leaf' and (d.content_kind = 'wiki' or (1 = 1 ${folderTagSql('d', q)}))
+    and c.index_role = 'leaf' and (d.content_kind = 'wiki' or (1 = 1 ${folderTagSql('d', q)}))
     and (d.content_kind <> 'wiki' or (${wr} ${wf})) ${s.imgOn ? sql`` : sql`and c.metadata -> 'image' is null`}`;
 }
 
@@ -314,7 +314,7 @@ export async function searchKnowledge(
       select c.version_id, c.parent_ordinal, c.content from knowledge_chunks c
       where c.version_id = any(${pgArr([...new Set(wanted.map((r) => r.version_id))], 'text')})
         and c.parent_ordinal = any(${pgArr([...new Set(wanted.map((r) => r.parent_ordinal))], 'int')})
-        and c.enabled and coalesce(c.index_role, 'leaf') = 'leaf' order by c.version_id, c.parent_ordinal, c.ordinal, c.id`);
+        and c.enabled and c.index_role = 'leaf' order by c.version_id, c.parent_ordinal, c.ordinal, c.id`);
     for (const r of pRows) {
       const k = `${r.version_id}:${r.parent_ordinal}`;
       parents.set(k, parents.has(k) ? `${parents.get(k)}\n\n${r.content}` : r.content);

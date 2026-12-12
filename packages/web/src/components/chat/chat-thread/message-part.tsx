@@ -168,7 +168,15 @@ function TextPart(p: {
   const largePlain =
     item.text.length > LARGE_CONTENT_CHARS &&
     !(msgOpenUi && !unavailablePersisted && (Boolean(resolvedUiProgram) || segments.some((s) => s.kind === 'openui')));
-  let offset = 0;
+  const segmentItems = useMemo(() => {
+    const out: { seg: (typeof segments)[number]; start: number }[] = [];
+    let offset = 0;
+    for (const seg of segments) {
+      out.push({ seg, start: offset });
+      offset += seg.text.length + 1;
+    }
+    return out;
+  }, [segments]);
 
   return (
     <div className="min-w-0">
@@ -178,9 +186,7 @@ function TextPart(p: {
         <Markdown text={segments[0].text} streaming={streaming} />
       ) : (
         <div className="flex min-w-0 flex-col gap-4">
-          {segments.map((seg) => {
-            const start = offset;
-            offset += seg.text.length + 1;
+          {segmentItems.map(({ seg, start }) => {
             if (seg.kind === 'markdown') return <Markdown key={`md-${start}`} text={seg.text} streaming={streaming} />;
             if (seg.blockKey === undefined) return null;
             const st = stateBlocks[seg.blockKey];

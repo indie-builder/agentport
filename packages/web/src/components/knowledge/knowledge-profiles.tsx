@@ -1,7 +1,13 @@
-import * as S from '@agentport/shared';
+import {
+  KNOWLEDGE_EMBEDDING_DIMENSIONS,
+  knowledgeBaseInputSchema,
+  knowledgeEmbeddingProtocolSchema,
+  knowledgeModelProfileKindSchema,
+  supportsKnowledgeImageVectors,
+} from '@agentport/shared';
 import { Cpu } from 'lucide-react';
 import { type KeyboardEvent, useEffect, useState } from 'react';
-import type { FieldPath, UseFormReturn } from 'react-hook-form';
+import { Controller, type FieldPath, type UseFormReturn, useWatch, Watch } from 'react-hook-form';
 import { z } from 'zod';
 
 import { errorMessage, type KnowledgeModelProfile } from '../../lib/api.js';
@@ -39,15 +45,15 @@ const PROTO_OPTS = [
   { value: 'openai', label: 'OpenAI' },
   { value: 'cohere_v2', label: 'Cohere v2' },
 ] as const;
-const DIM = S.KNOWLEDGE_EMBEDDING_DIMENSIONS;
+const DIM = KNOWLEDGE_EMBEDDING_DIMENSIONS;
 
 const profileSchema = z.object({
-  kind: S.knowledgeModelProfileKindSchema,
+  kind: knowledgeModelProfileKindSchema,
   name: z.string().trim().min(1, '请填写 profile 名称'),
   endpointUrl: z.string().trim().min(1, '请填写 Endpoint URL'),
   model: z.string().trim().min(1, '请填写模型 ID'),
   apiKey: z.string(),
-  protocol: S.knowledgeEmbeddingProtocolSchema,
+  protocol: knowledgeEmbeddingProtocolSchema,
   imageInput: z.boolean(),
   enabled: z.boolean(),
 });
@@ -80,10 +86,8 @@ function ProfileForm(p: {
   const [create, update] = [Q.useCreateKnowledgeModelProfile(), Q.useUpdateKnowledgeModelProfile()];
   const form = useZodForm(profileSchema, { defaultValues: defaultProfile(profile, lockedKind) });
   const c = form.control;
-  const [kind, protocol, model] = form.watch(['kind', 'protocol', 'model']);
+  const kind = useWatch({ control: c, name: 'kind' });
   const [effKind, busy] = [lockedKind ?? kind, form.formState.isSubmitting];
-  const imgCap =
-    effKind === 'embedding' && S.supportsKnowledgeImageVectors({ protocol, model, supportsImageInput: true });
   const dirty =
     Object.entries(form.formState.dirtyFields).some(([k, v]) => k !== 'enabled' && Boolean(v)) ||
     (effKind === 'asr' && Boolean(form.formState.dirtyFields.enabled));
@@ -95,7 +99,7 @@ function ProfileForm(p: {
     const rk = lockedKind ?? v.kind;
     const ok =
       rk === 'embedding' &&
-      S.supportsKnowledgeImageVectors({ protocol: v.protocol, model: v.model, supportsImageInput: true });
+      supportsKnowledgeImageVectors({ protocol: v.protocol, model: v.model, supportsImageInput: true });
     const input = {
       name: v.name,
       endpointUrl: v.endpointUrl,
@@ -171,14 +175,23 @@ function ProfileForm(p: {
         </div>
       )}
       {effKind === 'embedding' && (
-        <>
-          <SwitchField control={c} name="imageInput" label="图片输入" disabled={busy || !imgCap} />
-          <Fd.FieldDescription>
-            {imgCap
-              ? `Embedding 维度固定 ${DIM}，不可配置。`
-              : `仅 Cohere v2 协议的 embed-v4.0 支持图片输入；维度固定 ${DIM}。`}
-          </Fd.FieldDescription>
-        </>
+        <Watch
+          control={c}
+          name={['protocol', 'model']}
+          render={([protocol, model]) => {
+            const imgCap = supportsKnowledgeImageVectors({ protocol, model, supportsImageInput: true });
+            return (
+              <>
+                <SwitchField control={c} name="imageInput" label="图片输入" disabled={busy || !imgCap} />
+                <Fd.FieldDescription>
+                  {imgCap
+                    ? `Embedding 维度固定 ${DIM}，不可配置。`
+                    : `仅 Cohere v2 协议的 embed-v4.0 支持图片输入；维度固定 ${DIM}。`}
+                </Fd.FieldDescription>
+              </>
+            );
+          }}
+        />
       )}
       <div className="flex justify-end gap-2">
         {p.onCancel && (
@@ -216,7 +229,7 @@ function ProfileForm(p: {
 const profileMeta = (p: KnowledgeModelProfile) =>
   [
     p.kind === 'embedding'
-      ? `维度固定 ${DIM} · ${p.embeddingProtocol === S.knowledgeEmbeddingProtocolSchema.enum.cohere_v2 ? 'Cohere v2' : 'OpenAI'}`
+      ? `维度固定 ${DIM} · ${p.embeddingProtocol === knowledgeEmbeddingProtocolSchema.enum.cohere_v2 ? 'Cohere v2' : 'OpenAI'}`
       : p.kind === 'rerank'
         ? '无维度'
         : 'OpenAI 转录（段级时间） · 请通过上传音频验证',
@@ -383,7 +396,7 @@ export function KnowledgeProfilesDialog({
   );
 }
 
-const kbShape = S.knowledgeBaseInputSchema.shape;
+const kbShape = knowledgeBaseInputSchema.shape;
 const intRange = (min: number, max: number) =>
   z.string().refine((v) => {
     const n = Number(v);
@@ -590,15 +603,21 @@ function CreateBaseFields({
             {sf('asrProfileId', '音频转录', optNone('asr'))}
             {ff('chunkTokens', '分块长度（字符）')}
             {ff('chunkOverlap', '分块重叠（字符）')}
-            <Fd.Field orientation="horizontal" className="items-center gap-2 sm:col-span-2">
-              <Checkbox
-                id="knowledge-wiki-auto"
-                checked={form.watch('wikiAutoUpdate')}
-                disabled={pending}
-                onCheckedChange={(v) => form.setValue('wikiAutoUpdate', v, { shouldDirty: true })}
-              />
-              <Fd.FieldLabel htmlFor="knowledge-wiki-auto">文档更新后自动刷新 Wiki</Fd.FieldLabel>
-            </Fd.Field>
+            <Controller
+              control={c}
+              name="wikiAutoUpdate"
+              render={({ field }) => (
+                <Fd.Field orientation="horizontal" className="items-center gap-2 sm:col-span-2">
+                  <Checkbox
+                    id="knowledge-wiki-auto"
+                    checked={field.value}
+                    disabled={pending}
+                    onCheckedChange={field.onChange}
+                  />
+                  <Fd.FieldLabel htmlFor="knowledge-wiki-auto">文档更新后自动刷新 Wiki</Fd.FieldLabel>
+                </Fd.Field>
+              )}
+            />
           </Fd.FieldGroup>
         </div>
       </Disclosure>

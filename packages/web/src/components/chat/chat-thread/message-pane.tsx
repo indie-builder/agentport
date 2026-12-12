@@ -73,6 +73,13 @@ const REVEAL_CLS =
   'inline-flex shrink-0 opacity-0 transition-opacity duration-150 ease-out-soft group-hover/turn:opacity-100 group-focus-within/turn:opacity-100 has-focus-visible:opacity-100 motion-reduce:transition-none';
 const EMPTY_APPROVALS: ApprovalRequest[] = [];
 const EMPTY_APPROVAL_STATE = { hosts: new Map<string, ApprovalRequest>(), placed: new Set<string>() };
+const EMPTY_STRUCTURE: ReturnType<typeof TR.buildStructure> = { root: new Map(), kids: new Map() };
+const HISTORY_TOOL_CTX: TR.ToolCtx = {
+  approvalHosts: EMPTY_APPROVAL_STATE.hosts,
+  approvals: undefined,
+  questions: undefined,
+  liveRunId: null,
+};
 const EMPTY_TURNS: Turn[] = [];
 const EMPTY_TOOLS: TR.ToolItem[] = [];
 
@@ -85,7 +92,6 @@ type PanePrefixCache = {
   tailTurn: Turn | null;
   trailingTurn: Turn | null;
   tailTools: TR.ToolItem[];
-  allTools: TR.ToolItem[];
 };
 
 const sameTurn = (a: Turn | undefined, b: Turn) =>
@@ -178,11 +184,24 @@ function anchoredOutputs(items: ChatItem[], byAnchor?: ReadonlyMap<string, Outpu
   return [...seen.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 
+type HistoryChatFeatures = Pick<
+  ChatPaneFeatures,
+  | 'historyMetrics'
+  | 'onSelectOutput'
+  | 'onBranchMessage'
+  | 'branchingMessageId'
+  | 'openUi'
+  | 'onAction'
+  | 'openUiSnapshot'
+> & {
+  runOutputs?: Pick<NonNullable<ChatPaneFeatures['runOutputs']>, 'byRun' | 'byAnchor'> | undefined;
+};
+
 type TurnCtx = {
   structure: ReturnType<typeof TR.buildStructure>;
   toolCtx: TR.ToolCtx;
   running: boolean;
-  chat?: ChatPaneFeatures | undefined;
+  chat?: HistoryChatFeatures | undefined;
   renderItemHeader?: ((item: ChatItem) => ReactNode) | undefined;
   renderItemFooter?: ((item: ChatItem) => ReactNode) | undefined;
 };
@@ -193,6 +212,13 @@ type LatestCtx = {
   latestSnap: OpenUiSnapshot | undefined;
   placed: Set<string>;
   approvalItems: ApprovalRequest[];
+  currentRunId?: string | null | undefined;
+  lastRun?: RunMetrics | null | undefined;
+  runFooter?: ReactNode;
+  onRegenerate?: (() => void) | undefined;
+  regenerating?: boolean | undefined;
+  outputsPagination?:
+    Pick<NonNullable<ChatPaneFeatures['runOutputs']>, 'hasNextPage' | 'loadingMore' | 'onLoadMore'> | undefined;
 };
 
 const TurnView = memo(function TurnView(p: {
@@ -223,7 +249,7 @@ const TurnView = memo(function TurnView(p: {
     ? noReply || latest
       ? turnRunId
       : undefined
-    : (turnRunId ?? (latest ? (chat?.currentRunId ?? undefined) : undefined));
+    : (turnRunId ?? (latest ? (latestCtx?.currentRunId ?? undefined) : undefined));
   const runFiles = outputRunId
     ? (chat?.runOutputs?.byRun.get(outputRunId) ?? [])
     : !turn.user || noReply || latest
@@ -239,8 +265,18 @@ const TurnView = memo(function TurnView(p: {
   const isStreaming = latest && Boolean(latestCtx?.streaming);
   const prevUi = isStreaming ? latestCtx?.prevUi : undefined;
   const approvals = toolCtx.approvals;
-  let tracePlaced = false;
+  const firstFoldableIdx = turn.items.findIndex(
+    (it) => it.kind === 'tool' && !structure.root.has(it.toolUseId) && foldableIds.has(it.toolUseId),
+  );
+  const prevUiBefore: (string | undefined)[] = [];
   let curPrevUi = prevUi;
+  for (const it of turn.items) {
+    prevUiBefore.push(curPrevUi);
+    if (isStreaming && it.kind === 'text' && it.parentToolUseId === undefined) {
+      const st = (it.uiFormat ? it.uiFormat === 'openui' : openUi) ? openUiSegState(it.text) : 'none';
+      curPrevUi = it.uiProgram ?? (st === 'complete' ? it.text : null) ?? curPrevUi;
+    }
+  }
 
   return (
     <MS.MessageScrollerItem messageId={turn.id}>
@@ -253,8 +289,7 @@ const TurnView = memo(function TurnView(p: {
                 if (item.kind === 'tool') {
                   if (structure.root.has(item.toolUseId)) return null;
                   if (foldableIds.has(item.toolUseId)) {
-                    if (tracePlaced) return null;
-                    tracePlaced = true;
+                    if (seq !== firstFoldableIdx) return null;
                     return (
                       <TR.TurnTrace
                         key={`trace-${turn.id}`}
@@ -284,14 +319,14 @@ const TurnView = memo(function TurnView(p: {
                   (item.kind !== 'text' ||
                     item.messageId === undefined ||
                     (item.uiProgram === undefined && uiState === 'patch'));
+                const itemPrevUi = prevUiBefore[seq];
                 const turnSnap = itemStreaming
-                  ? curPrevUi === prevUi
+                  ? itemPrevUi === prevUi
                     ? latestCtx?.latestSnap
-                    : curPrevUi === undefined
+                    : itemPrevUi === undefined
                       ? chat?.openUiSnapshot
-                      : { ...chat?.openUiSnapshot, previousUiProgram: curPrevUi }
+                      : { ...chat?.openUiSnapshot, previousUiProgram: itemPrevUi }
                   : chat?.openUiSnapshot;
-                if (topText) curPrevUi = item.uiProgram ?? (uiState === 'complete' ? item.text : null) ?? curPrevUi;
                 const key = item.id ?? `${turn.id}-${seq}-${item.kind}`;
                 const part = (
                   <MessagePart
@@ -317,22 +352,24 @@ const TurnView = memo(function TurnView(p: {
             {turnTodos && <TodoProgress todos={turnTodos} />}
             {!turn.user && latest && latestCtx && (
               <>
-                {(chat?.runFooter || chat?.lastRun || copyReply || chat?.onRegenerate) && (
+                {(latestCtx.runFooter || latestCtx.lastRun || copyReply || latestCtx.onRegenerate) && (
                   <div className="flex min-w-0 items-start gap-1.5">
                     <div className="min-w-0 flex-1">
-                      {chat?.runFooter}
-                      {chat?.lastRun && <RunMetricsLine run={chat.lastRun} />}
+                      {latestCtx.runFooter}
+                      {latestCtx.lastRun && <RunMetricsLine run={latestCtx.lastRun} />}
                     </div>
                     {copyReply}
-                    {chat?.onRegenerate && (
+                    {latestCtx.onRegenerate && (
                       <IconBtn
                         variant="ghost"
                         size="icon-sm"
                         label="重新生成回复"
-                        disabled={ctx.running || Boolean(chat.regenerating)}
-                        onClick={chat.onRegenerate}
+                        disabled={ctx.running || Boolean(latestCtx.regenerating)}
+                        onClick={latestCtx.onRegenerate}
                         className="shrink-0"
-                        icon={<SpinIcon busy={Boolean(chat.regenerating)} icon={<RotateCcw aria-hidden="true" />} />}
+                        icon={
+                          <SpinIcon busy={Boolean(latestCtx.regenerating)} icon={<RotateCcw aria-hidden="true" />} />
+                        }
                       />
                     )}
                   </div>
@@ -365,15 +402,15 @@ const TurnView = memo(function TurnView(p: {
         {chat?.onSelectOutput && runFiles.length > 0 && (
           <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">
             <RunOutputs files={runFiles} onSelect={chat.onSelectOutput} />
-            {latest && chat.runOutputs?.hasNextPage && (
+            {latest && latestCtx?.outputsPagination?.hasNextPage && (
               <Button
                 variant="muted"
                 size="none"
-                disabled={chat.runOutputs.loadingMore}
-                onClick={chat.runOutputs.onLoadMore}
+                disabled={latestCtx.outputsPagination.loadingMore}
+                onClick={latestCtx.outputsPagination.onLoadMore}
               >
                 <span className="inline-flex h-7 items-center px-1.5">
-                  {chat.runOutputs.loadingMore ? '正在加载…' : '加载更多成果'}
+                  {latestCtx.outputsPagination.loadingMore ? '正在加载…' : '加载更多成果'}
                 </span>
               </Button>
             )}
@@ -402,9 +439,10 @@ export function MessagePane(p: MessagePaneProps) {
   const reduce = useReducedMotion();
   const c = p.chat;
   const approvalItems = c?.approvalItems ?? EMPTY_APPROVALS;
+  const hasTail = Boolean(p.hasTail);
   const running = p.running ?? false;
   const streaming = p.streaming ?? false;
-  const needTrailingTurn = !p.hasTail && (Boolean(c?.lastRun) || running || approvalItems.length > 0);
+  const needTrailingTurn = !hasTail && (Boolean(c?.lastRun) || running || approvalItems.length > 0);
   const prefixCache = useRef<PanePrefixCache>({
     prefixItems: [],
     prefixLen: 0,
@@ -414,13 +452,12 @@ export function MessagePane(p: MessagePaneProps) {
     tailTurn: null,
     trailingTurn: null,
     tailTools: EMPTY_TOOLS,
-    allTools: EMPTY_TOOLS,
   });
 
-  const { turns, tools, historyPrevUi } = useMemo(() => {
+  const { turns, historyTools, tailTools, historyPrevUi } = useMemo(() => {
     const items = p.items;
     const prev = prefixCache.current;
-    const tailStart = findTailStart(items);
+    const tailStart = hasTail ? items.length : findTailStart(items);
     let prefixMatched = prev.prefixLen === tailStart;
     if (prefixMatched) {
       for (let i = 0; i < tailStart; i += 1) {
@@ -465,12 +502,6 @@ export function MessagePane(p: MessagePaneProps) {
     const tailToolsSame =
       tailTools.length === prev.tailTools.length && tailTools.every((t, i) => t === prev.tailTools[i]);
     const stableTailTools = tailToolsSame ? prev.tailTools : tailTools;
-    const allTools =
-      historyTools === prev.historyTools && tailToolsSame
-        ? prev.allTools
-        : stableTailTools.length
-          ? [...historyTools, ...stableTailTools]
-          : historyTools;
 
     const addTrailing = needTrailingTurn && tailTurn?.user === true;
     let trailingTurn: Turn | null = null;
@@ -496,52 +527,158 @@ export function MessagePane(p: MessagePaneProps) {
       tailTurn,
       trailingTurn,
       tailTools: stableTailTools,
-      allTools,
     };
 
-    return { turns, tools: allTools, historyPrevUi };
-  }, [p.items, needTrailingTurn]);
+    return { turns, historyTools, tailTools: stableTailTools, historyPrevUi };
+  }, [p.items, needTrailingTurn, hasTail]);
 
-  const structure = useMemo(() => TR.buildStructure(tools), [tools]);
+  const historyStructure = useMemo(
+    () => (historyTools.length === 0 ? EMPTY_STRUCTURE : TR.buildStructure(historyTools)),
+    [historyTools],
+  );
+  const tailStructure = useMemo(
+    () => (tailTools.length === 0 ? EMPTY_STRUCTURE : TR.buildStructure(tailTools)),
+    [tailTools],
+  );
   const latestTurn = turns.at(-1);
+  const hasLatestAssistant = !hasTail && latestTurn !== undefined && !latestTurn.user;
+  const hasChat = c !== undefined;
+  const {
+    historyMetrics,
+    runOutputs,
+    onSelectOutput,
+    onBranchMessage,
+    branchingMessageId,
+    openUi,
+    onAction,
+    openUiSnapshot,
+    approvals,
+    questionsByToolUseId,
+    liveRunId,
+    currentRunId,
+    lastRun,
+    runFooter,
+    onRegenerate,
+    regenerating,
+  } = c ?? {};
+  const {
+    byRun: outputsByRun,
+    byAnchor: outputsByAnchor,
+    hasNextPage: outputsHasNextPage,
+    loadingMore: outputsLoadingMore,
+    onLoadMore: outputsOnLoadMore,
+  } = runOutputs ?? {};
+
   const { prevUi, latestSnap } = useMemo(() => {
     const prev = streaming ? historyPrevUi : undefined;
     return {
       prevUi: prev,
-      latestSnap: prev === undefined ? c?.openUiSnapshot : { ...c?.openUiSnapshot, previousUiProgram: prev },
+      latestSnap: prev === undefined ? openUiSnapshot : { ...openUiSnapshot, previousUiProgram: prev },
     };
-  }, [historyPrevUi, streaming, c?.openUiSnapshot]);
+  }, [historyPrevUi, streaming, openUiSnapshot]);
   const { hosts: approvalHosts, placed } = useMemo(() => {
-    if (!c?.approvals || approvalItems.length === 0 || !latestTurn || latestTurn.user) return EMPTY_APPROVAL_STATE;
-    const hosts = TR.assignApprovals(TR.stableTools(latestTurn.items, TR.NO_KIDS), approvalItems);
+    if (!approvals || approvalItems.length === 0 || !hasLatestAssistant) return EMPTY_APPROVAL_STATE;
+    const hosts = TR.assignApprovals(tailTools, approvalItems);
     return hosts.size === 0 ? EMPTY_APPROVAL_STATE : { hosts, placed: new Set([...hosts.values()].map((a) => a.id)) };
-  }, [c?.approvals, approvalItems, latestTurn]);
-  const toolCtx = useMemo<TR.ToolCtx>(
+  }, [approvals, approvalItems, hasLatestAssistant, tailTools]);
+  const latestToolCtx = useMemo<TR.ToolCtx>(
     () => ({
       approvalHosts,
-      approvals: c?.approvals,
-      questions: c?.questionsByToolUseId,
-      liveRunId: c?.liveRunId ?? null,
+      approvals,
+      questions: questionsByToolUseId,
+      liveRunId: liveRunId ?? null,
     }),
-    [approvalHosts, c?.approvals, c?.questionsByToolUseId, c?.liveRunId],
+    [approvalHosts, approvals, questionsByToolUseId, liveRunId],
   );
-  const turnCtx = useMemo<TurnCtx>(
+  const historyRunOutputs = useMemo(
+    () => (outputsByRun && outputsByAnchor ? { byRun: outputsByRun, byAnchor: outputsByAnchor } : undefined),
+    [outputsByRun, outputsByAnchor],
+  );
+  const historyChat = useMemo<HistoryChatFeatures | undefined>(
+    () =>
+      hasChat
+        ? {
+            historyMetrics,
+            runOutputs: historyRunOutputs,
+            onSelectOutput,
+            onBranchMessage,
+            branchingMessageId,
+            openUi,
+            onAction,
+            openUiSnapshot,
+          }
+        : undefined,
+    [
+      hasChat,
+      historyMetrics,
+      historyRunOutputs,
+      onSelectOutput,
+      onBranchMessage,
+      branchingMessageId,
+      openUi,
+      onAction,
+      openUiSnapshot,
+    ],
+  );
+  const historyTurnCtx = useMemo<TurnCtx>(
     () => ({
-      structure,
-      toolCtx,
+      structure: historyStructure,
+      toolCtx: HISTORY_TOOL_CTX,
       running,
-      chat: c,
+      chat: historyChat,
       renderItemHeader: p.renderItemHeader,
       renderItemFooter: p.renderItemFooter,
     }),
-    [structure, toolCtx, running, c, p.renderItemHeader, p.renderItemFooter],
+    [historyStructure, running, historyChat, p.renderItemHeader, p.renderItemFooter],
+  );
+  const latestTurnCtx = useMemo<TurnCtx>(
+    () => ({
+      structure: tailStructure,
+      toolCtx: latestToolCtx,
+      running,
+      chat: historyChat,
+      renderItemHeader: p.renderItemHeader,
+      renderItemFooter: p.renderItemFooter,
+    }),
+    [tailStructure, latestToolCtx, running, historyChat, p.renderItemHeader, p.renderItemFooter],
+  );
+  const outputsPagination = useMemo(
+    () =>
+      outputsHasNextPage !== undefined && outputsLoadingMore !== undefined && outputsOnLoadMore !== undefined
+        ? { hasNextPage: outputsHasNextPage, loadingMore: outputsLoadingMore, onLoadMore: outputsOnLoadMore }
+        : undefined,
+    [outputsHasNextPage, outputsLoadingMore, outputsOnLoadMore],
   );
   const latestCtx = useMemo<LatestCtx>(
-    () => ({ streaming, prevUi, latestSnap, placed, approvalItems }),
-    [streaming, prevUi, latestSnap, placed, approvalItems],
+    () => ({
+      streaming,
+      prevUi,
+      latestSnap,
+      placed,
+      approvalItems,
+      currentRunId,
+      lastRun,
+      runFooter,
+      onRegenerate,
+      regenerating,
+      outputsPagination,
+    }),
+    [
+      streaming,
+      prevUi,
+      latestSnap,
+      placed,
+      approvalItems,
+      currentRunId,
+      lastRun,
+      runFooter,
+      onRegenerate,
+      regenerating,
+      outputsPagination,
+    ],
   );
   const tail = p.items.at(-1);
-  const hasContent = p.items.length > 0 || Boolean(p.hasTail);
+  const hasContent = p.items.length > 0 || hasTail;
 
   return (
     <MS.MessageScrollerProvider
@@ -584,17 +721,20 @@ export function MessagePane(p: MessagePaneProps) {
             )}
             {!p.loading &&
               p.items.length > 0 &&
-              turns.map((turn, i) => (
-                <TurnView
-                  key={turn.id}
-                  ctx={turnCtx}
-                  turn={turn}
-                  index={i}
-                  latest={i === turns.length - 1 && !p.hasTail}
-                  nextIsUser={turns[i + 1]?.user === true}
-                  latestCtx={i === turns.length - 1 && !p.hasTail ? latestCtx : undefined}
-                />
-              ))}
+              turns.map((turn, i) => {
+                const isLatest = i === turns.length - 1 && !hasTail;
+                return (
+                  <TurnView
+                    key={turn.id}
+                    ctx={isLatest ? latestTurnCtx : historyTurnCtx}
+                    turn={turn}
+                    index={i}
+                    latest={isLatest}
+                    nextIsUser={turns[i + 1]?.user === true}
+                    latestCtx={isLatest ? latestCtx : undefined}
+                  />
+                );
+              })}
             {!p.loading && p.tail}
           </MS.MessageScrollerContent>
         </MS.MessageScrollerViewport>

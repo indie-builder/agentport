@@ -1,29 +1,46 @@
 import type * as S from '@agentport/shared';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 
-import { type Account, ApiError, type AuditQuery } from '../api.js';
+import { ApiError, type AuditQuery } from '../api.js';
 import { rpc } from '../orpc.js';
 import { toastError } from '../toast.js';
 import * as F from './_factory.js';
 import {
+  accountQuery,
+  type AccountsQuery,
+  alertSettingsQuery,
+  apiTokensInfiniteQuery,
   attentionQuery,
+  auditInfiniteQuery,
+  budgetsInfiniteQuery,
+  costSummaryQuery,
+  departmentsInfiniteQuery,
   healthLiveQuery,
   healthMetricsQuery,
   healthReadyQuery,
+  modelProvidersQuery,
+  notificationsInfiniteQuery,
   observabilitySnapshotQuery,
   overviewQuery,
   overviewTimeseriesQuery,
+  permissionCatalogQuery,
+  roleMatrixQuery,
+  schedulesInfiniteQuery,
+  securityApprovalsInfiniteQuery,
+  securityEventsInfiniteQuery,
+  securityPoliciesQuery,
+  securityViolationsInfiniteQuery,
+  webhookEndpointsInfiniteQuery,
 } from './preload.js';
 import { ME_QUERY_KEY, meQuery } from './session.js';
 
-export { healthLiveQuery, healthMetricsQuery, healthReadyQuery };
+export { accountQuery, healthLiveQuery, healthMetricsQuery, healthReadyQuery, permissionCatalogQuery, roleMatrixQuery };
 
 // --- Audit, Search & Overview ---
 export const OVERVIEW_QUERY_KEY = F.OVERVIEW_QUERY_KEY;
 const S15 = { staleTime: 15_000 } as const;
 const S10 = { staleTime: 10_000 } as const;
-export const useAudit = (q: Omit<AuditQuery, 'before' | 'cursor' | 'limit'>) =>
-  F.usePage(['audit', q], rpc.audit.list, 100, q, F.ST0);
+export const useAudit = (q: Omit<AuditQuery, 'before' | 'cursor' | 'limit'>) => useInfiniteQuery(auditInfiniteQuery(q));
 export const searchQuery = (q: string, limit: number) => {
   const n = q.trim().slice(0, 128);
   return F.qO(['search', n, limit], ({ signal }) => rpc.search.search({ query: { q: n, limit } }, F.sig(signal)), {
@@ -37,20 +54,9 @@ export const useOverviewTimeseries = (days = 7, enabled = true) =>
   useQuery({ ...overviewTimeseriesQuery(days), enabled });
 
 // --- Auth, Accounts & Roles ---
-type AccountsQuery = { q: string; status?: Account['status']; roleId?: string; limit: number; offset: number };
 const ACCT = ['accounts'] as const;
 const ROLES = ['role-matrix'] as const;
 const ac = rpc.auth.accounts;
-export const accountQuery = ({ q, limit, offset, status, roleId }: AccountsQuery) => {
-  const query: AccountsQuery = { q, limit, offset, ...(status ? { status } : {}), ...(roleId ? { roleId } : {}) };
-  return F.qO(['accounts', query], ({ signal }) => ac.list({ query }, F.sig(signal)), F.ST0);
-};
-export const permissionCatalogQuery = F.qO(
-  ['permission-catalog'],
-  ({ signal }) => rpc.auth.permissions(undefined, F.sig(signal)),
-  F.M5,
-);
-export const roleMatrixQuery = F.qO(ROLES, ({ signal }) => rpc.auth.roles.list(undefined, F.sig(signal)), F.ST0);
 export const useIdentities = (id: string | null, q: { q?: string; limit?: number; offset?: number } = {}) =>
   F.useQ(
     ['identities', id, q],
@@ -92,13 +98,18 @@ const handoverInv = [
   ['runtime-environments'],
   ['schedules'],
 ] as const;
-export const useDepartments = F.flatQ(DEPTS, g.departments.list, 50, F.ST0);
-export const useBudgets = F.flatQ(BUDGETS, g.budgets.list, 50, F.ST0);
+export const useDepartments = (enabled = true) =>
+  useInfiniteQuery({ ...departmentsInfiniteQuery, enabled, select: F.flat });
+export const useBudgets = (enabled = true) => useInfiniteQuery({ ...budgetsInfiniteQuery, enabled, select: F.flat });
 export const useResourceGrants = (k: S.ResourceKind, id: string) =>
-  F.useQ([...GRANTS, k, id], () => g.resourceGrants.list({ query: { resourceKind: k, resourceId: id } }), {
-    enabled: id.length > 0,
-    staleTime: 0,
-  });
+  F.useQ(
+    [...GRANTS, k, id],
+    ({ signal }) => g.resourceGrants.list({ query: { resourceKind: k, resourceId: id } }, F.sig(signal)),
+    {
+      enabled: id.length > 0,
+      staleTime: 0,
+    },
+  );
 export const useGovernanceResources = (k: S.ResourceKind, q: string, enabled = true) =>
   F.usePage(
     ['governance', 'resources', k, q],
@@ -114,15 +125,12 @@ export const useGovernanceIdentities = (q: string, enabled = true) =>
     select: F.flat,
   });
 export const useHandover = (id: string) =>
-  F.useQ([...HANDOVER, id], () => g.handover.checklist({ params: { businessId: id } }), {
+  F.useQ([...HANDOVER, id], ({ signal }) => g.handover.checklist({ params: { businessId: id } }, F.sig(signal)), {
     enabled: id.length > 0,
     staleTime: 0,
   });
-export const useCostSummary = (days: number, groupBy: S.CostGroupBy) =>
-  F.useQ(['governance', 'cost', days, groupBy], () => g.costSummary({ query: { days, groupBy } }), {
-    staleTime: 30_000,
-  });
-export const useAlertSettings = F.sQ(ALERTS, () => g.alerts.get(), F.ST0);
+export const useCostSummary = (days: number, groupBy: S.CostGroupBy) => useQuery(costSummaryQuery(days, groupBy));
+export const useAlertSettings = (enabled = true) => useQuery({ ...alertSettingsQuery, enabled });
 export const useCreateDepartment = F.wrapM('name', g.departments.create, [DEPTS]);
 export const useUpdateDepartment = F.pFieldM('id', 'name', g.departments.update, deptInv);
 export const useDeleteDepartment = F.idM(g.departments.remove, deptInv);
@@ -144,8 +152,10 @@ const WH = ['integrations', 'webhooks'] as const;
 const whDel = (id: string) => ['integrations', 'webhooks', id, 'deliveries'] as const;
 const { webhooks: wh, tokens: tk } = rpc.integrations;
 const GC0 = { gcTime: 0 } as const;
-export const useApiTokens = F.flatQ(TOK, tk.list, 50, F.ST0);
-export const useWebhookEndpoints = F.flatQ(WH, wh.list, 50, F.ST0);
+export const useApiTokens = (enabled = true) =>
+  useInfiniteQuery({ ...apiTokensInfiniteQuery, enabled, select: F.flat });
+export const useWebhookEndpoints = (enabled = true) =>
+  useInfiniteQuery({ ...webhookEndpointsInfiniteQuery, enabled, select: F.flat });
 export const useWebhookDeliveries = (id: string | null, status?: S.WebhookDeliveryStatus) =>
   F.useIdPage([...whDel(id ?? ''), status ?? 'all'], id ?? '', wh.deliveries, 20, status ? { status } : {}, {
     enabled: id !== null,
@@ -165,7 +175,7 @@ export const useRemoveWebhookEndpoint = F.idM(wh.remove, [WH]);
 const obsAll = ['observability'] as const;
 const obsSlo = ['observability', 'slo'] as const;
 export const useObservabilitySnapshot = (w: number) => useQuery(observabilitySnapshotQuery(w));
-export const useSloSettings = F.sQ(obsSlo, () => rpc.observability.slo.get(), F.ST0);
+export const useSloSettings = F.sQ(obsSlo, (o) => rpc.observability.slo.get(undefined, o), F.ST0);
 export const useUpdateSloSettings = F.bodyM(rpc.observability.slo.update, (c, s) => {
   c.setQueryData(obsSlo, s);
   F.inv(c, obsAll);
@@ -173,7 +183,7 @@ export const useUpdateSloSettings = F.bodyM(rpc.observability.slo.update, (c, s)
 
 const mp = rpc.modelProviders;
 const mpKeys = [['model-providers'], obsAll] as const;
-export const useModelProviders = F.sQ(mpKeys[0], () => mp.list(), F.ST0);
+export const useModelProviders = (enabled = true) => useQuery({ ...modelProvidersQuery, enabled });
 export const useCreateModelProvider = F.bodyM(mp.create, mpKeys);
 export const useUpdateModelProvider = F.idInM(mp.update, mpKeys);
 export const useDeleteModelProvider = F.idM(mp.remove, mpKeys);
@@ -182,18 +192,12 @@ export const useTestModelProvider = F.idM(mp.test, mpKeys);
 const notifAll = ['notifications'] as const;
 const notif = rpc.notifications;
 export const useNotifications = (u: boolean) =>
-  F.usePage(
-    ['notifications', 'list', u ? 'unread' : 'all'],
-    notif.list,
-    20,
-    { unreadOnly: (u ? 'true' : 'false') as 'true' | 'false' },
-    {
-      ...S10,
-      refetchInterval: 30_000,
-      refetchIntervalInBackground: true,
-      select: (d) => ({ items: d.pages.flatMap((p) => p.items), unreadCount: d.pages[0]?.unreadCount ?? 0 }),
-    },
-  );
+  useInfiniteQuery({
+    ...notificationsInfiniteQuery(u),
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: true,
+    select: (d) => ({ items: d.pages.flatMap((p) => p.items), unreadCount: d.pages[0]?.unreadCount ?? 0 }),
+  });
 export const useUnreadNotificationCount = F.sQ(['notifications', 'unread-count'], (o) => notif.unreadCount({}, o), {
   ...S15,
   refetchInterval: 30_000,
@@ -207,13 +211,13 @@ const RET = ['retention'] as const;
 const scRuns = (id: string) => ['schedules', id, 'runs'] as const;
 const sc = rpc.ops.schedules;
 const scSet = { settled: [opsKeys.schedules] } as const;
-export const useSchedules = () => F.usePage(opsKeys.schedules, sc.list, 50);
+export const useSchedules = () => useInfiniteQuery(schedulesInfiniteQuery);
 export const useScheduleRuns = (id: string, enabled = true) =>
-  F.useQ(scRuns(id), () => sc.runs({ params: { id }, query: {} }), {
+  F.useQ(scRuns(id), ({ signal }) => sc.runs({ params: { id }, query: {} }, F.sig(signal)), {
     enabled,
     refetchInterval: (q) => (q.state.data?.some(F.isActive) ? 2_000 : 5_000),
   });
-export const useRetention = F.sQ(RET, () => rpc.ops.retention());
+export const useRetention = F.sQ(RET, (o) => rpc.ops.retention(undefined, o));
 export const useUpdateRetention = F.bodyM(rpc.ops.updateRetention, [RET]);
 export const useToggleSchedule = F.optPagesM<S.Schedule, { id: string; enabled: boolean }, S.Schedule>(
   ({ id, enabled }) => sc.update({ params: { id }, body: { enabled } }),
@@ -229,13 +233,13 @@ export const useRetryScheduleRun = F.sIdPM('runId', sc.retry, (id) => [scRuns(id
 // --- Security ---
 const sec = rpc.security;
 const POL = ['security', 'policies'] as const;
-export const useSecurityPolicies = F.sQ(POL, () => sec.policies.list(), F.ST0);
+export const useSecurityPolicies = (enabled = true) => useQuery({ ...securityPoliciesQuery, enabled });
 export const useSecurityEvents = (f: { sourceKind?: S.PolicySourceKind; action?: S.ContentPolicyAction }) =>
-  F.usePage(['security', 'events', f], sec.events.list, 50, f, F.ST0);
+  useInfiniteQuery(securityEventsInfiniteQuery(f));
 export const useSecurityApprovals = (status: S.PolicyApprovalStatus) =>
-  F.usePage(['security', 'approvals', status], sec.approvals.list, 50, { status }, F.ST0);
+  useInfiniteQuery(securityApprovalsInfiniteQuery(status));
 export const useSecurityViolations = (st: S.ViolationCaseStatus | 'all') =>
-  F.usePage(['security', 'violations', st], sec.violations.list, 50, st === 'all' ? {} : { status: st }, F.ST0);
+  useInfiniteQuery(securityViolationsInfiniteQuery(st));
 export const useCreateSecurityPolicy = F.bodyM(sec.policies.create, [POL]);
 export const useUpdateSecurityPolicy = F.idInM(sec.policies.update, [POL]);
 export const useDeleteSecurityPolicy = F.idM(sec.policies.remove, [POL]);

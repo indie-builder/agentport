@@ -5,7 +5,7 @@ import * as S from '@agentport/shared';
 
 import { startIntervalTicker } from '../interval-ticker.js';
 import { type OneShotQueryFn, runStructuredSdkQuery } from '../one-shot-sdk.js';
-import { startRedisWorker } from '../queue-worker.js';
+import { LONG_JOB_LOCK_OPTIONS, startRedisWorker } from '../queue-worker.js';
 import { requestWrenBuild } from './build.js';
 
 const [ENRICH_TIMEOUT_MS, STALE_MS, RECONCILE_MS] = [5 * 60_000, 15 * 60_000, 5 * 60_000];
@@ -234,7 +234,7 @@ async function runDataDomainEnrichment(
       ...(deps.queryFn ? { queryFn: deps.queryFn } : {}),
     });
     if (!res.ok) {
-      return failProposal(
+      return await failProposal(
         res.kind === 'timeout'
           ? '生成超时'
           : res.kind === 'aborted'
@@ -250,12 +250,12 @@ async function runDataDomainEnrichment(
       (p) => `模型返回了非法文件路径：${p}`,
       (p) => `模型返回了冲突文件路径：${p}`,
     );
-    if (!updRes.ok) return failProposal(updRes.error);
+    if (!updRes.ok) return await failProposal(updRes.error);
     const removedPaths = new Set<string>();
     for (const rawPath of res.data.removedPaths) {
       const norm = normalizeWrenProjectPath(rawPath);
-      if (!norm) return failProposal(`模型返回了非法删除路径：${rawPath}`);
-      if (updRes.map.has(norm)) return failProposal(`路径不能同时出现在 updatedFiles 与 removedPaths：${norm}`);
+      if (!norm) return await failProposal(`模型返回了非法删除路径：${rawPath}`);
+      if (updRes.map.has(norm)) return await failProposal(`路径不能同时出现在 updatedFiles 与 removedPaths：${norm}`);
       removedPaths.add(norm);
     }
 
@@ -265,7 +265,7 @@ async function runDataDomainEnrichment(
     const candidate = Object.fromEntries(candidateMap);
 
     const valid = validateWrenProjectFiles(candidate, { expectedDatasource: domain.datasource });
-    if (!valid.ok) return failProposal(valid.error);
+    if (!valid.ok) return await failProposal(valid.error);
     if (deps.wrenRuntimeUrl) {
       const buildCheck = await requestWrenBuild({
         wrenRuntimeUrl: deps.wrenRuntimeUrl,
@@ -273,7 +273,7 @@ async function runDataDomainEnrichment(
         datasource: domain.datasource,
         signal: deps.signal,
       });
-      if (!buildCheck.ok) return failProposal(`提案语义校验未通过：${buildCheck.error}`);
+      if (!buildCheck.ok) return await failProposal(`提案语义校验未通过：${buildCheck.error}`);
     }
     await repo.platform.completeDataDomainEnrichmentProposal(deps.db, proposalId, {
       summary: res.data.summary,
@@ -322,6 +322,7 @@ export const startDataDomainEnrichmentWorker = (config: {
     redisUrl: config.redisUrl,
     logger: config.logger,
     failureMessage: 'data domain enrichment job failed',
+    ...LONG_JOB_LOCK_OPTIONS,
     processor: (signal) => (job) => {
       const parsed = S.dataDomainEnrichmentJobSchema.safeParse(job.data);
       if (!parsed.success) throw new Error('invalid data domain enrichment payload');

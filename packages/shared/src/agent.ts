@@ -20,6 +20,25 @@ export const SUB_AGENT_SELF_MESSAGE = '智能体不能把自己设为子智能�
 export const SUB_AGENT_MISSING_MESSAGE = '选中的子智能体已被删除，请刷新后重新选择';
 export const SUB_AGENT_PLUGIN_BINDING_MESSAGE = '子智能体不能绑定插件；插件在会话级加载';
 export const CONFIGURABLE_DISALLOWED_TOOLS: readonly string[] = L('Agent,TaskStop,ListAgents,SendMessage');
+const SANDBOX_BASE_TOOLS: readonly string[] = L('Bash,Read,Write,Edit,TodoWrite,ToolSearch');
+const CONFIGURABLE_AGENT_TOOLS: readonly string[] = L('ListAgents,SendMessage');
+export function sandboxBuiltinToolsFor(input: {
+  allowedTools: readonly string[];
+  allowSubAgents: boolean;
+  allowAskUser: boolean;
+  hasSkills: boolean;
+  hasWorkflows: boolean;
+}): string[] {
+  const allowed = new Set(input.allowedTools);
+  return [
+    ...SANDBOX_BASE_TOOLS,
+    ...(input.allowAskUser ? ['AskUserQuestion'] : []),
+    ...(input.hasSkills ? ['Skill'] : []),
+    ...(input.allowSubAgents ? ['Agent', 'TaskStop'] : []),
+    ...CONFIGURABLE_AGENT_TOOLS.filter((t) => allowed.has(t)),
+    ...(input.hasWorkflows ? ['Workflow'] : []),
+  ];
+}
 export function disallowedToolsFor(input: {
   allowedTools: readonly string[];
   allowSubAgents: boolean;

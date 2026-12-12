@@ -1,16 +1,15 @@
 import { AppError } from '@agentport/core';
-import type { RedisClient } from 'bun';
 import { compress } from 'hono/compress';
 import { cors } from 'hono/cors';
 import { secureHeaders } from 'hono/secure-headers';
 
 import { getTrustedOrigins, isTrustedOrigin, resolveRuntimeFlags } from '../config.js';
-import { createLazyRedis } from '../queue/producer.js';
+import { defineLuaScript, evalLua, getSharedRedis } from '../redis/client.js';
 import type { AppContext, HttpContext } from './context.js';
 import { SERVICE_UNAVAILABLE_MESSAGE } from './errors.js';
 
 const WINDOW_MS = 60_000;
-const RATE_LIMIT_LUA = `local ttl_ms = tonumber(ARGV[1])
+const RATE_LIMIT_LUA = defineLuaScript(`local ttl_ms = tonumber(ARGV[1])
 local out = {}
 for i = 1, #KEYS do
   local max = tonumber(ARGV[i + 1])
@@ -32,24 +31,17 @@ for i = 1, #KEYS do
     break
   end
 end
-return out`;
-const RATE_LIMIT_SHA = new Bun.CryptoHasher('sha1').update(RATE_LIMIT_LUA).digest('hex');
+return out`);
 
 export type RateLimitBucket = { max: number; bucket: string };
 
 async function evalRateLimits(
-  client: RedisClient,
+  redisUrl: string,
   keys: readonly string[],
   maxes: readonly number[],
 ): Promise<Array<[number, number]>> {
-  const args = [String(keys.length), ...keys, String(WINDOW_MS), ...maxes.map(String)];
-  let raw: unknown;
-  try {
-    raw = await client.send('EVALSHA', [RATE_LIMIT_SHA, ...args]);
-  } catch (err) {
-    if (!(err instanceof Error) || !err.message.includes('NOSCRIPT')) throw err;
-    raw = await client.send('EVAL', [RATE_LIMIT_LUA, ...args]);
-  }
+  const client = await getSharedRedis(redisUrl);
+  const raw = await evalLua(client, RATE_LIMIT_LUA, keys, [String(WINDOW_MS), ...maxes.map(String)]);
   if (!Array.isArray(raw) || raw.length < 2 || raw.length % 2 !== 0 || raw.length > keys.length * 2)
     throw new Error('unexpected redis rate-limit reply');
   const pairs: Array<[number, number]> = [];
@@ -72,7 +64,6 @@ function rateLimitKey(c: HttpContext): string {
 export function createSecurity(context: AppContext) {
   const disabled = resolveRuntimeFlags(context.config).rateLimitDisabled;
   const trustedOrigins = getTrustedOrigins(context.config);
-  const pool = createLazyRedis({ connectionTimeout: 3_000, idleTimeout: 3_000 });
   let closed = false;
 
   async function limitBuckets(c: HttpContext, buckets: readonly RateLimitBucket[]): Promise<void> {
@@ -83,7 +74,7 @@ export function createSecurity(context: AppContext) {
     let results: Array<[number, number]>;
     try {
       if (closed) throw new Error('rate-limit store closed');
-      results = await evalRateLimits(await pool.get(context.config.REDIS_URL), keys, maxes);
+      results = await evalRateLimits(context.config.REDIS_URL, keys, maxes);
     } catch (cause) {
       throw new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { cause, retryable: true });
     }
@@ -146,7 +137,6 @@ export function createSecurity(context: AppContext) {
     ],
     close: async () => {
       closed = true;
-      pool.close();
     },
   };
 }

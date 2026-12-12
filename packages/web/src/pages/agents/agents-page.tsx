@@ -1,4 +1,10 @@
-import * as S from '@agentport/shared';
+import {
+  AGENT_PACKAGE_MAX_BYTES,
+  AGENT_ROLES,
+  type AgentInput,
+  type AgentSummary,
+  MARKDOWN_FILE_MAX_BYTES,
+} from '@agentport/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
@@ -35,7 +41,7 @@ type Opts = readonly { value: string; label: string }[];
 const LIFECYCLE_OPTS = toOpts({ active: '进行中', archived: '已归档', deleted: '已删除' });
 const STATUS_OPTS = toOpts({ enabled: '已启用', all: '全部', disabled: '已停用' });
 const SORT_OPTS = toOpts({ newest: '最新创建', recent: '最近使用', name: '名称排序' });
-const ROLE_OPTS = [{ value: '', label: '全部角色' }, ...S.AGENT_ROLES.map((r) => ({ value: r, label: r }))];
+const ROLE_OPTS = [{ value: '', label: '全部角色' }, ...AGENT_ROLES.map((r) => ({ value: r, label: r }))];
 const BADGE_DOTS = Array.from({ length: 9 }, (_, i) => i);
 const importSchema = z.object({ environmentId: z.string() });
 const CLS = {
@@ -78,7 +84,7 @@ const CLEAR_FILTERS = {
   order: undefined,
   status: undefined,
 };
-const roleOf = (a: S.AgentSummary) => a.role?.trim() || '通用助手';
+const roleOf = (a: AgentSummary) => a.role?.trim() || '通用助手';
 const isLifecycle = (n: string): n is 'active' | 'archived' | 'deleted' =>
   n === 'active' || n === 'archived' || n === 'deleted';
 const isStatus = (n: string): n is 'all' | 'enabled' | 'disabled' => n === 'all' || n === 'enabled' || n === 'disabled';
@@ -135,29 +141,26 @@ export function AgentsPage() {
   ];
   Q.useDrainPages(runtimeEnvs, pendingImport !== null);
 
-  const [createRole, setCreateRole] = useState<S.AgentInput['role'] | null>(null);
+  const [createRole, setCreateRole] = useState<AgentInput['role'] | null>(null);
   const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
   const [importing, setImporting] = useState(false);
   const [pendingFavs, setPendingFavs] = useState<Set<string>>(() => new Set());
   const [badgeId, setBadgeId] = useState<string | null>(null);
   const [importCtrl] = useState(createFileInputController);
-  const rowMenu = useRowActionsMenu<S.AgentSummary>();
+  const rowMenu = useRowActionsMenu<AgentSummary>();
   const [createBtnRef, moreRef] = [useRef<HTMLButtonElement>(null), useRef<HTMLButtonElement>(null)];
   const [trigger, badgeTrigger] = [useTriggerFocus(createBtnRef), useTriggerFocus()];
 
   const hasRoleData = (agents.data ?? []).some((a) => a.role !== undefined);
   const activeFilterCount =
     Number(lifecycle !== 'active') + Number(status !== 'enabled') + Number(role !== '') + Number(tag !== '');
-  const openCreate = (el: HTMLElement, nextRole: S.AgentInput['role']) => (
-    trigger.capture(el),
-    setCreateRole(nextRole)
-  );
+  const openCreate = (el: HTMLElement, nextRole: AgentInput['role']) => (trigger.capture(el), setCreateRole(nextRole));
 
   const importFile = async (file: File, runtimeEnvironmentId?: string) => {
     setImporting(true);
     try {
       const isMd = file.name.toLowerCase().endsWith('.md');
-      if (file.size > (isMd ? S.MARKDOWN_FILE_MAX_BYTES : S.AGENT_PACKAGE_MAX_BYTES))
+      if (file.size > (isMd ? MARKDOWN_FILE_MAX_BYTES : AGENT_PACKAGE_MAX_BYTES))
         return toastError(new Error(isMd ? 'agent.md 不能超过 128 KB，请精简后重试。' : '导入文件不能超过 1 MiB。'));
       const res = isMd
         ? await api.importAgentFile(await file.text())
@@ -233,7 +236,7 @@ export function AgentsPage() {
     />
   );
 
-  const toggleFav = (a: S.AgentSummary) => {
+  const toggleFav = (a: AgentSummary) => {
     if (pendingFavs.has(a.id)) return;
     setPendingFavs((p) => new Set(p).add(a.id));
     void favorite
@@ -332,8 +335,8 @@ export function AgentsPage() {
                   role,
                   ROLE_OPTS,
                   (n) =>
-                    (n === '' || S.AGENT_ROLES.includes(n as (typeof S.AGENT_ROLES)[number])) &&
-                    setSearch({ role: n === '' ? undefined : (n as (typeof S.AGENT_ROLES)[number]) }),
+                    (n === '' || AGENT_ROLES.includes(n as (typeof AGENT_ROLES)[number])) &&
+                    setSearch({ role: n === '' ? undefined : (n as (typeof AGENT_ROLES)[number]) }),
                 )}
               {fs('按标签筛选', tag, tagOpts, (n) => setSearch({ tag: n === '' ? undefined : n }))}
             </FilterPopover>
@@ -683,7 +686,7 @@ export function AgentsPage() {
   );
 }
 
-function AgentEmployeeBadge({ agent }: { agent: S.AgentSummary }) {
+function AgentEmployeeBadge({ agent }: { agent: AgentSummary }) {
   const createdAt = badgeCreatedAt(agent.createdAt);
   const dotCls = cn('size-1.5 rounded-full', agent.enabled ? 'bg-badge-accent' : 'bg-subtle');
   const stCls = cn('inline-flex items-center gap-1.5', agent.enabled ? 'text-badge-accent' : 'text-muted-foreground');

@@ -213,6 +213,11 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
       const notice = items.slice(start).findLast(isReplayNotice);
       return notice ? [...items.slice(0, start), notice] : items.slice(0, start);
     }
+    case 'assistant_block_stop':
+    case 'question_closed':
+    case 'question_requested':
+    case 'question_updated':
+    case 'session_forked':
     default:
       return items;
   }

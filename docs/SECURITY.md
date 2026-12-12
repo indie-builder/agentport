@@ -12,7 +12,7 @@
 
 ## 2. SSRF 防护与部署白名单
 
-- 仅允许 `http`/`https`；`packages/core/src/net-guard.ts` 使用单个 `net.BlockList` 覆盖 IPv4 私网/回环/link-local、IPv4-mapped IPv6 与 NAT64 `64:ff9b::/96` 等；`redirect: 'error'`（webhook 投递用 `redirect: 'manual'`），防跳转绕过。开发模式仅放行本机回环。
+- 仅允许 `http`/`https`；`packages/core/src/net-guard.ts` 基于 `ipaddr.js`（`ipaddr.process` + `range() !== 'unicast'`）覆盖 IPv4/IPv6 非单播地址（私网/回环/link-local/多播等）、IPv4-mapped IPv6 与 NAT64 `64:ff9b::/96` 解包；`redirect: 'error'`（webhook 投递用 `redirect: 'manual'`），防跳转绕过。开发模式仅放行本机回环及代理 fake-IP 网段（`198.18.0.0/15`、`2001:2::/48`）。
 - 四个相互独立的部署级环境变量白名单（逗号分隔精确 `host` 或 `host:port`，不做通配/网段，非用户可编辑）：
   - `KNOWLEDGE_PRIVATE_HOST_ALLOWLIST`（知识源/向量模型）
   - `MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST`（模型供应商）
@@ -22,7 +22,7 @@
 
 ## 3. 沙盒与凭证信任边界
 
-- **容器隔离**：只读根文件系统、`/workspace:ro`、`--cap-drop ALL`、`no-new-privileges`、非 root（uid 1000）及内存/CPU/PID/输出截断上限（配额定义见 `packages/worker/src/config.ts` 与 `packages/shared/src/base.ts`）。`SANDBOX_EGRESS` 默认 `open`（bridge 直连，不隔离出站）；`proxy` 必须配 `HTTPS_PROXY`/`HTTP_PROXY` 否则 worker 启动 fail-closed；`none` 完全断网。
+- **容器隔离**：只读根文件系统、`/workspace:ro`、`--cap-drop ALL`、`no-new-privileges`、`--ipc=none`、`--ulimit nofile=2048:4096`、非 root（uid 1000）及内存（`--memory-swap` 禁 swap）/CPU/PID/输出截断上限（配额定义见 `packages/worker/src/config.ts` 与 `packages/shared/src/base.ts`）。`SANDBOX_EGRESS` 默认 `open`（bridge 直连，不隔离出站）；`proxy` 必须配 `HTTPS_PROXY`/`HTTP_PROXY` 否则 worker 启动 fail-closed；`none` 完全断网。
 - **平台签发短期凭据（已隔离）**：
   - **模型凭证代理**：worker 在 `MODEL_PROXY_PORT`（Compose 仅发宿主 `127.0.0.1`）转发白名单路径（`/v1/messages`、`/v1/models` 等）；沙盒只拿按 run 短期 token。代理要求 DB hash 匹配、`status='running'` 且存在于内存 `activeRuns`；run 结束立即从内存撤销并尝试清 DB hash。
   - **generated / knowledge / data_domain MCP**：按 run 签发短期 token（DB 存 sha256 与过期时间），结束时尝试清空；`.mcp.json` 目录 0700 / 文件 0600，runner 停稳后 best-effort 删除（删除失败则禁止复用并销毁容器）。

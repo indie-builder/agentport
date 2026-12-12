@@ -7,7 +7,7 @@ import { eq } from 'drizzle-orm';
 import { bearerToken, tokenMatches } from '../../http/bearer.js';
 import type { AppContext, RequestContext } from '../../http/context.js';
 import { INVALID_BEARER_TOKEN_MESSAGE } from '../../http/errors.js';
-import { isRunCancelRequested, publishChannelEventSafely } from '../../queue/producer.js';
+import { isRunCancelRequested, openRunCancelWake, publishChannelEventSafely } from '../../queue/producer.js';
 import { buildDataDomainServer } from '../data-domains/mcp.js';
 import { buildKnowledgeServer } from '../knowledge/mcp.js';
 import { toApiTool } from '../mcp-kit.js';
@@ -152,6 +152,7 @@ function handlerFor(app: AppContext, serverId: string, runId: string | null): Mc
         runId === null ? null : repo.runs.getRunAgentId(db, runId),
       ]);
       const base = {
+        serverId,
         name: src.name,
         baseUrl,
         headers,
@@ -167,6 +168,7 @@ function handlerFor(app: AppContext, serverId: string, runId: string | null): Mc
         ...(runId !== null && {
           evaluateApproval: AP.createApprovalEvaluator({ db, runId, serverId, secretKey: config.APP_SECRET_KEY }),
           isRunActive: async () => (await repo.runs.isRunActive(db, runId)) && !(await isRunCancelRequested(runId)),
+          subscribeRunCancel: (onWake) => openRunCancelWake(runId, onWake),
           onApprovalRequired: async (t, a, d) => {
             await requestToolApproval(app, runId, serverId, t, a, d);
           },

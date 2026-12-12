@@ -11,11 +11,14 @@ export const printNdjson = (v: unknown) => out(JSON.stringify(v));
 export const fmtNum = (n: number | null) => (n === null ? '-' : String(n));
 export const fmtCost = (n: number | null) => (n === null ? '-' : `$${n.toFixed(4)}`);
 
+const padDisplayEnd = (value: string, width: number): string =>
+  `${value}${' '.repeat(Math.max(0, width - Bun.stringWidth(value)))}`;
+
 export function printTable(headersSpec: string, rows: readonly (readonly string[])[]): void {
   if (!rows.length) return errOut('(无记录)');
   const headers = headersSpec.split(' ');
-  const widths = headers.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? '').length)));
-  const fmt = (cells: readonly string[]) => cells.map((c, i) => c.padEnd(widths[i] ?? 0)).join('  ');
+  const widths = headers.map((h, i) => Math.max(Bun.stringWidth(h), ...rows.map((r) => Bun.stringWidth(r[i] ?? ''))));
+  const fmt = (cells: readonly string[]) => cells.map((c, i) => padDisplayEnd(c, widths[i] ?? 0)).join('  ');
   out(fmt(headers));
   out(widths.map((w) => '-'.repeat(w)).join('  '));
   for (const row of rows) out(fmt(row));
@@ -23,8 +26,8 @@ export function printTable(headersSpec: string, rows: readonly (readonly string[
 
 function printKv(entries: Record<string, string>): void {
   const pairs = Object.entries(entries);
-  const maxKey = Math.max(0, ...pairs.map(([k]) => k.length));
-  for (const [k, v] of pairs) out(`${`${k}:`.padEnd(maxKey + 2)}${v}`);
+  const maxKey = Math.max(0, ...pairs.map(([k]) => Bun.stringWidth(k)));
+  for (const [k, v] of pairs) out(`${padDisplayEnd(`${k}:`, maxKey + 2)}${v}`);
 }
 
 export function printError(err: unknown, jsonMode: boolean): void {

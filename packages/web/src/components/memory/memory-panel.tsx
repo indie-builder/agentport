@@ -1,4 +1,10 @@
-import * as S from '@agentport/shared';
+import {
+  type MemoryChange,
+  memoryFileNameSchema,
+  outputStyleInputSchema,
+  ruleInputSchema,
+  validateMemoryContent,
+} from '@agentport/shared';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import * as L from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -55,29 +61,29 @@ const slugSave = <T extends { slug: string }>(v: T, creating: boolean, current?:
 });
 
 const styleSchema = z.object({
-  slug: S.outputStyleInputSchema.shape.slug,
-  description: S.outputStyleInputSchema.shape.description.unwrap(),
-  keepCodingInstructions: S.outputStyleInputSchema.shape.keepCodingInstructions.unwrap(),
-  body: S.outputStyleInputSchema.shape.body.unwrap(),
+  slug: outputStyleInputSchema.shape.slug,
+  description: outputStyleInputSchema.shape.description.unwrap(),
+  keepCodingInstructions: outputStyleInputSchema.shape.keepCodingInstructions.unwrap(),
+  body: outputStyleInputSchema.shape.body.unwrap(),
 });
 const ruleSchema = z.object({
-  slug: S.ruleInputSchema.shape.slug,
-  globs: S.ruleInputSchema.shape.globs.unwrap(),
-  content: S.ruleInputSchema.shape.content.unwrap(),
+  slug: ruleInputSchema.shape.slug,
+  globs: ruleInputSchema.shape.globs.unwrap(),
+  content: ruleInputSchema.shape.content.unwrap(),
 });
 const memSchemaOf = (existing: readonly string[]) =>
   z.object({ name: z.string(), content: z.string() }).superRefine((v, ctx) => {
     const add = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
     if (!v.name.trim()) return add('name', '请填写记忆文件名');
     const name = toMd(v.name);
-    const r = S.memoryFileNameSchema.safeParse(name);
+    const r = memoryFileNameSchema.safeParse(name);
     if (!r.success) return add('name', r.error.issues[0]?.message ?? '记忆文件名非法');
     if (existing.includes(name)) add('name', '同名记忆文件已存在，请换一个名字。');
-    const problem = S.validateMemoryContent(name, v.content);
+    const problem = validateMemoryContent(name, v.content);
     if (problem !== null) add('content', problem);
   });
 
-function changeMeta(c: S.MemoryChange, name?: string, personal = false) {
+function changeMeta(c: MemoryChange, name?: string, personal = false) {
   const same = !name || c.target.kind !== 'agent_memory' || c.target.name === name;
   const content = (same ? c.after.content : c.after.index?.content) ?? '';
   let preview = content.trim().split('\n')[0] ?? '';
@@ -107,19 +113,19 @@ function changeMeta(c: S.MemoryChange, name?: string, personal = false) {
 }
 
 export function MemoryVersionList(p: {
-  versions: UseQueryResult<{ items: S.MemoryChange[]; nextCursor: string | null }>;
+  versions: UseQueryResult<{ items: MemoryChange[]; nextCursor: string | null }>;
   name?: string;
   personal?: boolean;
   canWrite: boolean;
   dirty: boolean;
   pending: boolean;
   emptyTitle: string;
-  onRollback: (change: S.MemoryChange) => Promise<void>;
+  onRollback: (change: MemoryChange) => Promise<void>;
   onReload?: () => void;
 }) {
   const personal = p.personal ?? false;
-  const [viewing, setViewing] = useState<S.MemoryChange | null>(null);
-  const [target, setTarget] = useState<S.MemoryChange | null>(null);
+  const [viewing, setViewing] = useState<MemoryChange | null>(null);
+  const [target, setTarget] = useState<MemoryChange | null>(null);
   const [error, setError] = useState<string | null>(null);
   const items = p.versions.data?.items;
   const rbTitle = !p.canWrite ? '没有修改个人记忆的权限' : p.dirty ? '先保存或放弃当前草稿再回滚' : undefined;

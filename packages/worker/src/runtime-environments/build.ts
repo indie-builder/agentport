@@ -6,7 +6,7 @@ import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 
-import { startRedisWorker } from '../queue-worker.js';
+import { LONG_JOB_LOCK_OPTIONS, startRedisWorker } from '../queue-worker.js';
 import { dockerHardeningArgs, runDockerProcess, spawnDocker, type SpawnFn } from '../sandbox/docker.js';
 import { resolveTmpDir } from '../tmp.js';
 
@@ -174,7 +174,7 @@ async function executeBuild(i: {
 }
 
 function createBuildLogStream(db: Database, versionId: string, log: Logger) {
-  let [pending, appendErr, draining] = ['', undefined as unknown, null as Promise<void> | null];
+  let [pending, appendErr, draining] = ['', undefined as Error | undefined, null as Promise<void> | null];
   const drain = (): Promise<void> => {
     if (draining || !pending) return draining ?? Promise.resolve();
     draining = (async () => {
@@ -184,9 +184,9 @@ function createBuildLogStream(db: Database, versionId: string, log: Logger) {
         await repo.platform.appendRuntimeEnvironmentBuildLog(db, versionId, chunk);
       }
     })()
-      .catch((err) => {
+      .catch((err: unknown) => {
         if (appendErr === undefined) {
-          appendErr = err;
+          appendErr = err instanceof Error ? err : new Error(S.errorText(err), { cause: err });
           log.warn({ err, versionId }, 'runtime environment build log append failed');
         }
       })
@@ -226,6 +226,7 @@ export async function startRuntimeEnvironmentBuildWorker(c: {
     logger: c.logger,
     failureMessage: 'runtime environment build job failed',
     concurrency: S.RUNTIME_ENVIRONMENT_BUILD_CONCURRENCY,
+    ...LONG_JOB_LOCK_OPTIONS,
     includeErrorInFailedLog: true,
     ...(c.prefix ? { prefix: c.prefix } : {}),
     processor: (closingSignal) => async (job) => {

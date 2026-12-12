@@ -14,13 +14,6 @@ const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).pad
 const fromHex = (hex: string) =>
   Uint8Array.from({ length: hex.length / 2 }, (_, i) => Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16));
 
-function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
-  return diff === 0;
-}
-
 function getHmacKey(secret: string): Promise<CryptoKey> {
   const cached = keyCache.get(secret);
   if (cached) {
@@ -29,7 +22,7 @@ function getHmacKey(secret: string): Promise<CryptoKey> {
     return cached;
   }
   const pending = crypto.subtle
-    .importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+    .importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
     .catch((err) => {
       if (keyCache.get(secret) === pending) keyCache.delete(secret);
       throw err;
@@ -64,11 +57,14 @@ export async function verifyWebhookSignature(
   if (!parsed) return false;
   const now = options?.nowSeconds ?? Math.floor(Date.now() / 1000);
   if (Math.abs(now - parsed.timestamp) > (options?.toleranceSeconds ?? DEFAULT_WEBHOOK_TOLERANCE_SECONDS)) return false;
+  const data = enc.encode(`${parsed.timestamp}.${rawBody}`);
   const actuals = parsed.signatures.map(fromHex);
   for (const secret of secrets) {
     if (!secret) continue;
-    const expected = await hmacBytes(secret, parsed.timestamp, rawBody);
-    if (actuals.some((actual) => constantTimeEqual(expected, actual))) return true;
+    const key = await getHmacKey(secret);
+    for (const actual of actuals) {
+      if (await crypto.subtle.verify('HMAC', key, actual, data)) return true;
+    }
   }
   return false;
 }

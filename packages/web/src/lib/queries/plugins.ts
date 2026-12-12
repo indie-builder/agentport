@@ -1,21 +1,22 @@
 import type * as S from '@agentport/shared';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 
 import { nativeRequest } from '../api.js';
 import { rpc } from '../orpc.js';
 import * as F from './_factory.js';
-import { pluginQuery } from './preload.js';
+import { connectorCatalogQuery, pluginQuery, pluginsInfiniteQuery } from './preload.js';
+
+export { connectorCatalogQuery };
 
 const ALL = ['plugins'] as const;
 const NATIVE = ['plugins-native'] as const;
 const p = rpc.plugins;
 const both = [NATIVE, ALL] as const;
 
-export const connectorCatalogQuery = F.qO(['connector-catalog'], () => rpc.servers.catalog(), F.M5);
 export const usePlugins = (o: { enabled?: boolean | undefined } = {}) =>
-  F.usePage(ALL, p.list, 0, {}, { enabled: o.enabled ?? true, select: F.flat });
+  useInfiniteQuery({ ...pluginsInfiniteQuery, enabled: o.enabled ?? true, select: F.flat });
 export const usePlugin = (id: string) => useQuery(pluginQuery(id));
-export const useNativePlugins = F.sQ(NATIVE, () => p.native({}));
+export const useNativePlugins = F.sQ(NATIVE, (o) => p.native({}, o));
 export const useUpdatePlugin = F.mut(
   (v: { id: string; input: Partial<S.PluginInput>; expectedUpdatedAt?: string }) => p.update(F.verBody(v)),
   [ALL],

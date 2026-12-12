@@ -121,7 +121,7 @@ async function readTarget(
     return { ...m, ...paginate(md, offset, limit), citations: [cite] };
   }
   const rows = (await inp.db.execute(
-    sql`select id, content, heading, page_from as "pageFrom", page_to as "pageTo", locator, metadata from knowledge_chunks where version_id = ${cur} and enabled and coalesce(index_role, 'leaf') = 'leaf' order by ordinal, id`,
+    sql`select id, content, heading, page_from as "pageFrom", page_to as "pageTo", locator, metadata from knowledge_chunks where version_id = ${cur} and enabled and index_role = 'leaf' order by ordinal, id`,
   )) as ChunkRow[];
   let md = '';
   let cp = 0;

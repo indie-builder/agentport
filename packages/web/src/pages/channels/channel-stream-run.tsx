@@ -47,7 +47,9 @@ export const ChannelStreamRun = memo(function ChannelStreamRun({
   const turnTodos = latestTopLevelTodos(stream.items);
   const foldableRoots = TR.foldableToolRoots(stream.items, structure, EMPTY_TOOL_CTX);
   const foldableIds = new Set(foldableRoots.map((t) => t.toolUseId));
-  let tracePlaced = false;
+  const firstFoldableIdx = stream.items.findIndex(
+    (it) => it.kind === 'tool' && !structure.root.has(it.toolUseId) && foldableIds.has(it.toolUseId),
+  );
 
   return (
     <MS.MessageScrollerItem messageId={`${runId}:anchor`}>
@@ -76,8 +78,7 @@ export const ChannelStreamRun = memo(function ChannelStreamRun({
                 if (item.kind === 'tool') {
                   if (structure.root.has(item.toolUseId)) return null;
                   if (foldableIds.has(item.toolUseId)) {
-                    if (tracePlaced) return null;
-                    tracePlaced = true;
+                    if (idx !== firstFoldableIdx) return null;
                     return (
                       <TR.TurnTrace
                         key={`trace-${runId}`}

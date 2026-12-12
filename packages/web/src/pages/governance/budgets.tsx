@@ -1,4 +1,10 @@
-import * as S from '@agentport/shared';
+import {
+  budgetInputSchema,
+  type BudgetMetric,
+  type BudgetScopeKind,
+  type BudgetStatus,
+  type GovernanceIdentity,
+} from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Pencil, Trash2 } from 'lucide-react';
 import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
@@ -37,17 +43,17 @@ const SCOPE = {
   agent: ['专家', 'cost_usd_month'],
   knowledge_base: ['知识库', 'documents'],
   data_domain: ['数据域', 'queries_month'],
-} as const satisfies Record<S.BudgetScopeKind, readonly [string, S.BudgetMetric]>;
+} as const satisfies Record<BudgetScopeKind, readonly [string, BudgetMetric]>;
 const SCOPE_OPTS = Object.entries(SCOPE).map(([value, [label]]) => ({ value, label }));
 const METRIC = {
   cost_usd_month: ['月度成本', '按 UTC 自然月已结算成本统计，不预占在途成本。'],
   documents: ['文档数', '按该知识库当前文档数统计。'],
   queries_month: ['月度查询', '按数据域当月查询日志条数统计。'],
-} as const satisfies Record<S.BudgetMetric, readonly [string, string]>;
+} as const satisfies Record<BudgetMetric, readonly [string, string]>;
 
-const acctLabel = (a: Pick<S.GovernanceIdentity, 'name' | 'businessId' | 'accountActive'>) =>
+const acctLabel = (a: Pick<GovernanceIdentity, 'name' | 'businessId' | 'accountActive'>) =>
   `${a.name}（${a.businessId}）${a.accountActive ? '' : ' · 非活跃'}`;
-const fmtMetric = (m: S.BudgetMetric, v: number) =>
+const fmtMetric = (m: BudgetMetric, v: number) =>
   m === 'cost_usd_month' ? F.formatCost(v) : `${v} ${m === 'documents' ? '篇' : '次'}`;
 
 type ColSpec<T> = [
@@ -197,7 +203,7 @@ export function NumInput(p: {
 export function AccountCombobox(p: {
   id?: string | undefined;
   value: string;
-  onChange: (businessId: string, account: S.GovernanceIdentity | null) => void;
+  onChange: (businessId: string, account: GovernanceIdentity | null) => void;
   label: string;
   valueLabel?: string | undefined;
   placeholder?: string | undefined;
@@ -213,7 +219,7 @@ export function AccountCombobox(p: {
   const [q, setQ] = useState('');
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
   const accounts = Q.useGovernanceIdentities(useDebouncedValue(q.trim(), 300), !p.disabled);
-  const cache = useRef(new Map<string, { label: string; account?: S.GovernanceIdentity }>());
+  const cache = useRef(new Map<string, { label: string; account?: GovernanceIdentity }>());
   for (const a of accounts.data ?? []) cache.current.set(a.businessId, { label: acctLabel(a), account: a });
   if (p.value && p.valueLabel && !cache.current.has(p.value)) cache.current.set(p.value, { label: p.valueLabel });
 
@@ -291,10 +297,10 @@ export function AccountCombobox(p: {
   );
 }
 
-const budgetSchema = S.budgetInputSchema.pick({ scopeKind: true, limitValue: true }).extend({
+const budgetSchema = budgetInputSchema.pick({ scopeKind: true, limitValue: true }).extend({
   scopeId: z.string().min(1, '请选择范围。'),
-  alertRatio: S.budgetInputSchema.shape.alertRatio.unwrap(),
-  enabled: S.budgetInputSchema.shape.enabled.unwrap(),
+  alertRatio: budgetInputSchema.shape.alertRatio.unwrap(),
+  enabled: budgetInputSchema.shape.enabled.unwrap(),
 });
 type BudgetVals = z.infer<typeof budgetSchema>;
 
@@ -304,7 +310,7 @@ function BudgetFields({
   pending,
 }: {
   form: UseFormReturn<BudgetVals>;
-  budget?: S.BudgetStatus | undefined;
+  budget?: BudgetStatus | undefined;
   pending: boolean;
 }) {
   const scopeKind = useWatch({ control: form.control, name: 'scopeKind' });
@@ -439,10 +445,10 @@ export function BudgetsSection({
   const q = Q.useBudgets();
   const upsert = Q.useUpsertBudget();
   const remove = Q.useDeleteBudget();
-  const [editing, setEditing] = useState<S.BudgetStatus | null>(null);
-  const [deleting, setDeleting] = useState<S.BudgetStatus | null>(null);
+  const [editing, setEditing] = useState<BudgetStatus | null>(null);
+  const [deleting, setDeleting] = useState<BudgetStatus | null>(null);
 
-  const columns = mkCols<S.BudgetStatus>([
+  const columns = mkCols<BudgetStatus>([
     [
       'scope',
       '范围',

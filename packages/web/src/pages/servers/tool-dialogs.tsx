@@ -1,4 +1,4 @@
-import * as S from '@agentport/shared';
+import { type ApiTool, type RuntimeEnvironment, SECRET_MASK, type Server } from '@agentport/shared';
 import * as I from 'lucide-react';
 import { useState } from 'react';
 import { z } from 'zod';
@@ -35,7 +35,7 @@ export const toggleSet = (prev: Set<string>, key: string, on: boolean) => {
 };
 
 export function ToolCatalogDialog(p: {
-  server: S.Server;
+  server: Server;
   lastTest: LastTest | null;
   pending: boolean;
   testing: boolean;
@@ -157,9 +157,9 @@ export function ToolCatalogDialog(p: {
 }
 
 export function TestEnvironmentDialog(p: {
-  server: S.Server;
+  server: Server;
   lastTest: LastTest | null;
-  environments: S.RuntimeEnvironment[];
+  environments: RuntimeEnvironment[];
   loading: boolean;
   error: unknown;
   onRetry: () => void;
@@ -215,7 +215,7 @@ export function TestEnvironmentDialog(p: {
   );
 }
 
-export function ConnectionDialog(p: { server: S.Server; onClose: () => void; finalFocus: () => HTMLElement | null }) {
+export function ConnectionDialog(p: { server: Server; onClose: () => void; finalFocus: () => HTMLElement | null }) {
   const d = useDialogClose(p.onClose);
   const token = Q.useServerToken(p.server.id);
   const rotate = Q.useRotateServerToken(p.server.id);
@@ -255,9 +255,9 @@ export function ConnectionDialog(p: { server: S.Server; onClose: () => void; fin
           <div className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted-foreground">Token</span>
             {data ? (
-              data.token === S.SECRET_MASK || !revealed ? (
+              data.token === SECRET_MASK || !revealed ? (
                 <p className="text-sm text-muted-foreground">
-                  {S.SECRET_MASK} 已配置。点「轮换 Token」生成新的明文，旧的立即失效。
+                  {SECRET_MASK} 已配置。点「轮换 Token」生成新的明文，旧的立即失效。
                 </p>
               ) : (
                 <div data-agent-secret className="min-w-0">
@@ -300,11 +300,7 @@ export function ConnectionDialog(p: { server: S.Server; onClose: () => void; fin
   );
 }
 
-export function ImportOpenApiDialog(p: {
-  server: S.Server;
-  onClose: () => void;
-  finalFocus: () => HTMLElement | null;
-}) {
+export function ImportOpenApiDialog(p: { server: Server; onClose: () => void; finalFocus: () => HTMLElement | null }) {
   const preview = Q.usePreviewOpenApi(p.server.id);
   const importTools = Q.useImportOpenApi(p.server.id);
   const [spec, setSpec] = useState('');
@@ -460,8 +456,8 @@ export function ImportOpenApiDialog(p: {
 }
 
 export function TestInvokeDialog(p: {
-  server: S.Server;
-  tool: S.ApiTool;
+  server: Server;
+  tool: ApiTool;
   onClose: () => void;
   finalFocus: () => HTMLElement | null;
 }) {

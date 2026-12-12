@@ -1,12 +1,12 @@
 import { logEvent, type Logger } from '@agentport/core/logger';
 import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
-import { getNextMillis, type Job, Queue, Worker } from 'bullmq';
+import { getNextMillis, type Job, type Queue } from 'bullmq';
 import { and, eq } from 'drizzle-orm';
 
 import { checkRunPromptPolicy } from '../content-policy.js';
 import { startIntervalTicker } from '../interval-ticker.js';
-import { openQueue } from '../queue-worker.js';
+import { openQueue, startRedisWorker } from '../queue-worker.js';
 import { checkUserAgentAccess } from '../runs/run-access.js';
 import { startSingleFlight } from './single-flight.js';
 
@@ -226,18 +226,23 @@ export function startScheduleScheduler(i: {
     ...pfx,
     onError: onErr(S.SCHEDULE_TRIGGERS_QUEUE),
   });
-  const runsQueue = new Queue<S.AgentRunJob>(S.RUNS_QUEUE, { connection: qh.connection, ...pfx });
-  runsQueue.on('error', onErr(S.RUNS_QUEUE));
-  const worker = new Worker<S.ScheduleTriggerJob>(
-    S.SCHEDULE_TRIGGERS_QUEUE,
-    (job) => processScheduleTrigger({ db: i.db, logger: i.logger, runsQueue }, job),
-    { connection: qh.connection, ...pfx, concurrency: 1, autorun: false },
-  );
-  worker.on('error', onErr(S.SCHEDULE_TRIGGERS_QUEUE));
-  worker.on('failed', (job, err) => i.logger.error({ jobId: job?.id, err }, 'schedule trigger failed'));
+  const runsQh = openQueue<S.AgentRunJob>(i.redisUrl, S.RUNS_QUEUE, {
+    ...pfx,
+    onError: onErr(S.RUNS_QUEUE),
+  });
+  const worker = startRedisWorker<S.ScheduleTriggerJob>({
+    queue: S.SCHEDULE_TRIGGERS_QUEUE,
+    redisUrl: i.redisUrl,
+    logger: i.logger,
+    ...pfx,
+    concurrency: 1,
+    autorun: false,
+    onFailed: (job, err) => i.logger.error({ jobId: job?.id, err }, 'schedule trigger failed'),
+    processor: () => (job) => processScheduleTrigger({ db: i.db, logger: i.logger, runsQueue: runsQh.queue }, job),
+  });
 
   let closed = false;
-  const ready = Promise.all([qh.queue.waitUntilReady(), runsQueue.waitUntilReady(), worker.waitUntilReady()]).then(
+  const ready = Promise.all([qh.queue.waitUntilReady(), runsQh.queue.waitUntilReady(), worker.waitUntilReady()]).then(
     () => undefined,
   );
   void ready.then(() => {
@@ -283,7 +288,7 @@ export function startScheduleScheduler(i: {
       await stopTicker();
       await syncTask.idle();
       await worker.close().catch(() => undefined);
-      await runsQueue.close().catch(() => undefined);
+      await runsQh.close();
       await qh.close();
     },
   };

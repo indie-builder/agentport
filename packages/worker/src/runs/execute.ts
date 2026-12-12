@@ -22,7 +22,22 @@ import * as Out from './outputs.js';
 import { checkQueuedAgentActive, checkQueuedRunAccess, runExecutionSubject } from './run-access.js';
 
 type Db = ReturnType<typeof createDb>['db'];
-type FinFields = Partial<Pick<RC.SandboxRunOutcome, 'costUsd' | 'turns' | 'inputTokens' | 'outputTokens' | 'error'>> & {
+type FinFields = Partial<
+  Pick<
+    RC.SandboxRunOutcome,
+    | 'costUsd'
+    | 'turns'
+    | 'inputTokens'
+    | 'outputTokens'
+    | 'cacheReadTokens'
+    | 'cacheCreationTokens'
+    | 'ttftMs'
+    | 'durationApiMs'
+    | 'terminalReason'
+    | 'startupFailureReason'
+    | 'error'
+  >
+> & {
   errorKind?: S.RunErrorKind | null;
 };
 const { agentRuns: AR, agents: AG, memoryReviews: MR, messages: MSG } = schema;
@@ -493,7 +508,20 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
     }
 
     const mkEvent = (status: S.TerminalRunStatus, o: FinFields): Fin.RunFinishedEvent => {
-      const { costUsd, turns, inputTokens, outputTokens, error, errorKind } = o;
+      const {
+        costUsd,
+        turns,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheCreationTokens,
+        ttftMs,
+        durationApiMs,
+        terminalReason,
+        startupFailureReason,
+        error,
+        errorKind,
+      } = o;
       const [messageIds, failureKind] = [
         persistedMsgs.length ? persistedMsgs : undefined,
         errorKind ? S.wireFailureKind(errorKind) : undefined,
@@ -501,7 +529,21 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       return {
         type: 'run_finished',
         status,
-        ...RC.defined({ messageIds, costUsd, turns, inputTokens, outputTokens, error, failureKind }),
+        ...RC.defined({
+          messageIds,
+          costUsd,
+          turns,
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          cacheCreationTokens,
+          ttftMs,
+          durationApiMs,
+          terminalReason,
+          startupFailureReason,
+          error,
+          failureKind,
+        }),
       };
     };
     const event = mkEvent(outcome.status, { ...outcome, errorKind: outcome.failure?.reason ?? null });
@@ -543,7 +585,22 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       });
       await Fin.publishRunFinished({ db, logger: runLog, runId, event: curEv, audit: auditFor(cur.status) });
     }
-    runLog.info({ status: finalStatus, costUsd: finalCost, latencyMs }, 'agent run finished');
+    runLog.info(
+      {
+        status: finalStatus,
+        costUsd: finalCost,
+        latencyMs,
+        ...RC.defined({
+          ttftMs: outcome.ttftMs,
+          durationApiMs: outcome.durationApiMs,
+          terminalReason: outcome.terminalReason,
+          startupFailureReason: outcome.startupFailureReason,
+          cacheReadTokens: outcome.cacheReadTokens,
+          cacheCreationTokens: outcome.cacheCreationTokens,
+        }),
+      },
+      'agent run finished',
+    );
     if (retryable && won) throw new Error(`retryable sandbox failure: ${outcome.error ?? 'unknown'}`);
   } finally {
     if (lease && !leaseReleased)

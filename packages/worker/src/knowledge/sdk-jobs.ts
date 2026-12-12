@@ -297,7 +297,7 @@ export async function runWikiGenerate(job: JobRow, { db, config, signal }: SdkDe
           left(c.content, 1200) as quote, c.page_from as "pageFrom", c.page_to as "pageTo", d.source_url as "sourceUrl",
           ts_rank_cd(c.search_vector, plainto_tsquery('simple', ${seg}))::float8 as score
         from knowledge_chunks c join knowledge_documents d on d.id = c.document_id
-        where c.base_id = ${p.baseId} and c.enabled and d.current_version_id = c.version_id
+        where c.base_id = ${p.baseId} and c.enabled and c.index_role = 'leaf' and d.current_version_id = c.version_id
           and ${kr.readableDocumentSql('d')} and d.content_kind <> 'wiki'
           and c.search_vector @@ plainto_tsquery('simple', ${seg}) ${docFilter}
         order by score desc, c.id limit ${limit}

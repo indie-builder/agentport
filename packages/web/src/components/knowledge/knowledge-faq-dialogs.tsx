@@ -8,6 +8,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { History } from 'lucide-react';
 import { useState } from 'react';
+import { Watch } from 'react-hook-form';
 import { z } from 'zod';
 
 import {
@@ -249,7 +250,13 @@ function FaqEditorDialog({
                 name="isRecommended"
                 label="推荐"
                 disabled={pending}
-                description={form.watch('isRecommended') ? '可被推荐筛选命中' : '不参与推荐筛选'}
+                description={
+                  <Watch
+                    control={c}
+                    name="isRecommended"
+                    render={(rec) => (rec ? '可被推荐筛选命中' : '不参与推荐筛选')}
+                  />
+                }
               />
             </FieldGroup>
             <FormField control={c} name="tags" label="标签" placeholder="以逗号分隔" disabled={pending} />

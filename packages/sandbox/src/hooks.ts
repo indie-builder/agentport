@@ -291,7 +291,7 @@ export function buildSandboxHooks(
     hooks: [approvalHook(task, signal, getDynamicMcpServers)],
   };
   const prompt = task.memoryPolicy.injectPersonalMemory
-    ? { UserPromptSubmit: [{ hooks: [personalMemoryHook(log)] }] }
+    ? { UserPromptSubmit: [{ onFailure: 'block' as const, hooks: [personalMemoryHook(log)] }] }
     : {};
-  return { PreToolUse: [{ hooks: pre }, approval], ...prompt };
+  return { PreToolUse: [{ onFailure: 'block' as const, hooks: pre }, approval], ...prompt };
 }

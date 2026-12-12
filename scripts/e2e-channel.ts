@@ -339,7 +339,7 @@ async function cleanupExecImages() {
 }
 
 async function cleanup() {
-  let imgErr: unknown;
+  let imgErr: Error | undefined;
   const keep = !EXEC && process.env.E2E_CHANNEL_KEEP === '1';
   sseAbort?.abort();
   const stop = (p: stack.ChildProc | undefined, label: string, group = false) =>
@@ -352,7 +352,10 @@ async function cleanup() {
     const listed = await dk(['ps', '-a', '--format', '{{.Names}}', '--filter', flt]).catch(() => ({ stdout: '' }));
     for (const name of listed.stdout.split('\n').filter(Boolean)) await dk(['rm', '-f', name]).catch(() => undefined);
   }
-  if (EXEC) await cleanupExecImages().catch((e) => (imgErr = e));
+  if (EXEC)
+    await cleanupExecImages().catch((e: unknown) => {
+      imgErr = e instanceof Error ? e : new Error(String(e), { cause: e });
+    });
   await Promise.allSettled([fake?.close(), client?.close()]);
   if (keep) console.error(`保留临时资源：db=${db?.name ?? '-'} redis=${redis?.name ?? '-'}`);
   else await Promise.allSettled([db?.close(), e2eInfra.stopRedisContainer(redis)]);

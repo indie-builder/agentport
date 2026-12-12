@@ -129,6 +129,7 @@ export async function checkQueuedRunAccess(
       if (rev.decision !== 'pending') return deny('permission_denied', '审核已拒绝，未执行');
       return allowObj('personal_memory.review', businessId) ? null : DENIED;
     }
+    case 'mcp':
     default:
       return MISMATCH;
   }

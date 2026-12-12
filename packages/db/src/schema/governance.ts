@@ -177,7 +177,6 @@ export const auditLog = pgTable(
     chainSeq: bigserial('chain_seq', { mode: 'number' }).notNull(),
   },
   (t) => [
-    idx('audit_log_created_idx', t.createdAt),
     idx('audit_log_created_id_idx', [t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst()]),
     idx('audit_log_target_created_idx', [t.target, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst()]),
     idx('audit_log_chain_seq_idx', t.chainSeq),

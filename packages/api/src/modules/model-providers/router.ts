@@ -145,8 +145,9 @@ export const modelProvidersRouter = os.router({
       await audit(c, 'tested', row.id, meta);
       return { ...out, latencyMs };
     };
+    let res: Response;
     try {
-      const res = await fetch(target, {
+      res = await fetch(target, {
         headers: {
           accept: 'application/json',
           'x-api-key': credential,
@@ -156,18 +157,6 @@ export const modelProvidersRouter = os.router({
         signal: AbortSignal.timeout(5000),
         redirect: 'manual',
       });
-      const payload: unknown = await res.json().catch(() => null);
-      if (!res.ok)
-        return finish(
-          { statusCode: res.status, errorKind: providerErrorKindForStatus(res.status), error: `HTTP ${res.status}` },
-          { ok: false, statusCode: res.status },
-          { ok: false, message: `上游返回 HTTP ${res.status}`, models: [] },
-        );
-      return finish(
-        { statusCode: res.status },
-        { ok: true, statusCode: res.status },
-        { ok: true, message: '连接成功', models: modelsFrom(payload) },
-      );
     } catch (err) {
       const to = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
       const errorKind = to ? 'timeout' : 'network';
@@ -177,5 +166,17 @@ export const modelProvidersRouter = os.router({
         { ok: false, message: to ? '连接超时（5 秒）' : '无法连接模型端点', models: [] },
       );
     }
+    const payload: unknown = await res.json().catch(() => null);
+    if (!res.ok)
+      return finish(
+        { statusCode: res.status, errorKind: providerErrorKindForStatus(res.status), error: `HTTP ${res.status}` },
+        { ok: false, statusCode: res.status },
+        { ok: false, message: `上游返回 HTTP ${res.status}`, models: [] },
+      );
+    return finish(
+      { statusCode: res.status },
+      { ok: true, statusCode: res.status },
+      { ok: true, message: '连接成功', models: modelsFrom(payload) },
+    );
   }),
 });

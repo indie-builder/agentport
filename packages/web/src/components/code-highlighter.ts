@@ -143,19 +143,16 @@ function setCached(key: string, code: string, result: HighlightResult): void {
   }
 }
 
-async function ensureLanguage(
-  lang: SupportedLang,
-  themes: [ThemeRegistration, ThemeRegistration],
-): Promise<HighlighterCore> {
+async function ensureLanguage(lang: SupportedLang, lightTheme: ThemeRegistration): Promise<HighlighterCore> {
   if (!highlighterReady) {
     highlighterPromise ??= Promise.all([import('shiki/core'), import('shiki/engine/javascript')]).then(
       async ([{ createHighlighterCore }, { createJavaScriptRegexEngine }]) => {
         const hl = await createHighlighterCore({
-          themes,
+          themes: [lightTheme],
           langs: [],
           engine: createJavaScriptRegexEngine({ forgiving: true }),
         });
-        for (const t of themes) if (t.name) loadedThemeNames.add(t.name);
+        if (lightTheme.name) loadedThemeNames.add(lightTheme.name);
         highlighterReady = hl;
         return hl;
       },
@@ -183,13 +180,10 @@ function runHighlight(
   themes: [ThemeInput, ThemeInput],
   defaults: [ThemeRegistration, ThemeRegistration],
 ): HighlightResult {
-  const [l, d] = [themeNameOf(themes[0]), themeNameOf(themes[1])];
+  const light = themeNameOf(themes[0]);
   return hl.codeToTokens(code, {
     lang,
-    themes: {
-      light: loadedThemeNames.has(l) ? l : (defaults[0].name ?? 'agentport-grayscale-light'),
-      dark: loadedThemeNames.has(d) ? d : (defaults[1].name ?? 'agentport-grayscale-dark'),
-    },
+    theme: loadedThemeNames.has(light) ? light : (defaults[0].name ?? 'agentport-grayscale-light'),
   });
 }
 
@@ -207,10 +201,10 @@ export function createCodeHighlighter(options: {
       const lang = resolveLanguage(language);
       if (!lang) return plainTokens(code);
       if (isIncomplete) {
-        void ensureLanguage(lang, defaultThemes).catch(() => {});
+        void ensureLanguage(lang, defaultThemes[0]).catch(() => {});
         return plainTokens(code);
       }
-      const cacheKey = `${lang}:${themeNameOf(themes[0])}:${themeNameOf(themes[1])}\n${code}`;
+      const cacheKey = `${lang}:${themeNameOf(themes[0])}\n${code}`;
       const cached = getCached(cacheKey);
       if (cached) return cached;
       const existing = pendingCallbacks.get(cacheKey);
@@ -251,7 +245,7 @@ export function createCodeHighlighter(options: {
         const hl = highlighterReady;
         enqueueJob(() => commit(hl));
       } else {
-        void ensureLanguage(lang, defaultThemes)
+        void ensureLanguage(lang, defaultThemes[0])
           .then((hl) => enqueueJob(() => commit(hl)))
           .catch((err) => {
             pendingCallbacks.delete(cacheKey);

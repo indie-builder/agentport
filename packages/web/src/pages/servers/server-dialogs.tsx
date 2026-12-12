@@ -1,8 +1,15 @@
-import * as S from '@agentport/shared';
+import {
+  type ApiTool,
+  type ConnectorCatalogItem,
+  type Server,
+  type ServerInput,
+  serverInputSchema,
+  type ServerTestResult,
+} from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { type ReactNode, useState } from 'react';
-import type { UseFormReturn } from 'react-hook-form';
+import { type UseFormReturn, useWatch } from 'react-hook-form';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
@@ -25,16 +32,16 @@ import * as Q from '../../lib/queries.js';
 import { parsePairs } from '../../lib/resource-form.js';
 import { toastSuccess } from '../../lib/toast.js';
 
-type Kind = S.ServerInput['kind'];
-export type LastTest = { at: string; result: S.ServerTestResult };
+type Kind = ServerInput['kind'];
+export type LastTest = { at: string; result: ServerTestResult };
 
-export const APPROVAL_OPTIONS = toOpts<S.ApiTool['approvalMode']>({
+export const APPROVAL_OPTIONS = toOpts<ApiTool['approvalMode']>({
   allow: '允许',
   ask: '需要审批',
   deny: '禁止',
 });
 
-export const KIND_META: Record<S.Server['kind'], { label: string; newHint: string }> = {
+export const KIND_META: Record<Server['kind'], { label: string; newHint: string }> = {
   stdio: { label: '本地命令', newHint: '在沙盒里启动一个 MCP 进程，例如 npx 包或本地脚本。' },
   http: { label: '远程 MCP', newHint: '直接连接一个已经实现了 MCP 协议的 HTTP 服务。' },
   generated: { label: 'HTTP API 转 MCP', newHint: '逐个声明上游 HTTP 端点，平台替你生成可调用的 MCP 工具。' },
@@ -42,7 +49,7 @@ export const KIND_META: Record<S.Server['kind'], { label: string; newHint: strin
   data_domain: { label: '数据域', newHint: '' },
 };
 
-export const detailOf = (s: S.Server) =>
+export const detailOf = (s: Server) =>
   s.kind === 'stdio'
     ? [s.command, ...s.args].join(' ')
     : s.kind === 'http'
@@ -58,7 +65,7 @@ const fmtPairs = (m: Record<string, string>) =>
     .map(([k, v]) => `${k}=${v}`)
     .join('\n');
 
-const toInput = (v: FormVals, pairs: Record<string, string>): S.ServerInput => {
+const toInput = (v: FormVals, pairs: Record<string, string>): ServerInput => {
   const base = { name: v.name, description: v.description };
   if (v.kind === 'stdio')
     return {
@@ -100,7 +107,7 @@ const serverFormSchema = z
       });
       return;
     }
-    const parsed = S.serverInputSchema.safeParse(toInput(v, pairs));
+    const parsed = serverInputSchema.safeParse(toInput(v, pairs));
     if (!parsed.success) {
       for (const issue of parsed.error.issues)
         ctx.addIssue({
@@ -123,7 +130,7 @@ const EMPTY_FORM: FormVals = {
   pairs: '',
 };
 
-const serverToForm = (s: S.Server): FormVals => {
+const serverToForm = (s: Server): FormVals => {
   if (s.kind === 'knowledge' || s.kind === 'data_domain') return EMPTY_FORM;
   const base = { ...EMPTY_FORM, kind: s.kind, name: s.name, description: s.description };
   if (s.kind === 'stdio') return { ...base, command: s.command, args: s.args.join('\n'), pairs: fmtPairs(s.env) };
@@ -132,7 +139,7 @@ const serverToForm = (s: S.Server): FormVals => {
     : { ...base, baseUrl: s.baseUrl, pairs: fmtPairs(s.headers) };
 };
 
-const catalogToForm = (c: S.ConnectorCatalogItem): FormVals => ({
+const catalogToForm = (c: ConnectorCatalogItem): FormVals => ({
   ...EMPTY_FORM,
   kind: c.kind,
   name: c.slug,
@@ -147,7 +154,7 @@ function ServerFields(p: {
   onKind: (k: Kind) => void;
 }) {
   const { form, creating, pending } = p;
-  const kind = form.watch('kind');
+  const kind = useWatch({ control: form.control, name: 'kind' });
   const regInput = (
     name: 'name' | 'url' | 'baseUrl',
     id: string,
@@ -275,7 +282,7 @@ function ServerFields(p: {
   );
 }
 
-function ServerReadOnlyDialog(p: { server: S.Server; onClose: () => void; finalFocus: () => HTMLElement | null }) {
+function ServerReadOnlyDialog(p: { server: Server; onClose: () => void; finalFocus: () => HTMLElement | null }) {
   const d = useDialogClose(p.onClose);
   const f = serverToForm(p.server);
   const rows = [
@@ -320,10 +327,10 @@ function ServerReadOnlyDialog(p: { server: S.Server; onClose: () => void; finalF
 }
 
 export function ServerFormDialog(p: {
-  server: S.Server | null;
-  initial?: S.ConnectorCatalogItem | null;
+  server: Server | null;
+  initial?: ConnectorCatalogItem | null;
   onClose: () => void;
-  onSaved: (server: S.Server, created: boolean) => void;
+  onSaved: (server: Server, created: boolean) => void;
   finalFocus: () => HTMLElement | null;
   readOnly?: boolean;
 }) {
@@ -357,7 +364,7 @@ export function ServerFormDialog(p: {
       onClose={p.onClose}
       onSubmit={async (v) => {
         if (!v.kind) return;
-        const parsed = S.serverInputSchema.safeParse(
+        const parsed = serverInputSchema.safeParse(
           toInput(v, parsePairs(v.pairs, v.kind === 'stdio' ? 'env' : 'headers')),
         );
         if (!parsed.success) return;
@@ -425,7 +432,7 @@ export function ServerFormDialog(p: {
 
 export function ConnectorCatalogDialog(p: {
   onClose: () => void;
-  onPick: (item: S.ConnectorCatalogItem) => void;
+  onPick: (item: ConnectorCatalogItem) => void;
   finalFocus: () => HTMLElement | null;
 }) {
   const catalog = useQuery(Q.connectorCatalogQuery);
@@ -489,7 +496,7 @@ export function ConnectorCatalogDialog(p: {
   );
 }
 
-export function DeleteServerDialog(p: { server: S.Server; onClose: () => void; finalFocus: () => HTMLElement | null }) {
+export function DeleteServerDialog(p: { server: Server; onClose: () => void; finalFocus: () => HTMLElement | null }) {
   const remove = Q.useDeleteServer();
   const impact = Q.useServerImpact(p.server.id);
   const [typed, setTyped] = useState('');

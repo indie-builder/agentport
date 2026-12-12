@@ -1,4 +1,4 @@
-import * as SH from '@agentport/shared';
+import { MARKDOWN_FILE_MAX_BYTES, skillFileInputSchema, skillInputSchema } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
@@ -27,6 +27,7 @@ import { Input } from '../components/ui/input.js';
 import { defined } from '../components/ui/part-class.js';
 import { type ListView, SegmentedToggle } from '../components/view-toggle.js';
 import { can } from '../lib/access.js';
+import type { MarketSkill, MarketView, PermissionId, Skill, SkillInput, SkillWithAgentCount } from '../lib/api.js';
 import { ApiError } from '../lib/api.js';
 import { cn } from '../lib/cn.js';
 import { guardedOpenChange, useDialogClose, useTriggerFocus } from '../lib/dialog-guard.js';
@@ -38,10 +39,9 @@ import { compareBySort } from '../lib/sort.js';
 import { toast, toastError, toastSuccess } from '../lib/toast.js';
 import { useZodForm } from '../lib/use-zod-form.js';
 
-type Skill = SH.Skill;
-type SkillRow = SH.SkillWithAgentCount;
+type SkillRow = SkillWithAgentCount;
 
-const EMPTY_SKILL: SH.SkillInput = { slug: '', name: '', description: '', body: '' };
+const EMPTY_SKILL: SkillInput = { slug: '', name: '', description: '', body: '' };
 const EMPTY_FILE = { path: '', content: '' };
 const USAGE_OPTS = CC.toOpts({ all: '全部技能', bound: '已绑定', unbound: '未绑定' });
 const SCOPE_OPTS = CC.toOpts({ internal: '内部', market: '市场' });
@@ -100,7 +100,7 @@ const BASE_COLS: DataColumn<SkillRow>[] = [
 
 export function SkillsPage() {
   const me = useQuery(Q.meQuery).data;
-  const allow = (p: SH.PermissionId) => can(me, p);
+  const allow = (p: PermissionId) => can(me, p);
   const navigate = useNavigate();
   const search = useSearch({ from: '/_shell/skills' });
   const [scope, query, sort, usage, skillStatus, view] = [
@@ -137,8 +137,7 @@ export function SkillsPage() {
       search: { scope: 'market', ...defined({ sort: search.sort, marketView: search.marketView }) },
     });
   const importMd = async (file: File) => {
-    if (file.size > SH.MARKDOWN_FILE_MAX_BYTES)
-      return toastError(new Error('SKILL.md 不能超过 128 KB，请精简后重试。'));
+    if (file.size > MARKDOWN_FILE_MAX_BYTES) return toastError(new Error('SKILL.md 不能超过 128 KB，请精简后重试。'));
     try {
       const res = await importSkill.mutateAsync(await file.text());
       toastSuccess(`已导入「${res.skill.name}」`);
@@ -393,7 +392,7 @@ function MarketSkillsPage(p: {
   const { skills, install, canInstall } = p;
   const navigate = useNavigate();
   const search = useSearch({ from: '/_shell/skills' });
-  const [view, query] = [(search.marketView ?? 'all-time') as SH.MarketView, search.q ?? ''];
+  const [view, query] = [(search.marketView ?? 'all-time') as MarketView, search.q ?? ''];
   const term = query.trim();
   const tooShort = term.length === 1;
   const market = Q.useMarketSkills(view, query);
@@ -418,7 +417,7 @@ function MarketSkillsPage(p: {
       onRetry={() => void (skills.isError ? skills.refetch() : market.refetch())}
       loadingRows={8}
       rows={tooShort ? [] : (market.data ?? [])}
-      rowKey={(m: SH.MarketSkill) => m.id}
+      rowKey={(m: MarketSkill) => m.id}
       columns={[]}
       view="cards"
       cardGridClassName="grid-cols-1 gap-x-6 gap-y-0.5 @4xl:grid-cols-2"
@@ -436,7 +435,7 @@ function MarketSkillsPage(p: {
             label="榜单"
             value={view}
             options={MARKET_VIEWS}
-            onChange={(n) => nav({ ...search, marketView: n === 'all-time' ? undefined : (n as SH.MarketView) })}
+            onChange={(n) => nav({ ...search, marketView: n === 'all-time' ? undefined : (n as MarketView) })}
           />
         )
       }
@@ -521,7 +520,7 @@ function SkillDialog(p: {
   const { skill, readOnly = false, canReadFiles = true, canWriteFiles = true } = p;
   const dialog = useDialogClose(p.onClose);
   const [create, update] = [Q.useCreateSkill(), Q.useUpdateSkill()];
-  const rhf = useZodForm(SH.skillInputSchema, {
+  const rhf = useZodForm(skillInputSchema, {
     defaultValues: skill
       ? { slug: skill.slug, name: skill.name, description: skill.description, body: skill.body }
       : EMPTY_SKILL,
@@ -658,7 +657,7 @@ function SkillFilesEditor(p: {
     Q.useWriteSkillFile(skillId),
     Q.useDeleteSkillFile(skillId),
   ];
-  const rhf = useZodForm(SH.skillFileInputSchema, { defaultValues: EMPTY_FILE });
+  const rhf = useZodForm(skillFileInputSchema, { defaultValues: EMPTY_FILE });
   const error = rhf.formState.errors.path?.message ?? rhf.formState.errors.content?.message ?? '';
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [savingFile, setSavingFile] = useState(false);

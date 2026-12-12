@@ -8,7 +8,7 @@ import {
 } from '@agentport/shared';
 import { useNavigate } from '@tanstack/react-router';
 import { Plus, Settings, Trash2 } from 'lucide-react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { z } from 'zod';
 
 import { AgentAvatar } from '../../components/agent/agent-avatar.js';
@@ -99,7 +99,7 @@ export function ChannelSettingsButton(p: {
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const closeRef = useRef(() => setOpen(false));
+  const closeRef = useRef<(() => void) | null>(null);
   const trigger = useTriggerFocus();
   const { role } = p;
   if ((role !== 'owner' && role !== 'admin') || (p.channel.archivedAt !== null && !open)) return null;
@@ -110,7 +110,7 @@ export function ChannelSettingsButton(p: {
       </Button>
       <DetailInspector
         item={open ? p.channel : null}
-        onClose={() => closeRef.current()}
+        onClose={() => (closeRef.current ? closeRef.current() : setOpen(false))}
         triggerRef={trigger.ref}
         title="频道设置"
         size="md"
@@ -136,7 +136,7 @@ function SettingsBody(p: {
   businessId: string | null;
   role: ChannelRole;
   agents: AgentOpt[];
-  closeRef: { current: () => void };
+  closeRef: RefObject<(() => void) | null>;
   onBusy: (v: boolean) => void;
   onDismiss: () => void;
 }) {
@@ -164,7 +164,7 @@ function SettingsBody(p: {
   const aBusy = addMem.isPending || mForm.formState.isSubmitting;
   const pending = closeCh.isPending || bBusy || aBusy;
   const guard = useDraftGuard(basic.formState.isDirty || mForm.formState.isDirty, pending, p.onDismiss);
-  p.closeRef.current = guard.close;
+  useImperativeHandle(p.closeRef, () => guard.close, [guard.close]);
   useEffect(() => p.onBusy(pending), [pending, p]);
 
   const roleOpts = p.role === 'owner' ? ROLE_OPTS : ROLE_OPTS.filter((o) => o.value !== 'owner');

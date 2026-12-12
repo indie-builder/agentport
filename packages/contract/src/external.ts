@@ -31,7 +31,13 @@ export const externalV1Contract = {
     addInstruction: v1('POST:201 /runs/{id}/instructions', S.externalRunInstructionResultSchema, {
       p: runP,
       b: S.externalRunInstructionInputSchema,
-      e: ['CONFLICT', 'CONTENT_BLOCKED', 'CONTENT_APPROVAL_REQUIRED'],
+      e: [
+        'CONFLICT',
+        'IDEMPOTENCY_KEY_CONFLICT',
+        'IDEMPOTENCY_IN_PROGRESS',
+        'CONTENT_BLOCKED',
+        'CONTENT_APPROVAL_REQUIRED',
+      ],
     }),
   },
 };

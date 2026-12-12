@@ -79,20 +79,23 @@ export const providerRouteDestination = (p: { id: string; baseUrl: string }) =>
 export const providerRouteMatches = (destination: string, p: { id: string; baseUrl: string }) =>
   destination === providerRouteDestination(p);
 
-export class DbError {
+export class DbError extends Error {
   readonly _tag = 'DbError';
-  constructor(
-    readonly message: string,
-    readonly cause?: unknown,
-  ) {}
+  constructor(message: string, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = 'DbError';
+  }
 }
-export class RunFailure {
+export class RunFailure extends Error {
   readonly _tag = 'RunFailure';
   constructor(
     readonly reason: S.RunErrorKind,
-    readonly message: string,
-    readonly cause?: unknown,
-  ) {}
+    message: string,
+    cause?: unknown,
+  ) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = 'RunFailure';
+  }
 }
 export const isRetryableFailure = (failure: RunFailure) => failure.reason === 'infra';
 

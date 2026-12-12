@@ -84,13 +84,20 @@ export async function nativeRequest<T>(
   return parseRes<T>(res, responseType);
 }
 
-async function shareReq<T>(id: string, token: string, suffix: string, kind: 'json' | 'blob'): Promise<T> {
+async function shareReq<T>(
+  id: string,
+  token: string,
+  suffix: string,
+  kind: 'json' | 'blob',
+  signal?: AbortSignal,
+): Promise<T> {
   let res: Response;
   try {
     res = await fetchResponse(`/api/public/output-shares/${enc(id)}${suffix}`, {
       headers: { authorization: `Bearer ${token}` },
       credentials: 'omit',
       cache: 'no-store',
+      ...sig(signal),
     });
   } catch (e) {
     if ((e as { name?: string } | null)?.name === 'AbortError') throw e;
@@ -100,11 +107,12 @@ async function shareReq<T>(id: string, token: string, suffix: string, kind: 'jso
   return parseRes<T>(res, kind);
 }
 
-async function probeHealth<T>(path: string): Promise<HealthProbe<T>> {
+async function probeHealth<T>(path: string, signal?: AbortSignal): Promise<HealthProbe<T>> {
   try {
-    const r = await fetch(path, { credentials: 'include' });
+    const r = await fetch(path, { credentials: 'include', ...sig(signal) });
     return { reachable: true, httpStatus: r.status, body: (await r.json().catch(() => null)) as T | null, error: null };
-  } catch {
+  } catch (e) {
+    if ((e as { name?: string } | null)?.name === 'AbortError') throw e;
     return {
       reachable: false,
       httpStatus: null,
@@ -152,10 +160,10 @@ export const api = {
   ) => rpc.chat.conversation({ params: { id }, query }, sig(s)),
   outputDownloadUrl: (c: string, r: string, p: string) =>
     `/api/conversations/${c}/outputs/${enc(r)}/download?path=${enc(p)}`,
-  publicOutputShare: (id: string, t: string) => shareReq<S.PublicOutputShare>(id, t, '', 'json'),
-  publicOutputShareContent: (id: string, t: string) =>
-    shareReq<O<C['outputShares']['publicContent']>>(id, t, '/content', 'json'),
-  publicOutputShareDownload: (id: string, t: string) => shareReq<Blob>(id, t, '/download', 'blob'),
+  publicOutputShare: (id: string, t: string, s?: AbortSignal) => shareReq<S.PublicOutputShare>(id, t, '', 'json', s),
+  publicOutputShareContent: (id: string, t: string, s?: AbortSignal) =>
+    shareReq<O<C['outputShares']['publicContent']>>(id, t, '/content', 'json', s),
+  publicOutputShareDownload: (id: string, t: string, s?: AbortSignal) => shareReq<Blob>(id, t, '/download', 'blob', s),
   regenerate: async (conversationId: string): Promise<ChatAccepted> =>
     (await rpc.chat.regenerate({ params: { conversationId } })).body,
   callOpenUiTool: async (
@@ -177,12 +185,12 @@ export const api = {
   ) => rpc.chat.saveOpenuiState({ params: { conversationId, messageId }, body }),
   exportEvalDataset: (id: string) => nativeRequest<S.EvalDataset>(`/eval/cases/export?agentId=${enc(id)}`),
   exportEvalRun: (id: string) => nativeRequest<S.EvalRunExport>(`/eval/runs/${enc(id)}/export`),
-  healthMetrics: async () => {
-    const p = await probeHealth<S.HealthMetrics>('/health/metrics');
+  healthMetrics: async (s?: AbortSignal) => {
+    const p = await probeHealth<S.HealthMetrics>('/health/metrics', s);
     return p.reachable && p.httpStatus === 200 ? p.body : null;
   },
-  healthLive: () => probeHealth<{ status: string }>('/health/live'),
-  healthReady: () => probeHealth<HealthReady>('/health/ready'),
+  healthLive: (s?: AbortSignal) => probeHealth<{ status: string }>('/health/live', s),
+  healthReady: (s?: AbortSignal) => probeHealth<HealthReady>('/health/ready', s),
   knowledgeOriginalUrl: (v: string) => `/api/knowledge/versions/${v}/content`,
   knowledgeVersionImageUrl: (v: string, n: string) => `/api/knowledge/versions/${enc(v)}/images/${enc(n)}`,
   agentMemoryDownloadUrl: (id: string) => `/api/agents/${id}/memory/download`,

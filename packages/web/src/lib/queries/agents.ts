@@ -36,9 +36,13 @@ const m = rpc.memory;
 const mr = rpc.memoryReviews;
 
 export const agentStatsQuery = (id: string, days: number) =>
-  F.qO(['agent-stats', id, days], () => rpc.ops.agentStats({ params: { id }, query: { days } }), F.M1);
+  F.qO(
+    ['agent-stats', id, days],
+    ({ signal }) => rpc.ops.agentStats({ params: { id }, query: { days } }, F.sig(signal)),
+    F.M1,
+  );
 
-export const useAgentOptions = F.sQ(F.AGENT_OPTIONS_QUERY_KEY, () => a.options({}), F.M1);
+export const useAgentOptions = F.sQ(F.AGENT_OPTIONS_QUERY_KEY, (o) => a.options({}, o), F.M1);
 export const useAgents = () => useQuery({ ...agentsQuery, select: (p) => p.items });
 export const useAgentsTruncated = () => useQuery({ ...agentsQuery, select: (p) => p.truncated });
 export const useAgentsBrowse = (filters: Omit<Parameters<AG['list']>[0]['query'], 'cursor' | 'limit'>) =>
@@ -102,13 +106,15 @@ export const useTransferAgent = F.asIdBodyM('agentId', a.transfer, (c, agent) =>
   F.inv(c, AK.all, AK.access(agent.id));
 });
 export const useAgentFiles = (id: string | null, enabled = true) =>
-  F.useQ(AK.files(id ?? ''), () => a.files({ params: { id: id ?? '' }, query: {} }), {
+  F.useQ(AK.files(id ?? ''), ({ signal }) => a.files({ params: { id: id ?? '' }, query: {} }, F.sig(signal)), {
     enabled: id !== null && enabled,
     staleTime: 0,
   });
 export const useAgentVersions = F.nPQ('id', AK.versions, a.versions, F.ST0);
 export const useAgentVersion = (id: string, version: number, enabled: boolean) =>
-  F.useQ(['agent-version', id, version], () => a.version({ params: { id, version } }), { enabled });
+  F.useQ(['agent-version', id, version], ({ signal }) => a.version({ params: { id, version } }, F.sig(signal)), {
+    enabled,
+  });
 export const useRollbackAgent = F.pFieldM('id', 'version', a.rollback, (c, r, { id }) => {
   if (r.kind === 'detail') c.setQueryData(AK.detail(id), r.agent);
   F.inv(c, AK.all, AK.versions(id), AK.filesAll, AK.detail(id), AK.budget(id));
@@ -206,7 +212,7 @@ export const useUpdateAgentMemoryPolicy = F.asIdBodyM('agentId', m.updateAgentMe
   F.inv(c, AM.overview(v.agentId), AM.assembly(v.agentId)),
 );
 export const agentMemoryFileQuery = (id: string, name: string) =>
-  F.qO(AM.file(id, name), () => a.memoryFile({ params: { id, name } }));
+  F.qO(AM.file(id, name), ({ signal }) => a.memoryFile({ params: { id, name } }, F.sig(signal)));
 export const memoryVersionsQuery = (t: S.MemoryReviewTarget, enabled = true) =>
   F.qO(
     ['memory-versions', t],
@@ -218,7 +224,7 @@ export const memoryVersionsQuery = (t: S.MemoryReviewTarget, enabled = true) =>
           : m.agentRuleVersions({ params: { id: t.agentId, slug: t.slug }, query: {} }, F.sig(signal)),
     { enabled, staleTime: 0 },
   );
-export const usePersonalMemory = F.sQ(MEM_PERS, () => m.readPersonal(), F.ST0);
+export const usePersonalMemory = F.sQ(MEM_PERS, (o) => m.readPersonal(undefined, o), F.ST0);
 export const usePersonalMemoryVersions = () => useQuery(memoryVersionsQuery({ kind: 'personal' }));
 export const useSavePersonalMemory = F.bodyM(m.writePersonal, (c, saved) => {
   c.setQueryData(MEM_PERS, saved);

@@ -1,5 +1,5 @@
 import type * as S from '@agentport/shared';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type { z } from 'zod';
 
@@ -13,6 +13,7 @@ import {
   channelKeys,
   channelMessagesQuery,
   channelRunsQuery,
+  channelsInfiniteQuery,
 } from './preload.js';
 
 export { CHANNEL_MESSAGES_PAGE_SIZE, channelKeys };
@@ -24,7 +25,7 @@ const enc = encodeURIComponent;
 const outPath = (id: string, r: string, p: string | null, kind: 'content' | 'download') =>
   `/channels/${id}/runs/${enc(r)}/outputs/${kind}?path=${enc(p ?? '')}`;
 
-export const useChannels = F.flatQ(channelKeys.all, ch.list, undefined, F.ST0);
+export const useChannels = (enabled = true) => useInfiniteQuery({ ...channelsInfiniteQuery, enabled, select: F.flat });
 export const useChannel = (id: string) => useQuery(channelDetailQuery(id));
 export const useChannelMessages = (id: string) => {
   const c = useQueryClient();
@@ -67,7 +68,13 @@ export const useChannelRunDetail = (id: string, runId: string) =>
   });
 export const useChannelRunQuestions = (id: string, runId: string, active: boolean) => {
   const key = useMemo(() => channelKeys.runQuestions(id, runId), [id, runId]);
-  return F.useRunQuestionsBase(`${id}/${runId}`, active, key, () => ch.runQuestions({ params: { id, runId } }), F.ST0);
+  return F.useRunQuestionsBase(
+    `${id}/${runId}`,
+    active,
+    key,
+    (signal) => ch.runQuestions({ params: { id, runId } }, F.sig(signal)),
+    F.ST0,
+  );
 };
 export const useRespondToChannelQuestion = (id: string) =>
   F.useRespondQuestionBase(

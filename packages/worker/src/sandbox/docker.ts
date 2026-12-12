@@ -107,7 +107,9 @@ export async function runDockerProcess(opts: {
 export const dockerHardeningArgs = (opts: { mountConfigTmpfs: boolean }) => [
   ...'--read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m'.split(' '),
   ...(opts.mountConfigTmpfs ? ['--tmpfs', `${CONFIG_CONTAINER_DIR}:rw,noexec,nosuid,size=64m,uid=1000,gid=1000`] : []),
-  ...'--cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --workdir /app'.split(' '),
+  ...'--cap-drop ALL --security-opt no-new-privileges --ipc=none --ulimit nofile=2048:4096 --user 1000:1000 --workdir /app'.split(
+    ' ',
+  ),
 ];
 
 const [CLEANUP_MS, GRACEFUL_EXIT_MS] = [10_000, 1_500];
@@ -156,7 +158,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       if (sig.aborted) throw abortErr();
       const mounts = o.extraMounts ?? [];
       const net = this.opts.egress === 'none' ? 'none' : 'bridge';
-      const base = `run --pull=never --rm -i --add-host host.docker.internal:host-gateway --network=${net} --memory=${this.opts.memory} --cpus=${this.opts.cpus} --pids-limit=${this.opts.pids}`;
+      const base = `run --pull=never --rm -i --add-host host.docker.internal:host-gateway --network=${net} --memory=${this.opts.memory} --memory-swap=${this.opts.memory} --cpus=${this.opts.cpus} --pids-limit=${this.opts.pids}`;
       const runArgs = [
         ...base.split(' '),
         ...dockerHardeningArgs({

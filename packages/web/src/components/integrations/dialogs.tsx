@@ -5,7 +5,7 @@ import {
   webhookEndpointCreateInputSchema,
 } from '@agentport/shared';
 import { useEffect, useRef, useState } from 'react';
-import { type Control, type FieldPath, type FieldValues, type UseFormReturn } from 'react-hook-form';
+import { type Control, type FieldPath, type FieldValues, type UseFormReturn, useWatch } from 'react-hook-form';
 import { z } from 'zod';
 
 import { errorMessage } from '../../lib/api.js';
@@ -293,7 +293,7 @@ function WebhookFields({
   pending: boolean;
   agents: ReturnType<typeof q.useAgents>;
 }) {
-  const direction = form.watch('direction');
+  const direction = useWatch({ control: form.control, name: 'direction' });
   const prevDir = useRef(direction);
   useEffect(() => {
     if (prevDir.current === direction) return;

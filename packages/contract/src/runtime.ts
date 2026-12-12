@@ -11,7 +11,6 @@ const {
   crudA,
   enm,
   ep,
-  id,
   idObj,
   int,
   ne,
@@ -24,6 +23,8 @@ const {
   scope,
   scopeA,
   str,
+  typeIdObj,
+  typeIdParam,
   voidOut,
 } = B;
 
@@ -41,12 +42,12 @@ const uiToolOut = B.statusBodies(202, 200, S.openUiToolResultSchema);
 const pathQ = obj({ path: S.outputPathSchema });
 const uiStateOut = obj({ version: z.literal(1), blockKey: str });
 const uiAppOut = obj({ approvalId: str, ...B.nStrs('approvedAt expiresAt') });
-const [cv, cvId] = res('/conversations', { perm: 'conversations' });
+const [cv, cvId] = res('/conversations', { perm: 'conversations', entity: 'conversation' });
 const chR = scope('/chat', { perm: 'conversations' });
 export const chatContract = {
   startRun: chR('POST:202', 'create', startOut, { b: S.chatRequestSchema, e: E_CHAT, rl: 20, detailed: true }),
   regenerate: chR('POST:202 /{conversationId}/regenerate', 'update', regenOut, {
-    p: idObj('conversationId'),
+    p: typeIdObj({ conversationId: 'conversation' }),
     e: E_CHAT,
     rl: 20,
     detailed: true,
@@ -57,43 +58,48 @@ export const chatContract = {
   conversation: cvId('GET', 'read', S.conversationDetailSchema, { q: pq }),
   renameConversation: cvId('PATCH', 'update', S.publicConversationSchema, { b: S.conversationRenameSchema }),
   deleteConversation: cvId('DELETE', 'delete', B.undefOut, { e: C }),
-  cancelRun: ep('POST:202 /chat/{runId}/cancel', 'runs.cancel', ok, { p: idObj('runId') }),
+  cancelRun: ep('POST:202 /chat/{runId}/cancel', 'runs.cancel', ok, { p: typeIdObj({ runId: 'run' }) }),
   branchConversation: cvId('POST:201 /branch', 'create', S.conversationBranchSchema, {
     b: obj({ fromMessageId: B.oId }),
     e: C,
   }),
   listConversations: cv('GET', 'read', pageOf(S.conversationSummarySchema), { q: pq.extend({ agentId: B.oId }) }),
   saveOpenuiState: cv('PUT /{conversationId}/messages/{messageId}/openui-state', 'update', uiStateOut, {
-    p: idObj('conversationId messageId'),
+    p: typeIdObj({ conversationId: 'conversation', messageId: 'message' }),
     b: obj({ blockKey: ne.max(256), state: B.rec }),
   }),
   callOpenuiTool: chR('POST /{conversationId}/openui/tools/{toolName}', 'update', uiToolOut, {
-    p: idObj('conversationId toolName'),
+    p: obj({ conversationId: S.typeIdSchema('conversation'), toolName: ne }),
     b: obj({ args: B.rec.default({}), messageId: ne, blockKey: ne.max(256) }),
     rl: 60,
     detailed: true,
   }),
   approveOpenuiTool: ep('POST /chat/{conversationId}/openui/approvals/{approvalId}/approve', 'runs.approve', uiAppOut, {
-    p: idObj('conversationId approvalId'),
+    p: typeIdObj({ conversationId: 'conversation', approvalId: 'approval' }),
     e: C,
   }),
   listOutputs: cv('GET /{id}/outputs', 'read', S.outputListSchema, {
-    p: obj({ id: S.outputOwnerIdSchema }),
+    p: typeIdParam('conversation'),
     q: pq.extend({ runId: S.outputOwnerIdSchema.optional() }),
   }),
   output: cv('GET /{id}/outputs/{runId}', 'read', obj({ file: S.outputFileSchema }), {
-    p: obj({ id: S.outputOwnerIdSchema, runId: S.outputOwnerIdSchema }),
+    p: typeIdObj({ id: 'conversation', runId: 'run' }),
     q: pathQ,
   }),
 };
 
 const ch = scopeA('/channels', 'auth');
-const chId = scopeA('/channels/{id}', 'auth', { p: id });
-const chRunP = idObj('id runId');
+const chId = scopeA('/channels/{id}', 'auth', { p: typeIdParam('channel') });
+const chRunP = typeIdObj({ id: 'channel', runId: 'run' });
 const chRun = scopeA('/channels/{id}/runs/{runId}', 'auth', { p: chRunP });
-const chAppP = idObj('id approvalId');
-const chBiz = scopeA('/channels/{id}/members/{businessId}', 'auth', { p: idObj('id businessId'), e: C });
-const chAg = scopeA('/channels/{id}/agents/{agentId}', 'auth', { p: idObj('id agentId') });
+const chAppP = typeIdObj({ id: 'channel', approvalId: 'approval' });
+const chBiz = scopeA('/channels/{id}/members/{businessId}', 'auth', {
+  p: obj({ id: S.typeIdSchema('channel'), businessId: ne }),
+  e: C,
+});
+const chAg = scopeA('/channels/{id}/agents/{agentId}', 'auth', {
+  p: typeIdObj({ id: 'channel', agentId: 'agent' }),
+});
 const chApp = scopeA('/channels/{id}/approvals/{approvalId}', 'auth', { p: chAppP, e: C });
 const chAppOut = obj({
   ...B.strs('id channelId runId serverId toolName createdAt'),
@@ -142,7 +148,8 @@ export const channelsContract = {
   deny: chApp('POST /deny', chAppOut),
 };
 
-const rn = scope('/runs/{id}', { p: id, perm: 'runs' });
+const runP = typeIdParam('run');
+const rn = scope('/runs/{id}', { p: runP, perm: 'runs' });
 const runQ = pq.extend({
   agentId: B.oId,
   status: S.runStatusSchema.optional(),
@@ -169,10 +176,10 @@ export const runsContract = {
     b: appIdB,
     e: C,
   }),
-  skillDraft: ep('POST:201 /runs/{id}/skill-draft', 'skills.create', S.skillSchema, { p: id, e: C }),
+  skillDraft: ep('POST:201 /runs/{id}/skill-draft', 'skills.create', S.skillSchema, { p: runP, e: C }),
   questions: rn('GET /questions', 'read', B.itemsOf(qOut)),
   respondToQuestion: rn('POST /questions/{requestId}/response', 'questions.answer', qOut, {
-    p: id.extend({ requestId: ne.max(256) }),
+    p: runP.extend({ requestId: ne.max(256) }),
     b: qResB,
     e: C,
   }),
@@ -200,9 +207,10 @@ const createCaseB = S.evalCaseFieldsSchema.extend({ agentId: ne });
 const patchCaseB = B.stripDefaults(S.evalCaseFieldsSchema).partial();
 const sampleCand = obj(B.strs('runId conversationId title prompt endedAt'));
 const E_EIP = ['EVAL_RUN_IN_PROGRESS'] as const;
+const evRunP = typeIdParam('evalRun');
 export const evalContract = {
   cases: {
-    ...crudA(ev, '/cases', evCaseOut, createCaseB, patchCaseB, { q: S.evalRunListQuerySchema }),
+    ...crudA(ev, '/cases', evCaseOut, createCaseB, patchCaseB, { q: S.evalRunListQuerySchema, entity: 'evalCase' }),
     import: evM('POST:201 /cases/import', S.evalDatasetImportResultSchema, {
       b: obj({ agentId: ne, dataset: S.evalDatasetSchema }),
     }),
@@ -218,18 +226,18 @@ export const evalContract = {
       e: E_EIP,
       rl: 10,
     }),
-    cancel: evM('POST:202 /runs/{id}/cancel', ok, { p: id }),
-    compare: evR('GET /runs/{id}/compare', S.evalComparisonSchema, { p: id, q: idObj('head'), e: E_EIP }),
-    detail: evR('GET /runs/{id}', S.evalRunDetailSchema, { p: id }),
+    cancel: evM('POST:202 /runs/{id}/cancel', ok, { p: evRunP }),
+    compare: evR('GET /runs/{id}/compare', S.evalComparisonSchema, { p: evRunP, q: idObj('head'), e: E_EIP }),
+    detail: evR('GET /runs/{id}', S.evalRunDetailSchema, { p: evRunP }),
   },
 };
 
 const E_AD = ['AGENT_DISABLED'] as const;
-const [sv, svId] = res('/servers', { e: E_AD, perm: 'servers' });
+const [sv, svId] = res('/servers', { e: E_AD, perm: 'servers', entity: 'server' });
 const svR = scopeA('', 'servers.read', { e: E_AD });
-const svT = scopeA('/servers/{id}/tools', 'servers.tools.manage', { p: id, e: E_AD });
+const svT = scopeA('/servers/{id}/tools', 'servers.tools.manage', { p: typeIdParam('server'), e: E_AD });
 const editKind = S.serverKindSchema.extract(['stdio', 'http', 'generated']);
-const toolP = idObj('id toolId');
+const toolP = typeIdObj({ id: 'server', toolId: 'tool' });
 const srvPatch = B.stripDefaults(S.stdioServerSchema)
   .omit({ kind: true })
   .extend({
@@ -289,11 +297,12 @@ export const serversContract = {
   },
 };
 
-const [dd, ddId] = res('/data-domains', { perm: 'data_domains' });
-const ddIdentP = id.extend({ businessId: S.businessIdSchema });
-const verP = idObj('id versionId');
-const propP = idObj('id proposalId');
-const ddVer = scope('/data-domains/{id}/versions/{versionId}', { p: verP, perm: 'data_domains' });
+const [dd, ddId] = res('/data-domains', { perm: 'data_domains', entity: 'dataDomain' });
+const ddIdentP = typeIdParam('dataDomain').extend({ businessId: S.businessIdSchema });
+const ddVerP = typeIdObj({ id: 'dataDomain', versionId: 'dataDomainVersion' });
+const propP = typeIdObj({ id: 'dataDomain', proposalId: 'dataDomainEnrichmentProposal' });
+const ddAppP = obj({ id: S.typeIdSchema('dataDomain'), approvalId: ne });
+const ddVer = scope('/data-domains/{id}/versions/{versionId}', { p: ddVerP, perm: 'data_domains' });
 const ddProp = scope('/data-domains/{id}/proposals/{proposalId}', { p: propP, perm: 'data_domains' });
 const ddS = S.dataDomainSchema;
 const ddVerS = S.dataDomainVersionSchema;
@@ -335,7 +344,7 @@ export const dataDomainsContract = {
     q: S.dataDomainQueryApprovalListQuerySchema,
   }),
   decideApproval: ddId('POST /approvals/{approvalId}/decision', 'update', S.dataDomainQueryApprovalSchema, {
-    p: chAppP,
+    p: ddAppP,
     b: S.dataDomainApprovalDecisionSchema,
     e: C,
   }),
@@ -353,7 +362,7 @@ export const dataDomainsContract = {
   }),
 };
 
-const [re, reId] = res('/runtime-environments', { perm: 'runtime_environments' });
+const [re, reId] = res('/runtime-environments', { perm: 'runtime_environments', entity: 'runtimeEnvironment' });
 const reS = S.runtimeEnvironmentSchema;
 const reVerS = S.runtimeEnvironmentVersionSchema;
 export const runtimeEnvironmentsContract = {
@@ -364,6 +373,8 @@ export const runtimeEnvironmentsContract = {
   remove: reId('DELETE', 'delete', voidOut, { e: C }),
   versions: reId('GET /versions', 'read', arr(S.runtimeEnvironmentVersionSummarySchema)),
   build: reId('POST:202 /versions', 'build', reVerS),
-  versionDetail: reId('GET /versions/{versionId}', 'read', reVerS, { p: verP }),
+  versionDetail: reId('GET /versions/{versionId}', 'read', reVerS, {
+    p: typeIdObj({ id: 'runtimeEnvironment', versionId: 'runtimeEnvironmentVersion' }),
+  }),
   publish: reId('PUT /online-version', 'publish', reS, { b: S.runtimeEnvironmentOnlineVersionInputSchema, e: C }),
 };

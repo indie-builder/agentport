@@ -41,14 +41,28 @@ const capMarked = (v: string, max: number) => {
   return r.truncated ? `${r.text}\n…[truncated]` : r.text;
 };
 
-function tokenUsage(usage: Record<string, { inputTokens?: number; outputTokens?: number }> | undefined) {
+type ModelUsageLike = {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+};
+
+function tokenUsage(usage: Record<string, ModelUsageLike> | undefined) {
   if (!usage) return {};
-  let [inputTokens, outputTokens, seen] = [0, 0, false];
+  let [inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, seen, seenCache] = [0, 0, 0, 0, false, false];
   for (const u of Object.values(usage)) {
     if (typeof u.inputTokens === 'number') [inputTokens, seen] = [inputTokens + u.inputTokens, true];
     if (typeof u.outputTokens === 'number') [outputTokens, seen] = [outputTokens + u.outputTokens, true];
+    if (typeof u.cacheReadInputTokens === 'number')
+      [cacheReadTokens, seenCache] = [cacheReadTokens + u.cacheReadInputTokens, true];
+    if (typeof u.cacheCreationInputTokens === 'number')
+      [cacheCreationTokens, seenCache] = [cacheCreationTokens + u.cacheCreationInputTokens, true];
   }
-  return seen ? { inputTokens, outputTokens } : {};
+  return {
+    ...(seen ? { inputTokens, outputTokens } : {}),
+    ...(seenCache ? { cacheReadTokens, cacheCreationTokens } : {}),
+  };
 }
 
 const toolResultText = (c: unknown): string =>
@@ -60,8 +74,20 @@ const toolResultText = (c: unknown): string =>
           .join('\n')
       : '';
 
-type CostBaseline = { costUsd: number; inputTokens: number; outputTokens: number };
-const ZERO_BASELINE: CostBaseline = { costUsd: 0, inputTokens: 0, outputTokens: 0 };
+type CostBaseline = {
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+};
+const ZERO_BASELINE: CostBaseline = {
+  costUsd: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+};
 const COST_TAIL_CHUNK_BYTES = 64 * 1024;
 const UTF8_DECODER = new TextDecoder();
 
@@ -78,12 +104,14 @@ function parseCostStateLine(line: string, sessionId: string): CostBaseline | nul
   try {
     const r = JSON.parse(line) as Record<string, unknown>;
     if (r.type !== 'cost-state' || r.sessionId !== sessionId) return null;
-    const tok = tokenUsage(r.modelUsage as Record<string, { inputTokens?: number; outputTokens?: number }> | undefined);
+    const tok = tokenUsage(r.modelUsage as Record<string, ModelUsageLike> | undefined);
     const c = r.totalCostUSD;
     return {
       costUsd: typeof c === 'number' && Number.isFinite(c) && c >= 0 ? c : 0,
       inputTokens: tok.inputTokens ?? 0,
       outputTokens: tok.outputTokens ?? 0,
+      cacheReadTokens: tok.cacheReadTokens ?? 0,
+      cacheCreationTokens: tok.cacheCreationTokens ?? 0,
     };
   } catch {
     return null;
@@ -201,12 +229,16 @@ export async function runRunner(): Promise<void> {
     ...(allowAgents ? ['Agent'] : []),
     ...(task.hasWorkflows ? ['Workflow'] : []),
   ];
-  const baseDisallow = S.disallowedToolsFor({
+  const hasSkills =
+    task.skills.length > 0 || pluginSkills.length > 0 || task.subAgents.some((s) => s.skills.length > 0);
+  const tools = S.sandboxBuiltinToolsFor({
     allowedTools: task.extraAllowedTools,
     allowSubAgents: allowAgents,
-    keepFileTools: true,
+    allowAskUser: permissionMode !== 'dontAsk',
+    hasSkills,
+    hasWorkflows: task.hasWorkflows,
   });
-  const disallowedTools = [...new Set([...baseDisallow, ...task.extraDisallowedTools])];
+  const disallowedTools = [...new Set(task.extraDisallowedTools)];
 
   const ac = new AbortController();
   const onSigterm = () => ac.abort();
@@ -218,6 +250,7 @@ export async function runRunner(): Promise<void> {
   let [qClosed, stopped, finalCancelled] = [false, false, false];
   let queuedInstructions: SDK.SDKUserMessage[] = [];
   let [processStartCostUsd, prevTotalCostUsd, prevModelInputTokens, prevModelOutputTokens] = [0, 0, 0, 0];
+  let [prevModelCacheReadTokens, prevModelCacheCreationTokens] = [0, 0];
   let initSessionId: string | undefined;
   let qWake: (() => void) | undefined;
   let activeQuery: ReturnType<typeof SDK.query> | undefined;
@@ -283,7 +316,12 @@ export async function runRunner(): Promise<void> {
   const pTag = (id: string | null) => (id ? { parentToolUseId: id } : {});
   const emitTurnFinished = (result: SDK.SDKResultMessage, cancelled: boolean) => {
     if (emittedTerminal) return;
-    const { inputTokens: mi, outputTokens: mo } = tokenUsage(result.modelUsage);
+    const {
+      inputTokens: mi,
+      outputTokens: mo,
+      cacheReadTokens: mcr,
+      cacheCreationTokens: mcc,
+    } = tokenUsage(result.modelUsage);
     const snap = channelRun ? tokenUsage(Object.fromEntries(assistantUsage)) : undefined;
     const usage = snap
       ? {
@@ -294,14 +332,35 @@ export async function runRunner(): Promise<void> {
           ...(mi !== undefined ? { inputTokens: Math.max(0, mi - prevModelInputTokens) } : {}),
           ...(mo !== undefined ? { outputTokens: Math.max(0, mo - prevModelOutputTokens) } : {}),
         };
+    const cacheReadTokens =
+      mcr !== undefined
+        ? Math.max(0, mcr - prevModelCacheReadTokens)
+        : typeof result.usage.cache_read_input_tokens === 'number'
+          ? result.usage.cache_read_input_tokens
+          : undefined;
+    const cacheCreationTokens =
+      mcc !== undefined
+        ? Math.max(0, mcc - prevModelCacheCreationTokens)
+        : typeof result.usage.cache_creation_input_tokens === 'number'
+          ? result.usage.cache_creation_input_tokens
+          : undefined;
     const costUsd = Math.max(0, result.total_cost_usd - prevTotalCostUsd);
     prevTotalCostUsd = result.total_cost_usd;
     if (mi !== undefined) prevModelInputTokens = mi;
     if (mo !== undefined) prevModelOutputTokens = mo;
+    if (mcr !== undefined) prevModelCacheReadTokens = mcr;
+    if (mcc !== undefined) prevModelCacheCreationTokens = mcc;
     const ok = !cancelled && result.subtype === 'success' && !result.is_error;
     const terminalReason = result.terminal_reason;
     const startupFailureReason = result.subtype !== 'success' ? result.startup_failure_reason : undefined;
-    const ttftMs = result.subtype === 'success' ? result.ttft_ms : undefined;
+    const ttftMs =
+      result.subtype === 'success' && typeof result.ttft_ms === 'number' && Number.isFinite(result.ttft_ms)
+        ? result.ttft_ms
+        : undefined;
+    const durationApiMs =
+      typeof result.duration_api_ms === 'number' && Number.isFinite(result.duration_api_ms)
+        ? result.duration_api_ms
+        : undefined;
     const diagParts = [
       `status=${cancelled ? 'cancelled' : ok ? 'succeeded' : 'failed'}`,
       `subtype=${result.subtype}`,
@@ -321,6 +380,14 @@ export async function runRunner(): Promise<void> {
     const error = reasonTags.length ? `${baseError} [${reasonTags.join(', ')}]` : baseError;
     const fail = { error, failureKind: 'agent' as const };
     const tail = cancelled ? { failureKind: 'cancelled' as const } : ok ? {} : fail;
+    const diag = {
+      ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+      ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+      ...(ttftMs !== undefined ? { ttftMs } : {}),
+      ...(durationApiMs !== undefined ? { durationApiMs } : {}),
+      ...(terminalReason !== undefined ? { terminalReason } : {}),
+      ...(startupFailureReason !== undefined ? { startupFailureReason } : {}),
+    };
     emit({
       type: 'run_finished',
       status: cancelled ? 'cancelled' : ok ? 'succeeded' : 'failed',
@@ -328,6 +395,7 @@ export async function runRunner(): Promise<void> {
       turns: result.num_turns,
       sessionId: result.session_id,
       ...usage,
+      ...diag,
       ...tail,
     });
   };
@@ -568,6 +636,10 @@ export async function runRunner(): Promise<void> {
     if (session.baseline) {
       processStartCostUsd = prevTotalCostUsd = session.baseline.costUsd;
       [prevModelInputTokens, prevModelOutputTokens] = [session.baseline.inputTokens, session.baseline.outputTokens];
+      [prevModelCacheReadTokens, prevModelCacheCreationTokens] = [
+        session.baseline.cacheReadTokens,
+        session.baseline.cacheCreationTokens,
+      ];
     }
     if (session.fork) emit({ type: 'session_forked', sessionId: session.fork.sessionId });
     log(`starting query (model=${task.model})`);
@@ -604,12 +676,14 @@ export async function runRunner(): Promise<void> {
           autoMemoryEnabled: memWrite,
           ...(memWrite ? { autoMemoryDirectory: M } : {}),
         },
+        settingsDelivery: 'initialize',
         env: { ...process.env, ...S.SANDBOX_RUNTIME_ENV },
         forwardSubagentText: true,
         permissionMode,
         ...(permissionMode === 'dontAsk' ? {} : { canUseTool }),
+        tools,
         allowedTools,
-        disallowedTools,
+        ...(disallowedTools.length ? { disallowedTools } : {}),
         hooks: buildSandboxHooks(
           task,
           pluginServers,

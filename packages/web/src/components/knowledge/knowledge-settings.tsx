@@ -2,7 +2,7 @@ import type { KnowledgeBase } from '@agentport/shared';
 import { knowledgeBaseInputSchema, knowledgeImageProcessingSchema, slugSchema } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
-import { type Control, Controller, type FieldPath, type FieldValues } from 'react-hook-form';
+import { type Control, Controller, type FieldPath, type FieldValues, Watch } from 'react-hook-form';
 import { z } from 'zod';
 
 import { can } from '../../lib/access.js';
@@ -41,12 +41,7 @@ const duplicateSchema = baseInfoSchema.extend({
   slug: z.union([z.literal(''), slugSchema]),
 });
 
-const DescField = <T extends FieldValues>(p: {
-  control: Control<T>;
-  name: FieldPath<T>;
-  len: number;
-  disabled: boolean;
-}) => (
+const DescField = <T extends FieldValues>(p: { control: Control<T>; name: FieldPath<T>; disabled: boolean }) => (
   <TextareaField
     control={p.control}
     name={p.name}
@@ -54,9 +49,15 @@ const DescField = <T extends FieldValues>(p: {
     rows={3}
     disabled={p.disabled}
     description={
-      <span className="block text-right tabular-nums">
-        {p.len}/{DESC_MAX}
-      </span>
+      <Watch
+        control={p.control}
+        name={p.name}
+        render={(val) => (
+          <span className="block text-right tabular-nums">
+            {typeof val === 'string' ? val.length : 0}/{DESC_MAX}
+          </span>
+        )}
+      />
     }
   />
 );
@@ -79,12 +80,7 @@ export function BaseInfoDialog(p: { base: KnowledgeBase; onClose: () => void; fi
       {(form, { pending }) => (
         <>
           <FormField control={form.control} name="name" label="名称" required disabled={pending} />
-          <DescField
-            control={form.control}
-            name="description"
-            len={form.watch('description').length}
-            disabled={pending}
-          />
+          <DescField control={form.control} name="description" disabled={pending} />
         </>
       )}
     </FormDialog>
@@ -129,12 +125,7 @@ export function DuplicateBaseDialog(p: {
             placeholder={`${p.base.slug.slice(0, SLUG_MAX - 5)}-copy`}
             description="留空自动生成（-copy、-2…）"
           />
-          <DescField
-            control={form.control}
-            name="description"
-            len={form.watch('description').length}
-            disabled={pending}
-          />
+          <DescField control={form.control} name="description" disabled={pending} />
         </>
       )}
     </FormDialog>
@@ -371,29 +362,29 @@ export function KnowledgeSettingsDialog({
       >
         {(form, { pending, dirty }) => {
           const c = form.control;
-          const [embId, imgEnabled, imgVecEnabled] = form.watch([
-            'embeddingProfileId',
-            'imgEnabled',
-            'imageVectorEnabled',
-          ]);
-          const imgVecBlocked = allowedImgVec !== null && !allowedImgVec.has(embId);
           const errs = form.formState.errors;
           return (
             <>
               <FieldGroup className="grid gap-3 sm:grid-cols-2">
-                <SelectField
+                <Watch
                   control={c}
                   name="embeddingProfileId"
-                  label="Embedding"
-                  required
-                  className="sm:col-span-2"
-                  disabled={pending || profiles.isPending || !embOpts.length}
-                  options={embOpts}
-                  description={
-                    embId !== base.embeddingProfileId
-                      ? '保存后立即切换检索模型；已有文档需重建后恢复向量检索。'
-                      : undefined
-                  }
+                  render={(embId) => (
+                    <SelectField
+                      control={c}
+                      name="embeddingProfileId"
+                      label="Embedding"
+                      required
+                      className="sm:col-span-2"
+                      disabled={pending || profiles.isPending || !embOpts.length}
+                      options={embOpts}
+                      description={
+                        embId !== base.embeddingProfileId
+                          ? '保存后立即切换检索模型；已有文档需重建后恢复向量检索。'
+                          : undefined
+                      }
+                    />
+                  )}
                 />
                 <SelectField
                   control={c}
@@ -487,53 +478,62 @@ export function KnowledgeSettingsDialog({
                     </div>
                   )}
                 />
-                <Collapsible open={imgEnabled} className="empty:hidden">
-                  <CollapsibleContent animated>
-                    <FieldGroup className="grid gap-3 sm:grid-cols-2">
-                      <FormField
-                        control={c}
-                        name="imgModel"
-                        label="视觉模型"
-                        required
-                        mono
-                        placeholder="网关支持的模型 ID"
-                        className="sm:col-span-2"
-                        disabled={pending}
-                      />
-                      <SwitchField control={c} name="ocrEnabled" label="OCR" disabled={pending} />
-                      <SwitchField control={c} name="captionEnabled" label="图片描述" disabled={pending} />
-                      <FieldError className="sm:col-span-2">{errs.ocrEnabled?.message}</FieldError>
-                      <FormField control={c} name="descriptionLanguage" label="描述语言" disabled={pending} />
-                      <TextareaField
-                        control={c}
-                        name="customInstructions"
-                        label="自定义指令"
-                        rows={2}
-                        className="sm:col-span-2"
-                        disabled={pending}
-                      />
-                      <SwitchField
-                        control={c}
-                        name="imageVectorEnabled"
-                        label="图片向量"
-                        disabled={pending || (imgVecBlocked && !imgVecEnabled)}
-                      />
-                      <FormField
-                        control={c}
-                        name="imageVectorMinScore"
-                        label="向量最低分"
-                        disabled={pending || (imgVecBlocked && !imgVecEnabled)}
-                      />
-                      <FieldError className="sm:col-span-2">{errs.imageVectorEnabled?.message}</FieldError>
-                      {imgVecBlocked && (
-                        <FieldDescription className="sm:col-span-2">
-                          所选 embedding profile 不支持图片向量；需要 Cohere embed-v4.0，并在模型 profile
-                          里开启图片输入。
-                        </FieldDescription>
-                      )}
-                    </FieldGroup>
-                  </CollapsibleContent>
-                </Collapsible>
+                <Watch
+                  control={c}
+                  name={['embeddingProfileId', 'imgEnabled', 'imageVectorEnabled']}
+                  render={([embId, imgEnabled, imgVecEnabled]) => {
+                    const imgVecBlocked = allowedImgVec !== null && !allowedImgVec.has(embId);
+                    return (
+                      <Collapsible open={imgEnabled} className="empty:hidden">
+                        <CollapsibleContent animated>
+                          <FieldGroup className="grid gap-3 sm:grid-cols-2">
+                            <FormField
+                              control={c}
+                              name="imgModel"
+                              label="视觉模型"
+                              required
+                              mono
+                              placeholder="网关支持的模型 ID"
+                              className="sm:col-span-2"
+                              disabled={pending}
+                            />
+                            <SwitchField control={c} name="ocrEnabled" label="OCR" disabled={pending} />
+                            <SwitchField control={c} name="captionEnabled" label="图片描述" disabled={pending} />
+                            <FieldError className="sm:col-span-2">{errs.ocrEnabled?.message}</FieldError>
+                            <FormField control={c} name="descriptionLanguage" label="描述语言" disabled={pending} />
+                            <TextareaField
+                              control={c}
+                              name="customInstructions"
+                              label="自定义指令"
+                              rows={2}
+                              className="sm:col-span-2"
+                              disabled={pending}
+                            />
+                            <SwitchField
+                              control={c}
+                              name="imageVectorEnabled"
+                              label="图片向量"
+                              disabled={pending || (imgVecBlocked && !imgVecEnabled)}
+                            />
+                            <FormField
+                              control={c}
+                              name="imageVectorMinScore"
+                              label="向量最低分"
+                              disabled={pending || (imgVecBlocked && !imgVecEnabled)}
+                            />
+                            <FieldError className="sm:col-span-2">{errs.imageVectorEnabled?.message}</FieldError>
+                            {imgVecBlocked && (
+                              <FieldDescription className="sm:col-span-2">
+                                所选 embedding profile 不支持图片向量；需要 Cohere embed-v4.0，并在模型 profile
+                                里开启图片输入。
+                              </FieldDescription>
+                            )}
+                          </FieldGroup>
+                        </CollapsibleContent>
+                      </Collapsible>
+                    );
+                  }}
+                />
               </div>
               <FieldDescription>
                 分块参数只影响之后重新解析的文档；已有内容需要重建索引后才会改用新设置。

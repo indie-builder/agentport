@@ -1,7 +1,7 @@
 import { type OutputFile, type RunFeedbackDecision, submitRunFeedbackSchema } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { type ComponentProps, useState } from 'react';
-import { Controller } from 'react-hook-form';
+import { Controller, Watch } from 'react-hook-form';
 import { z } from 'zod';
 
 import { authenticated } from '../../lib/access.js';
@@ -69,7 +69,6 @@ export function EvalFromRunDialog(p: {
     >
       {(form, { pending }) => {
         const fp = { control: form.control, disabled: pending };
-        const llm = form.watch('judgeMode') === 'llm';
         const cid = `eval-confirm-${p.runId}`;
         return (
           <>
@@ -86,15 +85,26 @@ export function EvalFromRunDialog(p: {
               />
             </Field>
             <SelectField {...fp} name="judgeMode" label="判分方式" options={JUDGES} />
-            <TextareaField
-              {...fp}
-              name="expectation"
-              label={llm ? '评判标准' : '期望答案'}
-              required
-              rows={5}
-              placeholder={
-                llm ? 'LLM 判定通过的条件，例如：必须说明无法确认并拒绝编造' : '输出中应出现的文本（不区分大小写）'
-              }
+            <Watch
+              control={form.control}
+              name="judgeMode"
+              render={(judgeMode) => {
+                const llm = judgeMode === 'llm';
+                return (
+                  <TextareaField
+                    {...fp}
+                    name="expectation"
+                    label={llm ? '评判标准' : '期望答案'}
+                    required
+                    rows={5}
+                    placeholder={
+                      llm
+                        ? 'LLM 判定通过的条件，例如：必须说明无法确认并拒绝编造'
+                        : '输出中应出现的文本（不区分大小写）'
+                    }
+                  />
+                );
+              }}
             />
             <Controller
               control={form.control}
@@ -173,31 +183,41 @@ function FeedbackDialog(p: {
     >
       {(form, { pending }) => {
         const fp = { control: form.control, disabled: pending };
-        const rating = form.watch('rating');
-        const setRating = (n: number | null) => form.setValue('rating', n, { shouldDirty: true });
         return (
           <>
             <SelectField {...fp} name="target" label="验收对象" options={targets} />
-            <Field>
-              <FieldTitle>评分</FieldTitle>
-              <div className="flex flex-wrap items-center gap-1">
-                <Rating
-                  aria-label="评分"
-                  value={rating ?? null}
-                  deselectable
-                  disabled={pending}
-                  getValueLabel={(v) => `${v} 星`}
-                  onValueChange={setRating}
-                >
-                  <RatingItem />
-                </Rating>
-                {rating != null && (
-                  <Button type="button" variant="muted" size="sm" disabled={pending} onClick={() => setRating(null)}>
-                    清除
-                  </Button>
-                )}
-              </div>
-            </Field>
+            <Controller
+              control={form.control}
+              name="rating"
+              render={({ field }) => (
+                <Field>
+                  <FieldTitle>评分</FieldTitle>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Rating
+                      aria-label="评分"
+                      value={field.value ?? null}
+                      deselectable
+                      disabled={pending}
+                      getValueLabel={(v) => `${v} 星`}
+                      onValueChange={field.onChange}
+                    >
+                      <RatingItem />
+                    </Rating>
+                    {field.value != null && (
+                      <Button
+                        type="button"
+                        variant="muted"
+                        size="sm"
+                        disabled={pending}
+                        onClick={() => field.onChange(null)}
+                      >
+                        清除
+                      </Button>
+                    )}
+                  </div>
+                </Field>
+              )}
+            />
             <TextareaField {...fp} name="comment" label="评论" placeholder="可选，最多 2000 字" />
             {!ok && (
               <TextareaField {...fp} name="reason" label="退回原因" required placeholder="说明哪里没有达到要求" />
