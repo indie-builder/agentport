@@ -201,12 +201,16 @@ export async function runRunner(): Promise<void> {
     ...(allowAgents ? ['Agent'] : []),
     ...(task.hasWorkflows ? ['Workflow'] : []),
   ];
-  const baseDisallow = S.disallowedToolsFor({
+  const hasSkills =
+    task.skills.length > 0 || pluginSkills.length > 0 || task.subAgents.some((s) => s.skills.length > 0);
+  const tools = S.sandboxBuiltinToolsFor({
     allowedTools: task.extraAllowedTools,
     allowSubAgents: allowAgents,
-    keepFileTools: true,
+    allowAskUser: permissionMode !== 'dontAsk',
+    hasSkills,
+    hasWorkflows: task.hasWorkflows,
   });
-  const disallowedTools = [...new Set([...baseDisallow, ...task.extraDisallowedTools])];
+  const disallowedTools = [...new Set(task.extraDisallowedTools)];
 
   const ac = new AbortController();
   const onSigterm = () => ac.abort();
@@ -604,12 +608,14 @@ export async function runRunner(): Promise<void> {
           autoMemoryEnabled: memWrite,
           ...(memWrite ? { autoMemoryDirectory: M } : {}),
         },
+        settingsDelivery: 'initialize',
         env: { ...process.env, ...S.SANDBOX_RUNTIME_ENV },
         forwardSubagentText: true,
         permissionMode,
         ...(permissionMode === 'dontAsk' ? {} : { canUseTool }),
+        tools,
         allowedTools,
-        disallowedTools,
+        ...(disallowedTools.length ? { disallowedTools } : {}),
         hooks: buildSandboxHooks(
           task,
           pluginServers,

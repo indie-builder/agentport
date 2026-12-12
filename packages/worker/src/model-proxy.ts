@@ -12,7 +12,7 @@ const { runs: R, chat: C, platform: PL, security: SEC } = repo;
 const MSG_PATH = '/v1/messages';
 const MSG_PATHS = new Set([MSG_PATH, `${MSG_PATH}/count_tokens`]);
 const SSE_START = new Set(['error', 'content_block_start', 'content_block_delta', 'message_delta', 'message_stop']);
-const [MAX_BODY, START_MS] = [32 << 20, 60_000];
+const [MAX_BODY, START_MS, STREAM_IDLE_MS] = [32 << 20, 60_000, 120_000];
 const BLOCKED_MSG =
   'Matching model providers are unavailable: monthly budget exhausted, endpoint validation failed, or credential unavailable';
 
@@ -179,27 +179,47 @@ function buildProxyStream(
   abort: AbortController,
   ins: SseInspector | undefined,
   onDone: () => Promise<void>,
-  onError: (err: unknown) => Promise<void>,
+  onError: (err: unknown, timedOut: boolean) => Promise<void>,
+  idleMs?: number,
 ) {
   const reader = body.getReader();
   let cancelled = false;
+  let idleTimer: NodeJS.Timeout | undefined;
+  const clearIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = undefined;
+  };
   return new ReadableStream<Uint8Array>({
     start: (ctrl) => prefix.forEach((c) => ctrl.enqueue(c)),
     async pull(ctrl) {
+      let timedOut = false;
       try {
-        const { done, value } = await reader.read();
+        const res =
+          idleMs === undefined
+            ? await reader.read()
+            : await new Promise<Awaited<ReturnType<typeof reader.read>>>((resolve, reject) => {
+                idleTimer = setTimeout(() => {
+                  timedOut = true;
+                  reject(new Error(`upstream SSE stream idle timeout after ${idleMs}ms`));
+                  abort.abort();
+                  void quiet(reader.cancel());
+                }, idleMs);
+                idleTimer.unref();
+                reader.read().then(resolve, reject);
+              }).finally(clearIdle);
         if (cancelled) return;
-        if (done) return (await onDone(), ctrl.close());
-        ins?.push(value);
-        ctrl.enqueue(value);
+        if (res.done) return (await onDone(), ctrl.close());
+        ins?.push(res.value);
+        ctrl.enqueue(res.value);
       } catch (err) {
+        clearIdle();
         if (cancelled) return;
-        if (abort.signal.aborted) return ctrl.close();
-        await onError(err);
+        if (abort.signal.aborted && !timedOut) return ctrl.close();
+        await onError(err, timedOut);
         ctrl.error(err);
       }
     },
-    cancel: () => ((cancelled = true), abort.abort(), void quiet(reader.cancel())),
+    cancel: () => ((cancelled = true), clearIdle(), abort.abort(), void quiet(reader.cancel())),
   });
 }
 
@@ -461,11 +481,8 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
         }
         let ins: SseInspector | undefined;
         let prefix: Uint8Array[] = [];
-        const isSse =
-          generates &&
-          Boolean(providerId) &&
-          res.ok &&
-          ct.split(';', 1)[0]?.trim().toLowerCase() === 'text/event-stream';
+        const isEventStream = ct.split(';', 1)[0]?.trim().toLowerCase() === 'text/event-stream';
+        const isSse = generates && Boolean(providerId) && res.ok && isEventStream;
         if (isSse) {
           ins = createSseInspector();
           const read = await readSsePrefix(res.body, ins);
@@ -518,15 +535,25 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
           return new Response(null, { status: code, headers: resHeaders });
         }
         void quiet(served);
-        const onErr = async (err: unknown) => {
+        const onErr = async (err: unknown, timedOut: boolean) => {
           await quiet(served);
-          await record({ ...baseRec, errorKind: 'network', error: '上游响应中断' });
-          logger.warn({ err, ...ctx, providerId, status: code }, 'model upstream response interrupted');
+          await record({
+            ...baseRec,
+            errorKind: timedOut ? 'timeout' : 'network',
+            error: timedOut ? S.PROVIDER_TIMEOUT_MESSAGE : '上游响应中断',
+          });
+          logger.warn(
+            { err, ...ctx, providerId, status: code, timedOut },
+            timedOut ? 'model upstream SSE stream timed out' : 'model upstream response interrupted',
+          );
         };
-        return new Response(buildProxyStream(res.body, prefix, abort, ins, finalize, onErr), {
-          status: code,
-          headers: resHeaders,
-        });
+        return new Response(
+          buildProxyStream(res.body, prefix, abort, ins, finalize, onErr, isEventStream ? STREAM_IDLE_MS : undefined),
+          {
+            status: code,
+            headers: resHeaders,
+          },
+        );
       }
       logger.warn({ runId: ctx.runId, status: 502, lastStatus, lastError }, 'model proxy all providers failed');
       return errRes(502, 'proxy_error', 'proxy failed');

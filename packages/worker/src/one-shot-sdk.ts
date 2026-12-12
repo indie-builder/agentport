@@ -31,6 +31,7 @@ export const hermeticQueryOptions = ({
   strictMcpConfig: true,
   settingSources: [],
   settings: { autoMemoryEnabled: false },
+  settingsDelivery: 'initialize',
   permissionMode: 'dontAsk',
   persistSession: false,
   ...overrides,

@@ -43,6 +43,7 @@ export interface SessionSandboxLease {
 
 const CANCEL_GRACE_MS = S.SUPERVISOR_CANCEL_GRACE_MS + 2_000;
 const IDLE_RETRY_MS = 30_000;
+const CAPACITY_WAIT_MS = 25_000;
 const abortErr = () => Object.assign(new Error('session sandbox acquire aborted'), { name: 'AbortError' });
 const unconfirmed = (error: string): S.ExecutionSettlement => ({ state: 'unconfirmed', error });
 const cleanupFail = (id: string, why: string, cause: unknown) =>
@@ -79,6 +80,7 @@ const makeEntry = (spec: SessionSandboxSpec, runId: string) => {
     runtimeEnvironment: null as S.ResolvedRuntimeEnvironment | null,
     currentRunId: runId as string | null,
     leaseHeld: true,
+    slotHeld: false,
     acquirePending: false,
     alive: true,
     broken: null as Error | null,
@@ -129,7 +131,9 @@ export class SessionSandboxes {
   private readonly entries = new Map<string, SessionEntry>();
   private readonly pending = new Set<Promise<unknown>>();
   private readonly backgroundDestroys = new Set<Promise<unknown>>();
+  private readonly slotWaiters = new Set<() => void>();
   private readonly closed = new AbortController();
+  private usedSlots = 0;
   private useSeq = 0;
   private closePromise: Promise<void> | null = null;
 
@@ -138,6 +142,7 @@ export class SessionSandboxes {
       provider: SandboxProvider;
       idleTimeoutMs: number;
       maxActive: number;
+      capacityWaitMs?: number;
       logger: Logger;
       resolveRuntimeEnvironment: RuntimeEnvironmentResolver;
       onSessionDestroy?: (sessionToken: string) => void;
@@ -226,7 +231,7 @@ export class SessionSandboxes {
         spec.runtimeEnvironmentVersionId,
       );
       if (sig.aborted) throw abortErr();
-      this.reclaimForCreate(e);
+      await this.reserveSlot(e, sig);
       e.sandbox = await this.opts.provider.create({
         image: e.runtimeEnvironment.imageId,
         workspaceDir: spec.workspaceDir,
@@ -250,8 +255,10 @@ export class SessionSandboxes {
         );
       }
     } catch (err) {
-      if (!sandboxId) this.drop(e);
-      else {
+      if (!sandboxId) {
+        this.releaseSlot(e);
+        this.drop(e);
+      } else {
         const sid = sandboxId;
         const why = sig.aborted
           ? 'acquire abort'
@@ -319,7 +326,9 @@ export class SessionSandboxes {
     if (!hadActive && reuse && !this.closed.signal.aborted && !e.broken && e.alive && e.sandbox) {
       e.leaseHeld = false;
       e.currentRunId = null;
-      return this.scheduleDestroy(e, this.opts.idleTimeoutMs, true);
+      this.scheduleDestroy(e, this.opts.idleTimeoutMs, true);
+      this.notifySlotWaiters();
+      return;
     }
     await this.destroyEntry(e);
   }
@@ -340,24 +349,65 @@ export class SessionSandboxes {
     e.idleTimer = timer;
   }
 
-  private reclaimForCreate(e: SessionEntry) {
-    const live = [...this.entries.values()].filter((i) => i !== e && i.sandbox && !i.destroying);
-    if (live.length < this.opts.maxActive) return;
-    const victim = live
-      .filter((i) => i.alive && !isBusy(i) && !i.broken)
-      .sort((a, b) => a.lastUsedSeq - b.lastUsedSeq)[0];
-    if (!victim)
-      return this.warn(e, 'session sandbox active limit exceeded, creating anyway', {
-        active: live.length + 1,
-        maxActive: this.opts.maxActive,
-      });
-    this.clearIdle(victim);
-    void track(
-      this.backgroundDestroys,
-      this.destroyEntry(victim).catch((err) =>
-        this.warn(victim, 'session sandbox reclaim failed', { err, sandboxId: victim.sandbox?.id }),
-      ),
-    );
+  private notifySlotWaiters() {
+    for (const wake of this.slotWaiters) wake();
+  }
+  private releaseSlot(e: SessionEntry) {
+    if (!e.slotHeld) return;
+    e.slotHeld = false;
+    this.usedSlots = Math.max(0, this.usedSlots - 1);
+    this.notifySlotWaiters();
+  }
+  private waitForSlotChange(sig: AbortSignal, ms: number): Promise<void> {
+    if (sig.aborted) return Promise.reject(abortErr());
+    const p = Promise.withResolvers<void>();
+    let done = false;
+    const finish = (err?: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      sig.removeEventListener('abort', onAbort);
+      this.slotWaiters.delete(wake);
+      if (err) p.reject(err);
+      else p.resolve();
+    };
+    const wake = () => finish();
+    const onAbort = () => finish(abortErr());
+    const timer = setTimeout(() => finish(), ms);
+    timer.unref();
+    this.slotWaiters.add(wake);
+    sig.addEventListener('abort', onAbort, { once: true });
+    return p.promise;
+  }
+  private async reserveSlot(e: SessionEntry, sig: AbortSignal) {
+    const waitMs = this.opts.capacityWaitMs ?? CAPACITY_WAIT_MS;
+    const deadline = Date.now() + waitMs;
+    while (this.usedSlots >= this.opts.maxActive) {
+      if (sig.aborted) throw abortErr();
+      const victim = [...this.entries.values()]
+        .filter((i) => i !== e && i.slotHeld && i.alive && !isBusy(i) && !i.broken && !i.destroying)
+        .sort((a, b) => a.lastUsedSeq - b.lastUsedSeq)[0];
+      if (victim) {
+        this.clearIdle(victim);
+        await this.destroyEntry(victim).catch((err) =>
+          this.warn(victim, 'session sandbox reclaim failed', { err, sandboxId: victim.sandbox?.id }),
+        );
+        continue;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        this.warn(e, 'session sandbox active limit reached, rejecting acquire', {
+          active: this.usedSlots,
+          maxActive: this.opts.maxActive,
+          waitedMs: waitMs,
+        });
+        throw new RunFailure('infra', `沙盒并发已达上限（${this.opts.maxActive}），等待 ${waitMs}ms 后仍无可用槽位`);
+      }
+      await this.waitForSlotChange(sig, remaining);
+    }
+    if (sig.aborted) throw abortErr();
+    e.slotHeld = true;
+    this.usedSlots += 1;
   }
 
   private destroyEntry(e: SessionEntry): Promise<void> {
@@ -380,6 +430,7 @@ export class SessionSandboxes {
       }
       e.alive = false;
       e.sandbox = null;
+      this.releaseSlot(e);
       if (!e.acquirePending) this.drop(e);
     })();
     e.destroying = p;

@@ -10,7 +10,7 @@ type StartInput = Extract<S.SupervisorInput, { type: 'start' }>;
 type RejectCode = Extract<S.SupervisorOutput, { type: 'rejected' }>['code'];
 
 const RUNNER_PATH = Bun.fileURLToPath(new URL('./runner.js', import.meta.url));
-const [GRACE_MS, MAX_BYTES] = [S.SUPERVISOR_CANCEL_GRACE_MS, S.SUPERVISOR_INPUT_MAX_BYTES];
+const [GRACE_MS, KILL_CHECK_MS, MAX_BYTES] = [S.SUPERVISOR_CANCEL_GRACE_MS, 500, S.SUPERVISOR_INPUT_MAX_BYTES];
 const quietly = <T>(fn: () => T): T | undefined => {
   try {
     return fn();
@@ -79,9 +79,15 @@ async function settleRun(rootPid: number | undefined, exit: RunExit): Promise<S.
     for (const end = Date.now() + GRACE_MS; Date.now() < end && live.length; live = liveProcesses(rootPid))
       await Bun.sleep(50);
   }
+  if (live.length) {
+    sigGroup(rootPid, 'SIGKILL');
+    for (const pid of live) if (pid > 1 && pid !== process.pid) quietly(() => process.kill(pid, 'SIGKILL'));
+    for (const end = Date.now() + KILL_CHECK_MS; Date.now() < end && live.length; live = liveProcesses(rootPid))
+      await Bun.sleep(50);
+  }
   return live.length === 0
     ? { state: 'stopped', ...exit }
-    : { state: 'unconfirmed', error: `processes still running after ${GRACE_MS}ms: ${live.join(', ')}` };
+    : { state: 'unconfirmed', error: `processes still running after ${GRACE_MS}ms + SIGKILL: ${live.join(', ')}` };
 }
 
 export async function runSupervisor(signal?: AbortSignal): Promise<void> {
