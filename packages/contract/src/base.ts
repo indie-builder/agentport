@@ -86,7 +86,7 @@ export const rec = z.record(str, z.unknown());
 export const voidOut = z.void();
 export const undefOut = z.undefined();
 export const ok = obj({ ok: z.literal(true) });
-export const id = S.idParams;
+const id = S.idParams;
 export const pq = S.pageQuerySchema;
 export const pageOf = S.cursorPageSchema;
 export const C = ['CONFLICT'] as const;
@@ -124,6 +124,12 @@ export function omit<T extends z.ZodRawShape, const K extends string>(
 
 export const idObj = <const K extends string>(k: K) => obj(nes(k));
 export const typeIdParam = (entity: S.EntityIdKind) => obj({ id: S.typeIdSchema(entity) });
+export const typeIdObj = <T extends Record<string, S.EntityIdKind>>(spec: T) =>
+  obj(
+    Object.fromEntries(Object.entries(spec).map(([k, entity]) => [k, S.typeIdSchema(entity)])) as {
+      [K in keyof T]: ReturnType<typeof S.typeIdSchema>;
+    },
+  );
 export const itemsOf = <T extends z.ZodType>(s: T) => obj({ items: arr(s) });
 export const statusBody = <const Code extends number, B extends z.ZodType>(status: Code, body: B) =>
   obj({ status: z.literal(status), body });
@@ -272,8 +278,8 @@ export const scopeA = <DP extends ZOpt = undefined, const DE extends readonly Er
 
 export const res = <const Perm extends string = '', const DE extends readonly ErrorCode[] = readonly []>(
   prefix: HTTPPath,
-  def?: { e?: DE; perm?: Perm },
-) => [scope(prefix, def), scope(`${prefix}/{id}`, { ...def, p: id })] as const;
+  def?: { e?: DE; perm?: Perm; entity?: S.EntityIdKind },
+) => [scope(prefix, def), scope(`${prefix}/{id}`, { ...def, p: def?.entity ? typeIdParam(def.entity) : id })] as const;
 
 export const rwA = <const DE extends readonly ErrorCode[] = readonly []>(
   prefix: '' | HTTPPath,
@@ -303,15 +309,16 @@ export const crudA = <
   out: Out,
   cb: CB,
   ub: UB,
-  o?: { q?: Q; ce?: CE; ue?: UE; de?: DE },
+  o?: { q?: Q; ce?: CE; ue?: UE; de?: DE; entity?: S.EntityIdKind },
 ) => {
   const p = path ? ` ${path}` : '';
+  const idP = o?.entity ? typeIdParam(o.entity) : id;
   return {
     list: wrap<CrudList<Out, Q, DE0>>(
       o?.q ? r(`GET${p}` as RouteSpec, pageOf(out), { q: o.q }) : r(`GET${p}` as RouteSpec, arr(out)),
     ),
     create: m(`POST:201${p}` as RouteSpec, out, { b: cb, e: o?.ce as CE }),
-    update: m(`PATCH ${path}/{id}` as RouteSpec, out, { p: id, b: ub, e: o?.ue as UE }),
-    remove: m(`DELETE ${path}/{id}` as RouteSpec, voidOut, { p: id, e: o?.de as DE }),
+    update: m(`PATCH ${path}/{id}` as RouteSpec, out, { p: idP, b: ub, e: o?.ue as UE }),
+    remove: m(`DELETE ${path}/{id}` as RouteSpec, voidOut, { p: idP, e: o?.de as DE }),
   };
 };

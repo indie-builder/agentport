@@ -17,6 +17,7 @@ import {
   problemSchema,
   type RunStatus,
   sleepAborted,
+  SSE_HEARTBEAT_MS,
   type WebhookEventType,
 } from '@agentport/shared';
 
@@ -50,6 +51,12 @@ export type AgentportClientOptions = {
   timeoutMs?: number | undefined;
 };
 export type RequestOptions = { signal?: AbortSignal | undefined };
+export type SseStreamOptions = RequestOptions & {
+  lastEventId?: string | undefined;
+  maxReconnects?: number | undefined;
+  connectTimeoutMs?: number | undefined;
+  idleTimeoutMs?: number | undefined;
+};
 export type PageQueryOptions = { cursor?: string | undefined; limit?: number | undefined };
 export type RunListQueryOptions = PageQueryOptions & {
   agentId?: string | undefined;
@@ -174,12 +181,15 @@ export class AgentportClient {
       this.json<ExternalRunStatus>('GET', `${runPath(id)}${queryStr({ expand: csvOpt(opts?.expand) })}`, opts),
     cancel: (id: string, opts?: RequestOptions) =>
       this.json<ExternalRunCancelResult>('POST', runPath(id, '/cancel'), opts),
-    addInstruction: (id: string, content: string, opts?: RequestOptions) =>
-      this.json<ExternalRunInstructionResult>('POST', runPath(id, '/instructions'), { json: { content }, ...opts }),
-    streamEvents: (
-      id: string,
-      opts?: RequestOptions & { lastEventId?: string | undefined; maxReconnects?: number | undefined },
-    ) => {
+    addInstruction: (id: string, content: string, opts?: RequestOptions & { idempotencyKey?: string | undefined }) => {
+      const idempotencyKey = opts?.idempotencyKey ?? crypto.randomUUID();
+      return this.json<ExternalRunInstructionResult>('POST', runPath(id, '/instructions'), {
+        json: { content },
+        headers: { 'idempotency-key': idempotencyKey },
+        signal: opts?.signal,
+      });
+    },
+    streamEvents: (id: string, opts?: SseStreamOptions) => {
       let lastEventId = opts?.lastEventId;
       return this.streamSse(runPath(id, '/events'), chatEventSchema, {
         ...opts,
@@ -192,7 +202,6 @@ export class AgentportClient {
           event,
         }),
         isTerminal: (event) => TERMINAL_CHAT_EVENTS.has(event.type),
-        stopOnEnd: (received) => received === 0 && Boolean(lastEventId),
       });
     },
     downloadOutput: async (id: string, path: string, opts?: RequestOptions) => {
@@ -258,13 +267,7 @@ export class AgentportClient {
   };
 
   readonly events = {
-    stream: (
-      opts?: RequestOptions & {
-        events?: readonly WebhookEventType[] | undefined;
-        lastEventId?: string | undefined;
-        maxReconnects?: number | undefined;
-      },
-    ) => {
+    stream: (opts?: SseStreamOptions & { events?: readonly WebhookEventType[] | undefined }) => {
       let lastEventId = opts?.lastEventId;
       return this.streamSse(
         `/api/v1/events/stream${queryStr({ events: csvOpt(opts?.events) })}`,
@@ -350,31 +353,70 @@ export class AgentportClient {
   private async *streamSse<T, R>(
     path: string,
     schema: SchemaLike<T>,
-    cfg: RequestOptions & {
-      maxReconnects?: number | undefined;
+    cfg: SseStreamOptions & {
       headers?: () => Record<string, string> | undefined;
       onSse?: (sse: SseEvent) => void;
       map: (parsed: T, sse: SseEvent) => R;
       isTerminal?: (parsed: T) => boolean;
-      stopOnEnd?: (received: number) => boolean;
     },
   ): AsyncGenerator<R> {
     const maxReconnects = Math.max(0, cfg.maxReconnects ?? 5);
+    const connectTimeoutMs = cfg.connectTimeoutMs ?? this.timeoutMs;
+    const idleTimeoutMs = cfg.idleTimeoutMs ?? SSE_HEARTBEAT_MS * 3;
     let serverRetryMs: number | undefined;
     let reconnect = 0;
     for (;;) {
       if (cfg.signal?.aborted) return;
-      let received = 0;
+      const attemptController = new AbortController();
+      let timedOut = false;
+      let connectTimer: ReturnType<typeof setTimeout> | undefined;
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearConnect = () => {
+        if (connectTimer !== undefined) {
+          clearTimeout(connectTimer);
+          connectTimer = undefined;
+        }
+      };
+      const clearIdle = () => {
+        if (idleTimer !== undefined) {
+          clearTimeout(idleTimer);
+          idleTimer = undefined;
+        }
+      };
+      const resetIdle = () => {
+        clearIdle();
+        if (idleTimeoutMs <= 0 || attemptController.signal.aborted) return;
+        idleTimer = setTimeout(() => {
+          timedOut = true;
+          attemptController.abort(
+            new DOMException(`SSE stream idle timed out after ${idleTimeoutMs}ms`, 'TimeoutError'),
+          );
+        }, idleTimeoutMs);
+      };
+      const onUserAbort = () => attemptController.abort(cfg.signal?.reason);
+      cfg.signal?.addEventListener('abort', onUserAbort, { once: true });
       try {
+        if (connectTimeoutMs > 0) {
+          connectTimer = setTimeout(() => {
+            timedOut = true;
+            attemptController.abort(
+              new DOMException(`SSE connect timed out after ${connectTimeoutMs}ms`, 'TimeoutError'),
+            );
+          }, connectTimeoutMs);
+        }
         const res = await this.request('GET', path, {
           accept: 'text/event-stream',
           headers: cfg.headers?.(),
-          signal: cfg.signal,
+          signal: attemptController.signal,
           applyTimeout: false,
           maxRetries: this.maxRetries,
         });
+        clearConnect();
         if (!res.body) throw new Error('SSE response did not include a readable body');
+        resetIdle();
         for await (const sse of parseSseStream(res.body, {
+          signal: attemptController.signal,
+          onActivity: resetIdle,
           onRetry: (ms) => {
             serverRetryMs = Math.min(60_000, ms);
           },
@@ -383,16 +425,19 @@ export class AgentportClient {
           cfg.onSse?.(sse);
           const parsed = parseJsonSchema(sse.data, schema);
           if (!parsed) continue;
-          received += 1;
           reconnect = 0;
           yield cfg.map(parsed, sse);
           if (cfg.isTerminal?.(parsed)) return;
         }
-        if (cfg.stopOnEnd?.(received)) return;
       } catch (err) {
-        if (cfg.signal?.aborted || isAbort(err)) return;
+        if (cfg.signal?.aborted) return;
+        if (!timedOut && isAbort(err)) return;
         if (err instanceof AgentportError && !isRetryable(err.status, err.code)) throw err;
-        if (reconnect >= maxReconnects) throw err;
+        if (reconnect >= maxReconnects) throw timedOut ? (attemptController.signal.reason ?? err) : err;
+      } finally {
+        clearConnect();
+        clearIdle();
+        cfg.signal?.removeEventListener('abort', onUserAbort);
       }
       if (cfg.signal?.aborted || reconnect >= maxReconnects) return;
       const delayMs = retryDelayMs(reconnect, serverRetryMs);

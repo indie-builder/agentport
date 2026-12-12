@@ -349,6 +349,7 @@ const wakeHub = (() => {
 })();
 export const openApprovalWake = (approvalId: string, runId: string, onWake: () => void) =>
   wakeHub.open([S.approvalWakeKey(approvalId), runCancelKey(runId)], onWake);
+export const openRunCancelWake = (runId: string, onWake: () => void) => wakeHub.open([runCancelKey(runId)], onWake);
 
 export interface RunSubscription {
   close: () => void;

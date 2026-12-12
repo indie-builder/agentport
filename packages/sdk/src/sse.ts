@@ -7,6 +7,8 @@ export type SseEvent = {
 
 export interface ParseSseOptions {
   onRetry?: ((retryMs: number) => void) | undefined;
+  onActivity?: (() => void) | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 export async function* parseSseStream(
@@ -57,11 +59,24 @@ export async function* parseSseStream(
     return null;
   };
 
+  const abortErr = () => opts?.signal?.reason ?? new DOMException('Aborted', 'AbortError');
+  const onAbort = () => {
+    void reader.cancel(opts?.signal?.reason).catch(() => undefined);
+  };
   let completed = false;
   try {
+    if (opts?.signal) {
+      if (opts.signal.aborted) {
+        onAbort();
+        throw abortErr();
+      }
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
     for (;;) {
       const { value, done } = await reader.read();
+      if (opts?.signal?.aborted) throw abortErr();
       if (done) break;
+      opts?.onActivity?.();
       const lines = (buffer + decoder.decode(value, { stream: true })).split('\n');
       buffer = lines.pop() ?? '';
       for (const raw of lines) {
@@ -74,6 +89,7 @@ export async function* parseSseStream(
     if (tail) yield tail;
     completed = true;
   } finally {
+    opts?.signal?.removeEventListener('abort', onAbort);
     if (!completed) await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }

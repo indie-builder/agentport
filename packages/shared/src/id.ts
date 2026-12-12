@@ -17,10 +17,15 @@ export const ID_PREFIXES = Object.fromEntries(PREFIX_SPEC.split(',').map((p) => 
 >;
 export type EntityIdKind = keyof typeof ID_PREFIXES;
 
-const TYPEID_SUFFIX_RE = /^[0-9a-hjkmnp-tv-z]{26}$/;
+const TYPEID_SUFFIX_PATTERN = '[0-9a-hjkmnp-tv-z]{26}';
+const TYPEID_SUFFIX_RE = new RegExp(`^${TYPEID_SUFFIX_PATTERN}$`);
 export const isTypeId = (entity: EntityIdKind, value: string): boolean => {
   const prefix = ID_PREFIXES[entity];
   return value.startsWith(`${prefix}_`) && TYPEID_SUFFIX_RE.test(value.slice(prefix.length + 1));
 };
-export const typeIdSchema = (entity: EntityIdKind) =>
-  z.string().refine((v) => isTypeId(entity, v), `ID 格式无效，期望 ${ID_PREFIXES[entity]}_ 开头的 TypeID`);
+export const typeIdSchema = (entity: EntityIdKind) => {
+  const prefix = ID_PREFIXES[entity];
+  return z
+    .string()
+    .regex(new RegExp(`^${prefix}_${TYPEID_SUFFIX_PATTERN}$`), `ID 格式无效，期望 ${prefix}_ 开头的 TypeID`);
+};

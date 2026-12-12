@@ -187,6 +187,7 @@ async function runToolTestInvoke(c: Ctx, id: string, toolId: string, args: Recor
   const tool = toApiTool(toolRow);
   const t0 = Date.now();
   const cfg = {
+    serverId: id,
     name: srv.name,
     baseUrl: srv.baseUrl,
     headers: srv.headers,

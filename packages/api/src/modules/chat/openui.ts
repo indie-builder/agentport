@@ -210,7 +210,15 @@ async function callTool(
       .filter((e) => e.enabled && e.name === bare);
     if (!list.length) throw new AppError('NOT_FOUND', '该工具已停用；请刷新后重试');
     const tools = list.map((e) => (e.approvalMode === 'ask' ? { ...e, approvalMode: 'allow' as const } : e));
-    const cfg = { name: srv.name, baseUrl: srv.baseUrl, headers: srv.headers, tools, nodeEnv, privateHostAllowlist };
+    const cfg = {
+      serverId: t.serverId,
+      name: srv.name,
+      baseUrl: srv.baseUrl,
+      headers: srv.headers,
+      tools,
+      nodeEnv,
+      privateHostAllowlist,
+    };
     return invokeGeneratedInMemory(
       { ...cfg, checkOutbound, recheckApproval },
       'agentport-openui',

@@ -7,12 +7,31 @@ import { type CallToolResult, fromJsonSchema, McpServer } from '@modelcontextpro
 import { errText, textResult, watchRunActive } from '../mcp-kit.js';
 import type { createApprovalEvaluator } from '../runs/approval-policy.js';
 
-const execution = createConcurrencyLimit(4);
-const [MAX_PENDING, MAX_BODY] = [8, 1_048_576];
-const runMcpExecution = <T>(task: () => Promise<T>): Promise<T> =>
-  execution.pendingCount >= MAX_PENDING
-    ? Promise.reject(new AppError('SERVICE_UNAVAILABLE', '工具执行队列已满，请稍后重试'))
-    : execution(task);
+const [PER_SERVER_CONCURRENCY, PER_SERVER_MAX_PENDING] = [4, 8];
+const [GLOBAL_CONCURRENCY, GLOBAL_MAX_PENDING, MAX_BODY] = [32, 64, 1_048_576];
+const globalExecution = createConcurrencyLimit(GLOBAL_CONCURRENCY);
+const serverLimiters = new Map<string, { limit: ReturnType<typeof createConcurrencyLimit>; inflight: number }>();
+const queueFullError = () => new AppError('SERVICE_UNAVAILABLE', '工具执行队列已满，请稍后重试');
+
+function runMcpExecution<T>(serverKey: string, task: () => Promise<T>): Promise<T> {
+  if (globalExecution.pendingCount >= GLOBAL_MAX_PENDING) return Promise.reject(queueFullError());
+  let entry = serverLimiters.get(serverKey);
+  if (entry && entry.limit.pendingCount >= PER_SERVER_MAX_PENDING) return Promise.reject(queueFullError());
+  if (!entry) {
+    entry = { limit: createConcurrencyLimit(PER_SERVER_CONCURRENCY), inflight: 0 };
+    serverLimiters.set(serverKey, entry);
+  }
+  entry.inflight += 1;
+  const current = entry;
+  return current
+    .limit(() =>
+      globalExecution.pendingCount >= GLOBAL_MAX_PENDING ? Promise.reject(queueFullError()) : globalExecution(task),
+    )
+    .finally(() => {
+      current.inflight -= 1;
+      if (current.inflight === 0 && serverLimiters.get(serverKey) === current) serverLimiters.delete(serverKey);
+    });
+}
 
 type ApprovalEval = Pick<
   Awaited<ReturnType<ReturnType<typeof createApprovalEvaluator>>>,
@@ -20,6 +39,7 @@ type ApprovalEval = Pick<
 > & { approval?: { deniedAt: Date | null } | null };
 
 export interface GeneratedServerInput {
+  serverId?: string | undefined;
   nodeEnv?: string | undefined;
   privateHostAllowlist: string;
   name: string;
@@ -29,6 +49,7 @@ export interface GeneratedServerInput {
   evaluateApproval?: (tool: ApiTool, baseUrl: string) => Promise<ApprovalEval>;
   recheckApproval?: (tool: ApiTool, baseUrl: string) => Promise<CallToolResult | string | null>;
   isRunActive?: () => Promise<boolean>;
+  subscribeRunCancel?: (onWake: () => void) => { ready: Promise<void>; close: () => void };
   onApprovalRequired?: (toolName: string, args: Record<string, unknown>, decision: ApprovalEval) => Promise<void>;
   onDenied?: (toolName: string, args: Record<string, unknown>, matchedRuleIds?: readonly string[]) => Promise<void>;
   checkOutbound?: (
@@ -81,12 +102,12 @@ async function callUpstream(
     init.body = JSON.stringify(filled.rest);
     headers['content-type'] = 'application/json';
   }
-  return runMcpExecution(async () => {
+  return runMcpExecution(inp.serverId ?? inp.baseUrl, async () => {
     if (await isCancelled()) return cancelled(tool.name);
     const blocked = await recheck?.();
     if (blocked) return blocked;
     if (await isCancelled()) return cancelled(tool.name);
-    const watch = watchRunActive(sig, inp.isRunActive);
+    const watch = watchRunActive(sig, inp.isRunActive, inp.subscribeRunCancel);
     const aborted = () => sig.aborted || watch.signal.aborted;
     try {
       const fetchSig = AbortSignal.any([sig, watch.signal, AbortSignal.timeout(30_000)]);

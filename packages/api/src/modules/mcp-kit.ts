@@ -81,22 +81,62 @@ export const withTimeout = <T>(p: Promise<T>, ms: number, label: string) =>
   );
 export const sleepAbort = (ms: number, sig?: AbortSignal) =>
   sig ? raceAbort(sig, () => Bun.sleep(ms)) : Bun.sleep(ms);
-export function watchRunActive(reqSig: AbortSignal, isRunActive?: () => Promise<boolean>) {
+export function watchRunActive(
+  reqSig: AbortSignal,
+  isRunActive?: () => Promise<boolean>,
+  subscribeCancel?: (onWake: () => void) => { ready: Promise<void>; close: () => void },
+  fallbackIntervalMs = 5_000,
+) {
   const ac = new AbortController();
-  if (!isRunActive) return { signal: ac.signal, stop: () => {} };
-  let busy = false;
-  const timer = setInterval(() => {
-    if (busy || ac.signal.aborted || reqSig.aborted) return;
+  if (!isRunActive || reqSig.aborted) return { signal: ac.signal, stop: () => {} };
+  let [stopped, busy, pending] = [false, false, false];
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let wake: { ready: Promise<void>; close: () => void } | undefined;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+    reqSig.removeEventListener('abort', stop);
+    wake?.close();
+  };
+  const check = () => {
+    if (stopped || ac.signal.aborted || reqSig.aborted) return;
+    if (busy) {
+      pending = true;
+      return;
+    }
     busy = true;
     void isRunActive()
       .then(
-        (ok) => ok || ac.abort(),
-        () => ac.abort(),
+        (ok) => {
+          if (!ok) {
+            ac.abort();
+            stop();
+          }
+        },
+        () => {
+          ac.abort();
+          stop();
+        },
       )
-      .finally(() => (busy = false));
-  }, 50);
-  timer.unref?.();
-  return { signal: ac.signal, stop: () => clearInterval(timer) };
+      .finally(() => {
+        busy = false;
+        if (pending && !stopped && !ac.signal.aborted && !reqSig.aborted) {
+          pending = false;
+          check();
+        }
+      });
+  };
+  reqSig.addEventListener('abort', stop, { once: true });
+  if (subscribeCancel) {
+    wake = subscribeCancel(check);
+    void wake.ready.then(check, () => undefined);
+  }
+  if (fallbackIntervalMs > 0) {
+    timer = setInterval(check, fallbackIntervalMs);
+    timer.unref?.();
+  }
+  return { signal: ac.signal, stop };
 }
 export type WrenErrPayload = { ok: false; error: string; code?: string | undefined; phase?: string | null | undefined };
 export function unwrapWrenResult<T extends { ok: true }>(

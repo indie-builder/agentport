@@ -3,22 +3,23 @@ import { z } from 'zod';
 
 import * as B from './base.js';
 
-const { arr, bool, C, CS, enm, ep, id, ne, obj, pageOf, pq, res, scope, scopeA, str, voidOut } = B;
+const { arr, bool, C, CS, enm, ep, ne, obj, pageOf, pq, res, scope, scopeA, str, typeIdObj, typeIdParam, voidOut } = B;
 
-const [ag, agId] = res('/agents', { perm: 'agents' });
+const [ag, agId] = res('/agents', { perm: 'agents', entity: 'agent' });
+const agIdS = S.typeIdSchema('agent');
 const E_RC = ['INVALID_REFERENCE', 'CONFLICT'] as const;
 const E_TRIAL = ['AGENT_DISABLED', 'BUDGET_EXCEEDED', 'CONTENT_BLOCKED', 'CONTENT_APPROVAL_REQUIRED'] as const;
 const agS = S.agentSchema;
 const agSum = S.agentSummarySchema;
-const slugP = obj({ id: ne, slug: S.slugSchema });
+const slugP = obj({ id: agIdS, slug: S.slugSchema });
 const agMem = scope('/agents/{id}/memory/{name}', {
-  p: obj({ id: ne, name: S.memoryFileNameSchema }),
+  p: obj({ id: agIdS, name: S.memoryFileNameSchema }),
   perm: 'agents.memory',
 });
 const agRule = scopeA('/agents/{id}/rules/{slug}', 'agents.rules.write', { p: slugP, e: C });
 const agSty = scopeA('/agents/{id}/output-styles/{slug}', 'agents.styles.write', { p: slugP, e: C });
 const agMb = scopeA('/agents/{id}/members/{businessId}', 'agents.members.manage', {
-  p: obj({ id: ne, businessId: S.businessIdSchema }),
+  p: obj({ id: agIdS, businessId: S.businessIdSchema }),
 });
 const ruleB = B.pick(S.ruleInputSchema, 'content globs').extend({
   content: S.ruleInputSchema.shape.content.unwrap(),
@@ -84,7 +85,7 @@ export const agentsContract = {
     arr(obj({ id: str, version: z.number(), note: B.nStr, createdAt: str })),
   ),
   version: ag('GET /{id}/versions/{version}', 'versions.read', verDetail, {
-    p: obj({ id: ne, version: z.coerce.number().int().positive() }),
+    p: obj({ id: agIdS, version: z.coerce.number().int().positive() }),
   }),
   rollback: agId('POST /rollback', 'versions.restore', writeOut, {
     b: obj({ version: z.number().int().positive() }),
@@ -128,7 +129,9 @@ export const agentsContract = {
 };
 
 const wfS = S.agentWorkflowSchema;
-const wfW = scopeA('/agents/{id}/workflows/{workflowId}', 'agents.workflows.write', { p: B.idObj('id workflowId') });
+const wfW = scopeA('/agents/{id}/workflows/{workflowId}', 'agents.workflows.write', {
+  p: typeIdObj({ id: 'agent', workflowId: 'agentWorkflow' }),
+});
 export const workflowsContract = {
   list: agId('GET /workflows', 'workflows.read', arr(wfS)),
   create: agId('POST:201 /workflows', 'workflows.write', wfS, {
@@ -142,7 +145,7 @@ export const workflowsContract = {
   delete: wfW('DELETE', voidOut, { e: C }),
 };
 
-const [sk, skId] = res('/skills', { perm: 'skills' });
+const [sk, skId] = res('/skills', { perm: 'skills', entity: 'skill' });
 const sf = S.skillInputSchema.shape;
 const skS = S.skillSchema;
 const skillPatch = B.stripDefaults(S.skillInputSchema).omit({ slug: true }).partial().extend({
@@ -152,7 +155,7 @@ const skillPatch = B.stripDefaults(S.skillInputSchema).omit({ slug: true }).part
   expectedUpdatedAt: S.expectedUpdatedAtSchema,
 });
 const skFileW = scopeA('/skills/{id}/files/{+path}', 'skills.files.write', {
-  p: obj({ id: ne, path: S.skillFileInputSchema.shape.path }),
+  p: obj({ id: S.typeIdSchema('skill'), path: S.skillFileInputSchema.shape.path }),
 });
 const skOut = obj({ skill: skS, warnings: B.strArr });
 export const skillsContract = {
@@ -182,7 +185,7 @@ export const marketContract = {
   install: ep('POST:201 /market/skills/install', 'market.install', skOut, { b: S.marketInstallInputSchema, e: C }),
 };
 
-const [pl, plId] = res('/plugins', { perm: 'plugins' });
+const [pl, plId] = res('/plugins', { perm: 'plugins', entity: 'plugin' });
 const plPatch = obj({
   name: ne.max(128).optional(),
   description: str.max(500).optional(),
@@ -223,11 +226,14 @@ export const memoryContract = {
   agentMemoryOverview: agId('GET /memory/overview', 'memory.read', S.agentMemoryOverviewSchema),
   agentMemoryAssembly: agId('GET /memory/assembly', 'memory.read', S.agentMemoryAssemblySchema),
   updateAgentMemoryPolicy: agId('PUT /memory/policy', 'memory.write', polObj, { b: polObj, e: C }),
-  rollback: ep('POST /memory/changes/{id}/rollback', PMW, S.memoryChangeSchema, { p: id, e: CS }),
+  rollback: ep('POST /memory/changes/{id}/rollback', PMW, S.memoryChangeSchema, {
+    p: typeIdParam('memoryChange'),
+    e: CS,
+  }),
 };
 
 const mr = scope('/memory-reviews', { perm: 'personal_memory' });
-const mrId = scope('/memory-reviews/{runId}', { p: B.idObj('runId'), perm: 'personal_memory' });
+const mrId = scope('/memory-reviews/{runId}', { p: typeIdObj({ runId: 'run' }), perm: 'personal_memory' });
 export const memoryReviewsContract = {
   create: mr('POST:202', 'review', obj({ runId: str }), {
     h: obj({ 'idempotency-key': S.idempotencyKeySchema }),

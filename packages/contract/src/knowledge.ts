@@ -23,6 +23,7 @@ const {
   scopeA,
   str,
   trim,
+  typeIdObj,
   voidOut,
 } = B;
 
@@ -297,7 +298,7 @@ const chkPrevOut = obj({
 const wkVerB = idObj('versionId');
 const pinObj = obj({ pinned: bool });
 const tagNameB = obj({ name: trim(64) });
-const docP = idObj('documentId');
+const docP = typeIdObj({ documentId: 'knowledgeDocument' });
 const faqBatchOut = B.statusBody(200, obj({ results: arr(B.omit(batchItemOut, 'newDocumentId jobId')) }));
 const diffOut = obj({ ...B.strs('fromVersionId toVersionId'), addedLines: B.strArr, removedLines: B.strArr });
 const manOut = obj({ ...B.strs('content versionId'), status: enm('draft published'), pendingJobId: nStr });
@@ -310,7 +311,7 @@ const faqGetOut = obj({
 });
 const mpListOut = z.union([arr(profileOut), arr(S.knowledgeModelProfileSelectionSchema)]);
 
-const [kb, kbId] = res('/knowledge/bases', { perm: 'knowledge' });
+const [kb, kbId] = res('/knowledge/bases', { perm: 'knowledge', entity: 'knowledgeBase' });
 const bases = {
   pins: kb('GET /pins', KR, obj({ baseIds: B.strArr }), { empty: true }),
   setPin: kbId('PUT /pin', KR, pinObj, { b: pinObj }),
@@ -364,8 +365,10 @@ const bases = {
   evaluate: kbId('POST /retrieval-evaluations', KX, evalReportOut, { b: evalBodyB, e: C }),
 };
 
-const fold = scopeA('/knowledge/folders/{folderId}', 'knowledge.content.manage', { p: idObj('folderId') });
-const tag = scopeA('/knowledge/tags/{tagId}', 'knowledge.content.manage', { p: idObj('tagId') });
+const fold = scopeA('/knowledge/folders/{folderId}', 'knowledge.content.manage', {
+  p: typeIdObj({ folderId: 'knowledgeFolder' }),
+});
+const tag = scopeA('/knowledge/tags/{tagId}', 'knowledge.content.manage', { p: typeIdObj({ tagId: 'knowledgeTag' }) });
 const doc = scope('/knowledge/documents/{documentId}', { p: docP, perm: 'knowledge' });
 const documents = {
   get: doc('GET', KR, docS),
@@ -387,8 +390,14 @@ const documents = {
   publish: doc('POST /publish', KP, docS, { b: verSwapB, e: CS }),
 };
 
-const chk = scopeA('/knowledge/chunks/{chunkId}', 'knowledge.content.manage', { p: idObj('chunkId'), e: CS });
-const src = scope('/knowledge/sources/{sourceId}', { p: idObj('sourceId'), perm: 'knowledge' });
+const chk = scopeA('/knowledge/chunks/{chunkId}', 'knowledge.content.manage', {
+  p: typeIdObj({ chunkId: 'knowledgeChunk' }),
+  e: CS,
+});
+const src = scope('/knowledge/sources/{sourceId}', {
+  p: typeIdObj({ sourceId: 'knowledgeSource' }),
+  perm: 'knowledge',
+});
 const sources = {
   update: src('PATCH', KS, sourceOut.extend({ disabledDocumentIds: B.strArr }), { b: srcPatchB, e: C }),
   remove: src('DELETE', KS, obj({ documents: enm('keep delete'), affected: int }), {
@@ -398,12 +407,15 @@ const sources = {
   sync: src('POST:202 /sync', KX, obj(B.strs('jobId syncRunId')), { e: C }),
   runs: src('GET /runs', KR, pageOf(syncRunOut), { q: pq }),
   runItems: src('GET /runs/{syncRunId}/items', KR, pageOf(S.knowledgeSyncItemSchema), {
-    p: idObj('sourceId syncRunId'),
+    p: typeIdObj({ sourceId: 'knowledgeSource', syncRunId: 'knowledgeSyncRun' }),
     q: pq.extend({ status: S.knowledgeSyncItemStatusSchema.optional() }),
   }),
 };
 
-const wk = scope('/knowledge/wiki-pages/{pageId}', { p: idObj('pageId'), perm: 'knowledge' });
+const wk = scope('/knowledge/wiki-pages/{pageId}', {
+  p: typeIdObj({ pageId: 'knowledgeWikiPage' }),
+  perm: 'knowledge',
+});
 const wiki = {
   get: wk('GET', KR, wikiPageOut.extend({ versions: arr(wikiVerOut), nextCursor: nStr }), { q: pq }),
   update: wk('PATCH', KP, wikiPageOut, { b: wkPatchB, e: E_S }),
@@ -429,7 +441,7 @@ const faqs = {
   status: fq('PATCH /status', KM, faqDocOut, { b: obj({ enabled: bool }) }),
 };
 
-const jb = scope('/knowledge/jobs/{jobId}', { p: idObj('jobId'), perm: 'knowledge' });
+const jb = scope('/knowledge/jobs/{jobId}', { p: typeIdObj({ jobId: 'knowledgeJob' }), perm: 'knowledge' });
 const jobs = {
   list: ep('GET /knowledge/jobs', 'knowledge.read', pageOf(jobS), {
     q: pq.extend({
@@ -445,7 +457,7 @@ const jobs = {
 
 const mp = scopeA('/knowledge/model-profiles', 'knowledge.models.manage', { e: C });
 const mpId = scopeA('/knowledge/model-profiles/{profileId}', 'knowledge.models.manage', {
-  p: idObj('profileId'),
+  p: typeIdObj({ profileId: 'knowledgeModelProfile' }),
   e: C,
 });
 const modelProfiles = {
@@ -467,7 +479,7 @@ const chunks = {
 };
 const versions = {
   details: ep('GET /knowledge/versions/{versionId}/details', 'knowledge.read', verDetailsOut, {
-    p: idObj('versionId'),
+    p: typeIdObj({ versionId: 'knowledgeVersion' }),
   }),
 };
 
