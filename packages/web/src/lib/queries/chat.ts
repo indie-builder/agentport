@@ -28,7 +28,6 @@ export const useConversation = (id: string | null) =>
   useInfiniteQuery({
     ...conversationInfiniteQuery(id),
     enabled: id !== null,
-    refetchOnMount: 'always',
     select: (d): ConversationDetail => {
       const first = d.pages[0];
       if (!first) throw new Error('会话分页为空');
@@ -61,6 +60,7 @@ export const useOutputBlob = (id: string | null, r: string | null, p: string | n
   F.useNat<Blob>(['conversation-output-blob', id, r, p], outPath(id, r, p, 'download'), {
     enabled: hasAll(id, r, p) && enabled,
     ...F.M5,
+    gcTime: 30_000,
     responseType: 'blob',
   });
 export const useOutputShares = (id: string | null, r: string | null, p: string | null) =>

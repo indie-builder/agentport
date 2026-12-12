@@ -2,7 +2,7 @@ import { type VirtualItem, Virtualizer, type VirtualizerOptions } from '@tanstac
 import { useCallback, useLayoutEffect, useReducer, useState } from 'react';
 import { flushSync } from 'react-dom';
 
-export const VIRTUALIZE_THRESHOLD = 100;
+export const VIRTUALIZE_THRESHOLD = 30;
 export const ROW_ESTIMATE_PX = 56;
 const SCROLL_OVERFLOW_RE = /^(?:auto|scroll|overlay)$/;
 const EMPTY_VIRTUAL_ITEMS: VirtualItem[] = [];
@@ -23,13 +23,15 @@ export function useRowVirtualizer<TScroll extends Element | Window>(options: {
   getItemKey: (index: number) => string;
   measureElement: (el: Element) => number;
   scrollMargin: number;
+  gap?: number;
+  overscan?: number;
   enabled: boolean;
   observeElementRect: VirtualizerOptions<TScroll, Element>['observeElementRect'];
   observeElementOffset: VirtualizerOptions<TScroll, Element>['observeElementOffset'];
   scrollToFn: VirtualizerOptions<TScroll, Element>['scrollToFn'];
   initialOffset?: () => number;
 }) {
-  const { initialOffset, ...restOptions } = options;
+  const { initialOffset, gap = 0, overscan = 8, ...restOptions } = options;
   const [, rerender] = useReducer((x: number) => x + 1, 0);
   const [virt] = useState(() => {
     let measuring = false;
@@ -41,7 +43,8 @@ export function useRowVirtualizer<TScroll extends Element | Window>(options: {
       ...restOptions,
       ...(initialOffset ? { initialOffset } : {}),
       initialRect: { width: 1000, height: 800 },
-      overscan: 8,
+      gap,
+      overscan,
       onChange,
     });
     const origMeasure = instance.measureElement;
@@ -60,7 +63,8 @@ export function useRowVirtualizer<TScroll extends Element | Window>(options: {
     ...restOptions,
     ...(initialOffset ? { initialOffset } : {}),
     initialRect: { width: 1000, height: 800 },
-    overscan: 8,
+    gap,
+    overscan,
     onChange: virt.onChange,
   };
   virt.instance.setOptions(resolved);

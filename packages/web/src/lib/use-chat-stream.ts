@@ -168,7 +168,9 @@ export function useChatStream({
 }: {
   agentId: string | null;
   onAccepted: (accepted: ChatAccepted, text: string) => void;
-  history?: Pick<UseQueryResult<ConversationDetail>, 'data' | 'isFetching' | 'isFetchedAfterMount' | 'isError'>;
+  history?: Pick<UseQueryResult<ConversationDetail>, 'data' | 'isFetching' | 'isFetchedAfterMount' | 'isError'> & {
+    isStale?: boolean;
+  };
 }) {
   const client = useQueryClient();
   const conversationId = useChatStore((s) => s.conversationId);
@@ -382,12 +384,13 @@ export function useChatStream({
 
   useEffect(() => {
     const data = history?.data;
+    const readyFromCache = history?.isStale === false;
     if (
       !conversationId ||
       !data ||
       data.conversation.id !== conversationId ||
       history.isFetching ||
-      !history.isFetchedAfterMount ||
+      (!readyFromCache && !history.isFetchedAfterMount) ||
       history.isError ||
       hydratedRef.current === conversationId ||
       histReq.current === conversationId
@@ -502,6 +505,7 @@ export function useChatStream({
     history?.data,
     history?.isFetching,
     history?.isFetchedAfterMount,
+    history?.isStale,
     history?.isError,
     openStream,
     client,

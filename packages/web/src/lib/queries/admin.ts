@@ -195,7 +195,6 @@ export const useNotifications = (u: boolean) =>
   useInfiniteQuery({
     ...notificationsInfiniteQuery(u),
     refetchInterval: 30_000,
-    refetchIntervalInBackground: true,
     select: (d) => ({ items: d.pages.flatMap((p) => p.items), unreadCount: d.pages[0]?.unreadCount ?? 0 }),
   });
 export const useUnreadNotificationCount = F.sQ(['notifications', 'unread-count'], (o) => notif.unreadCount({}, o), {

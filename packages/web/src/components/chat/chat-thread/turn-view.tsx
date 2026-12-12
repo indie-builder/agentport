@@ -135,7 +135,7 @@ const areTurnPropsEqual = (a: TurnViewProps, b: TurnViewProps) =>
 
 const openUiSegState = (text: string): 'none' | 'complete' | 'patch' => {
   let has = false;
-  for (const seg of cachedSegmentOpenUi(text)) {
+  for (const seg of cachedSegmentOpenUi(text, false)) {
     if (seg.kind !== 'openui') continue;
     has = true;
     if (!HAS_ROOT.test(seg.text)) return 'patch';

@@ -11,8 +11,18 @@ await mock.module('virtual:orpc-routes', () => ({
   statusErrorCodes: {},
 }));
 
-const { DEFAULT_MAX_DRAIN_PAGES, createDrainState, getDrainStatus, reconcileDrainState, shouldDrainNextPage } =
-  await import('../src/lib/queries/client.js');
+const {
+  DEFAULT_MAX_DRAIN_PAGES,
+  createDrainState,
+  getDrainStatus,
+  queryClient,
+  reconcileDrainState,
+  shouldDrainNextPage,
+} = await import('../src/lib/queries/client.js');
+const { conversationInfiniteQuery } = await import('../src/lib/queries/preload.js');
+const { cachedSegmentOpenUi } = await import('../src/lib/chat-state.js');
+const { VIRTUALIZE_THRESHOLD } = await import('../src/components/data-table-virtual.js');
+const { disposeCodeHighlighter } = await import('../src/components/code-highlighter.js');
 const {
   buildScopedDeleteParams,
   matchesAgentBrowseFilters,
@@ -415,12 +425,35 @@ describe('OpenUI pure state and merge helpers', () => {
     expect(visible).toEqual([{ source: 'runtime', code: 'runtime-error', message: 'real failure' }]);
   });
 
-  test('resolveEffectiveProgram merges partial streaming patch onto previousProgram', () => {
+  test('resolveEffectiveProgram merges partial streaming patch onto previousProgram and caches repeat calls', () => {
     const prev = 'root = Card([h, b])\nh = CardHeader("Old")\nb = TextContent("Body")';
     const patch = 'h = CardHeader("New")';
     const merged = resolveEffectiveProgram(patch, prev, true);
     expect(merged).toContain('CardHeader("New")');
     expect(merged).toContain('TextContent("Body")');
+    expect(resolveEffectiveProgram(patch, prev, true)).toBe(merged);
     expect(resolveEffectiveProgram(patch, prev, false)).toBe(patch);
+    // Unbalanced root statement during streaming still falls back to merging previousProgram safely.
+    const partialRoot = 'root = Card([h, b])\nh = CardHeader("Half';
+    expect(resolveEffectiveProgram(partialRoot, prev, true)).toContain('TextContent("Body")');
+  });
+
+  test('P0 perf budgets: streaming segment bypass, query gcTime/maxPages, virtual threshold, highlighter dispose', () => {
+    const sample = 'Hello\n```openui-lang\nroot = Card([t])\nt = TextContent("a")\n```';
+    const uncachedA = cachedSegmentOpenUi(sample, false);
+    const uncachedB = cachedSegmentOpenUi(sample, false);
+    expect(uncachedA).toEqual(uncachedB);
+    expect(uncachedA).not.toBe(uncachedB);
+
+    const cachedA = cachedSegmentOpenUi(sample, true);
+    const cachedB = cachedSegmentOpenUi(sample, true);
+    expect(cachedA).toBe(cachedB);
+
+    expect(queryClient.getDefaultOptions().queries?.gcTime).toBe(90_000);
+    const convOpts = conversationInfiniteQuery('conv_1');
+    expect(convOpts.maxPages).toBe(6);
+    expect(convOpts.gcTime).toBe(60_000);
+    expect(VIRTUALIZE_THRESHOLD).toBe(30);
+    expect(() => disposeCodeHighlighter()).not.toThrow();
   });
 });

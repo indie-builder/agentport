@@ -67,13 +67,44 @@ const LANG_ALIASES: Record<string, SupportedLang> = {
 };
 const SUPPORTED_LANGUAGES = [...Object.keys(LANG_LOADERS), ...Object.keys(LANG_ALIASES)];
 
+const MAX_CACHE_ENTRIES = 64;
+const MAX_CACHE_COST = 20_000;
+const IDLE_DISPOSE_MS = 60_000;
+
 let highlighterPromise: Promise<HighlighterCore> | undefined;
 let highlighterReady: HighlighterCore | undefined;
+let idleDisposeTimer: ReturnType<typeof setTimeout> | undefined;
 const loadedLangs = new Set<SupportedLang>();
 const langPromises = new Map<SupportedLang, Promise<void>>();
 const loadedThemeNames = new Set<string>();
 const resultCache = new Map<string, { cost: number; result: HighlightResult }>();
 let totalCacheCost = 0;
+
+export function disposeCodeHighlighter(): void {
+  if (idleDisposeTimer !== undefined) {
+    clearTimeout(idleDisposeTimer);
+    idleDisposeTimer = undefined;
+  }
+  highlighterReady?.dispose();
+  highlighterReady = undefined;
+  highlighterPromise = undefined;
+  loadedLangs.clear();
+  loadedThemeNames.clear();
+  resultCache.clear();
+  totalCacheCost = 0;
+}
+
+function touchIdleDispose(): void {
+  if (idleDisposeTimer !== undefined) clearTimeout(idleDisposeTimer);
+  idleDisposeTimer = setTimeout(() => {
+    idleDisposeTimer = undefined;
+    if (highlightQueue.length > 0 || pendingCallbacks.size > 0 || langPromises.size > 0) {
+      touchIdleDispose();
+      return;
+    }
+    disposeCodeHighlighter();
+  }, IDLE_DISPOSE_MS);
+}
 
 const highlightQueue: Array<() => void> = [];
 let frameTickScheduled = false;
@@ -135,7 +166,7 @@ function setCached(key: string, code: string, result: HighlightResult): void {
   for (const row of result.tokens) cost += row.length;
   resultCache.set(key, { cost, result });
   totalCacheCost += cost;
-  while ((totalCacheCost > 150_000 || resultCache.size > 500) && resultCache.size > 1) {
+  while ((totalCacheCost > MAX_CACHE_COST || resultCache.size > MAX_CACHE_ENTRIES) && resultCache.size > 1) {
     const oldestKey = resultCache.keys().next().value;
     if (oldestKey === undefined) break;
     totalCacheCost -= resultCache.get(oldestKey)?.cost ?? 0;
@@ -198,6 +229,7 @@ export function createCodeHighlighter(options: {
     getSupportedLanguages: () => SUPPORTED_LANGUAGES,
     getThemes: () => defaultThemes,
     highlight({ code, language, themes, isIncomplete = false }: HighlightOptions, callback) {
+      touchIdleDispose();
       const lang = resolveLanguage(language);
       if (!lang) return plainTokens(code);
       if (isIncomplete) {
@@ -236,6 +268,7 @@ export function createCodeHighlighter(options: {
           const hit = getCached(cacheKey);
           const result = hit ?? runHighlight(hl, code, lang, themes, defaultThemes);
           if (!hit) setCached(cacheKey, code, result);
+          touchIdleDispose();
           if (cbs) for (const cb of cbs) cb(result);
         } catch (err) {
           console.error('[CodeHighlighter] Failed to highlight code:', err);

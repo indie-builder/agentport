@@ -137,7 +137,10 @@ const useQueryHook = <Data, Selected = Data>(
 const useNativeQuery = <Data>(
   key: QKey,
   path: string,
-  { responseType, ...rest }: { enabled?: boolean; staleTime?: number; responseType?: 'json' | 'blob' | 'text' } = {},
+  {
+    responseType,
+    ...rest
+  }: { enabled?: boolean; staleTime?: number; gcTime?: number; responseType?: 'json' | 'blob' | 'text' } = {},
 ) => useQueryHook(key, ({ signal }) => nativeRequest<Data>(path, { signal, ...definedOnly({ responseType }) }), rest);
 
 const useCursorInfiniteQuery = <

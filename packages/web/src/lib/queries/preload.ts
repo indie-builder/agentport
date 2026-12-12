@@ -63,7 +63,9 @@ export const conversationInfiniteQuery = (id: string | null) =>
       rpc.chat.conversation({ params: { id: id ?? '' }, query: F.pg(50, pageParam ?? undefined) }, F.sig(signal)),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last?.nextCursor ?? undefined,
-    staleTime: 0,
+    staleTime: 15_000,
+    gcTime: 60_000,
+    maxPages: 6,
   });
 
 // --- Runs ---
