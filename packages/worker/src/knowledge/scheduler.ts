@@ -8,10 +8,10 @@ import {
   type KnowledgeJobQueuePayload,
   type KnowledgeSyncTriggerPayload,
 } from '@agentport/shared';
-import { Queue, Worker } from 'bullmq';
+import type { Queue } from 'bullmq';
 
 import { startIntervalTicker } from '../interval-ticker.js';
-import { openQueue } from '../queue-worker.js';
+import { openQueue, startRedisWorker } from '../queue-worker.js';
 import { startSingleFlight } from '../scheduling/single-flight.js';
 
 const [PREFIX, RECONCILE_MS] = ['knowledge-sync:', 5 * 60_000];
@@ -79,18 +79,21 @@ export function startKnowledgeScheduler({ db, logger, redisUrl }: { db: Db; logg
   const qh = openQueue<KnowledgeSyncTriggerPayload>(redisUrl, KNOWLEDGE_SYNC_TRIGGERS_QUEUE, {
     onError: logErr(KNOWLEDGE_SYNC_TRIGGERS_QUEUE),
   });
-  const jobsQueue = new Queue<KnowledgeJobQueuePayload>(KNOWLEDGE_JOBS_QUEUE, { connection: qh.connection });
-  jobsQueue.on('error', logErr(KNOWLEDGE_JOBS_QUEUE));
-  const worker = new Worker<KnowledgeSyncTriggerPayload>(
-    KNOWLEDGE_SYNC_TRIGGERS_QUEUE,
-    (job) => processSyncTrigger(db, logger, jobsQueue, job.data),
-    { connection: qh.connection, concurrency: 1, autorun: false },
-  );
-  worker.on('error', logErr(KNOWLEDGE_SYNC_TRIGGERS_QUEUE));
-  worker.on('failed', (job, err) => logger.error({ jobId: job?.id, err }, 'knowledge sync trigger failed'));
+  const jobsQh = openQueue<KnowledgeJobQueuePayload>(redisUrl, KNOWLEDGE_JOBS_QUEUE, {
+    onError: logErr(KNOWLEDGE_JOBS_QUEUE),
+  });
+  const worker = startRedisWorker<KnowledgeSyncTriggerPayload>({
+    queue: KNOWLEDGE_SYNC_TRIGGERS_QUEUE,
+    redisUrl,
+    logger,
+    concurrency: 1,
+    autorun: false,
+    onFailed: (job, err) => logger.error({ jobId: job?.id, err }, 'knowledge sync trigger failed'),
+    processor: () => (job) => processSyncTrigger(db, logger, jobsQh.queue, job.data),
+  });
 
   let closed = false;
-  const ready = Promise.all([qh.queue.waitUntilReady(), jobsQueue.waitUntilReady(), worker.waitUntilReady()]).then(
+  const ready = Promise.all([qh.queue.waitUntilReady(), jobsQh.queue.waitUntilReady(), worker.waitUntilReady()]).then(
     () => undefined,
   );
   void ready.then(() => {
@@ -109,7 +112,7 @@ export function startKnowledgeScheduler({ db, logger, redisUrl }: { db: Db; logg
       closed = true;
       await stopTicker();
       await syncTask.idle();
-      await Promise.allSettled([worker.close(), jobsQueue.close()]);
+      await Promise.allSettled([worker.close(), jobsQh.close()]);
       await qh.close();
     },
   };

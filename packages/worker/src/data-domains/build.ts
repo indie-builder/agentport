@@ -5,7 +5,7 @@ import * as S from '@agentport/shared';
 import { z } from 'zod';
 
 import { startIntervalTicker } from '../interval-ticker.js';
-import { startRedisWorker } from '../queue-worker.js';
+import { LONG_JOB_LOCK_OPTIONS, startRedisWorker } from '../queue-worker.js';
 
 const [BUILD_TIMEOUT_MS, STALE_BUILDING_MS, RECONCILE_MS] = [5 * 60_000, 15 * 60_000, 5 * 60_000];
 const logFields = { log: z.string().default(''), logTruncated: z.boolean().default(false) };
@@ -119,6 +119,7 @@ export const startDataDomainBuildWorker = (config: {
     redisUrl: config.redisUrl,
     logger: config.logger,
     failureMessage: 'data domain build job failed',
+    ...LONG_JOB_LOCK_OPTIONS,
     processor: (signal) => (job) => {
       const parsed = S.dataDomainBuildJobSchema.safeParse(job.data);
       if (!parsed.success) throw new Error('invalid data domain build payload');

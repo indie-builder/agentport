@@ -23,6 +23,12 @@ export interface SandboxRunOutcome {
   sessionId?: string;
   inputTokens?: number;
   outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  ttftMs?: number;
+  durationApiMs?: number;
+  terminalReason?: string;
+  startupFailureReason?: string;
   error?: string;
   failure?: RunFailure;
   cleanupError?: string;
@@ -386,8 +392,34 @@ export async function runInSandbox(input: {
     error?: string,
     failure?: RunFailure,
   ): SandboxRunOutcome => {
-    const { costUsd, turns, sessionId, inputTokens, outputTokens } = reported;
-    const opt = defined({ costUsd, turns, sessionId, inputTokens, outputTokens, error, failure });
+    const {
+      costUsd,
+      turns,
+      sessionId,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheCreationTokens,
+      ttftMs,
+      durationApiMs,
+      terminalReason,
+      startupFailureReason,
+    } = reported;
+    const opt = defined({
+      costUsd,
+      turns,
+      sessionId,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheCreationTokens,
+      ttftMs,
+      durationApiMs,
+      terminalReason,
+      startupFailureReason,
+      error,
+      failure,
+    });
     return { sandboxId: lease.sandboxId, settlement, events, status, ...opt };
   };
   const onEvent = (parsed: S.ChatEvent) => {

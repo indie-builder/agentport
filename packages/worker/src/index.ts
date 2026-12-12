@@ -18,6 +18,7 @@ import { startMaintenanceWorker } from './maintenance.js';
 import { startWorkerModelProxy } from './model-proxy.js';
 import {
   closeSharedQueueConnections,
+  LONG_JOB_LOCK_OPTIONS,
   runShutdown,
   type ShutdownStep,
   startRedisWorker,
@@ -110,6 +111,7 @@ const runWorker = startRedisWorker({
   redisUrl: c.REDIS_URL,
   logger,
   concurrency: c.AGENT_MAX_CONCURRENT,
+  ...LONG_JOB_LOCK_OPTIONS,
   processor: () => (job) => runAgentJob(job, runDeps),
   onFailed: (job, err) => onRunJobFailed(db, logger, workspacesDir, job, err),
 });
@@ -118,7 +120,8 @@ const evalWorker = startRedisWorker({
   redisUrl: c.REDIS_URL,
   logger,
   concurrency: 1,
-  processor: () => (job) => runEvalJob({ ...base, judgeConfig, job }),
+  ...LONG_JOB_LOCK_OPTIONS,
+  processor: (signal) => (job) => runEvalJob({ ...base, judgeConfig, job, signal }),
   onFailed: createEvalFailedHandler({ db, logger }),
 });
 

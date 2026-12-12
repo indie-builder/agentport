@@ -240,15 +240,18 @@ export const chatEventSchema = du('type', [
   T('type:l:question_closed,requestId'),
   T('type:l:question_updated', { question: publicRunQuestionSchema }),
   T('type:l:session_forked,sessionId'),
-  T('type:l:run_finished,costUsd:no,turns:no,sessionId:so,inputTokens:no,outputTokens:no,error:so', {
-    status: Z.terminalRunStatusSchema,
-    messageIds: arr(
-      T('id,blockIndex:n,streamBlockId:so,parentToolUseId:so,uiProgram:sno,uiState:uo', {
-        uiFormat: uiFormatSchema.optional(),
-      }),
-    ).optional(),
-    failureKind: Z.wireFailureKindSchema.optional(),
-  }),
+  T(
+    'type:l:run_finished,costUsd:no,turns:no,sessionId:so,inputTokens:no,outputTokens:no,cacheReadTokens:no,cacheCreationTokens:no,ttftMs:no,durationApiMs:no,terminalReason:so,startupFailureReason:so,error:so',
+    {
+      status: Z.terminalRunStatusSchema,
+      messageIds: arr(
+        T('id,blockIndex:n,streamBlockId:so,parentToolUseId:so,uiProgram:sno,uiState:uo', {
+          uiFormat: uiFormatSchema.optional(),
+        }),
+      ).optional(),
+      failureKind: Z.wireFailureKindSchema.optional(),
+    },
+  ),
   T('type:l:run_unavailable,message'),
   T('type:l:run_warning,message'),
   T('type:l:error,message'),

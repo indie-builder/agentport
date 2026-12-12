@@ -5,7 +5,7 @@ import * as S from '@agentport/shared';
 
 import { startIntervalTicker } from '../interval-ticker.js';
 import { type OneShotQueryFn, runStructuredSdkQuery } from '../one-shot-sdk.js';
-import { startRedisWorker } from '../queue-worker.js';
+import { LONG_JOB_LOCK_OPTIONS, startRedisWorker } from '../queue-worker.js';
 import { requestWrenBuild } from './build.js';
 
 const [ENRICH_TIMEOUT_MS, STALE_MS, RECONCILE_MS] = [5 * 60_000, 15 * 60_000, 5 * 60_000];
@@ -322,6 +322,7 @@ export const startDataDomainEnrichmentWorker = (config: {
     redisUrl: config.redisUrl,
     logger: config.logger,
     failureMessage: 'data domain enrichment job failed',
+    ...LONG_JOB_LOCK_OPTIONS,
     processor: (signal) => (job) => {
       const parsed = S.dataDomainEnrichmentJobSchema.safeParse(job.data);
       if (!parsed.success) throw new Error('invalid data domain enrichment payload');

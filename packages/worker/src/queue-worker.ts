@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+
 import { logEvent, type Logger } from '@agentport/core/logger';
 import { SUPERVISOR_CANCEL_GRACE_MS } from '@agentport/shared';
 import { createBunRedisClient, type Job, type Processor, Queue, Worker } from 'bullmq';
@@ -5,7 +7,11 @@ import { RedisClient } from 'bun';
 
 import { startIntervalTicker } from './interval-ticker.js';
 
-export function createBullConnection(redisUrl: string) {
+// 长耗时任务（智能体运行 / 镜像构建 / 评测 / 知识库摄取 / 数据域构建）放大锁超时，避免事件循环或 Redis 短暂抖动误判 stalled。
+export const LONG_JOB_LOCK_OPTIONS = { lockDuration: 120_000, stalledInterval: 60_000 } as const;
+
+export function createBullConnection(redisUrl: string, onError?: (err: Error) => void) {
+  let closing = false;
   const tracked = new Set<RedisClient>();
   const track = (c: RedisClient): RedisClient => {
     tracked.add(c);
@@ -14,10 +20,13 @@ export function createBullConnection(redisUrl: string) {
     return c;
   };
   const connection = createBunRedisClient(track(new RedisClient(redisUrl)));
-  connection.on('error', () => undefined);
+  connection.on('error', (err: Error) => {
+    if (!closing && (!(connection instanceof EventEmitter) || connection.listenerCount('error') <= 1)) onError?.(err);
+  });
   return {
     connection,
     close: async () => {
+      closing = true;
       await connection.quit().catch(() => undefined);
       connection.status = 'end';
       for (const c of tracked) c.close();
@@ -27,21 +36,30 @@ export function createBullConnection(redisUrl: string) {
 }
 
 // BullMQ 最佳实践：非阻塞 Queue 实例共享同一连接，仅阻塞型 Worker / QueueEvents 保留独立连接。
-const sharedQueueConns = new Map<string, ReturnType<typeof createBullConnection>>();
+type SharedConnEntry = {
+  conn: ReturnType<typeof createBullConnection>;
+  onError?: ((err: Error) => void) | undefined;
+};
+const sharedQueueConns = new Map<string, SharedConnEntry>();
 
-export function getSharedQueueConnection(redisUrl: string) {
-  let conn = sharedQueueConns.get(redisUrl);
-  if (!conn) {
-    conn = createBullConnection(redisUrl);
-    sharedQueueConns.set(redisUrl, conn);
+export function getSharedQueueConnection(redisUrl: string, onError?: (err: Error) => void) {
+  let entry = sharedQueueConns.get(redisUrl);
+  if (!entry) {
+    const cur: SharedConnEntry = {
+      onError,
+      conn: createBullConnection(redisUrl, (err) => cur.onError?.(err)),
+    };
+    sharedQueueConns.set(redisUrl, (entry = cur));
+  } else if (onError && !entry.onError) {
+    entry.onError = onError;
   }
-  return conn.connection;
+  return entry.conn.connection;
 }
 
 export async function closeSharedQueueConnections(): Promise<void> {
-  const conns = [...sharedQueueConns.values()];
+  const entries = [...sharedQueueConns.values()];
   sharedQueueConns.clear();
-  await Promise.allSettled(conns.map((c) => c.close()));
+  await Promise.allSettled(entries.map((e) => e.conn.close()));
 }
 
 export function openQueue<T = unknown>(
@@ -49,17 +67,16 @@ export function openQueue<T = unknown>(
   name: string,
   opts?: { prefix?: string; onError?: (err: Error) => void; logger?: Logger },
 ) {
-  const connection = getSharedQueueConnection(redisUrl);
+  const log = opts?.logger;
+  const handleError =
+    opts?.onError ??
+    (log ? (err: Error) => logEvent(log, 'queue error', { queue: name }, 'error', { err }) : undefined);
+  const connection = getSharedQueueConnection(redisUrl, handleError);
   const queue = new Queue<T>(name, {
     connection,
     ...(opts?.prefix === undefined ? {} : { prefix: opts.prefix }),
   });
-  const log = opts?.logger;
-  queue.on(
-    'error',
-    opts?.onError ??
-      (log ? (err: Error) => logEvent(log, 'queue error', { queue: name }, 'error', { err }) : () => undefined),
-  );
+  queue.on('error', handleError ?? (() => undefined));
   return {
     queue,
     connection,
@@ -95,18 +112,25 @@ export function startRedisWorker<Data>(o: {
   externalSignal?: AbortSignal;
   includeErrorInFailedLog?: boolean;
   concurrency?: number;
+  lockDuration?: number;
+  stalledInterval?: number;
+  autorun?: boolean;
 }) {
   const closing = new AbortController();
   const onAbort = () => closing.abort();
   o.externalSignal?.addEventListener('abort', onAbort, { once: true });
   if (o.externalSignal?.aborted) closing.abort();
-  const conn = createBullConnection(o.redisUrl);
+  const onQueueErr = (err: Error) => logEvent(o.logger, 'queue error', { queue: o.queue }, 'error', { err });
+  const conn = createBullConnection(o.redisUrl, onQueueErr);
   const worker = new Worker<Data>(o.queue, o.processor(closing.signal), {
     connection: conn.connection,
     ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
+    ...(o.lockDuration === undefined ? {} : { lockDuration: o.lockDuration }),
+    ...(o.stalledInterval === undefined ? {} : { stalledInterval: o.stalledInterval }),
+    ...(o.autorun === undefined ? {} : { autorun: o.autorun }),
     concurrency: o.concurrency ?? 1,
   });
-  worker.on('error', (err) => logEvent(o.logger, 'queue error', { queue: o.queue }, 'error', { err }));
+  worker.on('error', onQueueErr);
   worker.on('failed', (job, err) => {
     if (o.onFailed) return void o.onFailed(job, err);
     o.logger.warn(
@@ -116,6 +140,7 @@ export function startRedisWorker<Data>(o: {
   });
   return {
     waitUntilReady: () => worker.waitUntilReady(),
+    run: () => worker.run(),
     close: async () => {
       closing.abort();
       o.externalSignal?.removeEventListener('abort', onAbort);

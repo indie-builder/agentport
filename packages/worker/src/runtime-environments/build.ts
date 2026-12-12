@@ -6,7 +6,7 @@ import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 
-import { startRedisWorker } from '../queue-worker.js';
+import { LONG_JOB_LOCK_OPTIONS, startRedisWorker } from '../queue-worker.js';
 import { dockerHardeningArgs, runDockerProcess, spawnDocker, type SpawnFn } from '../sandbox/docker.js';
 import { resolveTmpDir } from '../tmp.js';
 
@@ -226,6 +226,7 @@ export async function startRuntimeEnvironmentBuildWorker(c: {
     logger: c.logger,
     failureMessage: 'runtime environment build job failed',
     concurrency: S.RUNTIME_ENVIRONMENT_BUILD_CONCURRENCY,
+    ...LONG_JOB_LOCK_OPTIONS,
     includeErrorInFailedLog: true,
     ...(c.prefix ? { prefix: c.prefix } : {}),
     processor: (closingSignal) => async (job) => {

@@ -14,7 +14,7 @@ import { requestBodyLimit } from '../../http/body-limit.js';
 import type { AppContext, HttpEnv, RequestContext } from '../../http/context.js';
 import { INVALID_BEARER_TOKEN_MESSAGE, INVALID_JSON_BODY_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
-import { isRunCancelRequested, openApprovalWake } from '../../queue/producer.js';
+import { isRunCancelRequested, openApprovalWake, subscribeRun } from '../../queue/producer.js';
 import { errText, mcpServerHandler, sleepAbort, textResult } from '../mcp-kit.js';
 import { checkPromptPolicy } from '../runs/access.js';
 import * as AP from '../runs/approval-policy.js';
@@ -23,7 +23,7 @@ import { cancelAgentRun, enqueueRunOrRollback } from '../runs/enqueue.js';
 import { requestToolApproval, serverMcpResponse, validRunToken } from './mcp-endpoint.js';
 
 const APPROVAL_STALE_MESSAGE = '工具审批已失效，调用未执行';
-const [POLL_MS, MAX_CONCURRENT_INVOKES] = [2_000, 4];
+const [PROGRESS_KEEPALIVE_MS, RESUBSCRIBE_BACKOFF_MS, MAX_CONCURRENT_INVOKES] = [12_000, 2_000, 4];
 let activeInvokes = 0;
 
 type UserPrincipal = Extract<S.Principal, { kind: 'user' }>;
@@ -35,6 +35,7 @@ interface AgentInvoker {
     signal?: AbortSignal;
     principal?: UserPrincipal;
     tokenId?: string;
+    onProgress?: (progress: number, message: string) => void;
   }): Promise<string>;
 }
 const RUN_AGENT_INPUT_SCHEMA = fromJsonSchema<Record<string, unknown>>({
@@ -49,7 +50,7 @@ const RUN_AGENT_INPUT_SCHEMA = fromJsonSchema<Record<string, unknown>>({
 function createInvoker(app: AppContext): AgentInvoker {
   const { db, log } = app;
   return {
-    async invoke({ slug, prompt, timeoutMs, signal, principal, tokenId }): Promise<string> {
+    async invoke({ slug, prompt, timeoutMs, signal, principal, tokenId, onProgress }): Promise<string> {
       if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0))
         fail('INVALID_INPUT', 'timeoutMs must be a positive finite number');
       if (activeInvokes >= MAX_CONCURRENT_INVOKES) fail('SERVICE_UNAVAILABLE', 'too many concurrent invokes');
@@ -112,23 +113,117 @@ function createInvoker(app: AppContext): AgentInvoker {
         await auditRun('agent.run.requested', { slug, agentId: ag.id, promptLength: prompt.length });
         const deadline = Date.now() + Math.min(timeoutMs ?? ag.timeoutMs, 30 * 60_000);
         let status: string = 'queued';
-        while (Date.now() < deadline) {
-          if (signal?.aborted) await cancelled();
-          try {
-            await sleepAbort(Math.min(POLL_MS, Math.max(0, deadline - Date.now())), signal);
-          } catch (err) {
-            if (signal?.aborted) await cancelled();
-            throw err;
-          }
-          if (signal?.aborted) await cancelled();
+        let progressStep = 0;
+        let lastPhase = 'queued';
+        const reportProgress = (message: string) => {
+          if (!onProgress) return;
+          progressStep += 1;
+          onProgress(progressStep, message);
+        };
+        const checkTerminal = async () => {
           const cur = (await repo.chat.getRun(db, run.id)) ?? notFound('run', 'run disappeared');
           status = cur.status;
-          if (S.isTerminalRunStatus(status)) {
-            if (status !== 'succeeded')
-              fail('UPSTREAM_FAILED', `agent run ${run.id} ended with ${status}${cur.error ? `: ${cur.error}` : ''}`);
+          if (!S.isTerminalRunStatus(status)) return false;
+          if (status !== 'succeeded')
+            fail('UPSTREAM_FAILED', `agent run ${run.id} ended with ${status}${cur.error ? `: ${cur.error}` : ''}`);
+          if (signal?.aborted) await cancelled();
+          return true;
+        };
+        reportProgress('queued');
+        const keepAlive = onProgress
+          ? setInterval(() => reportProgress(`in progress (${lastPhase})`), PROGRESS_KEEPALIVE_MS)
+          : undefined;
+        keepAlive?.unref();
+        try {
+          while (Date.now() < deadline) {
             if (signal?.aborted) await cancelled();
-            break;
+            const remainingMs = Math.max(0, deadline - Date.now());
+            if (remainingMs <= 0) break;
+            type WaitOutcome = 'terminal' | 'stream_error' | 'shutdown' | 'aborted' | 'timeout';
+            const waitAc = new AbortController();
+            const settled = Promise.withResolvers<WaitOutcome>();
+            let done = false;
+            const settle = (outcome: WaitOutcome) => {
+              if (done) return;
+              done = true;
+              waitAc.abort();
+              settled.resolve(outcome);
+            };
+            const onAbort = () => settle('aborted');
+            if (signal?.aborted) settle('aborted');
+            else signal?.addEventListener('abort', onAbort, { once: true });
+            const deadlineTimer = setTimeout(() => settle('timeout'), remainingMs);
+            deadlineTimer.unref();
+            let sub: Awaited<ReturnType<typeof subscribeRun>> | undefined;
+            let outcome: WaitOutcome;
+            try {
+              const subP = subscribeRun(
+                run.id,
+                (ev) => {
+                  if (ev.type === 'run_started') {
+                    lastPhase = 'running';
+                    reportProgress('running');
+                  } else if (ev.type === 'tool_start') {
+                    lastPhase = `tool:${ev.name}`;
+                    reportProgress(`running tool ${ev.name}`);
+                  } else if (ev.type === 'question_requested') {
+                    lastPhase = 'waiting_input';
+                    reportProgress('waiting for user input');
+                  } else if (ev.type === 'run_finished' || ev.type === 'run_unavailable') {
+                    settle('terminal');
+                  } else if (ev.type === 'error') {
+                    settle(ev.message === S.SERVER_SHUTDOWN_MESSAGE ? 'shutdown' : 'stream_error');
+                  }
+                },
+                waitAc.signal,
+              );
+              const subOrDone = await Promise.race([
+                subP.then(
+                  (s) => ({ kind: 'subscribed' as const, sub: s }),
+                  (err) => {
+                    log.warn({ err, runId: run.id }, 'mcp run subscribe failed');
+                    return { kind: 'failed' as const };
+                  },
+                ),
+                settled.promise.then((o) => ({ kind: 'settled' as const, outcome: o })),
+              ]);
+              if (subOrDone.kind === 'settled') {
+                void subP.then((s) => s.close()).catch(() => undefined);
+                outcome = subOrDone.outcome;
+              } else if (subOrDone.kind === 'failed') {
+                outcome = 'stream_error';
+              } else {
+                sub = subOrDone.sub;
+                if (sub.atTerminalTail) {
+                  outcome = 'terminal';
+                } else if (!done && (await checkTerminal())) {
+                  break;
+                } else {
+                  outcome = await settled.promise;
+                }
+              }
+            } finally {
+              clearTimeout(deadlineTimer);
+              signal?.removeEventListener('abort', onAbort);
+              sub?.close();
+            }
+            if (outcome === 'aborted' || signal?.aborted) await cancelled();
+            if (outcome === 'shutdown') fail('SERVICE_UNAVAILABLE', S.SERVER_SHUTDOWN_MESSAGE);
+            if (outcome === 'timeout') break;
+            if (await checkTerminal()) break;
+            if (outcome === 'stream_error' || outcome === 'terminal') {
+              const backoffMs = Math.min(RESUBSCRIBE_BACKOFF_MS, Math.max(0, deadline - Date.now()));
+              if (backoffMs <= 0) break;
+              try {
+                await sleepAbort(backoffMs, signal);
+              } catch (err) {
+                if (signal?.aborted) await cancelled();
+                throw err;
+              }
+            }
           }
+        } finally {
+          clearInterval(keepAlive);
         }
         if (S.isActiveRunStatus(status)) await abortRun({ reason: 'deadline' }, `agent run ${run.id} timed out`);
         const msgs = await repo.chat.listMessages(db, conversationId);
@@ -329,6 +424,15 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: AppContext & { inv
             server.registerTool(name, cfg, async (args: { prompt?: unknown; timeoutMs?: unknown }, rCtx) => {
               const prompt = typeof args.prompt === 'string' ? args.prompt : '';
               if (!prompt) return errText('prompt is required');
+              const progressToken = rCtx.mcpReq._meta?.progressToken;
+              const onProgress =
+                progressToken === undefined
+                  ? undefined
+                  : (progress: number, message: string) => {
+                      void rCtx.mcpReq
+                        .notify({ method: 'notifications/progress', params: { progressToken, progress, message } })
+                        .catch(() => undefined);
+                    };
               try {
                 if (auth.tok !== undefined) await checkTokenConcurrency(ctx, auth.tok);
                 const inv = {
@@ -338,6 +442,7 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: AppContext & { inv
                   ...(typeof args.timeoutMs === 'number' && { timeoutMs: args.timeoutMs }),
                   ...(auth.principal && { principal: auth.principal }),
                   ...(auth.tok && { tokenId: auth.tok.id }),
+                  ...(onProgress && { onProgress }),
                 };
                 return textResult(await invoker.invoke(inv));
               } catch (err) {

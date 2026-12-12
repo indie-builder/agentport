@@ -7,7 +7,7 @@ import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { z } from 'zod';
 
-import { startRedisWorker } from '../queue-worker.js';
+import { LONG_JOB_LOCK_OPTIONS, startRedisWorker } from '../queue-worker.js';
 import { readChunks, type Sandbox, type SandboxCreateOptions, type SandboxProvider } from './docker.js';
 import type { RuntimeEnvironmentResolver } from './sessions.js';
 
@@ -235,6 +235,7 @@ export function registerNativePlugins(input: OneShotBaseDeps) {
     logger: input.logger,
     failureMessage: 'native plugin job failed',
     externalSignal: input.closingSignal,
+    ...LONG_JOB_LOCK_OPTIONS,
     processor:
       (closing) =>
       async (job): Promise<S.NativePluginOutput> => {

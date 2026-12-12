@@ -1,3 +1,4 @@
+import { createConcurrencyLimit } from '@agentport/core';
 import { logEvent, type Logger } from '@agentport/core/logger';
 import { isRecord } from '@agentport/core/record';
 import { type Database, newId, repo, schema } from '@agentport/db';
@@ -19,6 +20,7 @@ export type EvalJudgeConfig = {
   anthropicBaseUrl?: string | undefined;
 };
 
+const EVAL_CASE_CONCURRENCY = 3;
 const EVAL_FAIL_MSG = 'eval run failed due to a database or infrastructure error; start a new evaluation';
 const OUTBOUND_REASON = '该专家配置了出站内容策略，LLM 判分暂不可用，请改用 contains 判分';
 const verdictSchema = z.object({ pass: z.boolean(), reason: z.string() });
@@ -39,12 +41,12 @@ let qeConn: ReturnType<typeof createBullConnection> | undefined;
 const onQErr = (log: Logger) => (err: Error) => logEvent(log, 'queue error', { queue: S.RUNS_QUEUE }, 'error', { err });
 function runHandles(url: string, log: Logger) {
   if (!rq)
-    (rq = new Queue<S.AgentRunJob>(S.RUNS_QUEUE, { connection: getSharedQueueConnection(url) })).on(
+    (rq = new Queue<S.AgentRunJob>(S.RUNS_QUEUE, { connection: getSharedQueueConnection(url, onQErr(log)) })).on(
       'error',
       onQErr(log),
     );
   if (!qe) {
-    const blockingConn = (qeConn ??= createBullConnection(url)).connection;
+    const blockingConn = (qeConn ??= createBullConnection(url, onQErr(log))).connection;
     (qe = new QueueEvents(S.RUNS_QUEUE, { connection: blockingConn })).on('error', onQErr(log));
   }
   return { rq, qe };
@@ -157,7 +159,6 @@ async function runOneCase(
       S.runEnqueueOptions(runId),
     );
   } catch (err) {
-    await closeEvalRunQueue().catch(() => undefined);
     return errOut(S.errorText(err));
   }
 
@@ -204,6 +205,7 @@ async function executeEvalRun(input: {
   redisUrl: string;
   evalRunId: string;
   judgeConfig?: EvalJudgeConfig;
+  signal?: AbortSignal;
 }) {
   const { db, logger: log, redisUrl, evalRunId, judgeConfig: jc } = input;
   const E = repo.evalRepo;
@@ -250,87 +252,130 @@ async function executeEvalRun(input: {
   const scopes = [...new Set(grants.filter((g) => g.permissionId === 'eval.read').map((g) => g.scope))];
   const cases =
     evalRun.caseSnapshot ?? (await E.listAllCases(db, { businessId: evalRun.createdBy, scopes }, evalRun.agentId));
-  let [passed, crashed] = [0, null as string | null];
+  let [passed, crashed, stopped] = [0, null as string | null, false];
+  const batchAc = new AbortController();
+  const stopBatch = () => {
+    stopped = true;
+    batchAc.abort();
+  };
+  if (input.signal?.aborted) stopBatch();
+  else input.signal?.addEventListener('abort', stopBatch, { once: true });
+
+  type PendingResult = Omit<Parameters<typeof E.addResult>[1], 'id' | 'evalRunId'>;
+  const pendingResults = new Map<number, PendingResult>();
+  let nextToFlush = 0;
+  let flushChain: Promise<void> = Promise.resolve();
+  const recordCrash = (err: unknown) => {
+    stopBatch();
+    if (crashed === null) {
+      crashed = publicMsg(err);
+      log.error({ evalRunId, ...failureDiag(err) }, 'eval run crashed');
+    }
+  };
+  const scheduleFlush = () => {
+    flushChain = flushChain
+      .then(async () => {
+        while (!stopped && pendingResults.has(nextToFlush)) {
+          if (!(await stillRunning())) return stopBatch();
+          const rec = pendingResults.get(nextToFlush);
+          pendingResults.delete(nextToFlush);
+          nextToFlush += 1;
+          if (!rec) continue;
+          await E.addResult(db, { id: newId('evalResult'), evalRunId, ...rec }, { recordProgress: true });
+          if (rec.passed) passed += 1;
+        }
+      })
+      .catch(recordCrash);
+    return flushChain;
+  };
 
   try {
-    for (const tc of cases) {
-      if (!(await stillRunning())) break;
-      let [ok, judgeReason, trajReason] = [false, null as string | null, null as string | null];
-      const runCtx = { runId: null as string | null };
-      const res = await runOneCase(
-        db,
-        redisUrl,
-        log,
-        {
-          agentId: evalRun.agentId,
-          evalRunId,
-          businessId: evalRun.createdBy,
-          prompt: tc.prompt,
-          timeoutMs: definition?.agent.timeoutMs ?? agent.timeoutMs,
-          title: `eval: ${tc.name}`.slice(0, 80),
-          agentVersion: evalRun.agentVersion,
-          definitionSnapshot: definition,
-        },
-        runCtx,
-      );
-      if (res.ok) {
-        const actual = new Set(res.actualTools);
-        const missing = (tc.expectedTools ?? []).filter((t) => !actual.has(t));
-        const forbidden = (tc.forbiddenTools ?? []).filter((t) => actual.has(t));
-        const parts = [
-          ...(missing.length ? [`缺少期望工具: ${missing.join(', ')}`] : []),
-          ...(forbidden.length ? [`出现禁止工具: ${forbidden.join(', ')}`] : []),
-        ];
-        if (parts.length) trajReason = parts.join('；');
-        if (!(await stillRunning())) break;
-        const hasOut =
-          tc.judgeMode === 'llm' &&
-          (await repo.security.listEnabledContentPolicies(db, evalRun.agentId)).some((p) => p.direction === 'outbound');
-        if (hasOut) judgeReason = OUTBOUND_REASON;
-        else {
+    const limit = createConcurrencyLimit(EVAL_CASE_CONCURRENCY);
+    await Promise.all(
+      cases.map((tc, idx) =>
+        limit(async () => {
           try {
-            const g = await gradeCase(gradeDeps, {
-              prompt: res.prompt,
+            if (stopped || !(await stillRunning())) return stopBatch();
+            let [ok, judgeReason, trajReason] = [false, null as string | null, null as string | null];
+            const runCtx = { runId: null as string | null };
+            const res = await runOneCase(
+              db,
+              redisUrl,
+              log,
+              {
+                agentId: evalRun.agentId,
+                evalRunId,
+                businessId: evalRun.createdBy,
+                prompt: tc.prompt,
+                timeoutMs: definition?.agent.timeoutMs ?? agent.timeoutMs,
+                title: `eval: ${tc.name}`.slice(0, 80),
+                agentVersion: evalRun.agentVersion,
+                definitionSnapshot: definition,
+              },
+              runCtx,
+            );
+            if (res.ok) {
+              const actual = new Set(res.actualTools);
+              const missing = (tc.expectedTools ?? []).filter((t) => !actual.has(t));
+              const forbidden = (tc.forbiddenTools ?? []).filter((t) => actual.has(t));
+              const parts = [
+                ...(missing.length ? [`缺少期望工具: ${missing.join(', ')}`] : []),
+                ...(forbidden.length ? [`出现禁止工具: ${forbidden.join(', ')}`] : []),
+              ];
+              if (parts.length) trajReason = parts.join('；');
+              if (stopped || !(await stillRunning())) return stopBatch();
+              const hasOut =
+                tc.judgeMode === 'llm' &&
+                (await repo.security.listEnabledContentPolicies(db, evalRun.agentId)).some(
+                  (p) => p.direction === 'outbound',
+                );
+              if (hasOut) judgeReason = OUTBOUND_REASON;
+              else {
+                try {
+                  const g = await gradeCase(
+                    { ...gradeDeps, signal: batchAc.signal },
+                    {
+                      prompt: res.prompt,
+                      output: res.output,
+                      expectation: tc.expectation,
+                      judgeMode: tc.judgeMode,
+                    },
+                  );
+                  [ok, judgeReason] = [g.passed, g.reason];
+                } catch (err) {
+                  judgeReason = `评判出错：${S.errorText(err)}`;
+                }
+              }
+            }
+            if (trajReason !== null)
+              [ok, judgeReason] = [false, judgeReason === null ? trajReason : `${judgeReason}；${trajReason}`];
+            if (stopped || !(await stillRunning())) return stopBatch();
+            pendingResults.set(idx, {
+              caseId: tc.id,
+              runId: runCtx.runId,
+              passed: ok,
               output: res.output,
-              expectation: tc.expectation,
-              judgeMode: tc.judgeMode,
+              judgeReason: judgeReason === null ? null : S.redactSecrets(judgeReason),
+              caseSnapshot: {
+                id: tc.id,
+                name: tc.name,
+                prompt: tc.prompt,
+                expectation: tc.expectation,
+                judgeMode: tc.judgeMode,
+                ...(tc.expectedTools == null ? {} : { expectedTools: tc.expectedTools }),
+                ...(tc.forbiddenTools == null ? {} : { forbiddenTools: tc.forbiddenTools }),
+              },
             });
-            [ok, judgeReason] = [g.passed, g.reason];
+            await scheduleFlush();
           } catch (err) {
-            judgeReason = `评判出错：${S.errorText(err)}`;
+            recordCrash(err);
           }
-        }
-      }
-      if (trajReason !== null)
-        [ok, judgeReason] = [false, judgeReason === null ? trajReason : `${judgeReason}；${trajReason}`];
-      if (!(await stillRunning())) break;
-      await E.addResult(
-        db,
-        {
-          id: newId('evalResult'),
-          evalRunId,
-          caseId: tc.id,
-          runId: runCtx.runId,
-          passed: ok,
-          output: res.output,
-          judgeReason: judgeReason === null ? null : S.redactSecrets(judgeReason),
-          caseSnapshot: {
-            id: tc.id,
-            name: tc.name,
-            prompt: tc.prompt,
-            expectation: tc.expectation,
-            judgeMode: tc.judgeMode,
-            ...(tc.expectedTools == null ? {} : { expectedTools: tc.expectedTools }),
-            ...(tc.forbiddenTools == null ? {} : { forbiddenTools: tc.forbiddenTools }),
-          },
-        },
-        { recordProgress: true },
-      );
-      if (ok) passed += 1;
-    }
-  } catch (err) {
-    crashed = publicMsg(err);
-    log.error({ evalRunId, ...failureDiag(err) }, 'eval run crashed');
+        }),
+      ),
+    );
+    await flushChain;
+  } finally {
+    input.signal?.removeEventListener('abort', stopBatch);
   }
 
   if (await stillRunning()) {
@@ -353,6 +398,7 @@ export async function runEvalJob(input: {
   redisUrl: string;
   judgeConfig?: EvalJudgeConfig;
   job: { data: unknown };
+  signal?: AbortSignal;
 }) {
   const parsed = S.evalRunJobSchema.safeParse(input.job.data);
   if (!parsed.success) throw new Error(`invalid eval job payload: ${parsed.error.message}`);

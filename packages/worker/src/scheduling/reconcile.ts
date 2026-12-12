@@ -184,10 +184,10 @@ export function startReconciler(i: {
   cleanup: ReconcileCleanup;
 }): () => Promise<void> {
   const runsQ = openQueue<S.AgentRunJob>(i.redisUrl, S.RUNS_QUEUE, {
-    onError: () => i.logger.warn('run queue connection failed'),
+    onError: (err) => i.logger.warn({ err }, 'run queue connection failed'),
   });
   const evalQ = openQueue(i.redisUrl, S.EVAL_RUNS_QUEUE, {
-    onError: () => i.logger.warn('eval queue connection failed'),
+    onError: (err) => i.logger.warn({ err }, 'eval queue connection failed'),
   });
   const stop = startIntervalTicker(
     () =>
@@ -195,7 +195,10 @@ export function startReconciler(i: {
         reconcileOrphanedRuns(i.db, i.logger, runsQ.queue, i.cleanup),
         reconcileOrphanedEvalRuns(i.db, i.logger, evalQ.queue),
       ]).then((res) => {
-        if (res.some((r) => r.status === 'rejected')) i.logger.error('reconcile failed');
+        const targets = ['runs', 'eval_runs'] as const;
+        for (const [idx, r] of res.entries()) {
+          if (r.status === 'rejected') i.logger.error({ err: r.reason, target: targets[idx] }, 'reconcile failed');
+        }
       }),
     RECONCILE_MS,
   );
