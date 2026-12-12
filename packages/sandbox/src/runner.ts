@@ -15,12 +15,17 @@ const inTokens = (u: {
   cache_read_input_tokens?: number | null;
   cache_creation_input_tokens?: number | null;
 }) => u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+// UserPromptExpansion 仅拦截 slash_command/mcp_prompt，不拦截 @path 文件展开。
+// 含 @ 或前导 / 的输入保留 client_composed: true，防止 @path 绕过 PreToolUse 文件边界直接读 .mcp.json 等文件；
+// 其余纯人类输入省略 client_composed 以恢复首轮 turn-start 上下文注入，并统一显式标记 origin: { kind: 'human' }。
+const needsVerbatimPrompt = (content: string) => content.includes('@') || /^\s*\//.test(content);
 const userMsg = (content: string, uuid: string, priority?: 'now'): SDK.SDKUserMessage => ({
   type: 'user',
   message: { role: 'user', content },
   parent_tool_use_id: null,
   uuid: uuid as NonNullable<SDK.SDKUserMessage['uuid']>,
-  client_composed: true,
+  origin: { kind: 'human' },
+  ...(needsVerbatimPrompt(content) ? { client_composed: true as const } : {}),
   ...(priority ? { priority } : {}),
 });
 
@@ -57,6 +62,8 @@ const toolResultText = (c: unknown): string =>
 
 type CostBaseline = { costUsd: number; inputTokens: number; outputTokens: number };
 const ZERO_BASELINE: CostBaseline = { costUsd: 0, inputTokens: 0, outputTokens: 0 };
+const COST_TAIL_CHUNK_BYTES = 64 * 1024;
+const UTF8_DECODER = new TextDecoder();
 
 async function findTranscript(projectsDir: string, sessionId: string) {
   for (const d of await readdir(projectsDir).catch(() => [])) {
@@ -66,28 +73,68 @@ async function findTranscript(projectsDir: string, sessionId: string) {
   return null;
 }
 
-async function readCostBaseline(transcriptPath: string, sessionId: string): Promise<CostBaseline> {
-  let baseline = ZERO_BASELINE;
-  const text = await Bun.file(transcriptPath)
-    .text()
-    .catch(() => '');
-  for (const line of text.split('\n')) {
-    if (!line.includes('"cost-state"')) continue;
-    try {
-      const r = JSON.parse(line) as Record<string, unknown>;
-      if (r.type !== 'cost-state' || r.sessionId !== sessionId) continue;
-      const tok = tokenUsage(
-        r.modelUsage as Record<string, { inputTokens?: number; outputTokens?: number }> | undefined,
-      );
-      const c = r.totalCostUSD;
-      baseline = {
-        costUsd: typeof c === 'number' && Number.isFinite(c) && c >= 0 ? c : 0,
-        inputTokens: tok.inputTokens ?? 0,
-        outputTokens: tok.outputTokens ?? 0,
-      };
-    } catch {}
+function parseCostStateLine(line: string, sessionId: string): CostBaseline | null {
+  if (!line.includes('"cost-state"')) return null;
+  try {
+    const r = JSON.parse(line) as Record<string, unknown>;
+    if (r.type !== 'cost-state' || r.sessionId !== sessionId) return null;
+    const tok = tokenUsage(r.modelUsage as Record<string, { inputTokens?: number; outputTokens?: number }> | undefined);
+    const c = r.totalCostUSD;
+    return {
+      costUsd: typeof c === 'number' && Number.isFinite(c) && c >= 0 ? c : 0,
+      inputTokens: tok.inputTokens ?? 0,
+      outputTokens: tok.outputTokens ?? 0,
+    };
+  } catch {
+    return null;
   }
-  return baseline;
+}
+
+async function readCostBaseline(transcriptPath: string, sessionId: string): Promise<CostBaseline> {
+  const file = Bun.file(transcriptPath);
+  const size = await file
+    .stat()
+    .then((s) => s.size)
+    .catch(() => 0);
+  if (size <= 0) return ZERO_BASELINE;
+  let pos = size;
+  let carry = new Uint8Array(0);
+  while (pos > 0) {
+    const start = Math.max(0, pos - COST_TAIL_CHUNK_BYTES);
+    const chunk = await file
+      .slice(start, pos)
+      .bytes()
+      .catch(() => null);
+    if (!chunk) return ZERO_BASELINE;
+    pos = start;
+    let buf: Uint8Array;
+    if (carry.byteLength > 0) {
+      buf = new Uint8Array(chunk.byteLength + carry.byteLength);
+      buf.set(chunk, 0);
+      buf.set(carry, chunk.byteLength);
+    } else {
+      buf = chunk;
+    }
+    let end = buf.byteLength;
+    for (let i = buf.byteLength - 1; i >= 0; i -= 1) {
+      if (buf[i] === 0x0a) {
+        if (i + 1 < end) {
+          const parsed = parseCostStateLine(UTF8_DECODER.decode(buf.subarray(i + 1, end)), sessionId);
+          if (parsed) return parsed;
+        }
+        end = i;
+      }
+    }
+    if (pos === 0) {
+      if (end > 0) {
+        const parsed = parseCostStateLine(UTF8_DECODER.decode(buf.subarray(0, end)), sessionId);
+        if (parsed) return parsed;
+      }
+      break;
+    }
+    carry = buf.slice(0, end);
+  }
+  return ZERO_BASELINE;
 }
 
 async function resolveSession(task: S.SandboxTask) {
@@ -175,6 +222,12 @@ export async function runRunner(): Promise<void> {
   const assistantUsage = new Map<string, { inputTokens: number; outputTokens: number }>();
   const openBlocks = new Map<string, { index: number; kind: string }>();
   const todoIds = new Set<string>();
+  const msgIdByUuid = new Map<string, string>();
+  const toolIdsByUuid = new Map<string, string[]>();
+  const supersededUuids = new Set<string>();
+  const supersededToolIds = new Set<string>();
+  const emittedAssistantUuids = new Set<string>();
+  const emittedToolIds = new Set<string>();
   const queue: SDK.SDKUserMessage[] = [userMsg(task.prompt, task.userMessageUuid)];
 
   const emit = (event: S.ChatEvent) => {
@@ -243,7 +296,26 @@ export async function runRunner(): Promise<void> {
     if (mi !== undefined) prevModelInputTokens = mi;
     if (mo !== undefined) prevModelOutputTokens = mo;
     const ok = !cancelled && result.subtype === 'success' && !result.is_error;
-    const error = result.subtype === 'success' ? result.result : `${result.subtype}: ${result.errors.join('; ')}`;
+    const terminalReason = result.terminal_reason;
+    const startupFailureReason = result.subtype !== 'success' ? result.startup_failure_reason : undefined;
+    const ttftMs = result.subtype === 'success' ? result.ttft_ms : undefined;
+    const diagParts = [
+      `status=${cancelled ? 'cancelled' : ok ? 'succeeded' : 'failed'}`,
+      `subtype=${result.subtype}`,
+      `turns=${result.num_turns}`,
+      `duration_ms=${result.duration_ms}`,
+      `duration_api_ms=${result.duration_api_ms}`,
+      ...(ttftMs !== undefined ? [`ttft_ms=${ttftMs}`] : []),
+      ...(terminalReason !== undefined ? [`terminal_reason=${terminalReason}`] : []),
+      ...(startupFailureReason !== undefined ? [`startup_failure_reason=${startupFailureReason}`] : []),
+    ];
+    log(`turn finished (${diagParts.join(' ')})`);
+    const reasonTags = [
+      ...(startupFailureReason !== undefined ? [`startup=${startupFailureReason}`] : []),
+      ...(terminalReason !== undefined ? [`terminal=${terminalReason}`] : []),
+    ];
+    const baseError = result.subtype === 'success' ? result.result : `${result.subtype}: ${result.errors.join('; ')}`;
+    const error = reasonTags.length ? `${baseError} [${reasonTags.join(', ')}]` : baseError;
     const fail = { error, failureKind: 'agent' as const };
     const tail = cancelled ? { failureKind: 'cancelled' as const } : ok ? {} : fail;
     emit({
@@ -266,6 +338,12 @@ export async function runRunner(): Promise<void> {
       assistantUsage.clear();
       openBlocks.clear();
       todoIds.clear();
+      msgIdByUuid.clear();
+      toolIdsByUuid.clear();
+      supersededUuids.clear();
+      supersededToolIds.clear();
+      emittedAssistantUuids.clear();
+      emittedToolIds.clear();
       queue.push(userMsg(cmd.prompt, cmd.userMessageUuid));
       return wakeQueue();
     }
@@ -336,6 +414,22 @@ export async function runRunner(): Promise<void> {
         return false;
       }
     } else if (msg.type === 'assistant') {
+      if (msg.supersedes?.length) {
+        log(`assistant message ${msg.uuid} supersedes ${msg.supersedes.join(', ')}`);
+        openBlocks.delete(msg.parent_tool_use_id ?? '');
+        for (const oldUuid of msg.supersedes) {
+          supersededUuids.add(oldUuid);
+          const oldMsgId = msgIdByUuid.get(oldUuid);
+          if (oldMsgId) assistantUsage.delete(oldMsgId);
+          for (const tid of toolIdsByUuid.get(oldUuid) ?? []) {
+            todoIds.delete(tid);
+            supersededToolIds.add(tid);
+          }
+        }
+      }
+      if (supersededUuids.has(msg.uuid) || emittedAssistantUuids.has(msg.uuid)) return true;
+      emittedAssistantUuids.add(msg.uuid);
+      msgIdByUuid.set(msg.uuid, msg.message.id);
       const u = msg.message.usage;
       if (channelRun && msg.error === undefined && u) {
         const prev = assistantUsage.get(msg.message.id);
@@ -347,21 +441,27 @@ export async function runRunner(): Promise<void> {
       }
       const p = pTag(msg.parent_tool_use_id);
       const open = openBlocks.get(msg.parent_tool_use_id ?? '');
+      const toolIds: string[] = [];
       for (const b of msg.message.content) {
         if (b.type === 'text' && b.text) {
           const { text, truncated } = cap(b.text, maxBytes);
           const idx = open?.kind === 'text' ? { blockIndex: open.index } : {};
           emit({ type: 'assistant_text', text, ...idx, sdkUuid: msg.uuid, ...(truncated ? { truncated } : {}), ...p });
         } else if (b.type === 'tool_use') {
+          if (supersededToolIds.has(b.id) || emittedToolIds.has(b.id)) continue;
+          emittedToolIds.add(b.id);
+          toolIds.push(b.id);
           if (b.name === 'TodoWrite' && msg.parent_tool_use_id === null) todoIds.add(b.id);
           emit({ type: 'tool_start', toolUseId: b.id, name: b.name, sdkUuid: msg.uuid, ...p });
           emit({ type: 'tool_input', toolUseId: b.id, json: capMarked(JSON.stringify(b.input), maxBytes), ...p });
         }
       }
+      if (toolIds.length) toolIdsByUuid.set(msg.uuid, toolIds);
     } else if (msg.type === 'user' && Array.isArray(msg.message.content)) {
+      if (msg.uuid && supersededUuids.has(msg.uuid)) return true;
       const [p, uid] = [pTag(msg.parent_tool_use_id), msg.uuid ? { sdkUuid: msg.uuid } : {}];
       for (const b of msg.message.content) {
-        if (b.type !== 'tool_result') continue;
+        if (b.type !== 'tool_result' || supersededToolIds.has(b.tool_use_id)) continue;
         const parsed =
           msg.parent_tool_use_id === null && !b.is_error && todoIds.has(b.tool_use_id) && isRec(msg.tool_use_result)
             ? S.progressTodoSchema.array().safeParse(msg.tool_use_result.newTodos)
@@ -376,6 +476,7 @@ export async function runRunner(): Promise<void> {
         emit({ type: 'tool_result', toolUseId: b.tool_use_id, content, ...uid, ...p, ...(todos ? { todos } : {}) });
       }
     } else if (msg.type === 'stream_event') {
+      if (supersededUuids.has(msg.uuid)) return true;
       const [ev, p, key] = [msg.event, pTag(msg.parent_tool_use_id), msg.parent_tool_use_id ?? ''];
       if (ev.type === 'message_start' || ev.type === 'message_stop') openBlocks.delete(key);
       else if (ev.type === 'content_block_start') {

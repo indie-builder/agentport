@@ -14,7 +14,10 @@ export interface SandboxCreateOptions {
   signal?: AbortSignal;
 }
 export interface SandboxChild {
-  readonly stdin: { write(data: string | Uint8Array): number | Promise<number> };
+  readonly stdin: {
+    write(data: string | Uint8Array): number | Promise<number>;
+    end?(): number | Promise<number> | void;
+  };
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
   readonly exited: Promise<number>;
@@ -107,7 +110,7 @@ export const dockerHardeningArgs = (opts: { mountConfigTmpfs: boolean }) => [
   ...'--cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --workdir /app'.split(' '),
 ];
 
-const CLEANUP_MS = 10_000;
+const [CLEANUP_MS, GRACEFUL_EXIT_MS] = [10_000, 1_500];
 const abortErr = () => Object.assign(new Error('sandbox create aborted'), { name: 'AbortError' });
 const errDetail = (s: string) => s.trim().split('\n').at(-1)?.replace(/^/, ': ') ?? '';
 
@@ -194,14 +197,32 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   async destroy(sandbox: Sandbox) {
+    const { child, id } = sandbox;
     try {
-      await this.destroyById(sandbox.id);
+      // 正常退出优先关 stdin 通知 session-supervisor 退出，等 --rm 自清（短超时 1.5s），再兜底 docker rm -f。
+      if (child.exitCode === null && child.signalCode === null && typeof child.stdin.end === 'function') {
+        try {
+          await Promise.resolve(child.stdin.end()).catch(() => undefined);
+        } catch {}
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          await Promise.race([
+            child.exited.catch(() => undefined),
+            new Promise<void>((r) => {
+              timer = setTimeout(r, GRACEFUL_EXIT_MS);
+              timer.unref();
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      await this.destroyById(id);
     } finally {
-      sandbox.child.kill('SIGKILL');
+      child.kill('SIGKILL');
     }
   }
   async destroyById(id: string) {
-    await this.cmd(['stop', '--time', '5', id], CLEANUP_MS).catch(() => undefined);
     await this.removeContainer(id);
     this.running.delete(id);
   }

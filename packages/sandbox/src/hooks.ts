@@ -133,30 +133,73 @@ function subAgentBoundaryHook(task: S.SandboxTask, pluginServers: string[], plug
 }
 
 function approvalHook(task: S.SandboxTask, runSignal: AbortSignal): HookCallback {
+  type ApprovalServerTarget = {
+    origin: string;
+    pathPrefix: string;
+    headers: Array<[string, string]>;
+    runId: string;
+    serverId: string;
+  };
+  const mcpPath = join(S.WORKSPACE_CONTAINER_DIR, '.mcp.json');
   const tools = new Map(task.mcpApprovalTools.map((t) => [`mcp__${t.server}__${t.tool}`, t]));
   const fail = (msg: string) => deny(`工具审批${msg}，调用未执行。`);
+  let cachedMtime: number | null = null;
+  let cachedServers: Record<string, unknown> | null = null;
+  const serverTargets = new Map<string, ApprovalServerTarget>();
+
+  const loadTarget = async (
+    serverName: string,
+  ): Promise<{ ok: true; target: ApprovalServerTarget } | { ok: false; reason: string }> => {
+    const st = await Bun.file(mcpPath)
+      .stat()
+      .catch(() => null);
+    const mtime = st ? st.mtimeMs : null;
+    if (cachedServers === null || mtime === null || mtime !== cachedMtime) {
+      const cfg: unknown = JSON.parse(await Bun.file(mcpPath).text());
+      if (!isObj(cfg) || !isObj(cfg.mcpServers)) return { ok: false, reason: '无法读取平台工具审批连接。' };
+      cachedServers = cfg.mcpServers;
+      cachedMtime = mtime;
+      serverTargets.clear();
+    }
+    let target = serverTargets.get(serverName);
+    if (!target) {
+      const entry: unknown = Reflect.get(cachedServers, serverName);
+      if (!isObj(entry)) return { ok: false, reason: '平台工具审批连接缺失。' };
+      const conn = S.httpServerSchema.parse({ ...entry, name: serverName, kind: 'http' });
+      const serverId = task.mcpServerIds[serverName];
+      const parsedHeaders = new Headers(conn.headers);
+      const runId = parsedHeaders.get(S.APPROVAL_RUN_ID_HEADER);
+      const parsedUrl = new URL(conn.url);
+      const suffix = serverId === undefined ? '' : S.mcpEndpointPath(serverId);
+      const authed = Boolean(runId && parsedHeaders.get('authorization')?.startsWith('Bearer '));
+      if (serverId === undefined || !parsedUrl.pathname.endsWith(suffix) || !authed || !runId)
+        return { ok: false, reason: '平台工具审批凭证缺失。' };
+      parsedHeaders.set('content-type', 'application/json');
+      target = {
+        origin: parsedUrl.origin,
+        pathPrefix: parsedUrl.pathname.slice(0, -suffix.length),
+        headers: [...parsedHeaders.entries()],
+        runId,
+        serverId,
+      };
+      serverTargets.set(serverName, target);
+    }
+    return { ok: true, target };
+  };
+
   return async (input, _id, options) => {
     if (input.hook_event_name !== 'PreToolUse') return {};
     const tool = tools.get(input.tool_name);
     if (!tool) return {};
     const sig = AbortSignal.any([options.signal, runSignal, AbortSignal.timeout(S.MCP_APPROVAL_WAIT_MS)]);
     if (sig.aborted) return deny('运行已取消，工具调用未执行。');
-    const cfg: unknown = JSON.parse(await Bun.file(join(S.WORKSPACE_CONTAINER_DIR, '.mcp.json')).text());
-    if (!isObj(cfg) || !isObj(cfg.mcpServers)) return deny('无法读取平台工具审批连接。');
-    const entry: unknown = Reflect.get(cfg.mcpServers, tool.server);
-    if (!isObj(entry)) return deny('平台工具审批连接缺失。');
-    const conn = S.httpServerSchema.parse({ ...entry, name: tool.server, kind: 'http' });
-    const serverId = task.mcpServerIds[tool.server];
-    const headers = new Headers(conn.headers);
-    const runId = headers.get(S.APPROVAL_RUN_ID_HEADER);
-    const url = new URL(conn.url);
-    const suffix = serverId === undefined ? '' : S.mcpEndpointPath(serverId);
-    const authed = Boolean(runId && headers.get('authorization')?.startsWith('Bearer '));
-    if (serverId === undefined || !url.pathname.endsWith(suffix) || !authed || !runId)
-      return deny('平台工具审批凭证缺失。');
-    url.pathname = `${url.pathname.slice(0, -suffix.length)}${S.toolApprovalPath(serverId, runId, tool.tool)}`;
+    const resolved = await loadTarget(tool.server);
+    if (!resolved.ok) return deny(resolved.reason);
+    const { target } = resolved;
+    const url = new URL(target.origin);
+    url.pathname = `${target.pathPrefix}${S.toolApprovalPath(target.serverId, target.runId, tool.tool)}`;
     url.search = url.hash = '';
-    headers.set('content-type', 'application/json');
+    const headers = new Headers(target.headers);
 
     let approvalId: string | null = null;
     let [failures, backoff, expiresAt] = [0, 2_000, Number.POSITIVE_INFINITY];

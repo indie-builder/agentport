@@ -45,14 +45,74 @@ const abortedRes = () => new Response(null, { status: 499 });
 const isFailoverCode = (c: number) => [401, 403, 408, 429].includes(c) || (c >= 300 && c < 400) || c >= 500;
 const quiet = (p?: Promise<unknown>) => p?.catch(() => undefined);
 
+const ROOT_MODEL_RE = /^\s*\{\s*"model"\s*:\s*("(?:[^"\\]|\\.)*")/;
+const BASE64_DATA_RE = /^[A-Za-z0-9+/=\r\n]+$/;
+
 function modelOf(body: Buffer): string | undefined {
   if (!body.length) return undefined;
+  if (body.length > 65_536) {
+    const m = ROOT_MODEL_RE.exec(body.subarray(0, 1024).toString('utf8'));
+    if (m?.[1]) {
+      try {
+        const parsed: unknown = JSON.parse(m[1]);
+        if (typeof parsed === 'string') return parsed;
+      } catch {}
+    }
+  }
   try {
     const v: unknown = JSON.parse(body.toString('utf8'));
     return isRecord(v) && typeof v.model === 'string' ? v.model : undefined;
   } catch {
     return undefined;
   }
+}
+
+function maskMediaBase64(text: string): { scanText: string; restore: (out: string) => string } | null {
+  if (!text.includes('"base64"')) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  let nonce = '';
+  for (const b of bytes) nonce += String.fromCharCode(97 + (b >> 4), 97 + (b & 0xf));
+  const replacements: Array<[string, string]> = [];
+  const visit = (node: unknown) => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (!isRecord(node)) return;
+    if (
+      (node.type === 'image' || node.type === 'document') &&
+      isRecord(node.source) &&
+      node.source.type === 'base64' &&
+      typeof node.source.data === 'string' &&
+      node.source.data.length >= 64 &&
+      BASE64_DATA_RE.test(node.source.data)
+    ) {
+      const idx = replacements.length
+        .toString(16)
+        .replace(/[0-9a-f]/g, (c) => String.fromCharCode(97 + Number.parseInt(c, 16)));
+      const token = `apb${nonce}${idx}z`;
+      replacements.push([token, node.source.data]);
+      node.source.data = token;
+      return;
+    }
+    for (const v of Object.values(node)) visit(v);
+  };
+  visit(parsed);
+  if (!replacements.length) return null;
+  return {
+    scanText: JSON.stringify(parsed),
+    restore: (out: string) => {
+      let restored = out;
+      for (const [token, raw] of replacements) restored = restored.replace(token, () => raw);
+      return restored;
+    },
+  };
 }
 
 function createSseInspector() {
@@ -135,8 +195,15 @@ function buildProxyStream(
 }
 
 type EnabledProviders = Awaited<ReturnType<typeof PL.listEnabledModelProviders>>;
+type RouteLock = {
+  approval: Awaited<ReturnType<typeof SEC.getApprovedPolicyApprovalForRun>>;
+  conv: Awaited<ReturnType<typeof SEC.getApprovedPolicyApprovalForConversation>>;
+  history: Awaited<ReturnType<typeof PL.listHistoricalProviderDestinations>>;
+};
 type ProxyCache = {
   tokens: core.LRUCache<string, SessionRunBinding>;
+  runConvIds: core.LRUCache<string, string>;
+  routeLock: core.LRUCache<string, RouteLock>;
   policies: core.LRUCache<string, EnabledContentPolicies>;
   providers: core.LRUCache<string, EnabledProviders>;
   monthlyCost: core.LRUCache<string, number>;
@@ -146,6 +213,8 @@ type ProxyCache = {
 };
 function createProxyCache(): ProxyCache {
   const tokens = new core.LRUCache<string, SessionRunBinding>({ max: 512, ttl: 30_000 });
+  const runConvIds = new core.LRUCache<string, string>({ max: 512, ttl: 30_000 });
+  const routeLock = new core.LRUCache<string, RouteLock>({ max: 512, ttl: 5_000 });
   const policies = new core.LRUCache<string, EnabledContentPolicies>({ max: 256, ttl: 15_000 });
   const providers = new core.LRUCache<string, EnabledProviders>({ max: 256, ttl: 15_000 });
   const monthlyCost = new core.LRUCache<string, number>({ max: 512, ttl: 15_000 });
@@ -153,12 +222,15 @@ function createProxyCache(): ProxyCache {
   const evictRun = (runId: string) => {
     const prefix = `${runId}\0`;
     for (const [k, v] of tokens.entries()) if (v.runId === runId) tokens.delete(k);
+    runConvIds.delete(runId);
+    for (const k of routeLock.keys()) if (k.startsWith(prefix)) routeLock.delete(k);
     for (const k of policies.keys()) if (k.startsWith(prefix)) policies.delete(k);
     providers.delete(runId);
-    for (const k of monthlyCost.keys()) if (k.startsWith(prefix)) monthlyCost.delete(k);
   };
   return {
     tokens,
+    runConvIds,
+    routeLock,
     policies,
     providers,
     monthlyCost,
@@ -166,6 +238,8 @@ function createProxyCache(): ProxyCache {
     evictRun,
     clear: () => {
       tokens.clear();
+      runConvIds.clear();
+      routeLock.clear();
       policies.clear();
       providers.clear();
       monthlyCost.clear();
@@ -183,13 +257,24 @@ export async function resolveProviderUpstreams(
   conversationId?: string,
   cache?: ProxyCache,
 ): Promise<ProviderResolution> {
-  const convId = conversationId ?? (await R.getRunConversationId(db, runId));
+  let convId: string | null | undefined = conversationId ?? cache?.runConvIds.get(runId);
+  if (convId === undefined) {
+    convId = await R.getRunConversationId(db, runId);
+    if (convId !== null) cache?.runConvIds.set(runId, convId);
+  }
   if (convId === null) return BLOCKED;
-  const [approval, conv, history] = await Promise.all([
-    SEC.getApprovedPolicyApprovalForRun(db, runId),
-    SEC.getApprovedPolicyApprovalForConversation(db, convId),
-    PL.listHistoricalProviderDestinations(db, convId, runId),
-  ]);
+  const rk = `${runId}\0${convId}`;
+  let lock = cache?.routeLock.get(rk);
+  if (!lock) {
+    const [approval, conv, history] = await Promise.all([
+      SEC.getApprovedPolicyApprovalForRun(db, runId),
+      SEC.getApprovedPolicyApprovalForConversation(db, convId),
+      PL.listHistoricalProviderDestinations(db, convId, runId),
+    ]);
+    lock = { approval, conv, history };
+    cache?.routeLock.set(rk, lock);
+  }
+  const { approval, conv, history } = lock;
   const dest = (conv ?? approval ?? history[0])?.destination;
   if (dest === null || (approval && approval.destination !== dest) || history.some((r) => r.destination !== dest))
     return BLOCKED;
@@ -214,7 +299,7 @@ export async function resolveProviderUpstreams(
     providers.map(async (p) => {
       const cap = p.monthlyBudgetUsd;
       if (cap !== null) {
-        const ck = `${runId}\0${p.id}\0${monthKey}`;
+        const ck = `${p.id}\0${monthKey}`;
         let cost = cache?.monthlyCost.get(ck);
         if (cost === undefined) {
           cost = await PL.providerMonthlyCostUsd(db, p.id, month, now);
@@ -483,12 +568,24 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
         policies = await SEC.listEnabledContentPolicies(db, agentId);
         cache.policies.set(pk, policies);
       }
-      const text = body.toString('utf8');
-      const checked = await checkOutboundPolicy(db, logger, { agentId, runId, text, sourceId: runId, policies });
-      const next = checked.text === text ? body : Buffer.from(checked.text);
-      if (checked.blocked || (!next.equals(body) && modelOf(next) !== ctx.model))
-        return errRes(403, 'content_blocked', core.CONTENT_BLOCKED_MESSAGE);
-      body = next;
+      const outboundPolicies = policies.filter((p) => p.direction === 'outbound');
+      if (outboundPolicies.length > 0) {
+        const text = body.toString('utf8');
+        const masked = maskMediaBase64(text);
+        const scanText = masked ? masked.scanText : text;
+        const checked = await checkOutboundPolicy(db, logger, {
+          agentId,
+          runId,
+          text: scanText,
+          sourceId: runId,
+          policies: outboundPolicies,
+        });
+        const next =
+          checked.text === scanText ? body : Buffer.from(masked ? masked.restore(checked.text) : checked.text);
+        if (checked.blocked || (!next.equals(body) && modelOf(next) !== ctx.model))
+          return errRes(403, 'content_blocked', core.CONTENT_BLOCKED_MESSAGE);
+        body = next;
+      }
     }
 
     const resolved = await resolveProviderUpstreams(
