@@ -1,10 +1,18 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, watch } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
-import { BACKEND_DIST_PACKAGES, collectPackageInputs, walkDistFiles } from './check-dist-fresh.js';
+import {
+  BACKEND_DIST_PACKAGES,
+  collectPackageInputs,
+  EMIT_MANIFEST_REL,
+  type EmitManifest,
+  type EmitManifestEntry,
+  hashBytes,
+  readEmitManifest,
+  walkDistFiles,
+} from './check-dist-fresh.js';
 
-const ALL = [...BACKEND_DIST_PACKAGES, 'worker', 'api'] as const;
-const VALID = new Set<string>(ALL);
+const VALID = new Set<string>(BACKEND_DIST_PACKAGES);
 const DEFAULT_ROOT = resolve(import.meta.dir, '..');
 const define = { 'process.env.NODE_ENV': 'process.env.NODE_ENV' };
 const TRANSPILER = new Bun.Transpiler({ loader: 'ts', target: 'bun', define });
@@ -22,7 +30,7 @@ function cleanStaleDist(distDir: string, expected: ReadonlySet<string>): number 
   if (!st?.isDirectory()) return st ? (rmSync(distDir, { recursive: true, force: true }), 1) : 0;
   let removed = 0;
   for (const { rel, abs } of walkDistFiles(distDir)) {
-    if (expected.has(rel)) continue;
+    if (rel === EMIT_MANIFEST_REL || expected.has(rel)) continue;
     rmSync(abs, { force: true });
     removed += 1;
     for (let d = dirname(abs); d !== distDir && !relative(distDir, d).startsWith('..') && !readdirSync(d).length;) {
@@ -35,11 +43,29 @@ function cleanStaleDist(distDir: string, expected: ReadonlySet<string>): number 
 
 function resolvePackages(opts: EmitOptions): string[] {
   if (opts.all && opts.packages) throw err('Cannot combine --all and --packages');
-  const raw = opts.all ? ALL : (opts.packages ?? BACKEND_DIST_PACKAGES);
+  const raw = opts.packages ?? BACKEND_DIST_PACKAGES;
   if (!raw.length) throw err('Package list cannot be empty');
   const bad = raw.find((p) => !VALID.has(p));
-  if (bad) throw err(`Unknown backend package "${bad}". Expected one of: ${ALL.join(', ')}`);
+  if (bad) throw err(`Unknown backend package "${bad}". Expected one of: ${BACKEND_DIST_PACKAGES.join(', ')}`);
   return [...new Set(raw)];
+}
+
+function sameManifest(a: EmitManifest | null, b: EmitManifest): boolean {
+  if (!a) return false;
+  const [ka, kb] = [Object.keys(a), Object.keys(b)];
+  return ka.length === kb.length && ka.every((k) => a[k]?.srcHash === b[k]?.srcHash && a[k]?.outHash === b[k]?.outHash);
+}
+
+async function writeManifestAtomic(distDir: string, manifest: EmitManifest) {
+  const manifestPath = join(distDir, EMIT_MANIFEST_REL);
+  const tmp = `${manifestPath}.tmp-${process.pid}`;
+  try {
+    await Bun.write(tmp, `${JSON.stringify(manifest, null, 2)}\n`);
+    renameSync(tmp, manifestPath);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 export async function emitBackendDist(opts: EmitOptions = {}) {
@@ -51,38 +77,61 @@ export async function emitBackendDist(opts: EmitOptions = {}) {
   const stats = { emitted: 0, copied: 0, skipped: 0, removed: 0 };
 
   await Promise.all(
-    packages.flatMap((pkg) => {
-      const distDir = join(root, 'packages', pkg, 'dist');
-      const inputs = collectPackageInputs(join(root, 'packages', pkg));
+    packages.map(async (pkg) => {
+      const pkgDir = join(root, 'packages', pkg);
+      const distDir = join(pkgDir, 'dist');
+      const inputs = collectPackageInputs(pkgDir);
       stats.removed += cleanStaleDist(distDir, new Set(inputs.map((i) => i.outRel)));
       mk(distDir);
-      return inputs.map(async (input, idx) => {
-        const outStat = opts.force ? undefined : statSync(input.outPath, { throwIfNoEntry: false });
-        if (outStat?.isFile() && outStat.mtimeMs > input.srcMtimeMs) return void (stats.skipped += 1);
-        mk(dirname(input.outPath));
-        const tmp = `${input.outPath}.tmp-${process.pid}-${idx}`;
-        try {
+      const prevManifest = opts.force ? null : readEmitManifest(distDir);
+      const nextEntries: [string, EmitManifestEntry][] = [];
+      await Promise.all(
+        inputs.map(async (input, idx) => {
           const isTs = input.kind === 'ts';
-          const file = Bun.file(input.srcPath);
-          const src = isTs ? await file.text() : undefined;
-          const shebang = src?.startsWith('#!') ? `${src.match(/^#![^\n]*/)?.[0] ?? ''}\n` : '';
-          const body = src !== undefined ? TRANSPILER.transformSync(src) || 'export {};\n' : await file.bytes();
-          const out = typeof body === 'string' && shebang && !body.startsWith('#!') ? `${shebang}${body}` : body;
-          if (opts.skipUnchanged && outStat?.isFile() && (!shebang || Boolean(outStat.mode & 0o111))) {
-            const cur = Bun.file(input.outPath);
-            const same =
-              typeof out === 'string' ? (await cur.text()) === out : Buffer.from(await cur.bytes()).equals(out);
-            if (same) return void (stats.skipped += 1);
+          const srcBytes = await Bun.file(input.srcPath).bytes();
+          const curSrcHash = hashBytes(srcBytes);
+          const hasShebang = isTs && srcBytes[0] === 0x23 && srcBytes[1] === 0x21;
+          const outStat = opts.force ? undefined : statSync(input.outPath, { throwIfNoEntry: false });
+          const execOk = !hasShebang || Boolean(outStat && outStat.mode & 0o111);
+          const prevEntry = prevManifest?.[input.outRel];
+          if (outStat?.isFile() && execOk && prevEntry?.srcHash === curSrcHash) {
+            const curOutHash = hashBytes(await Bun.file(input.outPath).bytes());
+            if (curOutHash === prevEntry.outHash) {
+              nextEntries.push([input.outRel, prevEntry]);
+              stats.skipped += 1;
+              return;
+            }
           }
-          await Bun.write(tmp, out);
-          if (shebang) chmodSync(tmp, 0o755);
-          renameSync(tmp, input.outPath);
-          stats[isTs ? 'emitted' : 'copied'] += 1;
-        } catch (e) {
-          rmSync(tmp, { force: true });
-          throw e;
-        }
-      });
+          mk(dirname(input.outPath));
+          const tmp = `${input.outPath}.tmp-${process.pid}-${idx}`;
+          try {
+            const src = isTs ? Buffer.from(srcBytes).toString('utf8') : undefined;
+            const shebang = hasShebang && src ? `${src.match(/^#![^\n]*/)?.[0] ?? ''}\n` : '';
+            const body = src !== undefined ? TRANSPILER.transformSync(src) || 'export {};\n' : srcBytes;
+            const out = typeof body === 'string' && shebang && !body.startsWith('#!') ? `${shebang}${body}` : body;
+            const outBytes = typeof out === 'string' ? Buffer.from(out, 'utf8') : out;
+            const newOutHash = hashBytes(outBytes);
+            if (opts.skipUnchanged && outStat?.isFile() && execOk) {
+              const cur = await Bun.file(input.outPath).bytes();
+              if (Buffer.from(cur).equals(outBytes)) {
+                nextEntries.push([input.outRel, { srcHash: curSrcHash, outHash: newOutHash }]);
+                stats.skipped += 1;
+                return;
+              }
+            }
+            await Bun.write(tmp, out);
+            if (hasShebang) chmodSync(tmp, 0o755);
+            renameSync(tmp, input.outPath);
+            nextEntries.push([input.outRel, { srcHash: curSrcHash, outHash: newOutHash }]);
+            stats[isTs ? 'emitted' : 'copied'] += 1;
+          } catch (e) {
+            rmSync(tmp, { force: true });
+            throw e;
+          }
+        }),
+      );
+      const nextManifest = Object.fromEntries(nextEntries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+      if (!sameManifest(prevManifest, nextManifest)) await writeManifestAtomic(distDir, nextManifest);
     }),
   );
   return { packages, ...stats, durationMs: Math.round((performance.now() - t0) * 100) / 100 };

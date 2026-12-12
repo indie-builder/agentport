@@ -49,7 +49,7 @@
   },
   "overrides": [
     {
-      "files": ["tests/**"],
+      "files": ["tests/**", "packages/*/tests/**"],
       "rules": {
         "typescript/no-non-null-assertion": "off",
         "react/rules-of-hooks": "off"

@@ -168,14 +168,21 @@ function checkInfraAndRepo(ctx: ContractContext): void {
     }
   }
   for (const n of forbiddenRoot) if (existsSync(pOf(n))) report('no-other-lockfiles-or-hooks', `根目录禁存在 ${n}`);
-  if (ctx.hasRule('e2e-only-tests')) {
+  if (ctx.hasRule('bun-unit-test-layout')) {
     const skip = new Set(['node_modules', 'dist', '.git']);
-    const re = /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/;
+    const testOrSpecRe = /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/;
+    const unitTestRe = /^packages\/[^/]+\/tests\/(?:.*\/)?[^/]+\.test\.tsx?$/;
     for (const pkg of ctx.pkgNames)
       if (existsSync(pOf(`packages/${pkg}/test`)))
-        report('e2e-only-tests', `packages/${pkg}/test: 禁建子包 test/ 目录`);
-    for (const f of ['packages', 'scripts', 'tests'].flatMap((s) => A.walkDir(pOf(s), re, skip)).sort())
-      report('e2e-only-tests', `${ctx.rel(f)}: 禁 *.test.*/*.spec.*`);
+        report('bun-unit-test-layout', `packages/${pkg}/test: 禁建子包 test/ 目录，请使用 tests/`);
+    for (const f of ['packages', 'scripts', 'tests'].flatMap((s) => A.walkDir(pOf(s), testOrSpecRe, skip)).sort()) {
+      const rel = ctx.rel(f).replaceAll('\\', '/');
+      if (/\.spec\.(?:[cm]?[jt]sx?)$/.test(rel) || !unitTestRe.test(rel))
+        report(
+          'bun-unit-test-layout',
+          `${rel}: 仅允许 packages/<pkg>/tests/**/*.test.{ts,tsx}，禁 *.spec.* 与其他目录测试文件`,
+        );
+    }
   }
   const [lockPath, agentsDir, claudeDir] = [pOf('skills-lock.json'), pOf('.agents/skills'), pOf('.claude/skills')];
   if (!existsSync(lockPath)) report('skills-lock-sync', 'skills-lock.json 不存在');
@@ -226,7 +233,7 @@ function checkInfraAndRepo(ctx: ContractContext): void {
 
 export const manifestsMod: RuleModule = {
   rules:
-    'node-version-lock catalog-shared-deps dockerfile-workspace-sync manifest-trusted-deps compose-loopback-and-auth ui-sdk-exact-catalog-pin no-banned-dependencies no-other-lockfiles-or-hooks e2e-only-tests skills-lock-sync wren-strict-readonly'.split(
+    'node-version-lock catalog-shared-deps dockerfile-workspace-sync manifest-trusted-deps compose-loopback-and-auth ui-sdk-exact-catalog-pin no-banned-dependencies no-other-lockfiles-or-hooks bun-unit-test-layout skills-lock-sync wren-strict-readonly'.split(
       ' ',
     ),
   run(ctx) {

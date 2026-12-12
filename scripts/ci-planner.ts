@@ -42,6 +42,7 @@ function excl(ex: string, inc: RegExp, add: RegExp): Matcher {
   return (f) => add.test(f) || (!exR.test(f) && inc.test(f));
 }
 
+const BE_PKGS = new RegExp(`^(?:${BACKEND.join('|')})$`);
 const DIST_PKGS = new RegExp(`^(?:${BACKEND_DIST_PACKAGES.join('|')})$`);
 const FMT_A = /^(?:bunfig\.toml|package\.json|bun\.lock|\.gitignore)$/;
 const RAT_A = /^scripts\/(?:(?:check-ratchets|check-utils)\.mjs|baselines\/suppressions\.json)$/;
@@ -53,21 +54,23 @@ const M = {
   ox: excl(S_IGN, JS_TS, OX_A),
   focus: /^(?:scripts\/check-focus-contract\.mjs$|packages\/web\/src\/.*\.tsx$)/,
   des: /^(?:(?:packages\/web\/(?:\.oxlintrc|package|components|tsconfig)\.json|bun\.lock)$|packages\/web\/src\/.*\.(?:tsx?|css)$)/,
-  con: /^(?:(?:scripts\/check-project-contract\.mjs|Dockerfile|docker-compose\.yml|package\.json|infra\/wren-runtime\/app\.py|skills-lock\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|\.pre-commit-config\.yaml|\.?lefthook\.ya?ml)$|(?:\.husky|\.lefthook)(?:\/|$)|(?:\.agents|\.claude)\/skills\/|scripts\/contract\/|packages\/[^/]+\/(?:package\.json$|test\/|src\/.*\.(?:tsx?|css)$))|\.(?:test|spec)\.[^/]+$/,
+  con: /^(?:(?:scripts\/check-project-contract\.mjs|Dockerfile|docker-compose\.yml|package\.json|infra\/wren-runtime\/app\.py|skills-lock\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|\.pre-commit-config\.yaml|\.?lefthook\.ya?ml)$|(?:\.husky|\.lefthook)(?:\/|$)|(?:\.agents|\.claude)\/skills\/|scripts\/contract\/|packages\/[^/]+\/(?:package\.json$|tests?\/|src\/.*\.(?:tsx?|css)$))|\.(?:test|spec)\.[^/]+$/,
   db: new RegExp(String.raw`${S_DB}|^(?:packages/(?:shared|core)/package\.json|bun\.lock)$`),
   openapi:
     /^(?:(?:scripts\/check-openapi-v1\.ts|package\.json|bun\.lock)$|packages\/(?:contract\/(?:package\.json$|src\/)|shared\/(?:package\.json$|src\/)|api\/(?:package\.json$|src\/http\/(?:.*openapi|native-schemas|auth|context|middleware)\.ts$)))/,
-  knip: /^(?:(?:knip|package)\.json$|bun\.lock$|packages\/web\/vite\.config\.ts$|packages\/[^/]+\/(?:package|tsconfig)\.json$|tsconfig(?:\.[^/]+)?\.json$|e2e(?:\.[^/]+)?\.config\.ts$|packages\/[^/]+\/src\/|packages\/db\/scripts\/|scripts\/|tests\/)/,
+  knip: /^(?:(?:knip|package)\.json$|bun\.lock$|packages\/web\/vite\.config\.ts$|packages\/[^/]+\/(?:package|tsconfig)\.json$|tsconfig(?:\.[^/]+)?\.json$|e2e(?:\.[^/]+)?\.config\.ts$|packages\/[^/]+\/(?:src|tests)\/|packages\/db\/scripts\/|scripts\/|tests\/)/,
   rat: excl(`^packages/db/migrations/|${S_GEN}`, /\.(?:tsx?|m?js)$/, RAT_A),
   lin: excl(`^packages/db/migrations/meta/|${S_GEN}`, /\.(?:tsx?|m?js|json)$/, LIN_A),
   doc: /^scripts\/check-docs\.mjs$|\.md$/i,
   dist: tc(/^scripts\/(?:emit-backend-dist|check-dist-fresh)\.ts$/, DIST_PKGS),
-  tbe: tc(/^tsconfig\.json$/, new RegExp(`^(?:${BACKEND.join('|')})$`)),
-  tw: tc(/^packages\/web\/(?:(?:tsconfig|package)\.json$|vite\.config\.ts$|src\/)/, WEB_DEP),
+  tbe: tc(/^tsconfig\.json$/, BE_PKGS),
+  tw: tc(/^packages\/web\/(?:(?:tsconfig|package)\.json$|vite\.config\.ts$|(?:src|tests)\/)/, WEB_DEP),
   ts: tc(/^(?:tsconfig\.scripts\.json$|(?:scripts|tests)\/.*\.(?:[cm]?[jt]sx?|json)$)/),
   te: tc(
     /^(?:tsconfig\.e2e\.json$|e2e(?:\.[^/]+)?\.config\.ts$|scripts\/(?:stack|e2e-infra)\.ts$|tests\/.*\.(?:[cm]?[jt]sx?|json)$)/,
   ),
+  tu: tc(/^tsconfig\.unit\.json$|^packages\/(?!web\/)[^/]+\/tests\/.*\.(?:[cm]?[jt]sx?|json)$/, BE_PKGS),
+  ut: (f: string) => ROOT_CFG.test(f) || f === 'bunfig.toml' || /^packages\/[^/]+\/tests\//.test(f) || isPkg(f),
   fm: /^(?:scripts\/(?:verify-formal|test-env)\.ts$|formal\/)/,
   web: ((f: string) =>
     (f.startsWith('packages/web/') && !f.startsWith('packages/web/dist/') && !f.endsWith('.tsbuildinfo')) ||
@@ -163,11 +166,13 @@ export function planCi(input: {
   const [openui, db] = [fullRun || chg(OPENUI), fullRun || chg(DB_RE)];
   const tcBe = fullRun || anyPkg || db || ((openui || chg(/^tests\/support\//)) && !options.fast);
   const tcWeb = fullRun || webAff || (openui && !options.fast);
+  const testUnit = fullRun || anyPkg || chg(M.ut);
   const emitDist =
     tcBe ||
     db ||
     webAff ||
     openui ||
+    testUnit ||
     chg(M.openapi) ||
     chg(/^scripts\/(?:emit-backend-dist|check-dist-fresh)\.ts$/) ||
     options.e2e;
@@ -223,6 +228,8 @@ export function planCi(input: {
     s('typecheck:web', 61, chk('packages/web'), M.tw, { act: tcWeb }),
     s('typecheck:scripts', 62, chk('tsconfig.scripts.json'), M.ts, { extra: anyPkg }),
     s('typecheck:e2e', 63, chk('tsconfig.e2e.json'), M.te, { extra: anyBe }),
+    s('typecheck:unit', 64, chk('tsconfig.unit.json'), M.tu, { extra: anyBe }),
+    s('test:unit', 66, 'test packages', M.ut, { act: testUnit, deps: D }),
     s('formal', U, sc('verify-formal.ts'), M.fm, { act: fullRun || chg(FORMAL), args: 'run verify:formal', fast: 1 }),
     s('build:web', 90, 'build', M.web, webO),
     s('openui:check', 75, sc('check-openui.mjs'), M.oui, { act: openui, fast: 1, fix: 'bun run openui:spec', deps: D }),

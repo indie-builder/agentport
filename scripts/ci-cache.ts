@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { BACKEND_DIST_PACKAGES, findStaleDistPackages, walkDistFiles } from './check-dist-fresh.js';
+import { BACKEND_DIST_PACKAGES, EMIT_MANIFEST_REL, findStaleDistPackages, walkDistFiles } from './check-dist-fresh.js';
 import type { PlannedStage } from './ci-planner.js';
 import { findLocalTlaJar } from './verify-formal.js';
 
@@ -46,7 +46,7 @@ async function outputFingerprint(root: string, stage: string): Promise<string | 
   } else {
     if (findStaleDistPackages(root, BACKEND_DIST_PACKAGES).length) return null;
     for (const pkg of BACKEND_DIST_PACKAGES) {
-      const pe = walkDistFiles(join(root, 'packages', pkg, 'dist'));
+      const pe = walkDistFiles(join(root, 'packages', pkg, 'dist')).filter((e) => e.rel !== EMIT_MANIFEST_REL);
       if (!pe.length) return null;
       for (const e of pe) entries.push({ rel: `${pkg}/${e.rel}`, size: e.size });
     }
