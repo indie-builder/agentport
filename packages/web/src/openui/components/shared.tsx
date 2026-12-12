@@ -36,8 +36,13 @@ export type DefaultSyncEntry = {
 export const CardSourceContext = React.createContext<readonly CardSource[]>([]);
 export const DefaultSyncContext = React.createContext<{
   runDefaultSync: (fn: () => void, entry?: DefaultSyncEntry) => void;
-  syncEpoch: number;
-}>({ runDefaultSync: (fn) => fn(), syncEpoch: 0 });
+  subscribeSync: (listener: () => void) => () => void;
+  getSyncEpoch: () => number;
+}>({
+  runDefaultSync: (fn) => fn(),
+  subscribeSync: () => () => undefined,
+  getSyncEpoch: () => 0,
+});
 export const NESTED_CARD_CLS =
   'cds-card-surface bg-surface has-[.cds-card-surface]:transform-none has-[.cds-card-surface]:bg-transparent has-[.cds-card-surface]:p-0 has-[.cds-card-surface]:shadow-none';
 

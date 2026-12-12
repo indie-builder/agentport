@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useMemo, useRef } from 'react';
+import { memo, type ReactNode, useMemo } from 'react';
 
 import { MessagePart } from '../../components/chat/chat-thread/message-part.js';
 import { TodoProgress } from '../../components/chat/chat-thread/parts.js';
@@ -35,13 +35,11 @@ export const ChannelStreamRun = memo(function ChannelStreamRun({
   hasPriorItems: boolean;
 }) {
   const stream = useChannelStreamStore((s) => s.streams[runId]);
-  const prevTools = useRef<TR.ToolItem[]>([]);
   const items = stream?.items;
-  const tools = useMemo(
-    () => (items ? (prevTools.current = TR.stableTools(items, prevTools.current)) : TR.NO_KIDS),
+  const structure = useMemo(
+    () => TR.buildStructure(items ? items.filter((i): i is TR.ToolItem => i.kind === 'tool') : TR.NO_KIDS),
     [items],
   );
-  const structure = useMemo(() => TR.buildStructure(tools), [tools]);
   if (!stream) return null;
   const active = stream.status === 'running';
   const turnTodos = latestTopLevelTodos(stream.items);

@@ -147,15 +147,12 @@ export function PluginsPage() {
     ),
   ];
 
-  const installBtn = (ref?: typeof installBtnRef) => (
-    <Button
-      ref={ref}
-      aria-haspopup="dialog"
-      onClick={(e) => {
-        trigger.track(e);
-        setModal({ k: 'install' });
-      }}
-    >
+  const openInstall = (e: { currentTarget: HTMLElement }) => {
+    trigger.track(e);
+    setModal({ k: 'install' });
+  };
+  const installEmptyBtn = (
+    <Button aria-haspopup="dialog" onClick={openInstall}>
       <I.PackagePlus data-icon="inline-start" /> 安装插件
     </Button>
   );
@@ -202,7 +199,11 @@ export function PluginsPage() {
               if (fs[0]) void importZip(fs[0]);
             }}
           />
-          {canInstall && installBtn(installBtnRef)}
+          {canInstall && (
+            <Button ref={installBtnRef} aria-haspopup="dialog" onClick={openInstall}>
+              <I.PackagePlus data-icon="inline-start" /> 安装插件
+            </Button>
+          )}
           {canImport && (
             <DM.DropdownMenu>
               <DM.DropdownMenuTrigger
@@ -238,7 +239,7 @@ export function PluginsPage() {
         specimen: 'plugins',
         title: '导入或安装扩展插件',
         description: '插件可一次性打包技能、子智能体、钩子与 MCP 配置。',
-        action: canInstall ? installBtn() : canImport ? zipBtn() : undefined,
+        action: canInstall ? installEmptyBtn : canImport ? zipBtn() : undefined,
         secondaryAction: canInstall && canImport ? zipBtn('outline') : undefined,
         footer: canImport || canInstall ? undefined : '当前账号没有导入或安装插件的权限。',
       }}

@@ -1,6 +1,6 @@
 import type { PublicRunQuestion } from '@agentport/shared';
 import { CircleAlert, ListChecks, LoaderCircle, Wrench } from 'lucide-react';
-import { lazy, memo, type ReactNode, Suspense, useEffect, useState } from 'react';
+import { lazy, memo, type ReactNode, Suspense, useState } from 'react';
 
 import type { ApprovalRequest } from '../../../lib/api.js';
 import { type ChatItem, toolFailed } from '../../../lib/chat-state.js';
@@ -36,7 +36,11 @@ const hasDataDomain = (i: ToolItem) =>
 
 function useAutoOpen(shouldOpen: boolean) {
   const [open, setOpen] = useState(shouldOpen);
-  useEffect(() => setOpen(shouldOpen), [shouldOpen]);
+  const [prevShouldOpen, setPrevShouldOpen] = useState(shouldOpen);
+  if (shouldOpen !== prevShouldOpen) {
+    setPrevShouldOpen(shouldOpen);
+    setOpen(shouldOpen);
+  }
   return [open, setOpen] as const;
 }
 
@@ -153,11 +157,6 @@ export function assignApprovals(tools: ToolItem[], approvals: ApprovalRequest[])
     if (host) hosts.set(host.toolUseId, a);
   }
   return hosts;
-}
-
-export function stableTools(items: ChatItem[], prev: ToolItem[]) {
-  const tools = items.filter((i): i is ToolItem => i.kind === 'tool');
-  return tools.length !== prev.length || tools.some((t, i) => t !== prev[i]) ? tools : prev;
 }
 
 export function buildStructure(tools: ToolItem[]) {

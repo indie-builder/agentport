@@ -11,7 +11,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 
 import { CodeBlock } from '../../components/code-block.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
@@ -62,33 +62,23 @@ export function EvalCasesTab(p: {
   const { ctx } = p;
   const { cases, caseItems } = ctx;
   const [importCtrl] = useState(createFileInputController);
-  const [draft, setDraft] = useState(p.query);
+  const [draftState, setDraftState] = useState<{ base: string; value: string } | null>(null);
+  const draft =
+    draftState && (draftState.base === p.query || draftState.value.trim() === p.query) ? draftState.value : p.query;
+  const setDraft = (next: string) => setDraftState({ base: p.query, value: next });
   const [composing, setComposing] = useState(false);
-  const synced = useRef(p.query);
-  const setSearchRef = useRef(ctx.setSearch);
-  setSearchRef.current = ctx.setSearch;
-
-  useEffect(() => {
-    if (p.query !== synced.current) {
-      synced.current = p.query;
-      setDraft(p.query);
-    }
-  }, [p.query]);
+  const commitSearch = useEffectEvent((q: string | undefined) => ctx.setSearch({ q }, true));
 
   useEffect(() => {
     if (composing) return;
     const t = draft.trim();
-    if (t === synced.current) return;
-    const id = window.setTimeout(() => {
-      synced.current = t;
-      setSearchRef.current({ q: t || undefined }, true);
-    }, 200);
+    if (t === p.query.trim()) return;
+    const id = window.setTimeout(() => commitSearch(t || undefined), 200);
     return () => window.clearTimeout(id);
-  }, [draft, composing]);
+  }, [draft, composing, p.query]);
 
   const clear = (all: boolean) => {
-    synced.current = '';
-    setDraft('');
+    setDraftState(null);
     ctx.setSearch(all ? { q: undefined, filter: undefined } : { q: undefined }, true);
   };
 

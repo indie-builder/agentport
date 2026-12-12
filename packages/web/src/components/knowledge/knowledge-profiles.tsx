@@ -506,7 +506,6 @@ function CreateBaseFields({
   missing: boolean;
   onProfilePending: (v: boolean) => void;
 }) {
-  const [advOpen, setAdvOpen] = useState(false);
   const c = form.control;
   const list = (profiles.data ?? []).filter((p) => p.enabled);
   const embedding = list.filter((p) => p.kind === 'embedding');
@@ -515,14 +514,17 @@ function CreateBaseFields({
   const hasAdvErr = Boolean(
     missing || profiles.isError || err.slug || err.embeddingProfileId || err.chunkTokens || err.chunkOverlap,
   );
+  const [advOpen, setAdvOpen] = useState(hasAdvErr);
+  const [prevHasAdvErr, setPrevHasAdvErr] = useState(hasAdvErr);
+  if (hasAdvErr !== prevHasAdvErr) {
+    setPrevHasAdvErr(hasAdvErr);
+    if (hasAdvErr) setAdvOpen(true);
+  }
 
   useEffect(() => {
     if (onlyEmb && form.getValues('embeddingProfileId') === '')
       form.setValue('embeddingProfileId', onlyEmb.id, { shouldValidate: true });
   }, [onlyEmb, form]);
-  useEffect(() => {
-    if (hasAdvErr) setAdvOpen(true);
-  }, [hasAdvErr]);
 
   const optNone = (kind: 'rerank' | 'asr') => [
     { value: 'none', label: '不启用' },

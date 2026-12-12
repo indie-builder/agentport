@@ -217,11 +217,9 @@ function FoldingBody({ text }: { text: string }) {
   const ref = useRef<HTMLParagraphElement>(null);
   const [over, setOver] = useState(false);
   const [open, setOpen] = useState(false);
+  const isOver = mayOverflow && over;
   useLayoutEffect(() => {
-    if (!mayOverflow) {
-      setOver(false);
-      return;
-    }
+    if (!mayOverflow) return;
     const el = ref.current;
     if (!el) return;
     const measure = () => setOver(el.scrollHeight > 300);
@@ -232,11 +230,11 @@ function FoldingBody({ text }: { text: string }) {
     <>
       <p
         ref={ref}
-        className={cn('whitespace-pre-wrap break-words', over && !open && 'max-h-75 overflow-hidden mask-fade-v')}
+        className={cn('whitespace-pre-wrap break-words', isOver && !open && 'max-h-75 overflow-hidden mask-fade-v')}
       >
         {text}
       </p>
-      {over && (
+      {isOver && (
         <Button
           type="button"
           variant="link"

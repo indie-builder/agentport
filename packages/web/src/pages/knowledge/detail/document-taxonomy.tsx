@@ -1,5 +1,5 @@
 import { Folder, FolderOpen, Pencil, Plus, Tags, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
@@ -45,13 +45,7 @@ export function FolderSidebar(p: {
     { mode: 'create'; parentId: string | null } | { mode: 'rename'; folder: KnowledgeFolder } | null
   >(null);
   const [deleting, setDeleting] = useState<KnowledgeFolder | null>(null);
-  const [createdId, setCreatedId] = useState<string | null>(null);
-  useEffect(() => {
-    if (!dialog && createdId) {
-      p.onFolderChange(createdId);
-      setCreatedId(null);
-    }
-  }, [createdId, dialog, p]);
+  const createdIdRef = useRef<string | null>(null);
 
   const rows = [
     { id: 'all', label: '全部文档', depth: 0 },
@@ -121,8 +115,17 @@ export function FolderSidebar(p: {
           baseId={p.baseId}
           state={dialog}
           finalFocus={trig.finalFocus}
-          onCreated={(f) => setCreatedId(f.id)}
-          onClose={() => setDialog(null)}
+          onCreated={(f) => {
+            createdIdRef.current = f.id;
+          }}
+          onClose={() => {
+            setDialog(null);
+            const id = createdIdRef.current;
+            if (id) {
+              createdIdRef.current = null;
+              p.onFolderChange(id);
+            }
+          }}
         />
       )}
       {deleting && (
@@ -194,6 +197,11 @@ export function TagDialog(p: { baseId: string; onClose: () => void }) {
   const [name, setName] = useState('');
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
   const [deleting, setDeleting] = useState<KnowledgeTag | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const editingId = editing?.id ?? null;
+  useEffect(() => {
+    if (editingId) renameInputRef.current?.focus();
+  }, [editingId]);
   const trimmed = name.trim();
   const pending = create.isPending || rename.isPending || remove.isPending;
   const dialog = useDialogClose(p.onClose);
@@ -271,12 +279,12 @@ export function TagDialog(p: { baseId: string; onClose: () => void }) {
                         标签名称
                       </FieldLabel>
                       <Input
+                        ref={renameInputRef}
                         id="knowledge-tag-rename"
                         className="min-w-0 flex-1"
                         value={editing.name}
                         maxLength={64}
                         disabled={rename.isPending}
-                        autoFocus
                         onChange={(e) => setEditing({ id: t.id, name: e.target.value })}
                         onKeyDown={(e) => {
                           if (e.key === 'Escape') {

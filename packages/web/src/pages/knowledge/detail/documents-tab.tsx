@@ -1,7 +1,7 @@
 import { KNOWLEDGE_DOCUMENT_MAX_BYTES, type KnowledgeDocument } from '@agentport/shared';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import * as L from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
 import * as CC from '../../../components/crud-collection.js';
@@ -63,27 +63,19 @@ export function DocumentsTab(p: {
   onSearchChange: (patch: DocSearchPatch, replace?: boolean) => void;
   onViewJobs: (documentId: string) => void;
 }) {
-  const [queryDraft, setQueryDraft] = useState(p.query);
+  const [draftState, setDraftState] = useState<{ base: string; value: string } | null>(null);
+  const queryDraft =
+    draftState && (draftState.base === p.query || draftState.value.trim() === p.query) ? draftState.value : p.query;
+  const setQueryDraft = (next: string) => setDraftState({ base: p.query, value: next });
   const [composing, setComposing] = useState(false);
-  const lastSynced = useRef(p.query);
-  const onSearchRef = useRef(p.onSearchChange);
-  onSearchRef.current = p.onSearchChange;
+  const commitSearch = useEffectEvent((q: string | undefined) => p.onSearchChange({ q }, true));
 
   useEffect(() => {
-    if (p.query !== lastSynced.current) {
-      lastSynced.current = p.query;
-      setQueryDraft(p.query);
-    }
-  }, [p.query]);
-  useEffect(() => {
     const t = queryDraft.trim();
-    if (composing || t === lastSynced.current) return;
-    const id = window.setTimeout(
-      () => ((lastSynced.current = t), onSearchRef.current({ q: t || undefined }, true)),
-      300,
-    );
+    if (composing || t === p.query.trim()) return;
+    const id = window.setTimeout(() => commitSearch(t || undefined), 300);
     return () => window.clearTimeout(id);
-  }, [queryDraft, composing]);
+  }, [queryDraft, composing, p.query]);
 
   const settledQuery = p.query.trim();
   const [folders, tags] = [Q.useKnowledgeFolders(p.baseId), Q.useKnowledgeTags(p.baseId)];
@@ -112,9 +104,6 @@ export function DocumentsTab(p: {
   const listed = docItems.find((d) => d.id === p.documentId);
   const known = listed ?? (viewSnap?.id === p.documentId ? viewSnap : undefined);
   const selectedDoc = Q.useKnowledgeDocument(p.documentId ?? null, known === undefined);
-  useEffect(() => {
-    if (listed && listed !== viewSnap) setViewSnap(listed);
-  }, [listed, viewSnap]);
 
   const [uploading, setUploading] = useState<{ done: number; total: number } | null>(null);
   const [leaveCancelled, setLeaveCancelled] = useState(false);
@@ -129,8 +118,7 @@ export function DocumentsTab(p: {
   const targetFolderId = !p.folderId || p.folderId === 'null' ? null : p.folderId;
   const filtersActive = settledQuery !== '' || p.status !== 'all' || p.tag !== 'all' || p.folderId !== undefined;
   const clearSearch = (all: boolean) => {
-    lastSynced.current = '';
-    setQueryDraft('');
+    setDraftState(null);
     p.onSearchChange(
       all ? { q: undefined, status: undefined, tag: undefined, folder: undefined } : { q: undefined },
       true,
@@ -448,7 +436,11 @@ export function DocumentsTab(p: {
                       <ButtonPrimitive
                         className="block w-full truncate text-left text-fg hover:underline"
                         title={doc.title}
-                        onClick={() => (actionFocus.capture(null), p.onDocumentChange(doc.id))}
+                        onClick={() => {
+                          actionFocus.capture(null);
+                          setViewSnap(doc);
+                          p.onDocumentChange(doc.id);
+                        }}
                       >
                         {doc.title}
                       </ButtonPrimitive>
@@ -521,7 +513,10 @@ export function DocumentsTab(p: {
             documents={viewerDocs}
             canManage={p.caps.content}
             canPublish={p.caps.publish}
-            onSelect={(d) => p.onDocumentChange(d.id)}
+            onSelect={(d) => {
+              setViewSnap(d);
+              p.onDocumentChange(d.id);
+            }}
             onClose={() => p.onDocumentChange(undefined)}
             onEdit={() => (setModal({ kind: 'edit', doc: viewingDoc }), p.onDocumentChange(undefined))}
           />

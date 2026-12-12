@@ -178,7 +178,7 @@ function toApiError(e: unknown): unknown {
 
 export const rpc: ApiClient = createORPCClient<ApiClient>(
   new OpenAPILink(orpcRoutes, {
-    url: `${globalThis.location.origin}/api`,
+    url: `${globalThis.location?.origin ?? 'http://localhost'}/api`,
     fetch: authenticatedFetch,
     customErrorResponseBodyDecoder: (body) => problemToApiError(body),
     interceptors: [

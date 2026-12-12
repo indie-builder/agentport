@@ -11,7 +11,7 @@ import { Badge } from '../components/ui/badge.js';
 import { Button } from '../components/ui/button.js';
 import { can } from '../lib/access.js';
 import type { Account } from '../lib/api.js';
-import { focusOf, useTriggerFocus } from '../lib/dialog-guard.js';
+import { useTriggerFocus } from '../lib/dialog-guard.js';
 import { formatDate, formatDateTime } from '../lib/format.js';
 import * as q from '../lib/queries.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
@@ -78,8 +78,11 @@ export function AccountsPage() {
   const [inspected, setInspected] = useState<{ businessId: string; snapshot: Account; tab: Tab } | null>(null);
   const [confirmAct, setConfirmAct] = useState<{ kind: 'disable' | 'delete'; account: Account } | null>(null);
   const [remove, setStatus, rowMenu] = [q.useDeleteAccount(), q.useSetAccountStatus(), CC.useRowActionsMenu<Account>()];
-  const [createRef, inspCloseRef] = [useRef<HTMLButtonElement | null>(null), useRef<(() => void) | null>(null)];
-  const [menuFocus, inspFocus, confirmFocus] = [useTriggerFocus(), useTriggerFocus(), useTriggerFocus()];
+  const inspCloseRef = useRef<(() => void) | null>(null);
+  const menuFocus = useTriggerFocus();
+  const inspFocus = useTriggerFocus();
+  const confirmFocus = useTriggerFocus();
+  const createFocus = useTriggerFocus();
 
   const total = accounts.data?.total ?? 0;
   const items = useMemo(() => accounts.data?.items ?? [], [accounts.data?.items]);
@@ -137,7 +140,12 @@ export function AccountsPage() {
     ? (items.find((a) => a.businessId === inspected.businessId) ?? inspected.snapshot)
     : null;
   const createBtn = canManage ? (
-    <Button ref={createRef} onClick={() => setCreating(true)}>
+    <Button
+      onClick={(e) => {
+        createFocus.track(e);
+        setCreating(true);
+      }}
+    >
       <I.Plus data-icon="inline-start" aria-hidden="true" /> 新建账户
     </Button>
   ) : undefined;
@@ -325,7 +333,7 @@ export function AccountsPage() {
             <CreateAccountDialog
               canAssignRoles={canManageRoles}
               roleDir={roleDir}
-              finalFocus={focusOf(createRef)}
+              finalFocus={createFocus.finalFocus}
               onClose={() => setCreating(false)}
             />
           )}

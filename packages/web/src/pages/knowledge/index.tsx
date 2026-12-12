@@ -15,7 +15,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 
 import {
   col,
@@ -47,7 +47,7 @@ import type { ListView } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
 import { errorMessage } from '../../lib/api.js';
 import { downloadBlob } from '../../lib/browser-files.js';
-import { focusOf, useTriggerFocus } from '../../lib/dialog-guard.js';
+import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import { formatDateTime, formatRelative } from '../../lib/format.js';
 import {
   meQuery,
@@ -104,16 +104,10 @@ export function KnowledgePage() {
   const [modal, setModal] = useState<Modal | null>(null);
   const [failedImport, setFailedImport] = useState<{ file: File; message: string } | null>(null);
   const [imported, setImported] = useState<{ baseId: string; documents: number; wikiPages: number } | null>(null);
-  const [pendingNavId, setPendingNavId] = useState<string | null>(null);
+  const pendingNavIdRef = useRef<string | null>(null);
   const createBtnRef = useRef<HTMLButtonElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
   const actionFocus = useTriggerFocus(createBtnRef);
-
-  useEffect(() => {
-    if (modal?.kind === 'create' || modal?.kind === 'duplicate' || !pendingNavId) return;
-    setPendingNavId(null);
-    void navigate({ to: '/knowledge/$baseId', params: { baseId: pendingNavId } });
-  }, [modal, pendingNavId, navigate]);
 
   const setSearch = (patch: SearchPatch, replace = false) => {
     const n = { ...search, ...patch };
@@ -195,7 +189,14 @@ export function KnowledgePage() {
 
   const deleting = modal?.kind === 'delete' ? modal.base : null;
   const bound = deleting ? (agents.data?.filter((a) => (a.serverIds ?? []).includes(deleting.serverId)) ?? []) : [];
-  const closeModal = () => setModal(null);
+  const closeModal = () => {
+    setModal(null);
+    const navId = pendingNavIdRef.current;
+    if (navId) {
+      pendingNavIdRef.current = null;
+      void navigate({ to: '/knowledge/$baseId', params: { baseId: navId } });
+    }
+  };
 
   return (
     <CrudCollection
@@ -263,7 +264,13 @@ export function KnowledgePage() {
             }}
           />
           {allow('knowledge.create') && (bases.isPending || bases.isError || baseItems.length > 0) && (
-            <Button ref={createBtnRef} onClick={() => setModal({ kind: 'create' })}>
+            <Button
+              ref={createBtnRef}
+              onClick={(e) => {
+                actionFocus.track(e);
+                setModal({ kind: 'create' });
+              }}
+            >
               <Plus data-icon="inline-start" aria-hidden="true" /> 新建知识库
             </Button>
           )}
@@ -361,7 +368,13 @@ export function KnowledgePage() {
         title: '构建你的专属知识库',
         description: '上传文档、同步外部数据源或沉淀 FAQ，让专家回答有据可依。',
         action: allow('knowledge.create') ? (
-          <Button ref={createBtnRef} onClick={() => setModal({ kind: 'create' })}>
+          <Button
+            ref={createBtnRef}
+            onClick={(e) => {
+              actionFocus.track(e);
+              setModal({ kind: 'create' });
+            }}
+          >
             <Plus data-icon="inline-start" aria-hidden="true" /> 新建知识库
           </Button>
         ) : undefined,
@@ -407,11 +420,11 @@ export function KnowledgePage() {
           {modal?.kind === 'create' && (
             <CreateBaseDialog
               canManageModels={allow('knowledge.models.manage')}
-              finalFocus={focusOf(createBtnRef)}
+              finalFocus={actionFocus.finalFocus}
               onClose={closeModal}
               onCreated={(b) => {
                 setImported(null);
-                setPendingNavId(b.id);
+                pendingNavIdRef.current = b.id;
               }}
             />
           )}
@@ -423,7 +436,9 @@ export function KnowledgePage() {
               base={modal.base}
               finalFocus={actionFocus.finalFocus}
               onClose={closeModal}
-              onDuplicated={setPendingNavId}
+              onDuplicated={(id) => {
+                pendingNavIdRef.current = id;
+              }}
             />
           )}
           {modal?.kind === 'settings' && (

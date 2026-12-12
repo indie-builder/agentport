@@ -26,7 +26,7 @@ import { Input } from '../../components/ui/input.js';
 import * as Tb from '../../components/ui/tabs.js';
 import { SegmentedToggle } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
-import { focusOf, useTriggerFocus } from '../../lib/dialog-guard.js';
+import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import { useFormBlocker } from '../../lib/form.js';
 import { formatRelative, shortId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
@@ -146,7 +146,7 @@ export function RuntimeEnvironmentDetailPage() {
   const [leaving, setLeaving] = useState(false);
   const [view, setView] = useState<InspectorView>('log');
   const logFocus = useTriggerFocus();
-  const delRef = useRef<HTMLButtonElement>(null);
+  const delFocus = useTriggerFocus();
   const baseId = useRef<string | null>(null);
   const readDirty = useEffectEvent(() => form.formState.isDirty);
 
@@ -210,7 +210,7 @@ export function RuntimeEnvironmentDetailPage() {
 
   const cur = env.data;
   const clearStatus = () => patch({ status: undefined });
-  const save = handleSubmit(async (v) => {
+  const onSave = async (v: z.infer<typeof formSchema>) => {
     if (!canUpdate) return;
     try {
       const saved = await update.mutateAsync({ id: cur.id, patch: { name: v.name, dockerfile: v.dockerfile } });
@@ -220,7 +220,7 @@ export function RuntimeEnvironmentDetailPage() {
     } catch (err) {
       toastError(err);
     }
-  });
+  };
   const startBuild = () => {
     if (dirty) return toastError(new Error('请先保存配置，再构建新版本。'));
     build.mutate(cur.id, { onSuccess: () => toastSuccess('已提交构建'), onError: toastError });
@@ -336,7 +336,7 @@ export function RuntimeEnvironmentDetailPage() {
                     <DD.DropdownMenu>
                       <DD.DropdownMenuTrigger
                         render={
-                          <Button ref={delRef} variant="ghost" size="icon" aria-label="运行环境操作">
+                          <Button ref={delFocus.capture} variant="ghost" size="icon" aria-label="运行环境操作">
                             <I.EllipsisVertical />
                           </Button>
                         }
@@ -441,7 +441,13 @@ export function RuntimeEnvironmentDetailPage() {
 
           <Tb.TabsContent value="dockerfile" className="flex min-h-0 flex-1 flex-col">
             {activeTab === 'dockerfile' && (
-              <form className="flex min-h-0 flex-1 flex-col gap-4" onSubmit={save}>
+              <form
+                className="flex min-h-0 flex-1 flex-col gap-4"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSubmit(onSave)(e);
+                }}
+              >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <FormField
                     control={control}
@@ -533,7 +539,7 @@ export function RuntimeEnvironmentDetailPage() {
           toastSuccess('已删除运行环境');
           void navigate({ href: backTo, ignoreBlocker: true });
         }}
-        finalFocus={focusOf(delRef)}
+        finalFocus={delFocus.finalFocus}
       />
       <ConfirmDialog
         open={blocker.status === 'blocked'}

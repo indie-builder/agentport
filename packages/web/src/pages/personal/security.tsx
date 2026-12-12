@@ -1,7 +1,8 @@
 import { passwordSchema, type PersonalSession } from '@agentport/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { ChevronRight, KeyRound, RefreshCw } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { Control } from 'react-hook-form';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
@@ -30,6 +31,36 @@ const PW_FIELDS = [
   ['newPassword', '新密码', 'new-password', false],
   ['confirmPassword', '确认新密码', 'new-password', false],
 ] as const;
+
+function PasswordFields({ control, pending }: { control: Control<z.infer<typeof pwSchema>>; pending: boolean }) {
+  const currentRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    currentRef.current?.focus();
+  }, []);
+  return PW_FIELDS.map(([name, label, ac, af]) => (
+    <FormField key={name} control={control} name={name} label={label} disabled={pending}>
+      {(f, m) => (
+        <PW.PasswordInput name={f.name} value={f.value} onValueChange={f.onChange} autoComplete={ac} disabled={pending}>
+          <PW.PasswordInputControl
+            id={m.id}
+            ref={
+              af
+                ? (el) => {
+                    f.ref(el);
+                    currentRef.current = el;
+                  }
+                : f.ref
+            }
+            onBlur={f.onBlur}
+            aria-invalid={m.invalid}
+            aria-describedby={m.describedBy}
+          />
+          <PW.PasswordInputToggle />
+        </PW.PasswordInput>
+      )}
+    </FormField>
+  ));
+}
 
 const isFresh = (e: unknown) => e instanceof ApiError && e.status === 403;
 const byAct = (a: PersonalSession, b: PersonalSession) =>
@@ -214,31 +245,7 @@ export function PersonalSecurityPage() {
             await goLogin();
           }}
         >
-          {(form, { pending }) =>
-            PW_FIELDS.map(([name, label, ac, af]) => (
-              <FormField key={name} control={form.control} name={name} label={label} disabled={pending}>
-                {(f, m) => (
-                  <PW.PasswordInput
-                    name={f.name}
-                    value={f.value}
-                    onValueChange={f.onChange}
-                    autoComplete={ac}
-                    disabled={pending}
-                  >
-                    <PW.PasswordInputControl
-                      id={m.id}
-                      ref={f.ref}
-                      onBlur={f.onBlur}
-                      autoFocus={af}
-                      aria-invalid={m.invalid}
-                      aria-describedby={m.describedBy}
-                    />
-                    <PW.PasswordInputToggle />
-                  </PW.PasswordInput>
-                )}
-              </FormField>
-            ))
-          }
+          {(form, { pending }) => <PasswordFields control={form.control} pending={pending} />}
         </FormDialog>
       )}
 

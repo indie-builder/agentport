@@ -2,10 +2,9 @@ import type * as S from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
-import { type ReactNode, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 import * as CC from '../../components/crud-collection.js';
-import type { DataColumn } from '../../components/data-table.js';
 import { useInspector } from '../../components/detail-inspector.js';
 import { FilterSelect } from '../../components/filter-select.js';
 import * as ST from '../../components/states.js';
@@ -21,6 +20,7 @@ import { formatDateTime, formatRelative, shortId } from '../../lib/format.js';
 import { errorMessage } from '../../lib/orpc.js';
 import * as Q from '../../lib/queries.js';
 import { toast, toastError, toastSuccess } from '../../lib/toast.js';
+import { mkCols } from '../_shared-columns.js';
 import {
   ConnectorCatalogDialog,
   DeleteServerDialog,
@@ -38,7 +38,6 @@ type Modal =
   | { k: 'form'; server: S.Server | null; initial?: S.ConnectorCatalogItem | null }
   | { k: 'catalog' }
   | { k: 'tools' | 'toolCatalog' | 'conn' | 'del' | 'testEnv'; server: S.Server };
-type ColSpec = [string, string, (s: S.Server) => ReactNode, string, string?];
 
 const KIND_OPTS = CC.toOpts<ListedKind>(
   {
@@ -51,16 +50,6 @@ const KIND_OPTS = CC.toOpts<ListedKind>(
 );
 const toolCountOf = (s: S.Server, t: LastTest | null) =>
   t?.result ? (t.result.ok ? t.result.tools.length : null) : (s.lastToolCount ?? null);
-const mkCols = (xs: ColSpec[]): DataColumn<S.Server>[] =>
-  xs.map(([id, header, cell, w, f = '']) => ({
-    id,
-    header,
-    cell,
-    width: w.includes('/') ? `minmax(${w.split('/')[0]}px,${w.split('/')[1]}fr)` : `${w}px`,
-    ...(f.includes('L') && { locked: true }),
-    ...(f.includes('N') && { numeric: true }),
-    ...(f.includes('E') && { align: 'end' as const }),
-  }));
 
 export function ServersPage() {
   const me = useQuery(Q.meQuery).data;
@@ -294,7 +283,7 @@ export function ServersPage() {
       <CC.RowActionTrigger menu={rowMenu} row={s} label={`操作 ${displayName(s)}`} onTrigger={trigger.capture} />
     );
 
-  const columns = mkCols([
+  const columns = mkCols<S.Server>([
     ['name', '名称', (s) => renderName(s), '160/1.4', 'L'],
     ['kind', '来源', (s) => <span className="text-sm text-muted-foreground">{KIND_META[s.kind].label}</span>, '140'],
     [
@@ -316,17 +305,10 @@ export function ServersPage() {
     ['actions', '操作', renderAct, '112', 'E'],
   ]);
 
-  const createBtn = (ref?: typeof createBtnRef) => (
-    <Button
-      ref={ref}
-      onClick={(e) => {
-        trigger.track(e);
-        setModal({ k: 'form', server: null });
-      }}
-    >
-      <I.Plus data-icon="inline-start" /> 新建连接器
-    </Button>
-  );
+  const openCreate = (e: { currentTarget: HTMLElement }) => {
+    trigger.track(e);
+    setModal({ k: 'form', server: null });
+  };
   const closeModal = () => setModal(null);
   const dlg = { finalFocus: focusBack, onClose: closeModal };
   const clearFilters = () => setFilter({ q: undefined, kind: undefined });
@@ -420,7 +402,11 @@ export function ServersPage() {
               if (fs[0]) void importFile(fs[0]);
             }}
           />
-          {canCreate && !(servers.data && !all.length) && createBtn(createBtnRef)}
+          {canCreate && !(servers.data && !all.length) && (
+            <Button ref={createBtnRef} onClick={openCreate}>
+              <I.Plus data-icon="inline-start" /> 新建连接器
+            </Button>
+          )}
           {(canCreate || canImport) && (
             <DM.DropdownMenu>
               <DM.DropdownMenuTrigger
@@ -464,7 +450,11 @@ export function ServersPage() {
         specimen: 'connectors',
         title: '还没有连接器',
         description: '连接 MCP 服务或外部 HTTP API，让专家调用真实工具。',
-        action: canCreate ? createBtn() : undefined,
+        action: canCreate ? (
+          <Button onClick={openCreate}>
+            <I.Plus data-icon="inline-start" /> 新建连接器
+          </Button>
+        ) : undefined,
         secondaryAction: canCreate ? (
           <Button
             variant="outline"

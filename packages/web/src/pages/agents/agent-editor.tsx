@@ -2,50 +2,29 @@ import type { Agent, AgentInput, AgentPatch, AgentSummary, PermissionId } from '
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { Check, Copy, Download, History, Play, PowerOff, Rocket, Trash2 } from 'lucide-react';
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
+import { History } from 'lucide-react';
+import { type RefObject, useEffect, useRef, useState } from 'react';
 import { type Path, type PathValue, useWatch } from 'react-hook-form';
 
 import { AgentOverview } from '../../components/agent/agent-overview.js';
-import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { DetailInspector } from '../../components/detail-inspector.js';
 import { MemoryPanel } from '../../components/memory/memory-panel.js';
-import { PageBody, PageTopbar } from '../../components/page.js';
+import { PageBody } from '../../components/page.js';
 import { Button } from '../../components/ui/button.js';
-import { Field, FieldError, FieldLabel } from '../../components/ui/field.js';
-import { Input } from '../../components/ui/input.js';
-import { defined } from '../../components/ui/part-class.js';
-import { Switch } from '../../components/ui/switch.js';
-import { Tabs, TabsList, TabsTrigger } from '../../components/ui/tabs.js';
 import { can, hasAnyGrant } from '../../lib/access.js';
-import { api, ApiError, errorMessage } from '../../lib/api.js';
-import { downloadBlob } from '../../lib/browser-files.js';
+import { api, ApiError } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
 import { type AgentInstruction, agentSections, agentTabs, type MemoryView } from '../../lib/detail-tabs.js';
-import { focusOf } from '../../lib/dialog-guard.js';
 import { applyProblemToForm, useFormBlocker } from '../../lib/form.js';
 import * as Q from '../../lib/queries.js';
-import { toast, toastError, toastSuccess } from '../../lib/toast.js';
+import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useOptimisticValue } from '../../lib/use-optimistic-value.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
 import { AgentConfigSection } from './agent-config-sections.js';
-import { AgentInstructions, WorkspaceFilesBrowser } from './agent-panels.js';
-import { ActionMenu, CompactSelect, DuplicateAgentDialog, TrialAgentDialog } from './create-agent-dialog.js';
+import { AgentEditorOverlays, type EditorOverlay } from './agent-editor-overlays.js';
+import { AgentEditorToolbar } from './agent-editor-toolbar.js';
+import { AgentInstructions } from './agent-panels.js';
+import { WorkspaceFilesBrowser } from './agent-workspace-preview.js';
 import * as Sh from './shared.js';
-import { VersionHistory } from './version-history.js';
-
-type Overlay = null | 'reload' | 'cancel' | 'history' | 'duplicate' | 'publish' | 'offline' | 'trial';
-type ConfirmSpec = {
-  title: string;
-  desc: string;
-  label: string;
-  tone?: 'default' | 'danger';
-  disabled: boolean;
-  onClose: () => void;
-  onConfirm: () => Promise<void>;
-  onError?: (e: unknown) => void;
-  extra?: ReactNode;
-};
 
 export function AgentEditor(p: {
   agentId: string;
@@ -75,9 +54,9 @@ export function AgentEditor(p: {
   const publish = Q.usePublishAgent();
   const offline = Q.useOfflineAgent();
 
-  const [baseline, setBaseline] = useState(full);
-  const [conflict, setConflict] = useState(false);
-  const [overlay, setOverlay] = useState<Overlay>(null);
+  const baselineRef = useRef(full);
+  const [conflictVersion, setConflictVersion] = useState<string | null>(null);
+  const [overlay, setOverlay] = useState<EditorOverlay>(null);
   const [reloadError, setReloadError] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
@@ -89,8 +68,7 @@ export function AgentEditor(p: {
 
   const isSubAgent = (full?.parentId ?? summary.parentId ?? null) !== null;
   const instruction = Sh.activeInstruction(Sh.asInstruction(search.tab) ?? search.instruction, permissions, isSubAgent);
-  const [activeSection, setActiveSectionState] = useState<Sh.SectionId>(search.section ?? 'identity');
-  useEffect(() => setActiveSectionState(search.section ?? 'identity'), [search.section]);
+  const [activeSection, commitSection, resetSection] = useOptimisticValue<Sh.SectionId>(search.section ?? 'identity');
   useEffect(() => {
     const legacy = Sh.asInstruction(search.tab);
     if (legacy)
@@ -120,6 +98,7 @@ export function AgentEditor(p: {
   const { control, reset } = rhf;
   const enabledVal = useWatch({ control, name: 'enabled' });
   const dirty = Boolean(full) && rhf.formState.isDirty;
+  const conflict = conflictVersion !== null && (dirty || conflictVersion === full?.updatedAt);
   const pending =
     update.isPending ||
     reloading ||
@@ -129,11 +108,11 @@ export function AgentEditor(p: {
     offline.isPending;
 
   useEffect(() => {
-    if (!full || dirty || pending || (baseline?.id === full.id && baseline.updatedAt === full.updatedAt)) return;
-    setBaseline(full);
+    const cur = baselineRef.current;
+    if (!full || dirty || pending || (cur?.id === full.id && cur.updatedAt === full.updatedAt)) return;
+    baselineRef.current = full;
     reset(Sh.draftFromInput(Sh.toInput(full)));
-    setConflict(false);
-  }, [full, baseline, dirty, pending, reset]);
+  }, [full, dirty, pending, reset]);
 
   const guarded = dirty || childDirty;
   const locked = pending || childPending;
@@ -144,9 +123,9 @@ export function AgentEditor(p: {
     rhf.clearErrors(key);
   };
   const loadDraft = (next: Agent) => {
-    setBaseline(next);
+    baselineRef.current = next;
     rhf.reset(Sh.draftFromInput(Sh.toInput(next)));
-    setConflict(false);
+    setConflictVersion(null);
   };
 
   const confirmedSwitch = useRef<{ instruction?: AgentInstruction | undefined; view?: MemoryView | undefined } | null>(
@@ -159,14 +138,10 @@ export function AgentEditor(p: {
         permittedTab('tab' in current.search ? current.search.tab : undefined) ===
         permittedTab('tab' in next.search ? next.search.tab : undefined)
       ) {
-        const [ci, ni] = [
-          'instruction' in current.search ? current.search.instruction : undefined,
-          'instruction' in next.search ? next.search.instruction : undefined,
-        ];
-        const [cv, nv] = [
-          'view' in current.search ? current.search.view : undefined,
-          'view' in next.search ? next.search.view : undefined,
-        ];
+        const ci = 'instruction' in current.search ? current.search.instruction : undefined;
+        const ni = 'instruction' in next.search ? next.search.instruction : undefined;
+        const cv = 'view' in current.search ? current.search.view : undefined;
+        const nv = 'view' in next.search ? next.search.view : undefined;
         if (
           (ci === ni && cv === nv) ||
           (confirmedSwitch.current?.instruction === ni && confirmedSwitch.current?.view === nv)
@@ -187,8 +162,11 @@ export function AgentEditor(p: {
     settleNavigationRef.current = () => blocker.reset?.();
   }, [blocker, settleNavigationRef]);
   useEffect(() => {
-    if (blocker.status === 'blocked') resetTab();
-  }, [blocker.status, resetTab]);
+    if (blocker.status === 'blocked') {
+      resetTab();
+      resetSection();
+    }
+  }, [blocker.status, resetTab, resetSection]);
   useEffect(() => {
     onPendingChange(locked);
     return () => onPendingChange(false);
@@ -198,10 +176,8 @@ export function AgentEditor(p: {
   }, [tab]);
 
   const focusSection = (section: Sh.SectionId, fieldName?: string) => {
-    if (tab !== 'config') setTab('config');
-    if (activeSection !== section) {
-      setActiveSectionState(section);
-      void navigateSearch({ section });
+    if (tab !== 'config' || activeSection !== section) {
+      commitSection(section, () => navigateSearch({ ...(tab !== 'config' ? { tab: 'config' } : {}), section }));
     }
     requestAnimationFrame(() => {
       const target = fieldName
@@ -220,47 +196,47 @@ export function AgentEditor(p: {
     !(dirtyKeys.some((k) => Sh.bindingKeys.includes(k)) && !allow('agents.bindings.manage')) &&
     !(dirtyKeys.includes('enabled') && !allow('agents.enable'));
 
-  const save = rhf.handleSubmit(
-    (draft) => {
-      if (pending || !canSave || !baseline) return;
-      const parsed = Sh.inputFromDraft(draft);
-      const input: AgentPatch = {};
-      for (const k of dirtyKeys) {
-        if (k === 'effort') input.effort = parsed.effort ?? null;
-        else (input as Record<keyof AgentPatch, unknown>)[k] = parsed[k];
-      }
-      if (!allow('agents.config.update')) for (const k of Sh.configKeys) delete input[k as keyof AgentPatch];
-      if (!allow('agents.bindings.manage')) for (const k of Sh.bindingKeys) delete input[k as keyof AgentPatch];
-      if (!allow('agents.enable')) delete input.enabled;
-      update.mutate(
-        { id: baseline.id, input, expectedUpdatedAt: baseline.updatedAt },
-        {
-          onSuccess: (saved) => {
-            if (saved.kind === 'detail') loadDraft(saved.agent);
-            toastSuccess('草稿已保存');
+  const save = () =>
+    void rhf.handleSubmit(
+      (draft) => {
+        const cur = baselineRef.current;
+        if (pending || !canSave || !cur) return;
+        const parsed = Sh.inputFromDraft(draft);
+        const input: AgentPatch = {};
+        for (const k of dirtyKeys) {
+          if (k === 'effort') input.effort = parsed.effort ?? null;
+          else (input as Record<keyof AgentPatch, unknown>)[k] = parsed[k];
+        }
+        if (!allow('agents.config.update')) for (const k of Sh.configKeys) delete input[k as keyof AgentPatch];
+        if (!allow('agents.bindings.manage')) for (const k of Sh.bindingKeys) delete input[k as keyof AgentPatch];
+        if (!allow('agents.enable')) delete input.enabled;
+        update.mutate(
+          { id: cur.id, input, expectedUpdatedAt: cur.updatedAt },
+          {
+            onSuccess: (saved) => {
+              if (saved.kind === 'detail') loadDraft(saved.agent);
+              toastSuccess('草稿已保存');
+            },
+            onError: (e) => {
+              applyProblemToForm(rhf, e);
+              if (e instanceof ApiError && e.status === 409) {
+                setConflictVersion(cur.updatedAt);
+                toastError(new Error('配置已被修改；当前草稿已保留，请加载最新配置后重新编辑。'));
+              } else toastError(e);
+            },
           },
-          onError: (e) => {
-            applyProblemToForm(rhf, e);
-            if (e instanceof ApiError && e.status === 409) {
-              setConflict(true);
-              toastError(new Error('配置已被修改；当前草稿已保留，请加载最新配置后重新编辑。'));
-            } else toastError(e);
-          },
-        },
-      );
-    },
-    (invalid) => {
-      const sec = (Object.keys(invalid) as Array<keyof AgentInput>).map((k) => Sh.errorSections[k]).find(Boolean);
-      if (sec) focusSection(sec);
-    },
-  );
+        );
+      },
+      (invalid) => {
+        const sec = (Object.keys(invalid) as Array<keyof AgentInput>).map((k) => Sh.errorSections[k]).find(Boolean);
+        if (sec) focusSection(sec);
+      },
+    )();
 
   if (availableTabs.length === 0) return null;
 
   const changeTab = (next: Sh.TabId, d?: { cancel: () => void }) =>
     next === optimisticTab || locked ? d?.cancel() : setTab(next);
-  const blockedTab = blocker.status === 'blocked' && blocker.current?.pathname === blocker.next?.pathname;
-  const allowedInvalid = Boolean(rhf.formState.errors.allowedTools);
   const closeOverlay = (busy = pending) => {
     if (!busy) {
       setOverlay(null);
@@ -279,108 +255,6 @@ export function AgentEditor(p: {
     toastSuccess(msg(next));
     setOverlay(null);
   };
-  const confirmSpec: ConfirmSpec | null =
-    blocker.status === 'blocked'
-      ? {
-          title:
-            locked || (blockedTab && !childDirty)
-              ? '当前操作尚未完成'
-              : blockedTab
-                ? '放弃未保存的修改并切换？'
-                : '放弃未保存的更改？',
-          desc: blockedTab
-            ? childDirty
-              ? `当前记忆、规则或输出风格还有未保存的内容，切换任务后会丢失。${full ? '配置草稿会保留。' : ''}`
-              : '当前请求还在进行，请等待完成后再切换任务。'
-            : full
-              ? `「${full.name}」还有未保存的修改，离开后会丢失。可以先取消、保存后再离开。`
-              : '当前专家的记忆、规则或输出风格还有未保存的修改，离开后会丢失。',
-          label: blockedTab && childDirty ? '放弃并切换' : '放弃并离开',
-          disabled: locked,
-          onClose: () => blocker.reset?.(),
-          onConfirm: async () => {
-            if (!locked) blocker.proceed();
-          },
-        }
-      : overlay === 'reload'
-        ? {
-            title: '放弃草稿并加载最新配置？',
-            desc: '当前未保存的更改会丢失。加载失败时会保留当前草稿。',
-            label: '放弃并加载',
-            disabled: pending,
-            onClose: () => closeOverlay(),
-            onError: (e) => setReloadError(errorMessage(e)),
-            extra: reloadError ? <FieldError>{reloadError}</FieldError> : null,
-            onConfirm: async () => {
-              if (pending || !baseline) return;
-              setReloading(true);
-              try {
-                loadDraft(await api.agent(baseline.id));
-                closeOverlay(false);
-              } finally {
-                setReloading(false);
-              }
-            },
-          }
-        : overlay === 'cancel'
-          ? {
-              title: '放弃未保存的修改？',
-              desc: '当前未保存的更改会丢失，配置将恢复到上次保存的状态。',
-              label: '放弃修改',
-              disabled: pending,
-              onClose: () => closeOverlay(),
-              onConfirm: async () => {
-                if (!pending && baseline) loadDraft(baseline);
-                setOverlay(null);
-              },
-            }
-          : overlay === 'publish' && full
-            ? {
-                title: `发布专家「${full.name}」`,
-                desc: full.hasDraft
-                  ? '当前草稿会生成新的线上版本并启用该专家；已保存的配置会原样发布。'
-                  : '当前配置会生成新的线上版本并启用该专家。',
-                label: '发布',
-                tone: 'default',
-                disabled: publish.isPending,
-                onClose: () => closeOverlay(publish.isPending),
-                extra: (
-                  <Field className="gap-1.5" data-disabled={pending || publish.isPending}>
-                    <FieldLabel htmlFor="agent-publish-note">发布说明（可选）</FieldLabel>
-                    <Input
-                      id="agent-publish-note"
-                      disabled={pending || publish.isPending}
-                      value={publishNote}
-                      maxLength={200}
-                      onChange={(e) => setPublishNote(e.target.value)}
-                      placeholder="例如：调整系统提示词、绑定新技能"
-                    />
-                  </Field>
-                ),
-                onConfirm: () =>
-                  runOverlayMut(
-                    publish.isPending,
-                    () =>
-                      publish.mutateAsync({ id: full.id, ...(publishNote.trim() ? { note: publishNote.trim() } : {}) }),
-                    (a) => (a?.publishedVersion ? `已发布 v${a.publishedVersion}` : '已发布'),
-                  ),
-              }
-            : overlay === 'offline' && full
-              ? {
-                  title: `下线专家「${full.name}」`,
-                  desc: '下线后线上不再接受新的对话、频道与定时任务；已发布版本会保留，再次发布即可恢复。',
-                  label: '下线',
-                  tone: 'default',
-                  disabled: offline.isPending,
-                  onClose: () => closeOverlay(offline.isPending),
-                  onConfirm: () =>
-                    runOverlayMut(
-                      offline.isPending,
-                      () => offline.mutateAsync(full.id),
-                      () => '专家已下线，再次发布即可恢复',
-                    ),
-                }
-              : null;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-5">
@@ -401,169 +275,34 @@ export function AgentEditor(p: {
         </div>
       )}
 
-      <PageTopbar>
-        <div className={cn('flex min-w-0 flex-wrap items-center gap-3', full && 'border-b pb-3')}>
-          <Tabs
-            value={optimisticTab}
-            onValueChange={(n, d) => changeTab(n as Sh.TabId, d)}
-            className={full ? 'hidden min-w-0 md:flex' : undefined}
-          >
-            <TabsList variant="line" aria-label={full ? '配置任务' : '专家任务'}>
-              {availableTabs.map((i) => (
-                <TabsTrigger key={i.id} value={i.id} disabled={locked}>
-                  {i.label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-          {full && (
-            <CompactSelect
-              value={optimisticTab}
-              disabled={locked}
-              ariaLabel="配置任务"
-              className="w-full md:hidden"
-              options={availableTabs.map((i) => ({ value: i.id, label: i.label }))}
-              onValueChange={(n, d) => changeTab(n as Sh.TabId, d)}
-            />
-          )}
-          {full && tab === 'config' && (
-            <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
-              <label
-                data-disabled={pending}
-                htmlFor="agent-enabled"
-                className="-ml-1 inline-flex items-center gap-2 rounded-item p-1 text-sm text-muted-foreground transition-colors duration-150 ease-out-soft hover:bg-hover hover:text-fg"
-              >
-                <Switch
-                  disabled={pending || !allow('agents.enable')}
-                  id="agent-enabled"
-                  checked={enabledVal}
-                  onCheckedChange={(v) => set('enabled', v)}
-                  aria-label="启用专家"
-                  title={enabledVal ? '已启用，点击停用' : '已停用，点击启用'}
-                />
-                {enabledVal ? '已启用' : '已停用'}
-              </label>
-              <div className="flex min-w-0 flex-wrap items-center gap-2 [&>:last-child[data-variant=ghost][data-size=icon]]:-mr-2">
-                {dirty && (
-                  <span className="mr-1 inline-flex items-center gap-1.5 text-xs text-warning">
-                    <span className="size-1.5 rounded-full bg-warning" aria-hidden="true" /> 未保存
-                  </span>
-                )}
-                {allowedInvalid && (
-                  <span className="mr-1 flex items-center gap-1.5 text-sm text-danger">
-                    <span id="agent-save-hint" role="alert">
-                      「权限」里的自定义工具格式无效
-                    </span>
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      onClick={() => focusSection('permissions', 'allowedTools')}
-                    >
-                      去修正
-                    </Button>
-                  </span>
-                )}
-                {dirty && (
-                  <Button variant="outline" disabled={pending} onClick={() => setOverlay('cancel')}>
-                    取消
-                  </Button>
-                )}
-                <Button
-                  disabled={!dirty || pending || allowedInvalid || !canSave}
-                  aria-busy={pending}
-                  aria-describedby={allowedInvalid ? 'agent-save-hint' : undefined}
-                  onClick={save}
-                >
-                  {pending ? (
-                    '保存中…'
-                  ) : dirty ? (
-                    '保存草稿'
-                  ) : (
-                    <>
-                      <Check data-icon="inline-start" /> 已保存
-                    </>
-                  )}
-                </Button>
-                {allow('agents.config.update') && allow('agents.use') && (
-                  <Button variant="outline" disabled={pending} onClick={() => setOverlay('trial')}>
-                    <Play /> 试跑
-                  </Button>
-                )}
-                {allow('agents.publish') && (
-                  <Button
-                    disabled={pending || guarded}
-                    title={guarded ? '先保存草稿再发布' : undefined}
-                    onClick={() => {
-                      setPublishNote('');
-                      setOverlay('publish');
-                    }}
-                  >
-                    <Rocket /> 发布
-                  </Button>
-                )}
-                {allow('agents.versions.read') && (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label="版本历史"
-                    title="配置版本历史"
-                    disabled={pending}
-                    onClick={() => setOverlay('history')}
-                  >
-                    <History />
-                  </Button>
-                )}
-                <ActionMenu
-                  triggerRef={dupTriggerRef}
-                  disabled={pending}
-                  contentClassName="w-40"
-                  items={[
-                    allow('agents.clone') && {
-                      label: '克隆专家',
-                      icon: Copy,
-                      disabled: pending || dirty,
-                      onSelect: () => setOverlay('duplicate'),
-                    },
-                    allow('agents.export') && {
-                      label: exporting ? '导出中…' : '导出 ZIP',
-                      icon: Download,
-                      disabled: exporting,
-                      onSelect: async () => {
-                        setExporting(true);
-                        try {
-                          downloadBlob(
-                            await api.exportAgent(full.id, undefined, (ws) => ws.forEach((w) => toast.warning(w))),
-                            `${full.slug}.zip`,
-                          );
-                        } catch (e) {
-                          toastError(e);
-                        } finally {
-                          setExporting(false);
-                        }
-                      },
-                    },
-                    allow('agents.enable') &&
-                      full.enabled && {
-                        label: '下线专家',
-                        icon: PowerOff,
-                        disabled: pending || guarded,
-                        onSelect: () => setOverlay('offline'),
-                      },
-                    allow('agents.delete') && {
-                      label: '删除专家',
-                      icon: Trash2,
-                      danger: true,
-                      disabled: pending,
-                      onSelect: p.onDeleteRequest,
-                    },
-                  ]}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      </PageTopbar>
+      <AgentEditorToolbar
+        full={full}
+        tab={tab}
+        optimisticTab={optimisticTab}
+        availableTabs={availableTabs}
+        locked={locked}
+        pending={pending}
+        dirty={dirty}
+        guarded={guarded}
+        canSave={canSave}
+        allowedInvalid={Boolean(rhf.formState.errors.allowedTools)}
+        enabledVal={enabledVal}
+        exporting={exporting}
+        dupTriggerRef={dupTriggerRef}
+        allow={allow}
+        onTabChange={changeTab}
+        onToggleEnabled={(v) => set('enabled', v)}
+        onFocusAllowedTools={() => focusSection('permissions', 'allowedTools')}
+        onCancelChanges={() => setOverlay('cancel')}
+        onSave={save}
+        onOpenOverlay={setOverlay}
+        onPreparePublish={() => {
+          setPublishNote('');
+          setOverlay('publish');
+        }}
+        onExportChange={setExporting}
+        onDeleteRequest={p.onDeleteRequest}
+      />
 
       <PageBody className="-mx-4 gap-5 px-4 pt-2">
         {tab === 'overview' && (
@@ -605,7 +344,7 @@ export function AgentEditor(p: {
                 noValidate
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (dirty && !pending) void save();
+                  if (dirty && !pending) save();
                 }}
               >
                 <div className="cds-card-surface rounded-card bg-surface px-6 py-5">
@@ -672,55 +411,63 @@ export function AgentEditor(p: {
         )}
       </PageBody>
 
-      <ConfirmDialog
-        open={confirmSpec !== null}
-        onClose={() => confirmSpec?.onClose()}
-        title={confirmSpec?.title ?? ''}
-        description={confirmSpec?.desc ?? ''}
-        {...defined({
-          confirmLabel: confirmSpec?.label,
-          tone: confirmSpec?.tone,
-          confirmDisabled: confirmSpec?.disabled,
-          onError: confirmSpec?.onError,
-        })}
-        onConfirm={async () => {
-          await confirmSpec?.onConfirm();
+      <AgentEditorOverlays
+        full={full}
+        overlay={overlay}
+        blocker={blocker}
+        locked={locked}
+        pending={pending}
+        dirty={dirty}
+        childDirty={childDirty}
+        publishPending={publish.isPending}
+        offlinePending={offline.isPending}
+        publishNote={publishNote}
+        reloadError={reloadError}
+        dupTriggerRef={dupTriggerRef}
+        allow={allow}
+        onPublishNoteChange={setPublishNote}
+        onCloseOverlay={closeOverlay}
+        onClearOverlay={() => setOverlay(null)}
+        onReloadError={setReloadError}
+        onConfirmReload={async () => {
+          const cur = baselineRef.current;
+          if (pending || !cur) return;
+          setReloading(true);
+          try {
+            loadDraft(await api.agent(cur.id));
+            closeOverlay(false);
+          } finally {
+            setReloading(false);
+          }
         }}
-      >
-        {confirmSpec?.extra}
-      </ConfirmDialog>
-      {full && overlay === 'trial' && (
-        <TrialAgentDialog agentId={full.id} disabled={pending} onClose={() => setOverlay(null)} />
-      )}
-      {full && (
-        <DetailInspector
-          item={overlay === 'history' ? full : null}
-          onClose={() => !pending && setOverlay(null)}
-          title="版本历史"
-          description="每次保存生成一份快照。回滚会恢复完整定义、生成新版本并设为线上。"
-          closeDisabled={pending}
-        >
-          {(cur) => (
-            <VersionHistory
-              agentId={cur.id}
-              current={cur}
-              active={overlay === 'history'}
-              saving={pending}
-              dirty={dirty}
-              canRestore={allow('agents.versions.restore') && allow('agents.publish')}
-              canEvaluate={allow('eval.execute')}
-              onPendingChange={setRollingBack}
-              onRolledBack={(next) => {
-                loadDraft(next);
-                setOverlay(null);
-              }}
-            />
-          )}
-        </DetailInspector>
-      )}
-      {full && overlay === 'duplicate' && (
-        <DuplicateAgentDialog agent={full} onClose={() => setOverlay(null)} getReturnFocus={focusOf(dupTriggerRef)} />
-      )}
+        onConfirmDiscard={() => {
+          const cur = baselineRef.current;
+          if (!pending && cur) loadDraft(cur);
+        }}
+        onConfirmPublish={() =>
+          full
+            ? runOverlayMut(
+                publish.isPending,
+                () => publish.mutateAsync({ id: full.id, ...(publishNote.trim() ? { note: publishNote.trim() } : {}) }),
+                (a) => (a?.publishedVersion ? `已发布 v${a.publishedVersion}` : '已发布'),
+              )
+            : Promise.resolve()
+        }
+        onConfirmOffline={() =>
+          full
+            ? runOverlayMut(
+                offline.isPending,
+                () => offline.mutateAsync(full.id),
+                () => '专家已下线，再次发布即可恢复',
+              )
+            : Promise.resolve()
+        }
+        onRollingBackChange={setRollingBack}
+        onRolledBack={(next) => {
+          loadDraft(next);
+          setOverlay(null);
+        }}
+      />
     </div>
   );
 }

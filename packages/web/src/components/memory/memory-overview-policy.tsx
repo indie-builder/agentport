@@ -267,25 +267,23 @@ export function MemoryPolicyPanel(p: {
     />
   );
 
+  const savePolicy = (next: MemoryPolicy) => {
+    if (disabled) return;
+    save.mutate(
+      { agentId: p.agentId, policy: next },
+      {
+        onSuccess: (s) => {
+          synced.current = s.policy;
+          reset(s.policy);
+          toastSuccess('记忆策略已保存');
+        },
+        onError: toastError,
+      },
+    );
+  };
+
   return (
-    <form
-      className="flex flex-col gap-5"
-      noValidate
-      onSubmit={handleSubmit((next) => {
-        if (disabled) return;
-        save.mutate(
-          { agentId: p.agentId, policy: next },
-          {
-            onSuccess: (s) => {
-              synced.current = s.policy;
-              reset(s.policy);
-              toastSuccess('记忆策略已保存');
-            },
-            onError: toastError,
-          },
-        );
-      })}
-    >
+    <form className="flex flex-col gap-5" noValidate onSubmit={(e) => void handleSubmit(savePolicy)(e)}>
       {ov.isError && <ErrorState error={ov.error} onRetry={() => void ov.refetch()} />}
       <FieldGroup className="gap-5">
         {renderSwitch(POLICY_SWITCHES[0])}

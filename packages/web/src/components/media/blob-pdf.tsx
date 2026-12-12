@@ -9,8 +9,7 @@ const MSG = {
   invalid: '文件不是可预览的 PDF，请下载原件查看。',
   readerror: 'PDF 读取失败，请下载原件查看。',
 } as const;
-type PdfState =
-  { blob: Blob; status: 'checking' | 'invalid' | 'readerror' } | { blob: Blob; status: 'ready'; url: string };
+type PdfState = { blob: Blob; status: 'invalid' | 'readerror' } | { blob: Blob; status: 'ready'; url: string };
 
 export function BlobPdf(p: { blob: Blob; title: string; className?: string; page?: number }) {
   const ok = (navigator as Navigator & { pdfViewerEnabled?: boolean }).pdfViewerEnabled === true;
@@ -20,7 +19,6 @@ export function BlobPdf(p: { blob: Blob; title: string; className?: string; page
     if (!ok) return;
     let dead = false;
     let url: string | null = null;
-    setSt({ blob: p.blob, status: 'checking' });
     p.blob
       .slice(0, 5)
       .arrayBuffer()

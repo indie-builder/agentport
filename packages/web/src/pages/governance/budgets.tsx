@@ -7,7 +7,7 @@ import {
 } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Pencil, Trash2 } from 'lucide-react';
-import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react';
 import { type UseFormReturn, useWatch } from 'react-hook-form';
 import { z } from 'zod';
 
@@ -31,11 +31,12 @@ import { defined } from '../../components/ui/part-class.js';
 import { Progress, ProgressIndicator, ProgressTrack } from '../../components/ui/progress.js';
 import * as Sel from '../../components/ui/select.js';
 import { errorMessage } from '../../lib/api.js';
-import { focusOf, useTriggerFocus } from '../../lib/dialog-guard.js';
+import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import * as F from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
+import { mkCols } from '../_shared-columns.js';
 
 const SCOPE = {
   user: ['用户', 'cost_usd_month'],
@@ -55,29 +56,6 @@ const acctLabel = (a: Pick<GovernanceIdentity, 'name' | 'businessId' | 'accountA
   `${a.name}（${a.businessId}）${a.accountActive ? '' : ' · 非活跃'}`;
 const fmtMetric = (m: BudgetMetric, v: number) =>
   m === 'cost_usd_month' ? F.formatCost(v) : `${v} ${m === 'documents' ? '篇' : '次'}`;
-
-type ColSpec<T> = [
-  string,
-  string,
-  (r: T) => ReactNode,
-  string,
-  string?,
-  (keyof T | ((r: T) => string | number | null))?,
-];
-const pw = (w: string) => (w.includes('/') ? `minmax(${w.split('/')[0]}px,${w.split('/')[1]}fr)` : `${w}px`);
-export const mkCols = <T,>(specs: (ColSpec<T> | false)[]): DataColumn<T>[] =>
-  specs
-    .filter((s): s is ColSpec<T> => Boolean(s))
-    .map(([id, header, cell, w, f = '', sort]) => ({
-      id,
-      header,
-      cell,
-      width: pw(w),
-      ...(f.includes('L') && { locked: true }),
-      ...(f.includes('N') && { numeric: true }),
-      ...(f.includes('E') && { align: 'end' as const }),
-      ...(sort && { sortValue: typeof sort === 'function' ? sort : (r: T) => r[sort] as string | number | null }),
-    }));
 
 export const dateCell = (iso: string) => (
   <span className="block truncate font-mono text-xs tabular-nums text-muted-foreground">{F.formatDateTime(iso)}</span>
@@ -217,17 +195,14 @@ export function AccountCombobox(p: {
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
+  const [draftQuery, setDraftQuery] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
+  const [picked, setPicked] = useState<Map<string, { label: string; account?: GovernanceIdentity }>>(() => new Map());
   const accounts = Q.useGovernanceIdentities(useDebouncedValue(q.trim(), 300), !p.disabled);
-  const cache = useRef(new Map<string, { label: string; account?: GovernanceIdentity }>());
-  for (const a of accounts.data ?? []) cache.current.set(a.businessId, { label: acctLabel(a), account: a });
-  if (p.value && p.valueLabel && !cache.current.has(p.value)) cache.current.set(p.value, { label: p.valueLabel });
-
-  const resolved = p.value ? (cache.current.get(p.value)?.label ?? p.valueLabel ?? p.value) : '';
-  const [inputQuery, setInputQuery] = useState(resolved);
-  useEffect(() => {
-    if (!open) setInputQuery(resolved);
-  }, [open, resolved]);
+  const liveById = new Map((accounts.data ?? []).map((a) => [a.businessId, { label: acctLabel(a), account: a }]));
+  const labelOf = (id: string) =>
+    liveById.get(id)?.label ?? picked.get(id)?.label ?? (id === p.value && p.valueLabel ? p.valueLabel : undefined);
+  const resolved = p.value ? (labelOf(p.value) ?? p.value) : '';
 
   const excluded = new Set(p.excludeBusinessIds);
   const items = (accounts.data ?? []).filter((a) => !excluded.has(a.businessId) && (!p.activeOnly || a.accountActive));
@@ -244,23 +219,27 @@ export function AccountCombobox(p: {
       <Cmb.Combobox
         value={p.value || null}
         open={open}
-        query={inputQuery}
+        query={draftQuery ?? resolved}
         disabled={Boolean(p.disabled)}
         filter={false}
         status={status}
-        itemToLabel={(k) => cache.current.get(k)?.label ?? (k === p.value && p.valueLabel ? p.valueLabel : k)}
+        itemToLabel={(k) => labelOf(k) ?? k}
         onQueryChange={(next, d) => {
-          setInputQuery(next);
+          setDraftQuery(next);
           if (!d.composing && (d.reason === 'input-change' || d.reason === 'clear-press')) setQ(next);
         }}
         onOpenChange={(next) => {
           setOpen(next);
-          if (!next) setQ('');
+          if (!next) {
+            setDraftQuery(null);
+            setQ('');
+          }
         }}
         onValueChange={(next) => {
           const id = next ?? '';
-          const hit = items.find((a) => a.businessId === id) ?? cache.current.get(id)?.account ?? null;
-          if (hit) cache.current.set(hit.businessId, { label: acctLabel(hit), account: hit });
+          const hit = items.find((a) => a.businessId === id) ?? picked.get(id)?.account ?? null;
+          if (hit) setPicked((prev) => new Map(prev).set(hit.businessId, { label: acctLabel(hit), account: hit }));
+          setDraftQuery(null);
           p.onChange(id, hit);
         }}
         onLoadMore={() => accounts.hasNextPage && !accounts.isFetchingNextPage && void accounts.fetchNextPage()}
@@ -435,12 +414,12 @@ export function BudgetsSection({
   canManage,
   creating,
   onCreatingChange,
-  createButtonRef,
+  createFinalFocus,
 }: {
   canManage: boolean;
   creating: boolean;
   onCreatingChange: (open: boolean) => void;
-  createButtonRef?: RefObject<HTMLButtonElement | null> | undefined;
+  createFinalFocus?: (() => HTMLElement | null) | undefined;
 }) {
   const q = Q.useBudgets();
   const upsert = Q.useUpsertBudget();
@@ -567,7 +546,7 @@ export function BudgetsSection({
               enabled: modal?.enabled ?? true,
             }}
             onClose={() => (modal ? setEditing(null) : onCreatingChange(false))}
-            finalFocus={modal ? rowFocus.finalFocus : focusOf(createButtonRef)}
+            {...defined({ finalFocus: modal ? rowFocus.finalFocus : createFinalFocus })}
             onSubmit={async (values) => {
               await upsert.mutateAsync({ ...values, metric: SCOPE[values.scopeKind][1] });
               toastSuccess(modal ? '预算已更新' : '预算已创建');

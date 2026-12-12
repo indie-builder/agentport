@@ -8,7 +8,7 @@ import {
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import * as L from 'lucide-react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { can } from '../../lib/access.js';
 import { type AgentSummary, ApiError, errorMessage } from '../../lib/api.js';
@@ -263,19 +263,22 @@ export function MemoryReviews() {
   const canWriteT = (t: MemoryReviewTarget) =>
     t.kind === 'personal' || (t.kind === 'agent_memory' ? writeMem : writeRule);
 
-  const seedRef = useRef<MemoryReview | null>(null);
+  const [seed, setSeed] = useState<MemoryReview | null>(null);
+  if (!createRequested && seed !== null) setSeed(null);
   const [createFocus, detailFocus] = [useTriggerFocus(), useTriggerFocus()];
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const busy = apply.isPending || reject.isPending || cancel.isPending || rollback.isPending;
 
   const blocker = useFormBlocker(false, busy);
-  const blockerRef = useRef(blocker);
-  blockerRef.current = blocker;
   const { status: bStatus, reset: bReset } = blocker;
+  const resetRef = useRef(bReset);
+  useLayoutEffect(() => {
+    resetRef.current = bReset;
+  }, [bReset]);
   useEffect(() => {
     if (!busy && bStatus === 'blocked') bReset?.();
   }, [busy, bStatus, bReset]);
-  useEffect(() => () => blockerRef.current.reset?.(), []);
+  useEffect(() => () => resetRef.current?.(), []);
 
   const items = reviews.data?.pages.flatMap((pg) => pg.items) ?? [];
   const listed = items.find((i) => i.runId === runId) ?? null;
@@ -298,7 +301,7 @@ export function MemoryReviews() {
     ),
   );
   const isRb = (r: MemoryReview) => r.appliedChangeId !== null && reversed.has(r.appliedChangeId);
-  const openCreate = (seed: MemoryReview | null = null) => ((seedRef.current = seed), go({ create: true }));
+  const openCreate = (next: MemoryReview | null = null) => (setSeed(next), go({ create: true }));
   const runAct = (id: string, fn: () => Promise<unknown>, ok?: string, stale?: boolean) => {
     setErrors((p) => ({ ...p, [id]: null }));
     void fn().then(
@@ -551,9 +554,9 @@ export function MemoryReviews() {
             <CreateReviewDialog
               agents={agents.data.items}
               defaultAgentId={agentId}
-              seed={seedRef.current}
+              seed={seed}
               perms={{ useAgents, readMem, writeMem, readRule, writeRule }}
-              onClose={() => ((seedRef.current = null), go({ create: undefined }))}
+              onClose={() => (setSeed(null), go({ create: undefined }))}
               finalFocus={createFocus.finalFocus}
             />
           )}

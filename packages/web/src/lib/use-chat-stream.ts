@@ -6,7 +6,7 @@ import {
 } from '@agentport/shared';
 import type { InfiniteData, QueryClient, UseQueryResult } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { api, ApiError, type ChatAccepted, type ConversationDetail, errorMessage, type RunDetail } from './api.js';
 import { readFileBase64 } from './browser-files.js';
@@ -45,6 +45,43 @@ const resolveAgentIdForList = (c: QueryClient, agentId?: string | null): string 
   const cached = c.getQueryData<{ items: ReadonlyArray<{ id: string; isDefault?: boolean }> }>(AGENTS_QUERY_KEY);
   return cached?.items.find((a) => a.isDefault)?.id ?? null;
 };
+export function isAuthAgentBackfill(params: {
+  prevAgentId: string | null;
+  nextAgentId: string | null;
+  conversationId: string | null;
+  hydratedConversationId: string | null;
+  historyConversationId?: string | null | undefined;
+  historyAgentId?: string | null | undefined;
+}): boolean {
+  return (
+    params.prevAgentId === null &&
+    params.nextAgentId !== null &&
+    params.conversationId !== null &&
+    params.hydratedConversationId === params.conversationId &&
+    params.historyConversationId === params.conversationId &&
+    params.historyAgentId === params.nextAgentId
+  );
+}
+
+export function mergeReconciledHistoryPrefix(
+  prev: CS.HistorySnapshot | null,
+  conversationId: string,
+  runId: string,
+  messages: ConversationMessage[],
+  items: CS.ChatItem[],
+  promptIndex: number,
+): CS.HistorySnapshot | null {
+  if (prev && prev.conversationId !== conversationId) return prev;
+  if (!(prev ? promptIndex === prev.count - 1 || promptIndex === prev.count : promptIndex === 0)) return prev;
+  const merged = CS.uniqueMessages([...(prev?.messages.filter((m) => m.runId !== runId) ?? []), ...messages]);
+  return {
+    conversationId,
+    boundaryId: merged.at(-1)?.id ?? null,
+    messages: merged,
+    count: items.length,
+  };
+}
+
 const invConversations = (c: QueryClient, agentId?: string | null) => {
   const target = resolveAgentIdForList(c, agentId);
   void c.invalidateQueries({ queryKey: target ? chatKeys.conversations(target) : chatKeys.conversations() });
@@ -149,10 +186,13 @@ export function useChatStream({
   const mounted = useRef(true);
   const reqRef = useRef(0);
   const recovRef = useRef<number | null>(null);
+  const resolvedAgentId = agentId ?? history?.data?.conversation.agentId ?? null;
   const onAcceptedRef = useRef(onAccepted);
-  onAcceptedRef.current = onAccepted;
-  const agentIdRef = useRef<string | null>(agentId ?? history?.data?.conversation.agentId ?? null);
-  agentIdRef.current = agentId ?? history?.data?.conversation.agentId ?? null;
+  const agentIdRef = useRef<string | null>(resolvedAgentId);
+  useLayoutEffect(() => {
+    onAcceptedRef.current = onAccepted;
+    agentIdRef.current = resolvedAgentId;
+  });
 
   const isGen = (g: number) => mounted.current && genRef.current === g;
   const captureRequest = useCallback(() => {
@@ -209,13 +249,14 @@ export function useChatStream({
   const prevAgent = useRef(agentId);
   useEffect(() => {
     if (prevAgent.current === agentId) return;
-    const authFill =
-      prevAgent.current === null &&
-      agentId !== null &&
-      conversationId !== null &&
-      hydratedRef.current === conversationId &&
-      history?.data?.conversation.id === conversationId &&
-      history.data.conversation.agentId === agentId;
+    const authFill = isAuthAgentBackfill({
+      prevAgentId: prevAgent.current,
+      nextAgentId: agentId,
+      conversationId,
+      hydratedConversationId: hydratedRef.current,
+      historyConversationId: history?.data?.conversation.id,
+      historyAgentId: history?.data?.conversation.agentId,
+    });
     prevAgent.current = agentId;
     if (!authFill) closeStream();
   }, [agentId, conversationId, history?.data, closeStream]);
@@ -604,20 +645,9 @@ export function useChatStream({
         const pi = loaded.findLastIndex((x) => x.kind === 'user' && x.runId === cur.runId);
         const items = [...(pi < 0 ? [] : loaded.slice(0, pi)), ...CS.historyToItems(messages)];
         gs().setItems(items);
-        setHistoryPrefix((prev) => {
-          if (prev && prev.conversationId !== detail.conversationId) return prev;
-          if (!(prev ? pi === prev.count - 1 || pi === prev.count : pi === 0)) return prev;
-          const merged = CS.uniqueMessages([
-            ...(prev?.messages.filter((m) => m.runId !== cur.runId) ?? []),
-            ...messages,
-          ]);
-          return {
-            conversationId: detail.conversationId,
-            boundaryId: merged.at(-1)?.id ?? null,
-            messages: merged,
-            count: items.length,
-          };
-        });
+        setHistoryPrefix((prev) =>
+          mergeReconciledHistoryPrefix(prev, detail.conversationId, cur.runId, messages, items, pi),
+        );
       } catch (e) {
         if (!owns()) return;
         toastError(new Error(`未能恢复完整会话，请重新打开会话重试：${errorMessage(e)}`));

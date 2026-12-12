@@ -2,7 +2,7 @@ import { type KnowledgeDocument, knowledgeDocumentStatusSchema } from '@agentpor
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Toolbar, ToolbarButton } from '@ui-sdk/react/toolbar';
 import { ChevronRight, type LucideIcon } from 'lucide-react';
-import { type CSSProperties, type ReactNode, useEffect, useState } from 'react';
+import { type CSSProperties, type ReactNode, useState } from 'react';
 
 import type {
   KnowledgeContentKind,
@@ -163,13 +163,15 @@ export function keyedEntries(lines: readonly string[], prefix: string) {
 
 export function useSelection<T extends { id: string }>(items: readonly T[]) {
   const [ids, setIds] = useState<Set<string>>(() => new Set());
-  useEffect(() => {
-    const vis = new Set(items.map((x) => x.id));
-    setIds((cur) => {
-      const next = new Set([...cur].filter((id) => vis.has(id)));
-      return next.size === cur.size ? cur : next;
-    });
-  }, [items]);
+  const [prevItems, setPrevItems] = useState(items);
+  if (items !== prevItems) {
+    setPrevItems(items);
+    if (ids.size > 0) {
+      const vis = new Set(items.map((x) => x.id));
+      const next = new Set([...ids].filter((id) => vis.has(id)));
+      if (next.size !== ids.size) setIds(next);
+    }
+  }
   const toggle = (id: string) =>
     setIds((cur) => {
       const next = new Set(cur);

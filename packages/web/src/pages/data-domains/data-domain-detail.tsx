@@ -57,11 +57,9 @@ function DataDomainDetailInner({ dataDomainId }: { dataDomainId: string }) {
   const search = useSearch({ from: '/_shell/data-domains/$dataDomainId' });
   const navigate = useNavigate();
   const me = useQuery(Q.meQuery).data;
-  const [domain, versions, selectedVersion] = [
-    Q.useDataDomain(dataDomainId),
-    Q.useDataDomainVersions(dataDomainId),
-    Q.useDataDomainVersion(dataDomainId, search.version ?? ''),
-  ];
+  const domain = Q.useDataDomain(dataDomainId);
+  const versions = Q.useDataDomainVersions(dataDomainId);
+  const selectedVersion = Q.useDataDomainVersion(dataDomainId, search.version ?? '');
   const [publish, remove, createVersion, generateMdl, rebuildVersion, testSaved] = [
     Q.usePublishDataDomain(),
     Q.useDeleteDataDomain(),

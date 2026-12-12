@@ -6,7 +6,7 @@ import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Copy, Image, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
-import { focusOf, useDialogClose, useTriggerFocus } from '../../lib/dialog-guard.js';
+import { useDialogClose, useTriggerFocus } from '../../lib/dialog-guard.js';
 import { formatDateTime, formatRelative } from '../../lib/format.js';
 import {
   agentsQuery,
@@ -126,15 +126,8 @@ export function KnowledgeOverview({
   const activity = useKnowledgeBaseActivity(base.id);
   const profiles = useKnowledgeModelProfileSelections();
   const [duplicating, setDuplicating] = useState(false);
-  const [dupId, setDupId] = useState<string | null>(null);
-  const copyRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!duplicating && dupId) {
-      setDupId(null);
-      onDuplicated(dupId);
-    }
-  }, [duplicating, dupId, onDuplicated]);
+  const dupIdRef = useRef<string | null>(null);
+  const copyFocus = useTriggerFocus();
 
   const pName = (id: string | null) =>
     !id
@@ -175,7 +168,7 @@ export function KnowledgeOverview({
                 </Button>
               )}
               {canCreate && (
-                <Button ref={copyRef} variant="outline" size="sm" onClick={() => setDuplicating(true)}>
+                <Button ref={copyFocus.capture} variant="outline" size="sm" onClick={() => setDuplicating(true)}>
                   <Copy data-icon="inline-start" aria-hidden="true" /> 复制知识库
                 </Button>
               )}
@@ -297,11 +290,15 @@ export function KnowledgeOverview({
       {duplicating && (
         <DuplicateBaseDialog
           base={base}
-          finalFocus={focusOf(copyRef)}
-          onClose={() => setDuplicating(false)}
-          onDuplicated={(id) => {
+          finalFocus={copyFocus.finalFocus}
+          onClose={() => {
             setDuplicating(false);
-            setDupId(id);
+            const id = dupIdRef.current;
+            dupIdRef.current = null;
+            if (id) onDuplicated(id);
+          }}
+          onDuplicated={(id) => {
+            dupIdRef.current = id;
           }}
         />
       )}
