@@ -49,13 +49,18 @@ export function LoginPage() {
     if (authenticated) void navigate({ href: target, replace: true });
   }, [authenticated, me.isFetchedAfterMount, navigate, target]);
 
+  const usernameRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    usernameRef.current?.focus();
+  }, []);
+
   const {
     register,
     handleSubmit,
     formState: { errors },
   } = useZodForm(schema, { defaultValues: { username: '', password: '' } });
   const clearErr = { onChange: () => setError(null) };
-  const userField = register('username', clearErr);
+  const { ref: registerUserRef, ...userField } = register('username', clearErr);
   const { name: pwName, ...pwField } = register('password', clearErr);
   const login = useMutation({
     mutationFn: ({ username, password }: z.infer<typeof schema>) => api.login(username, password),
@@ -123,10 +128,13 @@ export function LoginPage() {
                     className="h-11"
                     required
                     autoComplete="username"
-                    autoFocus
                     disabled={pending}
                     aria-invalid={Boolean(errors.username)}
                     {...userField}
+                    ref={(el) => {
+                      registerUserRef(el);
+                      usernameRef.current = el;
+                    }}
                   />
                   <FieldError id="username-error">{errors.username?.message}</FieldError>
                 </Field>

@@ -14,7 +14,7 @@ import { EmptyState, ErrorState, LoadingState } from '../../../components/states
 import { Button } from '../../../components/ui/button.js';
 import { Dialog } from '../../../components/ui/dialog.js';
 import { Field, FieldError, FieldGroup, FieldLabel } from '../../../components/ui/field.js';
-import { errorMessage, type KnowledgeChunk, type KnowledgeManualDraft } from '../../../lib/api.js';
+import { errorMessage, type KnowledgeChunk } from '../../../lib/api.js';
 import { guardedOpenChange, useDialogClose } from '../../../lib/dialog-guard.js';
 import { knowledgeJobErrorText } from '../../../lib/knowledge-errors.js';
 import {
@@ -231,15 +231,16 @@ const DRAFT_BTN: Record<string, string> = {
 export function ManualDraftDialog(p: { baseId: string; documentId: string; title: string; onClose: () => void }) {
   const manual = useKnowledgeDocumentManual(p.documentId);
   const save = useSaveKnowledgeDocumentManual(p.baseId);
-  const [content, setContent] = useState('');
-  const [initial, setInitial] = useState<KnowledgeManualDraft | null>(null);
-  const [saved, setSaved] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [draftContent, setDraftContent] = useState<string | null>(null);
+  const [savedContent, setSavedContent] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const settledRef = useRef<string | null>(null);
   const fresh = manual.isSuccess && manual.isFetchedAfterMount;
-  const trackedId = jobId ?? (fresh ? (manual.data?.pendingJobId ?? null) : null);
+  const loaded = fresh ? manual.data : undefined;
+  const trackedId = jobId ?? loaded?.pendingJobId ?? null;
   const job = useKnowledgeDocumentJob(p.baseId, p.documentId, trackedId);
+  const jobDone = trackedId !== null && isTerminalKnowledgeJob(job.data?.status);
   const phase = save.isPending
     ? 'saving'
     : !fresh
@@ -247,7 +248,7 @@ export function ManualDraftDialog(p: { baseId: string; documentId: string; title
         ? 'manual-error'
         : 'checking'
       : !trackedId
-        ? initial
+        ? loaded
           ? 'editing'
           : 'loading'
         : job.isError
@@ -260,30 +261,26 @@ export function ManualDraftDialog(p: { baseId: string; documentId: string; title
                 ? 'running'
                 : 'queued';
   const pending = phase === 'saving';
-  const canSave = phase === 'editing' && !trackedId;
+  const canSave = phase === 'editing' && (!trackedId || jobDone);
+  const content = draftContent ?? loaded?.content ?? '';
+  const baseline = savedContent ?? loaded?.content ?? null;
   const dialog = useDialogClose(p.onClose);
-  const guard = useDraftGuard(saved !== null && content !== saved, pending, dialog.close);
+  const guard = useDraftGuard(baseline !== null && content !== baseline, pending, dialog.close);
+  const jobError =
+    jobId && trackedId === jobId && jobDone && job.data?.status !== 'succeeded'
+      ? (() => {
+          const r = knowledgeJobErrorText(job.data?.error);
+          return r ? `草稿已保存，解析失败：${r}` : '草稿已保存，但解析未完成，请重试';
+        })()
+      : null;
+  const error = saveError ?? jobError;
 
   useEffect(() => {
-    if (!fresh || !manual.data || initial) return;
-    setContent(manual.data.content);
-    setInitial(manual.data);
-    setSaved(manual.data.content);
-  }, [manual.data, initial, fresh]);
-
-  useEffect(() => {
-    if (!jobId || trackedId !== jobId || settledRef.current === jobId || !isTerminalKnowledgeJob(job.data?.status))
-      return;
+    if (!jobId || trackedId !== jobId || settledRef.current === jobId || job.data?.status !== 'succeeded') return;
     settledRef.current = jobId;
-    setJobId(null);
-    if (job.data?.status === 'succeeded') {
-      toastSuccess('草稿已解析，可在版本列表发布');
-      guard.finish();
-    } else {
-      const r = knowledgeJobErrorText(job.data?.error);
-      setError(r ? `草稿已保存，解析失败：${r}` : '草稿已保存，但解析未完成，请重试');
-    }
-  }, [trackedId, job.data, jobId, guard]);
+    toastSuccess('草稿已解析，可在版本列表发布');
+    guard.finish();
+  }, [trackedId, job.data?.status, jobId, guard]);
 
   return (
     <>
@@ -302,16 +299,17 @@ export function ManualDraftDialog(p: { baseId: string; documentId: string; title
               className="flex flex-col gap-4"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!canSave || !initial || !content.trim()) return;
-                setError(null);
+                if (!canSave || !loaded || !content.trim()) return;
+                setSaveError(null);
+                setJobId(null);
                 save.mutate(
-                  { documentId: p.documentId, content, expectedVersionId: initial.versionId },
+                  { documentId: p.documentId, content, expectedVersionId: loaded.versionId },
                   {
                     onSuccess: (d) => {
                       setJobId(d.jobId);
-                      setSaved(content);
+                      setSavedContent(content);
                     },
-                    onError: (r) => setError(errorMessage(r)),
+                    onError: (r) => setSaveError(errorMessage(r)),
                   },
                 );
               }}
@@ -326,7 +324,7 @@ export function ManualDraftDialog(p: { baseId: string; documentId: string; title
                   aria-label="正文（Markdown）"
                   aria-invalid={error !== null}
                   value={content}
-                  onChange={setContent}
+                  onChange={setDraftContent}
                   language="markdown"
                   disabled={!canSave}
                   className="min-h-56"

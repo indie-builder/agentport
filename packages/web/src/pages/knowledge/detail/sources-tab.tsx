@@ -76,12 +76,8 @@ export function SourcesTab({
   const sync = useSyncKnowledgeSource(baseId);
   const jobs = useKnowledgeJobs(baseId);
   const client = useQueryClient();
-  const [selected, setSelected] = useState<string | null>(sourceId ?? null);
-  useEffect(() => setSelected(sourceId ?? null), [sourceId]);
-  const selectSource = (id: string | null) => {
-    setSelected(id);
-    onSelectSource(id ?? undefined);
-  };
+  const selected = sourceId ?? null;
+  const selectSource = (id: string | null) => onSelectSource(id ?? undefined);
   const [dialog, setDialog] = useState<'new' | KnowledgeSource | null>(null);
   const [deleting, setDeleting] = useState<KnowledgeSource | null>(null);
   const [deleteDocs, setDeleteDocs] = useState(false);
@@ -89,14 +85,13 @@ export function SourcesTab({
   const [probeJobs, setProbeJobs] = useState<Record<string, string>>({});
   const settledRef = useRef(new Set<string>());
 
-  const missingSync = syncJobs.filter((e) => !settledRef.current.has(e.id) && !jobs.data?.some((j) => j.id === e.id));
+  const missingSync = syncJobs.filter((e) => !jobs.data?.some((j) => j.id === e.id));
   const syncDetails = useQueries({ queries: missingSync.map((e) => knowledgeJobQuery(e.id)) });
 
   useEffect(() => {
     const gone = missingSync.filter((e, i) => !settledRef.current.has(e.id) && isMissingJob(syncDetails[i]?.error));
     if (gone.length) {
       for (const e of gone) settledRef.current.add(e.id);
-      setSyncJobs((prev) => prev.filter((e) => !gone.some((g) => g.id === e.id)));
       toast.warning('同步任务已不存在，可能来源已删除；请刷新来源列表');
     }
     const known = new Map<string, KnowledgeJob>((jobs.data ?? []).map((j) => [j.id, j]));
@@ -131,7 +126,7 @@ export function SourcesTab({
     sync.mutate(id, {
       onSuccess: (r) => {
         selectSource(id);
-        setSyncJobs((prev) => [...prev, { id: r.jobId, sourceId: id }]);
+        setSyncJobs((prev) => [...prev.filter((x) => !settledRef.current.has(x.id)), { id: r.jobId, sourceId: id }]);
         toastSuccess('已提交同步任务');
       },
       onError: toastError,

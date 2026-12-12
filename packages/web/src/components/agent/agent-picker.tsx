@@ -1,5 +1,5 @@
 import { Bot } from 'lucide-react';
-import { type FocusEventHandler, type Ref, useRef, useState } from 'react';
+import { type FocusEventHandler, type Ref, useEffect, useRef, useState } from 'react';
 
 import { cn } from '../../lib/cn.js';
 import { Button } from '../ui/button.js';
@@ -26,8 +26,13 @@ export function AgentPicker(p: {
 }) {
   const { agent, agentOptions, triggerVariant = 'ghost', placeholder = '选择专家' } = p;
   const [button, setButton] = useState<HTMLButtonElement | null>(null);
+  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const restore = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (open) inputRef.current?.focus();
+  }, [open]);
   const items = agentOptions.map((o) => ({ value: o, label: o.label }));
   const selected = agentOptions.find((o) => o.value === p.agentId) ?? null;
   const shared = {
@@ -45,9 +50,10 @@ export function AgentPicker(p: {
       onValueChange={(next) => next && p.onSwitchAgent(next.value)}
       query={query}
       onQueryChange={setQuery}
-      onOpenChange={(open, details) => {
-        restore.current = !open && (details.reason === 'item-press' || details.reason === 'escape-key');
-        if (open) setQuery('');
+      onOpenChange={(next, details) => {
+        setOpen(next);
+        restore.current = !next && (details.reason === 'item-press' || details.reason === 'escape-key');
+        if (next) setQuery('');
       }}
       onOpenChangeComplete={(open) => {
         if (!open && restore.current) button?.focus();
@@ -95,7 +101,7 @@ export function AgentPicker(p: {
       </Cmb.ComboboxTrigger>
       <Cmb.ComboboxContent anchor={button} className="min-w-64">
         <Cmb.ComboboxInput
-          autoFocus
+          ref={inputRef}
           variant="surface"
           aria-label="搜索专家"
           placeholder="搜索名称、角色或 Slug…"

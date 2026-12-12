@@ -9,7 +9,7 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Activity, ArrowRight, ArrowRightLeft, Coins, Cpu, Layers, Plus } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Controller } from 'react-hook-form';
 
 import { ConfirmDialog } from '../components/confirm-dialog.js';
@@ -28,6 +28,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs.
 import { SegmentedToggle } from '../components/view-toggle.js';
 import { can } from '../lib/access.js';
 import { errorMessage } from '../lib/api.js';
+import { useTriggerFocus } from '../lib/dialog-guard.js';
 import { useFormBlocker } from '../lib/form.js';
 import * as F from '../lib/format.js';
 import * as Q from '../lib/queries.js';
@@ -35,7 +36,8 @@ import { toastSuccess } from '../lib/toast.js';
 import { useOptimisticValue } from '../lib/use-optimistic-value.js';
 import { useZodForm } from '../lib/use-zod-form.js';
 import { type GovernanceTab, parseGovernanceTab } from '../routes/-search.js';
-import { AccountCombobox, BudgetsSection, mkCols, NumInput } from './governance/budgets.js';
+import { mkCols } from './_shared-columns.js';
+import { AccountCombobox, BudgetsSection, NumInput } from './governance/budgets.js';
 import { DepartmentsSection } from './governance/depts.js';
 import { GrantsSection } from './governance/grants.js';
 
@@ -493,13 +495,13 @@ export function GovernancePage() {
   const groupBy = search.groupBy ?? 'user';
   const [creatingBudget, setCreatingBudget] = useState(false);
   const [creatingDepartment, setCreatingDepartment] = useState(false);
-  const createBudgetRef = useRef<HTMLButtonElement | null>(null);
+  const createFocus = useTriggerFocus();
   const go = (patch: Partial<typeof search>) =>
     navigate({ to: '/governance', search: { ...search, ...patch }, replace: true });
   const actions =
     canManage && (tab === 'budgets' || tab === 'departments') ? (
       <Button
-        {...defined({ ref: tab === 'budgets' ? createBudgetRef : undefined })}
+        ref={createFocus.capture}
         onClick={() => (tab === 'budgets' ? setCreatingBudget(true) : setCreatingDepartment(true))}
       >
         <Plus data-icon="inline-start" aria-hidden="true" /> {tab === 'budgets' ? '新建预算' : '新建部门'}
@@ -554,7 +556,7 @@ export function GovernancePage() {
                 canManage={canManage}
                 creating={creatingBudget}
                 onCreatingChange={setCreatingBudget}
-                createButtonRef={createBudgetRef}
+                createFinalFocus={createFocus.finalFocus}
               />
             )}
             {tab === 'departments' && (
@@ -562,6 +564,7 @@ export function GovernancePage() {
                 canManage={canManage}
                 creating={creatingDepartment}
                 onCreatingChange={setCreatingDepartment}
+                createFinalFocus={createFocus.finalFocus}
               />
             )}
             {tab === 'grants' && <GrantsSection canManage={canManage} />}

@@ -8,7 +8,7 @@ import {
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import * as L from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Controller, type FieldValues, type UseFormReturn } from 'react-hook-form';
+import { Controller, type FieldValues, type UseFormReturn, useFormState } from 'react-hook-form';
 import { z } from 'zod';
 
 import { api, errorMessage } from '../../lib/api.js';
@@ -245,6 +245,7 @@ function MemoryFileSync({
   form,
   onActive,
   onLoading,
+  onLoaded,
 }: {
   agentId: string;
   currentKey: string | null;
@@ -253,24 +254,31 @@ function MemoryFileSync({
   form: UseFormReturn<{ name: string; content: string }, unknown, { name: string; content: string }>;
   onActive: (n: string | null) => void;
   onLoading: (v: boolean) => void;
+  onLoaded: (name: string, content: string) => void;
 }) {
   const file = useQuery({
     ...Q.agentMemoryFileQuery(agentId, currentKey ?? ''),
     enabled: !creating && currentKey !== null,
   });
   const synced = useRef<string | null>(null);
+  const { isDirty } = useFormState({ control: form.control });
   useEffect(() => onActive(creating ? null : currentKey), [creating, currentKey, onActive]);
   useEffect(
     () => onLoading(Boolean(!creating && currentKey && file.isPending)),
     [creating, currentKey, file.isPending, onLoading],
   );
   useEffect(() => {
-    if (creating || !currentKey || file.data === undefined) return;
+    if (creating || !currentKey) {
+      synced.current = null;
+      return;
+    }
+    if (file.data === undefined) return;
     const tok = `${currentKey}\0${file.data.content}`;
-    if (form.formState.isDirty || synced.current === tok) return;
+    if (isDirty || synced.current === tok) return;
     synced.current = tok;
     form.reset({ name: currentKey, content: file.data.content });
-  }, [creating, currentKey, file.data, form]);
+    onLoaded(currentKey, file.data.content);
+  }, [creating, currentKey, file.data, form, isDirty, onLoaded]);
   if (creating)
     return (
       <FormField
@@ -302,10 +310,14 @@ function MemoryFilesPanel(p: PanelProps) {
   const versions = useQuery(
     Q.memoryVersionsQuery({ kind: 'agent_memory', agentId: p.agentId, name: active ?? '' }, active !== null),
   );
+  const baselines = useRef(new Map<string, string>());
   const { onDirtyChange } = p;
   const files = useMemo(() => memory.data?.files ?? [], [memory.data?.files]);
   const schema = useMemo(() => memSchemaOf(files.map((f) => f.name).filter((n) => n !== active)), [files, active]);
   const onDirty = useCallback((d: boolean) => (setEditorDirty(d), onDirtyChange?.(d)), [onDirtyChange]);
+  const onLoaded = useCallback((name: string, content: string) => {
+    baselines.current.set(name, content);
+  }, []);
   const reviewLink = (
     <a
       href={`/personal/reviews?${new URLSearchParams({ agent: p.agentId }).toString()}`}
@@ -334,7 +346,7 @@ function MemoryFilesPanel(p: PanelProps) {
                 aria-busy={save.isPending}
                 onClick={() =>
                   save.mutate(
-                    { name: 'MEMORY.md', content: '' },
+                    { name: 'MEMORY.md', content: '', before: null },
                     { onSuccess: () => toastSuccess('已创建 MEMORY.md'), onError: toastError },
                   )
                 }
@@ -374,13 +386,26 @@ function MemoryFilesPanel(p: PanelProps) {
           content: client.getQueryData(Q.agentMemoryFileQuery(p.agentId, f.key).queryKey)?.content ?? '',
         })}
         onSave={async (v, { creating, current }) => {
+          const name = creating ? toMd(v.name) : (current?.key ?? toMd(v.name));
+          const before = creating
+            ? null
+            : (baselines.current.get(name) ??
+              client.getQueryData(Q.agentMemoryFileQuery(p.agentId, name).queryKey)?.content);
           const s = await save.mutateAsync({
-            name: creating ? toMd(v.name) : (current?.key ?? toMd(v.name)),
+            name,
             content: v.content,
+            ...(before !== undefined && { before }),
           });
+          baselines.current.set(s.name, s.content);
           return { key: s.name, label: s.name };
         }}
-        onDelete={(f) => remove.mutateAsync(f.key)}
+        onDelete={async (f) => {
+          const before =
+            baselines.current.get(f.key) ??
+            client.getQueryData(Q.agentMemoryFileQuery(p.agentId, f.key).queryKey)?.content;
+          await remove.mutateAsync(before === undefined ? f.key : { name: f.key, before });
+          baselines.current.delete(f.key);
+        }}
         deleteConfirm={(f) => ({ title: '删除记忆文件', description: `将删除「${f.key}」，并记入版本账本。` })}
         renderFields={(form, ctx) => (
           <MemoryFileSync
@@ -391,6 +416,7 @@ function MemoryFilesPanel(p: PanelProps) {
             form={form}
             onActive={setActive}
             onLoading={setFileLoading}
+            onLoaded={onLoaded}
           />
         )}
         emptyState={panelEmpty(
@@ -540,8 +566,16 @@ export function RulesPanel(p: PanelProps) {
       schema={ruleSchema}
       emptyValues={{ slug: '', globs: '', content: '' }}
       toFormValues={({ slug, globs, content }) => ({ slug, globs, content })}
-      onSave={async (v, { creating, current }) => toItem(await save.mutateAsync(slugSave(v, creating, current)))}
-      onDelete={(r) => remove.mutateAsync(r.slug)}
+      onSave={async (v, { creating, current, loaded }) => {
+        const before = creating ? null : (loaded ?? current)?.content;
+        return toItem(
+          await save.mutateAsync({
+            ...slugSave(v, creating, current),
+            ...(before !== undefined && { before }),
+          }),
+        );
+      }}
+      onDelete={(r, { loaded }) => remove.mutateAsync({ slug: r.slug, before: (loaded ?? r).content })}
       deleteConfirm={(r) => ({ title: '删除规则？', description: `将删除「${r.slug}」，此操作不可撤销。` })}
       renderFields={(form, { creating, disabled }) => {
         const f = mkField(form);

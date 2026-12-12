@@ -254,21 +254,9 @@ export function ChatTopBar(p: {
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const me = useQuery(Q.meQuery);
-  const items = [
-    can(me.data, 'conversations.update') && [
-      '重命名',
-      Pencil,
-      false,
-      () => triggerRef.current && p.onRename(triggerRef.current),
-    ],
-    can(me.data, 'conversations.create') && ['分支会话', GitBranch, false, p.onFork],
-    can(me.data, 'conversations.delete') && [
-      '删除会话',
-      Trash2,
-      true,
-      () => triggerRef.current && p.onDelete(triggerRef.current),
-    ],
-  ].filter((x): x is [string, typeof Pencil, boolean, () => void] => Boolean(x));
+  const canUpdate = can(me.data, 'conversations.update');
+  const canCreate = can(me.data, 'conversations.create');
+  const canDelete = can(me.data, 'conversations.delete');
 
   return (
     <div className="flex h-14 shrink-0 items-center gap-2 px-6">
@@ -315,16 +303,28 @@ export function ChatTopBar(p: {
           />
           <DM.DropdownMenuContent align="start" sideOffset={4} className="w-40">
             <DM.DropdownMenuGroup>
-              {items.map(([label, Icon, danger, onSelect]) => (
+              {canUpdate && (
                 <DM.DropdownMenuItem
-                  key={label}
-                  {...defined({ variant: danger ? ('destructive' as const) : undefined })}
                   disabled={p.deleting}
-                  onSelect={onSelect}
+                  onSelect={() => triggerRef.current && p.onRename(triggerRef.current)}
                 >
-                  <Icon /> {label}
+                  <Pencil /> 重命名
                 </DM.DropdownMenuItem>
-              ))}
+              )}
+              {canCreate && (
+                <DM.DropdownMenuItem disabled={p.deleting} onSelect={p.onFork}>
+                  <GitBranch /> 分支会话
+                </DM.DropdownMenuItem>
+              )}
+              {canDelete && (
+                <DM.DropdownMenuItem
+                  variant="destructive"
+                  disabled={p.deleting}
+                  onSelect={() => triggerRef.current && p.onDelete(triggerRef.current)}
+                >
+                  <Trash2 /> 删除会话
+                </DM.DropdownMenuItem>
+              )}
             </DM.DropdownMenuGroup>
           </DM.DropdownMenuContent>
         </DM.DropdownMenu>

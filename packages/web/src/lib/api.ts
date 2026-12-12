@@ -35,7 +35,6 @@ export type KnowledgeFaqSummary = O<KB['faqs']>['items'][number];
 export type KnowledgeBatchResult = O<KB['batch']>['results'][number];
 export type KnowledgeFaqBatchResult = O<KB['faqBatch']>['body'];
 export type KnowledgeBatchInput = I<KB['batch']>['body'];
-export type KnowledgeManualDraft = O<C['knowledge']['documents']['manual']>;
 export type KnowledgeSearchResponse = S.KnowledgeSearchResult;
 export type KnowledgeSource = O<KB['sources']>['items'][number];
 export type KnowledgeWikiVersion = O<KW['versions']>['items'][number];

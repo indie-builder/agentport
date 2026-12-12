@@ -8,7 +8,6 @@ import { z } from 'zod';
 
 import { CopyButton } from '../components/copy-button.js';
 import * as CC from '../components/crud-collection.js';
-import type { DataColumn } from '../components/data-table.js';
 import { type InspectorSectionSpec, useInspector } from '../components/detail-inspector.js';
 import { FilterSelect } from '../components/filter-select.js';
 import { FormDialog, FormField, SwitchField } from '../components/form-dialog.js';
@@ -24,9 +23,9 @@ import { useTriggerFocus } from '../lib/dialog-guard.js';
 import * as fmt from '../lib/format.js';
 import * as Q from '../lib/queries.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
+import { mkCols } from './_shared-columns.js';
 
 type MP = ModelProvider;
-type ColSpec = [string, string, (p: MP) => ReactNode, string, string?, ((p: MP) => string | number | null)?];
 const {
   formatCost: cost,
   formatDateTime: dt,
@@ -68,18 +67,6 @@ const Hlth = ({ s }: { s: MP['health']['state'] }) => <StatusBadge tone={HLTH[s]
 const SmBtn = ({ label, ...p }: { label?: string } & ComponentProps<typeof Button>) => (
   <Button size="sm" {...defined({ 'aria-label': label })} {...p} />
 );
-const mkCols = (xs: ColSpec[]): DataColumn<MP>[] =>
-  xs.map(([id, header, cell, w, f = '', sortValue]) => ({
-    id,
-    header,
-    cell,
-    width: w.includes('/') ? `minmax(${w.split('/')[0]}px,${w.split('/')[1]}fr)` : `${w}px`,
-    ...(f.includes('L') && { locked: true }),
-    ...(f.includes('H') && { hiddenByDefault: true }),
-    ...(f.includes('N') && { numeric: true }),
-    ...(f.includes('E') && { align: 'end' as const }),
-    ...(sortValue && { sortValue }),
-  }));
 
 const nameCell = (p: MP) => (
   <div className="flex min-w-0 items-center gap-2">
@@ -104,7 +91,7 @@ const usageCell = (p: MP) => (
   </span>
 );
 
-const STATIC_COLS = mkCols([
+const STATIC_COLS = mkCols<MP>([
   ['name', '名称', nameCell, '180/1.5', 'L', (p) => p.name],
   ['capability', '能力/类型', capCell, '140/1', '', (p) => p.models.length],
   ['priority', '优先级', (p) => p.priority, '84', 'N', (p) => p.priority],
@@ -295,7 +282,7 @@ export function ModelsPage() {
       <I.Plus data-icon="inline-start" aria-hidden="true" /> 新建供应商
     </Button>
   ) : undefined;
-  const actCol = mkCols([
+  const actCol = mkCols<MP>([
     [
       'actions',
       '操作',

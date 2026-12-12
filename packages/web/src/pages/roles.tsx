@@ -44,9 +44,8 @@ import { PermissionMatrix } from './roles/permission-matrix.js';
 import { RoleSettings } from './roles/role-settings.js';
 
 type Recent = { roleName: string; label: string; action: string };
-type Modal = null | { kind: 'reload' } | { kind: 'delete'; key: string } | { kind: 'save'; count: number };
+type Modal = { kind: 'reload' } | { kind: 'delete'; key: string } | { kind: 'save'; count: number };
 
-const NO_PERMS: PermissionDefinition[] = [];
 const CONFLICT_MSG = '角色矩阵已在其他窗口更新。当前草稿已保留，保存时会再次校验版本；重新加载会放弃草稿。';
 
 const collectIds = (gs: readonly A.PermissionTreeGroup[]): string[] =>
@@ -85,13 +84,60 @@ const countChanged = (roles: readonly FormRole[], b: Baseline, perms: readonly P
   );
 
 export function RolesPage() {
-  const [me, matrix] = [useQuery(Q.meQuery), useQuery(Q.roleMatrixQuery)];
-  const [catalog, save] = [useQuery(Q.permissionCatalogQuery), Q.useSaveRoleMatrix()];
+  const me = useQuery(Q.meQuery);
+  const matrix = useQuery(Q.roleMatrixQuery);
+  const catalog = useQuery(Q.permissionCatalogQuery);
   const canManage = A.can(me.data, 'roles.manage');
+  const isLoading = matrix.isPending || catalog.isPending;
+  if (isLoading || (matrix.isError && !matrix.data) || catalog.isError || !matrix.data || !catalog.data) {
+    const retry = () => {
+      void matrix.refetch();
+      void catalog.refetch();
+    };
+    return (
+      <P.Page>
+        <P.PageTopbar>
+          <P.PageHeader title="角色" />
+        </P.PageTopbar>
+        <P.PageBody>
+          {isLoading ? (
+            <St.LoadingState rows={5} />
+          ) : (
+            <St.ErrorState error={matrix.error ?? catalog.error ?? new Error('角色矩阵不可用')} onRetry={retry} />
+          )}
+        </P.PageBody>
+      </P.Page>
+    );
+  }
+  return (
+    <RolesMatrixEditor
+      initialMatrix={matrix.data}
+      matrixData={matrix.data}
+      refetchMatrix={() => matrix.refetch({ throwOnError: true })}
+      perms={catalog.data.permissions}
+      canManage={canManage}
+    />
+  );
+}
+
+function RolesMatrixEditor({
+  initialMatrix,
+  matrixData,
+  refetchMatrix,
+  perms,
+  canManage,
+}: {
+  initialMatrix: RoleMatrix;
+  matrixData: RoleMatrix;
+  refetchMatrix: () => Promise<{ data?: RoleMatrix | undefined }>;
+  perms: readonly PermissionDefinition[];
+  canManage: boolean;
+}) {
+  const save = Q.useSaveRoleMatrix();
   const navigate = useNavigate();
   const search = rolesSearchSchema.parse(useSearch({ strict: false }) ?? {});
   const form = useZodForm(formSchema, {
-    defaultValues: { expectedRevision: 0, roles: [] },
+    defaultValues: matrixValues(initialMatrix),
     mode: 'onChange',
     shouldUnregister: false,
   });
@@ -103,24 +149,21 @@ export function RolesPage() {
     () => new Map((defaultValues?.roles ?? []).flatMap((r) => (r?.roleId == null ? [] : [[r.roleId, r]]))),
     [defaultValues],
   );
-  const adminGrants = React.useRef<Role['grants']>([]);
-  const loadedRev = React.useRef<number | null>(null);
+  const loadedRev = defaultValues?.expectedRevision ?? initialMatrix.revision;
+  const adminGrants = React.useRef<Role['grants']>(
+    initialMatrix.roles.find((r) => r.systemKey === 'admin')?.grants ?? [],
+  );
   const recentAction = React.useRef<Recent | null>(null);
   const newRoleBtn = React.useRef<HTMLButtonElement | null>(null);
-  const lastModal = React.useRef<Exclude<Modal, null>>({ kind: 'reload' });
+  const pendingNewRole = React.useRef(false);
   const settingsFocus = useTriggerFocus(newRoleBtn);
   const [expanded, setExpanded] = React.useState<Record<string, boolean>>({});
-  const [conflict, setConflict] = React.useState<string | null>(null);
+  const [saveConflict, setSaveConflict] = React.useState<string | null>(null);
   const [reloadError, setReloadError] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
-  const [modal, setModal] = React.useState<Modal>(null);
-  const [addingRole, setAddingRole] = React.useState(false);
-  React.useEffect(() => {
-    if (modal) lastModal.current = modal;
-  }, [modal]);
+  const [modal, setModal] = React.useState<{ open: boolean; data: Modal }>({ open: false, data: { kind: 'reload' } });
 
   const query = search.q ?? '';
-  const perms = catalog.data?.permissions ?? NO_PERMS;
   const tree = React.useMemo(() => A.buildPermissionTree(perms), [perms]);
   const visibleTree = React.useMemo(() => A.filterPermissionTree(tree, query), [tree, query]);
   const searching = query.trim().length > 0;
@@ -132,17 +175,21 @@ export function RolesPage() {
 
   const resetMatrix = (d: RoleMatrix) => {
     adminGrants.current = d.roles.find((r) => r.systemKey === 'admin')?.grants ?? [];
-    loadedRev.current = d.revision;
     recentAction.current = null;
     reset(matrixValues(d));
-    setConflict(null);
+    setSaveConflict(null);
   };
+  const syncMatrix = React.useEffectEvent((d: RoleMatrix) => {
+    adminGrants.current = d.roles.find((r) => r.systemKey === 'admin')?.grants ?? [];
+    recentAction.current = null;
+    reset(matrixValues(d));
+  });
   const patchSearch = (p: { role?: string | undefined; q?: string | undefined }, replace = true) =>
     void navigate({ to: '/roles', search: (prev) => ({ ...prev, ...p }), replace });
   const applyScopes = (ri: number, label: string, action: string, updates: [number, AccessScope[]][]) => {
     recentAction.current = { roleName: displayOf(getValues(`roles.${ri}.name`)), label, action };
     for (const [pi, sc] of updates) setValue(`roles.${ri}.scopes.${pi}`, sc, { shouldDirty: true });
-    setConflict(null);
+    setSaveConflict(null);
     setError(null);
   };
 
@@ -170,7 +217,7 @@ export function RolesPage() {
     name: (i, n) => {
       setValue(`roles.${i}.name`, n, { shouldDirty: true });
       void trigger('roles');
-      setConflict(null);
+      setSaveConflict(null);
       setError(null);
     },
     scopes: (ri, leaf, next) => {
@@ -179,23 +226,21 @@ export function RolesPage() {
     },
   };
   const actRef = React.useRef(actions);
-  const resetRef = React.useRef(resetMatrix);
-  actRef.current = actions;
-  resetRef.current = resetMatrix;
+  React.useLayoutEffect(() => {
+    actRef.current = actions;
+  });
 
   React.useEffect(() => {
-    const d = matrix.data;
-    if (!d || loadedRev.current === d.revision) return;
-    if (dirty) setConflict(CONFLICT_MSG);
-    else resetRef.current(d);
-  }, [matrix.data, dirty]);
+    if (!dirty && matrixData.revision !== loadedRev) syncMatrix(matrixData);
+  }, [matrixData, dirty, loadedRev]);
 
   React.useEffect(() => {
-    const last = addingRole ? fields.at(-1) : undefined;
+    if (!pendingNewRole.current) return;
+    const last = fields.at(-1);
     if (!last) return;
-    setAddingRole(false);
+    pendingNewRole.current = false;
     actRef.current.open(roleKey(last), newRoleBtn.current);
-  }, [addingRole, fields]);
+  }, [fields]);
 
   const ctx = React.useMemo<MatrixCtx>(
     () => ({ control, baseline, perms, tree, canManage, pending, searching, act: actRef }),
@@ -205,7 +250,7 @@ export function RolesPage() {
   const settingsIndex = fields.findIndex((r) => roleKey(r) === search.role);
   const settingsRole = fields[settingsIndex];
 
-  const submit = form.handleSubmit(async (values) => {
+  const saveRoles = async (values: FormValues) => {
     if (save.isPending) return;
     setError(null);
     const grantsOf = (r: FormRole) =>
@@ -235,42 +280,23 @@ export function RolesPage() {
       toastSuccess('角色矩阵已保存');
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409)
-        setConflict(cause.message || '角色矩阵已被其他操作修改。重新加载会放弃当前草稿。');
+        setSaveConflict(cause.message || '角色矩阵已被其他操作修改。重新加载会放弃当前草稿。');
       else setError(errorMessage(cause));
     }
-  });
+  };
+  const submit = () => form.handleSubmit(saveRoles)();
 
-  const isLoading = matrix.isPending || catalog.isPending;
-  if (isLoading || (matrix.isError && !matrix.data) || catalog.isError || loadedRev.current === null) {
-    const retry = () => {
-      void matrix.refetch();
-      void catalog.refetch();
-    };
-    return (
-      <P.Page>
-        <P.PageTopbar>
-          <P.PageHeader title="角色" />
-        </P.PageTopbar>
-        <P.PageBody>
-          {isLoading ? (
-            <St.LoadingState rows={5} />
-          ) : (
-            <St.ErrorState error={matrix.error ?? catalog.error ?? new Error('角色矩阵不可用')} onRetry={retry} />
-          )}
-        </P.PageBody>
-      </P.Page>
-    );
-  }
-
-  const m = modal ?? lastModal.current;
+  const conflict = saveConflict ?? (dirty && matrixData.revision !== loadedRev ? CONFLICT_MSG : null);
+  const m = modal.data;
+  const openModal = (data: Modal) => setModal({ open: true, data });
   const clearQ = () => patchSearch({ q: undefined });
   const addRole = () => {
+    pendingNewRole.current = true;
     append(
       { roleId: null, systemKey: null, name: `新角色 ${fields.length + 1}`, scopes: PERMISSION_IDS.map(() => []) },
       { shouldFocus: false },
     );
-    setAddingRole(true);
-    setConflict(null);
+    setSaveConflict(null);
   };
   const modalProps =
     m.kind === 'reload'
@@ -282,9 +308,9 @@ export function RolesPage() {
           onConfirm: async () => {
             setError(null);
             setReloadError(null);
-            const res = await matrix.refetch({ throwOnError: true });
+            const res = await refetchMatrix();
             if (res.data) resetMatrix(res.data);
-            setModal(null);
+            setModal((prev) => ({ ...prev, open: false }));
           },
         }
       : m.kind === 'delete'
@@ -296,8 +322,8 @@ export function RolesPage() {
               const idx = fields.findIndex((r) => roleKey(r) === m.key);
               if (idx !== -1) remove(idx);
               void trigger('roles');
-              setModal(null);
-              setConflict(null);
+              setModal((prev) => ({ ...prev, open: false }));
+              setSaveConflict(null);
               if (search.role === m.key) patchSearch({ role: undefined });
             },
           }
@@ -311,7 +337,8 @@ export function RolesPage() {
                 ? `保存后立即对拥有这些角色的所有成员生效；本次共 ${m.count} 项权限变更。`
                 : '保存后立即对拥有这些角色的所有成员生效。',
           };
-  const active = settingsRole && modal?.kind !== 'delete' ? { role: settingsRole, index: settingsIndex } : null;
+  const active =
+    settingsRole && !(modal.open && m.kind === 'delete') ? { role: settingsRole, index: settingsIndex } : null;
   const hdrActions = canManage ? (
     <>
       <Button ref={newRoleBtn} variant="outline" disabled={pending} onClick={addRole}>
@@ -319,7 +346,7 @@ export function RolesPage() {
       </Button>
       <SaveButton
         dirty={dirty}
-        onSubmit={() => setModal({ kind: 'save', count: countChanged(getValues('roles'), baseline, perms) })}
+        onSubmit={() => openModal({ kind: 'save', count: countChanged(getValues('roles'), baseline, perms) })}
       />
     </>
   ) : null;
@@ -329,7 +356,7 @@ export function RolesPage() {
     </>,
     () => {
       setReloadError(null);
-      setModal({ kind: 'reload' });
+      openModal({ kind: 'reload' });
     },
     { disabled: pending },
   );
@@ -380,12 +407,12 @@ export function RolesPage() {
           active={active}
           triggerRef={settingsFocus.ref}
           onClose={() => patchSearch({ role: undefined })}
-          onDelete={(key) => setModal({ kind: 'delete', key })}
+          onDelete={(key) => openModal({ kind: 'delete', key })}
         />
         <ConfirmDialog
-          open={modal !== null}
+          open={modal.open}
           onClose={() => {
-            setModal(null);
+            setModal((prev) => ({ ...prev, open: false }));
             setReloadError(null);
           }}
           {...modalProps}

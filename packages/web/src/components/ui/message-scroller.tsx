@@ -60,7 +60,9 @@ function MessageScrollerViewport({ className, onScroll, ref, ...props }: React.C
   const frameRef = useRef<number | null>(null);
   const fadeRef = useRef({ top: '', bottom: '' });
   const onScrollRef = useRef(onScroll);
-  onScrollRef.current = onScroll;
+  useLayoutEffect(() => {
+    onScrollRef.current = onScroll;
+  }, [onScroll]);
 
   const setViewportRef = useCallback(
     (node: HTMLDivElement | null) => {

@@ -8,11 +8,14 @@ import { queryClient } from './lib/queries/client.js';
 import { toast } from './lib/toast.js';
 import { router } from './router.js';
 
-const LazyUiAgentHost = lazy(() => import('./components/ui-agent-host.js').then((m) => ({ default: m.UiAgentHost })));
+const LazyUiAgentHost = import.meta.env.DEV
+  ? lazy(() => import('./components/ui-agent-host.js').then((m) => ({ default: m.UiAgentHost })))
+  : null;
 
 function IdleUiAgentHost() {
   const [ready, setReady] = useState(false);
   useEffect(() => {
+    if (!import.meta.env.DEV) return;
     if (typeof requestIdleCallback === 'function') {
       const id = requestIdleCallback(() => setReady(true), { timeout: 2_000 });
       return () => cancelIdleCallback(id);
@@ -20,7 +23,7 @@ function IdleUiAgentHost() {
     const id = setTimeout(() => setReady(true), 200);
     return () => clearTimeout(id);
   }, []);
-  if (!ready) return null;
+  if (!ready || !LazyUiAgentHost) return null;
   return (
     <Suspense fallback={null}>
       <LazyUiAgentHost />
@@ -69,7 +72,7 @@ export function App() {
             </Toast>
           )}
         </ToastRegion>
-        <IdleUiAgentHost />
+        {import.meta.env.DEV ? <IdleUiAgentHost /> : null}
       </QueryClientProvider>
     </LucideProvider>
   );

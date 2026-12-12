@@ -18,7 +18,7 @@ import { z } from 'zod';
 
 import { CopyButton } from '../../components/copy-button.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
-import { type DataColumn, DataTable } from '../../components/data-table.js';
+import { DataTable } from '../../components/data-table.js';
 import { DetailInspector, useInspector } from '../../components/detail-inspector.js';
 import { DraftGuardDialogs, useDraftGuard } from '../../components/draft-guard.js';
 import { FilterSelect } from '../../components/filter-select.js';
@@ -37,6 +37,7 @@ import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
 import type { securitySearchSchema } from '../../routes/-search.js';
+import { type ColSpec, mkCols } from '../_shared-columns.js';
 
 type Tone = Exclude<ComponentProps<typeof StatusBadge>['tone'], undefined>;
 type Pair = readonly [string, Tone];
@@ -84,20 +85,6 @@ export const opts = (m: Record<string, string | Pair>, all?: string) => [
   ...(all ? [{ value: 'all', label: all }] : []),
   ...Object.entries(m).map(([value, v]) => ({ value, label: typeof v === 'string' ? v : v[0] })),
 ];
-
-type ColSpec<T> = [string, string, (r: T) => ReactNode, string, string?, (keyof T)?];
-const mkCols = <T,>(xs: ColSpec<T>[]): DataColumn<T>[] =>
-  xs.map(([id, header, cell, w, f = '', sort]) => ({
-    id,
-    header,
-    cell,
-    width: w.includes('/') ? `minmax(${w.split('/')[0]}px,${w.split('/')[1]}fr)` : `${w}px`,
-    ...(f.includes('L') && { locked: true }),
-    ...(f.includes('H') && { hiddenByDefault: true }),
-    ...(f.includes('N') && { numeric: true }),
-    ...(f.includes('E') && { align: 'end' as const }),
-    ...(sort && { sortValue: (r: T) => r[sort] as string | number | null }),
-  }));
 
 export const bdg = (p: Pair | boolean) => {
   const [l, t]: Pair = typeof p === 'boolean' ? [p ? '启用' : '停用', p ? 'success' : 'default'] : p;

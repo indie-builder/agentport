@@ -1,6 +1,6 @@
 import { type Department, departmentInputSchema, departmentMembersInputSchema } from '@agentport/shared';
 import { Pencil, Trash2, Users } from 'lucide-react';
-import { type RefObject, useRef, useState } from 'react';
+import { type RefObject, useState } from 'react';
 
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { DetailInspector, useInspector } from '../../components/detail-inspector.js';
@@ -19,7 +19,8 @@ import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
-import { dateCell, GovList, mkCols } from './budgets.js';
+import { mkCols } from '../_shared-columns.js';
+import { dateCell, GovList } from './budgets.js';
 
 const managersOf = (d: Department) =>
   d.members
@@ -49,17 +50,18 @@ function DepartmentMembersSheet({
   const [saved, setSaved] = useState(false);
   const pending = save.isPending && !saved;
   const guard = useDraftGuard(!saved && canManage && formState.isDirty, pending, onClose);
-  const known = useRef(
-    new Map(department.members.map((m) => [m.businessId, { name: m.name, accountActive: m.accountActive }])),
+  const [addedMeta, setAddedMeta] = useState<Map<string, { name: string; accountActive: boolean }>>(() => new Map());
+  const known = new Map<string, { name: string; accountActive: boolean }>(
+    department.members.map((m) => [m.businessId, { name: m.name, accountActive: m.accountActive }]),
   );
-  for (const a of accounts.data ?? [])
-    known.current.set(a.businessId, { name: a.name, accountActive: a.accountActive });
+  for (const [id, info] of addedMeta) known.set(id, info);
+  for (const a of accounts.data ?? []) known.set(a.businessId, { name: a.name, accountActive: a.accountActive });
 
   const selectedIds = new Set(members.map((m) => m.businessId));
   const rows = [
     ...members.map((m) => ({
       ...m,
-      ...(known.current.get(m.businessId) ?? { name: m.businessId, accountActive: true }),
+      ...(known.get(m.businessId) ?? { name: m.businessId, accountActive: true }),
     })),
     ...(canManage
       ? (accounts.data ?? [])
@@ -108,13 +110,17 @@ function DepartmentMembersSheet({
                       id={`member-${row.businessId}`}
                       checked={checked}
                       disabled={pending}
-                      onCheckedChange={() =>
+                      onCheckedChange={() => {
+                        if (!checked)
+                          setAddedMeta((prev) =>
+                            new Map(prev).set(row.businessId, { name: row.name, accountActive: row.accountActive }),
+                          );
                         updateMembers(
                           checked
                             ? members.filter((m) => m.businessId !== row.businessId)
                             : [...members, { businessId: row.businessId, isManager: false }],
-                        )
-                      }
+                        );
+                      }}
                     />
                     <span className="min-w-0 truncate text-fg">{row.name}</span>
                     <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{row.businessId}</span>
@@ -222,10 +228,12 @@ export function DepartmentsSection({
   canManage,
   creating,
   onCreatingChange,
+  createFinalFocus,
 }: {
   canManage: boolean;
   creating: boolean;
   onCreatingChange: (open: boolean) => void;
+  createFinalFocus?: (() => HTMLElement | null) | undefined;
 }) {
   const q = Q.useDepartments();
   const create = Q.useCreateDepartment();
@@ -317,7 +325,7 @@ export function DepartmentsSection({
               schema={departmentInputSchema}
               defaultValues={{ name: modal?.name ?? '' }}
               onClose={() => (modal ? setRenaming(null) : onCreatingChange(false))}
-              {...defined({ finalFocus: modal ? rowFocus.finalFocus : undefined })}
+              {...defined({ finalFocus: modal ? rowFocus.finalFocus : createFinalFocus })}
               onSubmit={async ({ name }) => {
                 if (modal) await update.mutateAsync({ id: modal.id, name });
                 else await create.mutateAsync(name);

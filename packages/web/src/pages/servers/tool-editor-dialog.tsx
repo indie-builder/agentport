@@ -261,37 +261,36 @@ export function ToolEditorDialog(p: { server: Server; onClose: () => void; final
                       </Tb.TableCell>
                       <Tb.TableCell>
                         <div className="flex items-center gap-1">
-                          {(
-                            [
-                              [
-                                `试跑工具 ${t.name}`,
-                                'ghost',
-                                I.Play,
-                                (e: { currentTarget: HTMLElement }) => {
-                                  testTrig.track(e);
-                                  setTesting(t);
-                                },
-                              ],
-                              [`编辑工具 ${t.name}`, 'ghost', I.Pencil, () => guarded(() => setEditing(t))],
-                              [
-                                `删除工具 ${t.name}`,
-                                'destructive',
-                                I.Trash2,
-                                () => !busy && !switching.current && setDeleting(t),
-                              ],
-                            ] as const
-                          ).map(([label, variant, Icon, onClick]) => (
-                            <Button
-                              key={label}
-                              variant={variant}
-                              size="icon-sm"
-                              aria-label={label}
-                              disabled={busy}
-                              onClick={onClick}
-                            >
-                              <Icon className="size-3.5" />
-                            </Button>
-                          ))}
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`试跑工具 ${t.name}`}
+                            disabled={busy}
+                            onClick={(e) => {
+                              testTrig.track(e);
+                              setTesting(t);
+                            }}
+                          >
+                            <I.Play className="size-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`编辑工具 ${t.name}`}
+                            disabled={busy}
+                            onClick={() => guarded(() => setEditing(t))}
+                          >
+                            <I.Pencil className="size-3.5" />
+                          </Button>
+                          <Button
+                            variant="destructive"
+                            size="icon-sm"
+                            aria-label={`删除工具 ${t.name}`}
+                            disabled={busy}
+                            onClick={() => !busy && !switching.current && setDeleting(t)}
+                          >
+                            <I.Trash2 className="size-3.5" />
+                          </Button>
                         </div>
                       </Tb.TableCell>
                     </Tb.TableRow>
@@ -386,7 +385,7 @@ function ToolForm(p: {
     [onDirtyChange, onPendingChange],
   );
 
-  const submit = form.handleSubmit(async (v) => {
+  const onSubmit = async (v: z.infer<typeof toolSchema>) => {
     if (pending) return;
     const res = validateToolInput({ ...v, inputSchema: {} }, v.inputSchema);
     if (!res.data) return;
@@ -400,7 +399,7 @@ function ToolForm(p: {
     } catch (e) {
       toastError(e);
     }
-  });
+  };
 
   const field = ([name, slug, label, placeholder, req, span]: (typeof TOOL_TEXT_FIELDS)[number]) => {
     const id = `tool-${slug}-${serverId}`;
@@ -432,7 +431,7 @@ function ToolForm(p: {
         noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          void submit();
+          void form.handleSubmit(onSubmit)();
         }}
       >
         <div className="flex items-baseline justify-between gap-2 sm:col-span-6">

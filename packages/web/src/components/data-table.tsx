@@ -4,23 +4,11 @@ import {
   observeElementRect,
   observeWindowOffset,
   observeWindowRect,
-  type VirtualItem,
-  Virtualizer,
-  type VirtualizerOptions,
   windowScroll,
 } from '@tanstack/react-virtual';
 import { createFocusRecovery, createRovingFocus, definePrimitive, selects } from '@ui-sdk/core';
 import { createParts } from '@ui-sdk/react/primitive';
-import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpRight,
-  ChevronDown,
-  ChevronRight,
-  ChevronsUpDown,
-  Columns3,
-  GripVertical,
-} from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, ChevronRight, ChevronsUpDown } from 'lucide-react';
 import {
   type CSSProperties,
   Fragment,
@@ -31,43 +19,29 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
 } from 'react';
-import { flushSync } from 'react-dom';
 
 import { cn } from '../lib/cn.js';
-import { readJsonStorage, writeStorage } from '../lib/storage.js';
+import { writeStorage } from '../lib/storage.js';
+import {
+  col,
+  ColumnSettingsPopover,
+  compareSortValues,
+  type DataColumn,
+  hasNonAscii,
+  readPrefs,
+  type SortingState,
+} from './data-table-columns.js';
+import { findScrollParent, ROW_ESTIMATE_PX, useRowVirtualizer, VIRTUALIZE_THRESHOLD } from './data-table-virtual.js';
 import { EmptyState } from './empty-state.js';
 import { Collapsible, CollapsibleContent } from './motion-collapsible.js';
 import { Button, buttonVariants } from './ui/button.js';
-import { Checkbox } from './ui/checkbox.js';
-import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.js';
 import { Skeleton } from './ui/skeleton.js';
-import { SortableList, SortableListHandle, SortableListItem } from './ui/sortable-list.js';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table.js';
 
-export type SortingState = { id: string; desc: boolean }[];
-
-export interface DataColumn<T> {
-  id: string;
-  header: string;
-  cell?: (row: T) => ReactNode;
-  numeric?: boolean;
-  align?: 'end';
-  sortValue?: (row: T) => string | number | null;
-  width?: string;
-  hiddenByDefault?: boolean;
-  locked?: boolean;
-}
-
-export const col = <T,>(
-  id: string,
-  header: string,
-  cell: (row: T) => ReactNode,
-  opts?: Omit<DataColumn<T>, 'id' | 'header' | 'cell'>,
-): DataColumn<T> => ({ id, header, cell, ...opts });
+export { col, type DataColumn, type SortingState };
 
 const dataTableRows = definePrimitive({
   name: 'data-table-rows',
@@ -102,133 +76,6 @@ const dataTableRows = definePrimitive({
 const { Root: DataTableRows, RowTrigger: DataTableRowTrigger } = createParts(dataTableRows, {
   'row-trigger': 'button',
 });
-const asIds = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-
-function readPrefs(
-  storageKey: string | undefined,
-  columns: { id: string; locked?: boolean; hiddenByDefault?: boolean }[],
-): { visibility: Record<string, boolean>; order: string[] } {
-  const locked = new Set(columns.filter((c) => c.locked).map((c) => c.id));
-  let hidden = columns.filter((c) => c.hiddenByDefault && !c.locked).map((c) => c.id);
-  let order = columns.map((c) => c.id);
-  if (storageKey) {
-    const p = readJsonStorage<unknown>(storageKey, null);
-    if (p && typeof p === 'object' && !Array.isArray(p)) {
-      const prefs = p as { hidden?: unknown; order?: unknown };
-      if (Array.isArray(prefs.hidden)) hidden = asIds(prefs.hidden);
-      if (Array.isArray(prefs.order)) order = asIds(prefs.order);
-    }
-  }
-  return { visibility: Object.fromEntries(hidden.filter((id) => !locked.has(id)).map((id) => [id, false])), order };
-}
-
-const STRING_COLLATOR = new Intl.Collator(undefined, { numeric: false });
-
-function hasNonAscii(s: string): boolean {
-  for (let i = 0; i < s.length; i += 1) if (s.charCodeAt(i) > 0x7f) return true;
-  return false;
-}
-
-function compareSortValues(
-  av: string | number | null | undefined,
-  bv: string | number | null | undefined,
-  desc: boolean,
-  asciiOnly: boolean,
-): number {
-  if (av == null && bv == null) return 0;
-  if (av == null) return 1;
-  if (bv == null) return -1;
-  let order: number;
-  if (typeof av === 'number' && typeof bv === 'number') {
-    order = av - bv;
-  } else {
-    const sa = typeof av === 'string' ? av : String(av);
-    const sb = typeof bv === 'string' ? bv : String(bv);
-    if (sa === sb) order = 0;
-    else if (asciiOnly) order = sa < sb ? -1 : 1;
-    else order = STRING_COLLATOR.compare(sa, sb);
-  }
-  return desc ? -order : order;
-}
-
-function reorderColumns(columns: { id: string; locked?: boolean }[], from: number, to: number): string[] {
-  const ids = columns.filter((c) => !c.locked).map((c) => c.id);
-  if (from < 0 || to < 0 || from >= ids.length || to >= ids.length) return columns.map((c) => c.id);
-  const next = [...ids];
-  next.splice(to, 0, ...next.splice(from, 1));
-  let i = 0;
-  return columns.map((c) => (c.locked ? c.id : (next[i++] ?? c.id)));
-}
-
-const VIRTUALIZE_THRESHOLD = 100;
-const ROW_ESTIMATE_PX = 56;
-const SCROLL_OVERFLOW_RE = /^(?:auto|scroll|overlay)$/;
-
-function findScrollParent(el: Element | null): HTMLElement | null {
-  let cur = el?.closest('[data-slot="table-container"]')?.parentElement ?? el?.parentElement ?? null;
-  while (cur && cur !== document.documentElement && cur !== document.body) {
-    if (SCROLL_OVERFLOW_RE.test(getComputedStyle(cur).overflowY)) return cur;
-    cur = cur.parentElement;
-  }
-  return null;
-}
-
-const EMPTY_VIRTUAL_ITEMS: VirtualItem[] = [];
-
-function useRowVirtualizer<TScroll extends Element | Window>(options: {
-  count: number;
-  getScrollElement: () => TScroll | null;
-  estimateSize: () => number;
-  getItemKey: (index: number) => string;
-  measureElement: (el: Element) => number;
-  scrollMargin: number;
-  enabled: boolean;
-  observeElementRect: VirtualizerOptions<TScroll, Element>['observeElementRect'];
-  observeElementOffset: VirtualizerOptions<TScroll, Element>['observeElementOffset'];
-  scrollToFn: VirtualizerOptions<TScroll, Element>['scrollToFn'];
-  initialOffset?: () => number;
-}) {
-  const { initialOffset, ...restOptions } = options;
-  const [, rerender] = useReducer((x: number) => x + 1, 0);
-  const measuringRef = useRef(false);
-  const resolved: VirtualizerOptions<TScroll, Element> = {
-    ...restOptions,
-    ...(initialOffset ? { initialOffset } : {}),
-    initialRect: { width: 1000, height: 800 },
-    overscan: 8,
-    onChange: (_inst, sync) => {
-      if (sync && !measuringRef.current) flushSync(rerender);
-      else rerender();
-    },
-  };
-  const [instance] = useState(() => {
-    const v = new Virtualizer(resolved);
-    const origMeasure = v.measureElement;
-    v.measureElement = (node) => {
-      measuringRef.current = true;
-      try {
-        origMeasure(node);
-      } finally {
-        measuringRef.current = false;
-      }
-    };
-    return v;
-  });
-  instance.setOptions(resolved);
-  useLayoutEffect(() => instance._didMount(), [instance]);
-  useLayoutEffect(() => instance._willUpdate());
-  return {
-    virtualItems: options.enabled ? instance.getVirtualItems() : EMPTY_VIRTUAL_ITEMS,
-    totalSize: options.enabled ? instance.getTotalSize() : 0,
-    scrollMargin: instance.options.scrollMargin,
-    measureElement: instance.measureElement,
-    measure: useCallback(() => instance.measure(), [instance]),
-    scrollToIndex: useCallback(
-      (index: number, opts?: { align?: 'start' | 'end' | 'center' | 'auto' }) => instance.scrollToIndex(index, opts),
-      [instance],
-    ),
-  };
-}
 
 const fallbackCell = (row: unknown, id: string): string => {
   const v = (row as Record<string, unknown>)[id];
@@ -276,7 +123,6 @@ export function DataTable<T>({
   const [expanded, setExpanded] = useState<string | null>(null);
   const [mountedExpanded, setMountedExpanded] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const pickerRef = useRef<HTMLDivElement>(null);
   const tbodyRef = useRef<HTMLTableSectionElement>(null);
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
   const [useWindowScroll, setUseWindowScroll] = useState(false);
@@ -629,95 +475,15 @@ export function DataTable<T>({
               );
             })}
             <TableHead role="columnheader" scope="col" className="h-auto min-w-0 justify-self-end self-center p-0">
-              <Popover
+              <ColumnSettingsPopover
                 open={pickerOpen}
-                onOpenChange={(open, details) => {
-                  if (
-                    !open &&
-                    details.reason === 'escape-key' &&
-                    pickerRef.current?.querySelector('[data-slot="sortable-list"][data-moving]')
-                  )
-                    return details.cancel();
-                  setPickerOpen(open);
-                }}
-              >
-                <PopoverTrigger
-                  render={
-                    <Button variant="ghost" size="icon-sm" aria-label="列设置" title="列设置">
-                      <Columns3 aria-hidden="true" />
-                    </Button>
-                  }
-                />
-                <PopoverContent ref={pickerRef} align="end" aria-label="列设置" padding="sm" className="w-64">
-                  <SortableList
-                    value={draggable.map((c) => c.id)}
-                    labels={Object.fromEntries(draggable.map((c) => [c.id, c.header]))}
-                    onValueChange={(order) => {
-                      let i = 0;
-                      setColumnOrder(ordered.map((c) => (c.locked ? c.id : (order[i++] ?? c.id))));
-                    }}
-                    aria-label="列顺序"
-                    variant="bare"
-                    className="m-0 min-w-0"
-                  >
-                    {({ order }) =>
-                      order.map((id) => {
-                        const c = draggable.find((x) => x.id === id);
-                        if (!c) return null;
-                        const idx = draggable.indexOf(c);
-                        return (
-                          <SortableListItem
-                            key={c.id}
-                            value={c.id}
-                            density="compact"
-                            moving="dim"
-                            className="flex items-center"
-                          >
-                            <SortableListHandle
-                              value={c.id}
-                              aria-label={`拖动调整「${c.header}」顺序`}
-                              className={buttonVariants({
-                                variant: 'ghost',
-                                size: 'icon-sm',
-                                className:
-                                  'cursor-grab touch-none rounded-icon border-0 p-1 text-muted-foreground transition-none hover:bg-hover active:cursor-grabbing active:not-aria-[haspopup]:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                              })}
-                            >
-                              <GripVertical aria-hidden="true" />
-                            </SortableListHandle>
-                            <label className="flex flex-1 cursor-pointer items-center gap-2 rounded-icon px-2 py-1.5 text-xs transition-colors duration-150 ease-out-soft hover:bg-hover">
-                              <Checkbox checked={!hiddenSet.has(c.id)} onCheckedChange={() => toggleVisibility(c.id)} />
-                              {c.header}
-                            </label>
-                            {[
-                              { dir: -1, disabled: idx <= 0, label: `上移「${c.header}」`, Icon: ArrowUp },
-                              {
-                                dir: 1,
-                                disabled: idx >= draggable.length - 1,
-                                label: `下移「${c.header}」`,
-                                Icon: ArrowDown,
-                              },
-                            ].map(({ dir, disabled, label: btnLabel, Icon }) => (
-                              <Button
-                                key={dir}
-                                type="button"
-                                variant="ghost"
-                                size="icon-sm"
-                                aria-label={btnLabel}
-                                data-reorder-control=""
-                                disabled={disabled}
-                                onClick={() => setColumnOrder(reorderColumns(ordered, idx, idx + dir))}
-                              >
-                                <Icon aria-hidden="true" />
-                              </Button>
-                            ))}
-                          </SortableListItem>
-                        );
-                      })
-                    }
-                  </SortableList>
-                </PopoverContent>
-              </Popover>
+                onOpenChange={setPickerOpen}
+                ordered={ordered}
+                draggable={draggable}
+                hiddenSet={hiddenSet}
+                onSetColumnOrder={setColumnOrder}
+                onToggleVisibility={toggleVisibility}
+              />
             </TableHead>
           </TableRow>
         </TableHeader>

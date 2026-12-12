@@ -307,10 +307,14 @@ export function RunFooter({
 }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    setNow(Date.now());
-    if (phase.kind === 'submitting') return;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
+    const tick = () => setNow(Date.now());
+    const immediate = window.setTimeout(tick, 0);
+    if (phase.kind === 'submitting') return () => window.clearTimeout(immediate);
+    const id = window.setInterval(tick, 1000);
+    return () => {
+      window.clearTimeout(immediate);
+      window.clearInterval(id);
+    };
   }, [phase]);
   const spinning = phase.kind === 'connecting' || phase.kind === 'recovering';
   const sec = Math.max(0, Math.floor((now - phase.startedAt) / 1000));

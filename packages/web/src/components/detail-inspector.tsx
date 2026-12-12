@@ -70,9 +70,9 @@ export type DetailInspectorProps<T> = {
 };
 
 export function DetailInspector<T>(p: DetailInspectorProps<T>) {
-  const snapRef = useRef<T | null>(null);
-  if (p.item !== null) snapRef.current = p.item;
-  const shown = p.item ?? snapRef.current;
+  const [snap, setSnap] = useState<T | null>(p.item);
+  if (p.item !== null && !Object.is(snap, p.item)) setSnap(p.item);
+  const shown = p.item ?? snap;
   const focus = p.triggerRef ? () => (p.triggerRef?.current?.isConnected ? p.triggerRef.current : null) : undefined;
   return (
     <InspectorSheet
@@ -81,7 +81,7 @@ export function DetailInspector<T>(p: DetailInspectorProps<T>) {
         if (!open) p.onClose();
       }}
       onOpenChangeComplete={(open) => {
-        if (!open) snapRef.current = null;
+        if (!open) setSnap(null);
       }}
       title={shown ? (pick(p.title, shown) ?? '') : ''}
       description={shown ? pick(p.description, shown) : undefined}

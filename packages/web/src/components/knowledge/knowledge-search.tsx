@@ -1,6 +1,6 @@
 import { knowledgeTargetSchema } from '@agentport/shared';
 import { Filter, Search } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { z } from 'zod';
 
@@ -359,8 +359,13 @@ export function SearchTab({
   state: KnowledgeSearchState;
   onChange: (patch: Partial<KnowledgeSearchState>, replace?: boolean) => void;
 }) {
-  const [draft, setDraft] = useState(state.q ?? '');
-  useEffect(() => setDraft(state.q ?? ''), [state.q]);
+  const q = state.q ?? '';
+  const [draft, setDraft] = useState(q);
+  const [prevQ, setPrevQ] = useState(q);
+  if (q !== prevQ) {
+    setPrevQ(q);
+    setDraft(q);
+  }
   const [folders, tags] = [Q.useKnowledgeFolders(baseId), Q.useKnowledgeTags(baseId)];
   const terms = state.q ?? '';
   const result = Q.useKnowledgeSearch(baseId, { ...defined(state), q: terms });

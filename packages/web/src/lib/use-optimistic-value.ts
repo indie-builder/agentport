@@ -1,4 +1,4 @@
-import { useCallback, useOptimistic, useRef, useTransition } from 'react';
+import { useCallback, useLayoutEffect, useOptimistic, useRef, useTransition } from 'react';
 
 const isPromiseLike = (v: unknown): v is PromiseLike<unknown> =>
   (typeof v === 'object' || typeof v === 'function') && v !== null && 'then' in v && typeof v.then === 'function';
@@ -7,7 +7,9 @@ export function useOptimisticValue<T>(value: T): [T, (next: T, action?: () => un
   const [optimistic, setOptimistic] = useOptimistic(value);
   const [, startTransition] = useTransition();
   const valueRef = useRef(value);
-  valueRef.current = value;
+  useLayoutEffect(() => {
+    valueRef.current = value;
+  });
 
   const reset = useCallback(() => {
     startTransition(() => {

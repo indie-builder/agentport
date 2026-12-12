@@ -58,20 +58,12 @@ export function WikiTab({
   const pages = useKnowledgeWikiPages(baseId);
   useDrainPages(pages);
   const [creating, setCreating] = useState(false);
-  const [createdPage, setCreatedPage] = useState<string | null>(null);
+  const createdPageRef = useRef<string | null>(null);
   const [graphOpen, setGraphOpen] = useState(false);
   const [focusId, setFocusId] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const graph = useKnowledgeWikiGraph(baseId, graphOpen);
   const pageItems = pages.data ?? [];
-
-  useEffect(() => {
-    if (!creating && createdPage) {
-      setGraphOpen(false);
-      onSelect(createdPage);
-      setCreatedPage(null);
-    }
-  }, [createdPage, creating, onSelect]);
 
   useEffect(() => {
     if (!focusId || !pageItems.length) return;
@@ -182,8 +174,18 @@ export function WikiTab({
         <CreateWikiPageDialog
           baseId={baseId}
           pages={pageItems}
-          onClose={() => setCreating(false)}
-          onCreated={(p) => setCreatedPage(p.id)}
+          onClose={() => {
+            setCreating(false);
+            const id = createdPageRef.current;
+            createdPageRef.current = null;
+            if (id) {
+              setGraphOpen(false);
+              onSelect(id);
+            }
+          }}
+          onCreated={(p) => {
+            createdPageRef.current = p.id;
+          }}
         />
       )}
     </div>

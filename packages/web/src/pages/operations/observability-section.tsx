@@ -10,7 +10,7 @@ import { Activity, CircleAlert, Clock, Coins, Gauge, ShieldAlert, Timer } from '
 import type { ReactNode, RefObject } from 'react';
 import { z } from 'zod';
 
-import { col, type DataColumn, DataTable } from '../../components/data-table.js';
+import { type DataColumn, DataTable } from '../../components/data-table.js';
 import { toOpts } from '../../components/filter-select.js';
 import { SwitchField } from '../../components/form-dialog.js';
 import { MetricCard, MetricGrid } from '../../components/metric-card.js';
@@ -25,6 +25,7 @@ import { cn } from '../../lib/cn.js';
 import * as F from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
+import { mkCols } from '../_shared-columns.js';
 import { idleEmpty, type NumSpec, RetryNote, SettingsNumDialog } from './_shared.js';
 
 export type ObservabilityWindowMinutes = 15 | 60 | 360 | 1440;
@@ -63,54 +64,29 @@ const pName = (p: ProviderMetric) => (
 const pErr = (p: ProviderMetric) =>
   p.lastError ? txt(p.lastError, 'text-xs text-danger [overflow-wrap:anywhere]', p.lastError) : txt('—');
 
-type Spec<T> = [
-  string,
-  string,
-  string,
-  ((r: T) => ReactNode) | null,
-  ((r: T) => string | number | null) | keyof T | null,
-  number?,
-];
-const mkCols = <T,>(specs: Spec<T>[]): DataColumn<T>[] =>
-  specs.map(([id, header, width, cell, sv, f = 0]) =>
-    col(id, header, cell ?? ((r) => (r as Record<string, ReactNode>)[id]), {
-      width,
-      ...(sv ? { sortValue: typeof sv === 'function' ? sv : (r) => r[sv] as string | number | null } : {}),
-      ...(f & 1 ? { numeric: true } : {}),
-      ...(f & 2 ? { locked: true } : {}),
-    }),
-  );
-
 const SLO_COLS = mkCols<SloStatus>([
-  ['label', 'SLO', 'minmax(160px,1.4fr)', (x) => txt(x.label, 'font-medium text-fg'), 'label', 2],
-  ['target', '目标', '100px', (x) => fmtSlo(x.key, x.target), 'target', 1],
-  ['actual', '实际', '100px', (x) => fmtSlo(x.key, act(x)), act, 1],
-  ['sampleSize', '样本量', '90px', (x) => txt(x.sampleSize), 'sampleSize', 1],
-  ['status', '状态', '96px', sloSt, (x) => (!x.sampleSize || x.ok === null ? 1 : x.ok ? 2 : 0)],
+  ['label', 'SLO', (x) => txt(x.label, 'font-medium text-fg'), '160/1.4', 'L', 'label'],
+  ['target', '目标', (x) => fmtSlo(x.key, x.target), '100', 'N', 'target'],
+  ['actual', '实际', (x) => fmtSlo(x.key, act(x)), '100', 'N', act],
+  ['sampleSize', '样本量', (x) => txt(x.sampleSize), '90', 'N', 'sampleSize'],
+  ['status', '状态', sloSt, '96', '', (x) => (!x.sampleSize || x.ok === null ? 1 : x.ok ? 2 : 0)],
 ]);
 const QUEUE_COLS = mkCols<QueueSnapshot>([
-  [
-    'name',
-    '队列',
-    'minmax(160px,1.4fr)',
-    (q) => txt(q.name, 'font-mono text-xs text-fg [overflow-wrap:anywhere]'),
-    'name',
-    2,
-  ],
-  ['waiting', '等待', '70px', null, 'waiting', 1],
-  ['active', '处理中', '76px', null, 'active', 1],
-  ['completed', '完成', '70px', null, 'completed', 1],
-  ['failed', '失败', '70px', null, 'failed', 1],
-  ['delayed', '延迟', '70px', null, 'delayed', 1],
-  ['oldestWaitingMs', '最老等待', '96px', (q) => F.formatDuration(q.oldestWaitingMs), 'oldestWaitingMs', 1],
+  ['name', '队列', (q) => txt(q.name, 'font-mono text-xs text-fg [overflow-wrap:anywhere]'), '160/1.4', 'L', 'name'],
+  ['waiting', '等待', null, '70', 'N', 'waiting'],
+  ['active', '处理中', null, '76', 'N', 'active'],
+  ['completed', '完成', null, '70', 'N', 'completed'],
+  ['failed', '失败', null, '70', 'N', 'failed'],
+  ['delayed', '延迟', null, '70', 'N', 'delayed'],
+  ['oldestWaitingMs', '最老等待', (q) => F.formatDuration(q.oldestWaitingMs), '96', 'N', 'oldestWaitingMs'],
 ]);
 const PROVIDER_COLS = mkCols<ProviderMetric>([
-  ['name', '供应商', 'minmax(150px,1.2fr)', pName, 'name', 2],
-  ['priority', '优先级', '76px', null, 'priority', 1],
-  ['requests', '请求', '76px', null, 'requests', 1],
-  ['errorRate', '错误率', '84px', (p) => (p.requests ? F.formatPercent(p.errorRate) : txt('无数据')), 'errorRate', 1],
-  ['cost', '成本', '88px', (p) => F.formatCost(p.costUsd), 'costUsd', 1],
-  ['lastError', '最近错误', 'minmax(140px,1.4fr)', pErr, null],
+  ['name', '供应商', pName, '150/1.2', 'L', 'name'],
+  ['priority', '优先级', null, '76', 'N', 'priority'],
+  ['requests', '请求', null, '76', 'N', 'requests'],
+  ['errorRate', '错误率', (p) => (p.requests ? F.formatPercent(p.errorRate) : txt('无数据')), '84', 'N', 'errorRate'],
+  ['cost', '成本', (p) => F.formatCost(p.costUsd), '88', 'N', 'costUsd'],
+  ['lastError', '最近错误', pErr, '140/1.4'],
 ]);
 
 const LINK =

@@ -7,7 +7,7 @@ import {
 } from '@agentport/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { KeyRound, Plus, ShieldCheck } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { z } from 'zod';
 
@@ -27,7 +27,8 @@ import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
-import { AccountCombobox, mkCols } from './budgets.js';
+import { mkCols } from '../_shared-columns.js';
+import { AccountCombobox } from './budgets.js';
 
 const KIND_LABEL: Record<ResourceKind, string> = {
   knowledge_base: '知识库',
@@ -61,10 +62,10 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
   const focus = useTriggerFocus();
   const [adding, setAdding] = useState(false);
   const [revoking, setRevoking] = useState<ResourceGrant | null>(null);
-  const cache = useRef(new Map<string, GovernanceResource>());
+  const [picked, setPicked] = useState<{ key: string; item: GovernanceResource } | null>(null);
   const items = resources.data ?? [];
-  for (const item of items) cache.current.set(`${kind}:${item.id}`, item);
-  const selected = items.find((i) => i.id === resourceId) ?? cache.current.get(`${kind}:${resourceId}`) ?? null;
+  const selected =
+    items.find((i) => i.id === resourceId) ?? (picked?.key === `${kind}:${resourceId}` ? picked.item : null);
   const notFound = resources.isSuccess && !resources.hasNextPage && !settled && resourceId.length > 0 && !selected;
   const selectedName = selected?.name ?? resourceId;
   const grantRows = grants.data ?? [];
@@ -146,7 +147,11 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
             label="搜索资源"
             placeholder="搜索资源名称…"
             value={query}
-            onChange={(next) => go({ resourceQ: next || undefined })}
+            onChange={(next) => {
+              if (selected && picked?.key !== `${kind}:${resourceId}`)
+                setPicked({ key: `${kind}:${resourceId}`, item: selected });
+              go({ resourceQ: next || undefined });
+            }}
           />
         </div>
         <nav
@@ -165,7 +170,10 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
                 key={item.id}
                 type="button"
                 aria-current={active ? 'true' : undefined}
-                onClick={() => go({ resourceId: item.id })}
+                onClick={() => {
+                  setPicked({ key: `${kind}:${item.id}`, item });
+                  go({ resourceId: item.id });
+                }}
                 className={cn(
                   'flex min-w-0 flex-col gap-0.5 rounded-item px-2.5 py-2 text-left transition-colors duration-150 ease-out-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   active ? 'bg-selected text-fg' : 'text-fg hover:bg-hover',

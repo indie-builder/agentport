@@ -20,7 +20,7 @@ import { can } from '../lib/access.js';
 import { errorMessage, type OverviewAgentRow } from '../lib/api.js';
 import { downloadBlob } from '../lib/browser-files.js';
 import { toCsv } from '../lib/csv.js';
-import { focusOf } from '../lib/dialog-guard.js';
+import { useTriggerFocus } from '../lib/dialog-guard.js';
 import * as F from '../lib/format.js';
 import { judgeQueue } from '../lib/health.js';
 import * as Q from '../lib/queries.js';
@@ -272,11 +272,9 @@ export function OverviewPage() {
   const [sloOpen, setSloOpen] = useState(false);
   const [smokeOpen, setSmokeOpen] = useState(false);
   const [smokeTick, setSmokeTick] = useState(0);
-  const [retRef, sloRef, smokeRef] = [
-    useRef<HTMLButtonElement>(null),
-    useRef<HTMLButtonElement>(null),
-    useRef<HTMLButtonElement>(null),
-  ];
+  const retFocus = useTriggerFocus();
+  const sloRef = useRef<HTMLButtonElement>(null);
+  const smokeRef = useRef<HTMLButtonElement>(null);
   const fetching = useIsFetching({ predicate: (q) => HEALTH_KEYS.has(String(q.queryKey[0])) }) > 0;
 
   const err = canOv && ov.isError ? ov.error : null;
@@ -304,7 +302,7 @@ export function OverviewPage() {
 
   const actions =
     section === 'overview' ? (
-      <Button ref={retRef} variant="outline" onClick={() => setRetOpen(true)}>
+      <Button ref={retFocus.capture} variant="outline" onClick={() => setRetOpen(true)}>
         数据保留
       </Button>
     ) : section === 'observability' ? (
@@ -471,7 +469,7 @@ export function OverviewPage() {
                   open={retOpen}
                   onOpenChange={setRetOpen}
                   canManage={Boolean(canMgr)}
-                  finalFocus={focusOf(retRef)}
+                  finalFocus={retFocus.finalFocus}
                 />
               </>
             )}

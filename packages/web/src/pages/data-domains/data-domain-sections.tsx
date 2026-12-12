@@ -441,11 +441,9 @@ export function QueryLogsSection(p: { id: string; search: DetailSearch; patch: P
 
 export function EnrichmentSection(p: { id: string; readyVersions: Api.DataDomainVersion[]; canBuild: boolean }) {
   const canReadKb = can(useQuery(Q.meQuery).data, 'knowledge.read');
-  const [kbs, proposals, enrich] = [
-    Q.useKnowledgeBases(p.canBuild && canReadKb),
-    Q.useDataDomainEnrichmentProposals(p.id),
-    Q.useEnrichDataDomain(),
-  ];
+  const kbs = Q.useKnowledgeBases(p.canBuild && canReadKb);
+  const proposals = Q.useDataDomainEnrichmentProposals(p.id);
+  const enrich = Q.useEnrichDataDomain();
   const [viewing, setViewing] = useState<string | null>(null);
   const [deciding, setDeciding] = useState(false);
   const [kbAnchor, setKbAnchor] = useState<HTMLDivElement | null>(null);

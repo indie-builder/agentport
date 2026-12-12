@@ -1,8 +1,9 @@
+import { isRecord } from '@agentport/core/record';
 import type * as S from '@agentport/shared';
-import { type QueryClient, useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { type QueryClient, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { AgentSummary } from '../api.js';
-import { type ApiClient, rpc } from '../orpc.js';
+import { type ApiClient, ApiError, rpc } from '../orpc.js';
 import * as F from './_factory.js';
 import { agentDetailQuery, agentsBrowseInfiniteQuery, agentsQuery, agentTagsQuery } from './preload.js';
 
@@ -31,9 +32,63 @@ type AG = ApiClient['agents'];
 type AgentRef = Awaited<ReturnType<AG['reference']>>;
 type AgentWriteResult = Awaited<ReturnType<AG['update']>>;
 type AgentMemberList = Awaited<ReturnType<AG['members']>>;
+export type ScopedBeforeInput<K extends string> =
+  string | ({ [P in K]: string } & { before?: string | null | undefined });
+
 const a = rpc.agents;
 const m = rpc.memory;
 const mr = rpc.memoryReviews;
+
+export function patchAgentSummary(agent: AgentSummary, id: string, input: S.AgentPatch): AgentSummary {
+  if (agent.id !== id) return agent;
+  const { effort: _effort, ...summaryPatch } = input;
+  return { ...agent, ...summaryPatch };
+}
+
+export function matchesAgentBrowseFilters(
+  agent: Pick<AgentSummary, 'name' | 'slug' | 'description' | 'tags' | 'isFavorite'>,
+  filters?: Record<string, unknown>,
+): boolean {
+  if (!filters) return true;
+  if (typeof filters.status === 'string' && filters.status !== 'active') return false;
+  if (filters.favorite === true || filters.favorite === 'true') return Boolean(agent.isFavorite);
+  if (typeof filters.tag === 'string' && filters.tag && !agent.tags?.includes(filters.tag)) return false;
+  if (typeof filters.q === 'string' && filters.q.trim()) {
+    const query = filters.q.trim().toLowerCase();
+    const haystack = `${agent.name} ${agent.slug ?? ''} ${agent.description}`.toLowerCase();
+    if (!haystack.includes(query)) return false;
+  }
+  return true;
+}
+
+export function prependAgentToBrowsePages(
+  pagesData: F.CursorPages<AgentSummary> | undefined,
+  agent: AgentSummary,
+  filters?: Record<string, unknown>,
+): F.CursorPages<AgentSummary> | undefined {
+  if (!pagesData?.pages.length || !matchesAgentBrowseFilters(agent, filters)) return pagesData;
+  const firstPage = pagesData.pages[0];
+  if (!firstPage || pagesData.pages.some((page) => page.items.some((item) => item.id === agent.id))) return pagesData;
+  return {
+    ...pagesData,
+    pages: [{ ...firstPage, items: [agent, ...firstPage.items] }, ...pagesData.pages.slice(1)],
+  };
+}
+
+export function buildScopedDeleteParams<K extends 'name' | 'slug'>(
+  id: string,
+  key: K,
+  input: ScopedBeforeInput<K>,
+): { params: { id: string } & Record<K, string>; body?: { before?: string | null | undefined } } {
+  if (typeof input === 'string') {
+    return { params: { id, [key]: input } as { id: string } & Record<K, string> };
+  }
+  const value = (input as Record<K, string>)[key];
+  return {
+    params: { id, [key]: value } as { id: string } & Record<K, string>,
+    ...(input.before !== undefined ? { body: { before: input.before } } : {}),
+  };
+}
 
 export const agentStatsQuery = (id: string, days: number) =>
   F.qO(
@@ -128,23 +183,37 @@ export const useTrialAgent = F.pFieldM('id', 'prompt', a.trial, [F.RUNS_QUERY_KE
 export const useCreateAgent = F.bodyM(a.create, [AK.all, AK.tags, F.OVERVIEW_QUERY_KEY]);
 export const useDuplicateAgent = F.asIdBodyM('id', a.duplicate, (c, agent) => {
   F.inv(c, AK.all, F.OVERVIEW_QUERY_KEY);
-  c.setQueryData<AgentRef>(AK.all, (p) => p && { ...p, items: [...p.items, { ...agent, isFavorite: false }] });
+  const summary: AgentSummary = { ...agent, isFavorite: false };
+  c.setQueryData<AgentRef>(AK.all, (p) => p && { ...p, items: [...p.items, summary] });
+  for (const [key] of c.getQueriesData<F.CursorPages<AgentSummary>>({ queryKey: AK.browse })) {
+    const filters = isRecord(key[2]) ? key[2] : undefined;
+    c.setQueryData<F.CursorPages<AgentSummary>>(key, (old) => prependAgentToBrowsePages(old, summary, filters));
+  }
 });
-export const useUpdateAgent = () =>
-  F.useOptMut<AgentWriteResult, { id: string; input: S.AgentPatch; expectedUpdatedAt?: string }, AgentRef>(
-    (v) => a.update(F.verBody(v)),
-    AK.all,
-    (old, { id, input }) =>
-      old && {
-        ...old,
-        items: old.items.map((x) => {
-          if (x.id !== id) return x;
-          const next = { ...x, ...input };
-          return { ...next, effort: next.effort ?? undefined };
-        }),
-      },
-    { onSettled: (c, v) => F.inv(c, AK.all, AK.tags, AK.filesAll, AK.detail(v.id), AK.budget(v.id)) },
-  );
+export const useUpdateAgent = () => {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { id: string; input: S.AgentPatch; expectedUpdatedAt?: string }) => a.update(F.verBody(v)),
+    onMutate: async (v) => {
+      await client.cancelQueries({ queryKey: AK.all });
+      const prevAll = client.getQueryData<AgentRef>(AK.all);
+      const prevBrowse = client.getQueriesData<F.CursorPages<AgentSummary>>({ queryKey: AK.browse });
+      const patch = (item: AgentSummary) => patchAgentSummary(item, v.id, v.input);
+      client.setQueryData<AgentRef>(AK.all, (old) => old && { ...old, items: old.items.map(patch) });
+      client.setQueriesData<F.CursorPages<AgentSummary>>({ queryKey: AK.browse }, (old) =>
+        F.mapPages(old, (items) => items.map(patch)),
+      );
+      return { prevAll, prevBrowse };
+    },
+    onError: (_err, _v, ctx) => {
+      if (ctx?.prevAll !== undefined) client.setQueryData<AgentRef>(AK.all, ctx.prevAll);
+      for (const [key, data] of ctx?.prevBrowse ?? []) {
+        if (data !== undefined) client.setQueryData(key, data);
+      }
+    },
+    onSettled: (_data, _err, v) => F.inv(client, AK.all, AK.tags, AK.filesAll, AK.detail(v.id), AK.budget(v.id)),
+  });
+};
 export const useDeleteAgent = F.idM(
   a.delete,
   (c, _, id) => {
@@ -251,16 +320,54 @@ export const useRejectMemoryReview = F.mut(
   [...memReviews, ...memContent],
 );
 export const useCancelMemoryReview = F.pM('runId', rpc.chat.cancelRun, memReviews);
-export const useWriteAgentMemoryFile = F.sIdBodyM('name', a.writeMemory, (id) => (c, file) => {
-  c.setQueryData(AM.file(id, file.name), file);
-  F.inv(c, AM.list(id), AM.file(id), MEM_VERS, MEM_REVS);
+type WriteMemoryInput = { name: string } & Parameters<AG['writeMemory']>[0]['body'];
+type WriteRuleInput = { slug: string } & Parameters<AG['writeRule']>[0]['body'];
+const invMem = (c: QueryClient, id: string) => F.inv(c, AM.list(id), AM.file(id), MEM_VERS, MEM_REVS);
+const staleErr = (onStale: () => void) => ({
+  onError: (e: Error) => {
+    if (e instanceof ApiError && e.code === 'CONFLICT_STALE') onStale();
+  },
 });
-export const useDeleteAgentMemoryFile = F.sIdPM('name', a.deleteMemory, (id) => (c, _, name) => {
-  c.removeQueries({ queryKey: AM.file(id, name) });
-  F.inv(c, AM.list(id), AM.file(id), MEM_VERS, MEM_REVS);
-});
-export const useWriteAgentRule = F.sIdBodyM('slug', a.writeRule, (id) => [AK.rules(id)]);
-export const useDeleteAgentRule = F.sIdPM('slug', a.deleteRule, (id) => [AK.rules(id)]);
+
+export const useWriteAgentMemoryFile = (id: string) => {
+  const client = useQueryClient();
+  return F.useMut(
+    ({ name, ...body }: WriteMemoryInput) => a.writeMemory({ params: { id, name }, body }),
+    (c, file) => {
+      c.setQueryData(AM.file(id, file.name), file);
+      invMem(c, id);
+    },
+    staleErr(() => invMem(client, id)),
+  );
+};
+export const useDeleteAgentMemoryFile = (id: string) => {
+  const client = useQueryClient();
+  return F.useMut<void, ScopedBeforeInput<'name'>>(
+    (v) => a.deleteMemory(buildScopedDeleteParams(id, 'name', v)),
+    (c, _, v) => {
+      const name = typeof v === 'string' ? v : v.name;
+      c.removeQueries({ queryKey: AM.file(id, name) });
+      invMem(c, id);
+    },
+    staleErr(() => invMem(client, id)),
+  );
+};
+export const useWriteAgentRule = (id: string) => {
+  const client = useQueryClient();
+  return F.useMut(
+    ({ slug, ...body }: WriteRuleInput) => a.writeRule({ params: { id, slug }, body }),
+    [AK.rules(id)],
+    staleErr(() => F.inv(client, AK.rules(id))),
+  );
+};
+export const useDeleteAgentRule = (id: string) => {
+  const client = useQueryClient();
+  return F.useMut<void, ScopedBeforeInput<'slug'>>(
+    (v) => a.deleteRule(buildScopedDeleteParams(id, 'slug', v)),
+    [AK.rules(id)],
+    staleErr(() => F.inv(client, AK.rules(id))),
+  );
+};
 export const useWriteAgentOutputStyle = F.sIdBodyM('slug', a.writeOutputStyle, (id) => [AK.outputStyles(id)]);
 export const useUnselectAgentOutputStyle = F.sIdPM('slug', a.unselectOutputStyle, (id) => [AK.outputStyles(id)]);
 export const useDeleteAgentOutputStyle = F.sIdPM('slug', a.deleteOutputStyle, (id) => [AK.outputStyles(id)]);

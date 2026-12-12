@@ -21,16 +21,21 @@ export function CopyButton({
   onCopied?: () => void;
 }) {
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
+  const [prevValue, setPrevValue] = useState(value);
+  if (value !== prevValue) {
+    setPrevValue(value);
+    if (copiedValue !== null) setCopiedValue(null);
+  }
   const [nonce, setNonce] = useState(0);
   const copied = copiedValue === value;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    setCopiedValue((c) => (c === value ? c : null));
-    return () => {
+  useEffect(
+    () => () => {
       if (timer.current !== null) clearTimeout(timer.current);
       timer.current = null;
-    };
-  }, [value]);
+    },
+    [value],
+  );
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(value);

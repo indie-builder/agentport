@@ -139,11 +139,10 @@ function Callout({
   const streaming = useIsStreaming();
   const field = useStateField('visible', props.visible);
   const visible = field.isReactive ? field.value === true || field.value === 'true' : props.visible !== false;
-  const setRef = React.useRef(field.setValue);
-  setRef.current = field.setValue;
+  const hide = React.useEffectEvent(() => field.setValue(false));
   React.useEffect(() => {
     if (!field.isReactive || !visible) return;
-    const t = setTimeout(() => setRef.current(false), 3000);
+    const t = setTimeout(hide, 3000);
     return () => clearTimeout(t);
   }, [field.isReactive, visible]);
   if (!visible) return null;

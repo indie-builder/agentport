@@ -42,12 +42,13 @@ const srcOf = (p: OpenUiBlockProps): Source => ({
   messageId: p.messageId,
   blockKey: p.blockKey,
 });
-const belongsTo = (a: Source, b: Source) =>
+
+export const belongsTo = (a: Source, b: Source) =>
   (a.conversationId === undefined || a.conversationId === b.conversationId) &&
   (a.blockKey === undefined || a.blockKey === b.blockKey) &&
   (a.messageId === undefined || a.messageId === b.messageId);
 
-function deepEqual(a: unknown, b: unknown): boolean {
+export function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false;
   if (Array.isArray(a) || Array.isArray(b))
@@ -59,7 +60,10 @@ function deepEqual(a: unknown, b: unknown): boolean {
   );
 }
 
-function mergeHydratedWithDefaults(hydrated: Record<string, unknown> | undefined, defaults: Record<string, unknown>) {
+export function mergeHydratedWithDefaults(
+  hydrated: Record<string, unknown> | undefined,
+  defaults: Record<string, unknown>,
+) {
   if (!hydrated) return Object.keys(defaults).length ? { ...defaults } : undefined;
   const out: Record<string, unknown> = { ...defaults, ...hydrated };
   for (const [k, hVal] of Object.entries(hydrated)) {
@@ -69,7 +73,100 @@ function mergeHydratedWithDefaults(hydrated: Record<string, unknown> | undefined
   return out;
 }
 
+export function isHydrationSnapshot(
+  state: Record<string, unknown>,
+  hydrated: Record<string, unknown> | undefined,
+  declared: Record<string, unknown>,
+  defaults: Record<string, unknown>,
+  committed: boolean,
+): boolean {
+  return Object.entries(state).every(([k, v]) => {
+    const hVal = hydrated?.[k];
+    if (k.startsWith('$'))
+      return committed
+        ? deepEqual(v, hVal !== undefined ? hVal : declared[k])
+        : deepEqual(v, hVal) || deepEqual(v, declared[k]);
+    const dVal = defaults[k];
+    const merged = isRecord(hVal) && isRecord(dVal) ? { ...dVal, ...hVal } : hVal !== undefined ? hVal : dVal;
+    return deepEqual(v, hVal) || deepEqual(v, merged);
+  });
+}
+
+export function filterVisibleDiagnostics(errors: RL.OpenUIError[]): RL.OpenUIError[] {
+  return errors.filter(
+    (e) =>
+      e.severity !== 'warning' &&
+      e.source !== 'query' &&
+      !(e.source === 'mutation' && e.message.includes(APPROVAL_REQUIRED)),
+  );
+}
+
+export function resolveEffectiveProgram(
+  activeProgram: string,
+  previousProgram: string | undefined,
+  streaming: boolean,
+): string {
+  const trimmed = activeProgram.trim();
+  if (!streaming || !previousProgram || !trimmed) return activeProgram;
+  try {
+    const parsed = HAS_ROOT.test(activeProgram) ? previewParser.parse(trimmed) : null;
+    return !hasParsedRoot(parsed) || parsed.meta.unresolved.length > 0
+      ? RL.mergeStatements(previousProgram.trim(), trimmed, 'root')
+      : activeProgram;
+  } catch {
+    return activeProgram;
+  }
+}
+
+function createOpenUiToolProvider(
+  target: BlockRef,
+  onToolCall: (input: OpenUiToolCallInput) => Promise<OpenUiToolResult>,
+  onApprovalRequired: (approvalId: string, toolName: string) => void,
+): { client: RL.McpClientLike; dispose: () => void } {
+  let active = true;
+  return {
+    client: {
+      callTool: async (params: { name: string; arguments?: Record<string, unknown> }) => {
+        const res = await onToolCall({ ...target, toolName: params.name, args: params.arguments ?? {} });
+        if (!active) return { isError: true, content: [{ type: 'text', text: '会话已切换' }] };
+        if (res.status === 'ok') return { content: [], structuredContent: res.data };
+        if (res.status === 'approval_required') {
+          onApprovalRequired(res.approvalId, params.name);
+          throw new Error(`${APPROVAL_REQUIRED}${params.name}`);
+        }
+        return { isError: true, content: [{ type: 'text', text: res.error }] };
+      },
+    },
+    dispose: () => {
+      active = false;
+    },
+  };
+}
+
 export function OpenUiBlock(props: OpenUiBlockProps) {
+  const scopeKey = `${props.conversationId ?? ''}::${props.blockKey ?? ''}`;
+  return <OpenUiBlockScope key={scopeKey} {...props} />;
+}
+
+function OpenUiBlockScope(props: OpenUiBlockProps) {
+  const normMsgId = props.messageId || undefined;
+  const [messageEpoch, setMessageEpoch] = React.useState(0);
+  const trackedMsgIdRef = React.useRef(normMsgId);
+
+  React.useLayoutEffect(() => {
+    const prev = trackedMsgIdRef.current;
+    if (prev !== undefined && normMsgId !== prev) {
+      trackedMsgIdRef.current = normMsgId;
+      setMessageEpoch((n) => n + 1);
+    } else if (prev === undefined && normMsgId !== undefined) {
+      trackedMsgIdRef.current = normMsgId;
+    }
+  }, [normMsgId]);
+
+  return <OpenUiBlockInner key={messageEpoch} {...props} />;
+}
+
+function OpenUiBlockInner(props: OpenUiBlockProps) {
   const {
     program,
     previousProgram,
@@ -80,11 +177,7 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
     blockKey,
     onToolCall,
   } = props;
-  const normMsgId = messageId || undefined;
 
-  const [identity, setIdentity] = React.useState(() => ({ conversationId, messageId: normMsgId }));
-  const [rendererKey, setRendererKey] = React.useState(0);
-  const [syncEpoch, setSyncEpoch] = React.useState(0);
   const [approvals, setApprovals] = React.useState<Array<{ approvalId: string; toolName: string }>>([]);
   const [approved, setApproved] = React.useState<ReadonlySet<string>>(new Set());
   const [saveError, setSaveError] = React.useState<{ error: unknown; state: Record<string, unknown> } | null>(null);
@@ -92,9 +185,10 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
   const [hydrated, setHydrated] = React.useState(() => initialState);
   const [actionBlocked, setActionBlocked] = React.useState(false);
 
-  const refs = React.useRef({
-    props,
-    epoch: 0,
+  const propsRef = React.useRef(props);
+  const boundMessageIdRef = React.useRef<string | undefined>(props.messageId || undefined);
+  const mountedRef = React.useRef(true);
+  const stateRef = React.useRef({
     pending: null as PendingSave | null,
     inFlight: null as Promise<void> | null,
     interacted: false,
@@ -106,80 +200,58 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
     lastSynced: (hydrated ?? null) as Record<string, unknown> | null,
     declared: {} as Record<string, unknown>,
     timer: null as ReturnType<typeof setTimeout> | null,
-    mounted: true,
     flush: () => Promise.resolve(),
     dispatching: false,
     reported: null as string | null,
   });
-  const appliedRendererKey = React.useRef(0);
+
   const clearTimer = React.useCallback(() => {
-    if (refs.current.timer !== null) {
-      clearTimeout(refs.current.timer);
-      refs.current.timer = null;
+    if (stateRef.current.timer !== null) {
+      clearTimeout(stateRef.current.timer);
+      stateRef.current.timer = null;
     }
   }, []);
 
-  const identityChanged =
-    identity.conversationId !== conversationId ||
-    (identity.messageId !== undefined && normMsgId !== undefined && identity.messageId !== normMsgId);
-  if (identityChanged) {
-    setIdentity({ conversationId, messageId: normMsgId });
-    setRendererKey((k) => k + 1);
-    setHydrated(initialState);
-    setApprovals([]);
-    setApproved(new Set());
-    setDiagnostics([]);
-    setSaveError(null);
-    setActionBlocked(false);
-  } else if (identity.messageId === undefined && normMsgId !== undefined) {
-    setIdentity({ conversationId, messageId: normMsgId });
-  }
-  if (actionBlocked && messageId) setActionBlocked(false);
+  const syncBus = React.useMemo(() => {
+    let epoch = 0;
+    const listeners = new Set<() => void>();
+    return {
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getSnapshot: () => epoch,
+      bump: () => {
+        epoch += 1;
+        for (const listener of listeners) listener();
+      },
+    };
+  }, []);
 
   React.useLayoutEffect(() => {
-    if (appliedRendererKey.current === rendererKey) return;
-    appliedRendererKey.current = rendererKey;
-    clearTimer();
-    Object.assign(refs.current, {
-      epoch: refs.current.epoch + 1,
-      pending: null,
-      inFlight: null,
-      interacted: false,
-      dispatching: false,
-      reported: null,
-      declared: {},
-      defaults: {},
-      committed: false,
-      prevHydrated: hydrated,
-      latestState: hydrated ?? {},
-      lastSynced: hydrated ?? null,
-    });
-  }, [rendererKey, hydrated, clearTimer]);
-
-  React.useLayoutEffect(() => {
-    const s = refs.current;
+    const s = stateRef.current;
     if (hydrated === undefined && initialState !== undefined && !s.interacted && !s.pending && !s.inFlight)
       setHydrated(initialState);
-  }, [hydrated, initialState, rendererKey]);
+  }, [hydrated, initialState]);
 
   React.useLayoutEffect(() => {
-    const s = refs.current;
+    const s = stateRef.current;
     if (s.prevHydrated === hydrated) return;
     s.prevHydrated = hydrated;
     s.committed = false;
     const synced = mergeHydratedWithDefaults(hydrated, s.defaults);
     s.latestState = synced ?? {};
     s.lastSynced = synced ?? null;
-  }, [hydrated, rendererKey]);
+  }, [hydrated]);
 
   React.useLayoutEffect(() => {
-    if (refs.current.reported !== null && refs.current.reported !== program) refs.current.reported = null;
+    if (stateRef.current.reported !== null && stateRef.current.reported !== program) stateRef.current.reported = null;
   }, [program]);
 
   React.useEffect(() => {
-    refs.current.committed = true;
-    if (hydrated !== undefined) setSyncEpoch((n) => n + 1);
-  }, [hydrated, rendererKey]);
+    stateRef.current.committed = true;
+    if (hydrated !== undefined) syncBus.bump();
+  }, [hydrated, syncBus]);
 
   const runDefaultSync = React.useCallback((fn: () => void, entry?: DefaultSyncEntry) => {
     if (entry) {
@@ -187,26 +259,30 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
         entry.componentType === undefined
           ? { value: entry.value }
           : { value: entry.value, componentType: entry.componentType };
-      const prev = entry.formName ? refs.current.defaults[entry.formName] : undefined;
+      const prev = entry.formName ? stateRef.current.defaults[entry.formName] : undefined;
       if (entry.formName)
-        refs.current.defaults[entry.formName] = { ...(isRecord(prev) ? prev : {}), [entry.name]: wrapped };
-      else refs.current.defaults[entry.name] = wrapped;
+        stateRef.current.defaults[entry.formName] = { ...(isRecord(prev) ? prev : {}), [entry.name]: wrapped };
+      else stateRef.current.defaults[entry.name] = wrapped;
     }
-    refs.current.syncDepth += 1;
+    stateRef.current.syncDepth += 1;
     try {
       fn();
     } finally {
-      refs.current.syncDepth -= 1;
+      stateRef.current.syncDepth -= 1;
     }
   }, []);
-  const defaultSyncCtx = React.useMemo(() => ({ runDefaultSync, syncEpoch }), [runDefaultSync, syncEpoch]);
+
+  const defaultSyncCtx = React.useMemo(
+    () => ({ runDefaultSync, subscribeSync: syncBus.subscribe, getSyncEpoch: syncBus.getSnapshot }),
+    [runDefaultSync, syncBus],
+  );
 
   const flush = React.useCallback((): Promise<void> => {
     clearTimer();
-    const s = refs.current;
+    const s = stateRef.current;
     const p = s.pending;
     if (!p) return s.inFlight ?? Promise.resolve();
-    const cur = srcOf(s.props);
+    const cur = srcOf(propsRef.current);
     const same = belongsTo(p.source, cur);
     const target: Source = same
       ? {
@@ -215,7 +291,7 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
           blockKey: p.source.blockKey ?? cur.blockKey,
         }
       : p.source;
-    const save = s.props.onSaveState;
+    const save = propsRef.current.onSaveState;
     if (!isComplete(target) || !save) {
       if (!same || !save) s.pending = null;
       return s.inFlight ?? Promise.resolve();
@@ -226,22 +302,17 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
     }
     s.pending = null;
     s.interacted = true;
-    const epoch = s.epoch;
     const saving = (async () => {
       try {
         await save({ ...target, state: p.state });
-        if (s.epoch !== epoch) return;
         s.lastSynced = p.state;
-        if (s.mounted) setSaveError(null);
+        if (mountedRef.current) setSaveError(null);
       } catch (error) {
-        if (s.epoch !== epoch) return;
         if (!s.pending) s.pending = { state: p.state, source: target, failed: true };
-        if (s.mounted) setSaveError({ error, state: p.state });
+        if (mountedRef.current) setSaveError({ error, state: p.state });
       } finally {
-        if (s.epoch === epoch) {
-          s.inFlight = null;
-          if (s.pending && !s.pending.failed) void s.flush();
-        }
+        s.inFlight = null;
+        if (mountedRef.current && s.pending && !s.pending.failed) void s.flush();
       }
     })();
     s.inFlight = saving;
@@ -249,12 +320,18 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
   }, [clearTimer]);
 
   React.useLayoutEffect(() => {
-    refs.current.props = props;
-    refs.current.flush = flush;
+    const normMsgId = props.messageId || undefined;
+    if (boundMessageIdRef.current === undefined || normMsgId === boundMessageIdRef.current) {
+      if (boundMessageIdRef.current === undefined && normMsgId !== undefined) {
+        boundMessageIdRef.current = normMsgId;
+      }
+      propsRef.current = props;
+    }
+    stateRef.current.flush = flush;
   });
 
   const drainFlush = React.useCallback(async () => {
-    const s = refs.current;
+    const s = stateRef.current;
     while (true) {
       const p = s.inFlight ?? (s.pending && !s.pending.failed ? flush() : null);
       if (!s.inFlight) return;
@@ -263,12 +340,11 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
   }, [flush]);
 
   React.useEffect(() => {
-    const s = refs.current;
-    s.mounted = true;
+    mountedRef.current = true;
     const onHidden = () => document.visibilityState === 'hidden' && void flush();
     document.addEventListener('visibilitychange', onHidden);
     return () => {
-      s.mounted = false;
+      mountedRef.current = false;
       document.removeEventListener('visibilitychange', onHidden);
       void flush();
     };
@@ -278,24 +354,13 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
     if (conversationId && messageId && blockKey !== undefined) void flush();
   }, [conversationId, messageId, blockKey, flush]);
 
-  const isHydrationSnapshot = (state: Record<string, unknown>) => {
-    const s = refs.current;
-    return Object.entries(state).every(([k, v]) => {
-      const hVal = hydrated?.[k];
-      if (k.startsWith('$'))
-        return s.committed
-          ? deepEqual(v, hVal !== undefined ? hVal : s.declared[k])
-          : deepEqual(v, hVal) || deepEqual(v, s.declared[k]);
-      const dVal = s.defaults[k];
-      const merged = isRecord(hVal) && isRecord(dVal) ? { ...dVal, ...hVal } : hVal !== undefined ? hVal : dVal;
-      return deepEqual(v, hVal) || deepEqual(v, merged);
-    });
-  };
-
   const handleState = (state: Record<string, unknown>) => {
-    const s = refs.current;
+    const s = stateRef.current;
     s.latestState = state;
-    if (s.syncDepth > 0 || (!s.interacted && isHydrationSnapshot(state))) {
+    if (
+      s.syncDepth > 0 ||
+      (!s.interacted && isHydrationSnapshot(state, hydrated, s.declared, s.defaults, s.committed))
+    ) {
       if (!s.pending && !s.inFlight) s.lastSynced = state;
       else if (s.pending && !s.pending.failed) s.pending = { state, source: s.pending.source };
       return;
@@ -306,52 +371,35 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
       if (s.pending && !s.pending.failed) s.pending = null;
       return;
     }
-    s.pending = { state, source: srcOf(s.props) };
+    s.pending = { state, source: srcOf(propsRef.current) };
     clearTimer();
     s.timer = setTimeout(() => void flush(), 400);
   };
 
-  const callTool = React.useCallback(async (params: { name: string; arguments?: Record<string, unknown> }) => {
-    const s = refs.current;
-    const src = srcOf(s.props);
-    const handler = s.props.onToolCall;
-    if (!isComplete(src) || !handler) throw new Error('这一轮界面还没保存，暂时无法查询数据；请等本轮结束后重试');
-    const epoch = s.epoch;
-    const res = await handler({ ...src, toolName: params.name, args: params.arguments ?? {} });
-    if (s.epoch !== epoch) return { isError: true, content: [{ type: 'text', text: '会话已切换' }] };
-    if (res.status === 'ok') return { content: [], structuredContent: res.data };
-    if (res.status === 'approval_required') {
-      setApproved((p) => (p.has(res.approvalId) ? new Set([...p].filter((id) => id !== res.approvalId)) : p));
-      setApprovals((p) =>
-        p.some((x) => x.approvalId === res.approvalId)
-          ? p
-          : [...p, { approvalId: res.approvalId, toolName: params.name }],
-      );
-      throw new Error(`${APPROVAL_REQUIRED}${params.name}`);
-    }
-    return { isError: true, content: [{ type: 'text', text: res.error }] };
+  const handleApprovalRequired = React.useCallback((approvalId: string, toolName: string) => {
+    setApproved((p) => (p.has(approvalId) ? new Set([...p].filter((id) => id !== approvalId)) : p));
+    setApprovals((p) => (p.some((x) => x.approvalId === approvalId) ? p : [...p, { approvalId, toolName }]));
   }, []);
 
-  const toolProvider = React.useMemo<RL.McpClientLike | null>(
-    () => (onToolCall && conversationId && messageId && blockKey !== undefined ? { callTool } : null),
-    [onToolCall, conversationId, messageId, blockKey, callTool],
-  );
+  const toolProviderEntry = React.useMemo(() => {
+    if (!onToolCall || !conversationId || !messageId || blockKey === undefined) return null;
+    return createOpenUiToolProvider({ conversationId, messageId, blockKey }, onToolCall, handleApprovalRequired);
+  }, [onToolCall, conversationId, messageId, blockKey, handleApprovalRequired]);
+
+  React.useEffect(() => {
+    const entry = toolProviderEntry;
+    return () => entry?.dispose();
+  }, [toolProviderEntry]);
+
+  const toolProvider = toolProviderEntry?.client ?? null;
 
   const deferredProgram = React.useDeferredValue(program);
   const activeProgram = streaming ? deferredProgram : program;
 
-  const effectiveProgram = React.useMemo(() => {
-    const trimmed = activeProgram.trim();
-    if (!streaming || !previousProgram || !trimmed) return activeProgram;
-    try {
-      const parsed = HAS_ROOT.test(activeProgram) ? previewParser.parse(trimmed) : null;
-      return !hasParsedRoot(parsed) || parsed.meta.unresolved.length > 0
-        ? RL.mergeStatements(previousProgram.trim(), trimmed, 'root')
-        : activeProgram;
-    } catch {
-      return activeProgram;
-    }
-  }, [activeProgram, streaming, previousProgram]);
+  const effectiveProgram = React.useMemo(
+    () => resolveEffectiveProgram(activeProgram, previousProgram, streaming),
+    [activeProgram, streaming, previousProgram],
+  );
 
   const handleAction = (e: {
     type: string;
@@ -367,9 +415,9 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
       return;
     }
     if (e.type !== 'continue_conversation' || !e.humanFriendlyMessage) return;
-    const s = refs.current;
+    const s = stateRef.current;
     if (!messageId || blockKey === undefined) {
-      if (s.props.onAction) setActionBlocked(true);
+      if (propsRef.current.onAction) setActionBlocked(true);
       return;
     }
     if (s.dispatching) return;
@@ -391,23 +439,23 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
       blockKey,
     };
     if ((!s.pending || s.pending.failed) && !s.inFlight) {
-      s.props.onAction?.(payload);
+      propsRef.current.onAction?.(payload);
       return;
     }
-    const epoch = s.epoch;
     s.dispatching = true;
     void drainFlush().finally(() => {
-      if (refs.current.epoch !== epoch) return;
-      refs.current.dispatching = false;
-      if (refs.current.mounted) refs.current.props.onAction?.(payload);
+      if (!mountedRef.current) return;
+      stateRef.current.dispatching = false;
+      propsRef.current.onAction?.(payload);
     });
   };
+
+  const showActionBlocked = actionBlocked && !messageId;
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <DefaultSyncContext.Provider value={defaultSyncCtx}>
         <RL.Renderer.Root
-          key={rendererKey}
           response={effectiveProgram}
           library={openUiLibrary}
           isStreaming={streaming}
@@ -417,22 +465,13 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
           {...(toolProvider ? { toolProvider } : {})}
           onStateUpdate={handleState}
           onParseResult={(result: RL.ParseResult | null) => {
-            const s = refs.current;
+            const s = stateRef.current;
             s.declared = result?.stateDeclarations ?? {};
-            if (streaming || !s.props.onInvalid || hasParsedRoot(result) || s.reported === program) return;
+            if (streaming || !propsRef.current.onInvalid || hasParsedRoot(result) || s.reported === program) return;
             s.reported = program;
-            s.props.onInvalid(program);
+            propsRef.current.onInvalid(program);
           }}
-          onError={(errs) =>
-            setDiagnostics(
-              errs.filter(
-                (e) =>
-                  e.severity !== 'warning' &&
-                  e.source !== 'query' &&
-                  !(e.source === 'mutation' && e.message.includes(APPROVAL_REQUIRED)),
-              ),
-            )
-          }
+          onError={(errs) => setDiagnostics(filterVisibleDiagnostics(errs))}
           onAction={handleAction}
         >
           <RL.Renderer.DefaultContent />
@@ -450,12 +489,9 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
               approved={approved}
               {...(conversationId === undefined ? {} : { conversationId })}
               onApprove={async (approvalId) => {
-                const s = refs.current;
-                if (!s.props.onApprove) return;
-                const epoch = s.epoch;
-                await s.props.onApprove({ conversationId: conversationId ?? '', approvalId });
-                if (refs.current.epoch === epoch && refs.current.mounted)
-                  setApproved((p) => new Set(p).add(approvalId));
+                if (!propsRef.current.onApprove) return;
+                await propsRef.current.onApprove({ conversationId: conversationId ?? '', approvalId });
+                if (mountedRef.current) setApproved((p) => new Set(p).add(approvalId));
               }}
             />
           ) : null}
@@ -466,10 +502,10 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
       </DefaultSyncContext.Provider>
       {!streaming && !messageId && Boolean(props.onAction) ? (
         <p
-          role={actionBlocked ? 'alert' : 'status'}
-          className={`text-xs ${actionBlocked ? 'text-warning' : 'text-muted-foreground'}`}
+          role={showActionBlocked ? 'alert' : 'status'}
+          className={`text-xs ${showActionBlocked ? 'text-warning' : 'text-muted-foreground'}`}
         >
-          {actionBlocked
+          {showActionBlocked
             ? '这一轮界面还没保存，刚才的操作没有提交；请等待连接恢复或刷新会话后重试。'
             : '这一轮界面还没保存，暂时无法提交操作；请等待连接恢复或刷新会话后重试。'}
         </p>
@@ -479,8 +515,8 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
           error={saveError.error}
           title="界面状态没有保存"
           onRetry={() => {
-            const s = refs.current;
-            if (!s.pending || s.pending.failed) s.pending = { state: saveError.state, source: srcOf(s.props) };
+            const s = stateRef.current;
+            if (!s.pending || s.pending.failed) s.pending = { state: saveError.state, source: srcOf(propsRef.current) };
             void flush();
           }}
         />

@@ -1,6 +1,6 @@
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Plus, Trash2 } from 'lucide-react';
-import { type ComponentProps, type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type ComponentProps, type ReactNode, useId, useState } from 'react';
 import { Controller, type DefaultValues, type FieldPath, type FieldValues, type UseFormReturn } from 'react-hook-form';
 import type { z } from 'zod';
 
@@ -42,8 +42,8 @@ export type MarkdownFileCrudPanelProps<TItem extends MarkdownFileItem, TValues e
   schema: z.ZodType<TValues, TValues>;
   emptyValues: DefaultValues<TValues>;
   toFormValues: (item: TItem) => DefaultValues<TValues>;
-  onSave: (values: TValues, ctx: { creating: boolean; current: TItem | null }) => Promise<TItem>;
-  onDelete?: ((item: TItem) => Promise<unknown>) | undefined;
+  onSave: (values: TValues, ctx: { creating: boolean; current: TItem | null; loaded: TItem | null }) => Promise<TItem>;
+  onDelete?: ((item: TItem, ctx: { loaded: TItem | null }) => Promise<unknown>) | undefined;
   deleteConfirm?: ((item: TItem) => { title: string; description: string }) | undefined;
   canDelete?: ((item: TItem) => boolean) | undefined;
   renderFields?: (
@@ -61,37 +61,36 @@ const NAV_BTN =
 export function MarkdownFileCrudPanel<TItem extends MarkdownFileItem, TValues extends FieldValues>(
   p: MarkdownFileCrudPanelProps<TItem, TValues>,
 ) {
+  if (p.isPending) return <LoadingState rows={2} />;
+  if (p.items === undefined) return <ErrorState error={p.error} onRetry={p.onRetry} />;
+  return <MarkdownFileCrudInner {...p} items={p.items} />;
+}
+
+function MarkdownFileCrudInner<TItem extends MarkdownFileItem, TValues extends FieldValues>(
+  p: MarkdownFileCrudPanelProps<TItem, TValues> & { items: readonly TItem[] },
+) {
   const canWrite = p.canWrite ?? true;
   const contentId = useId();
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const initial = (p.preferredKey ? p.items.find((it) => it.key === p.preferredKey) : undefined) ?? p.items[0];
+  const [selectedKey, setSelectedKey] = useState<string | null>(initial?.key ?? null);
+  const [loaded, setLoaded] = useState<TItem | null>(initial ?? null);
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmAction, setConfirmAction] = useState<GuardAction<TItem> | null>(null);
-  const autoSelected = useRef(false);
 
-  const form = useZodForm(p.schema, { defaultValues: p.emptyValues });
+  const form = useZodForm(p.schema, { defaultValues: initial ? p.toFormValues(initial) : p.emptyValues });
   const dirty = form.formState.isDirty;
   const pending = saving || deleting || Boolean(p.extraPending);
   const disabled = pending || !canWrite;
-  const { items, preferredKey, toFormValues } = p;
-  const current = items?.find((it) => it.key === selectedKey) ?? null;
+  const current = p.items.find((it) => it.key === selectedKey) ?? null;
 
   useEditStateNotify(dirty, pending, p.onDirtyChange, p.onPendingChange);
-
-  useEffect(() => {
-    if (autoSelected.current || items === undefined) return;
-    autoSelected.current = true;
-    if (selectedKey !== null || creating) return;
-    const first = (preferredKey ? items.find((it) => it.key === preferredKey) : undefined) ?? items[0];
-    if (!first) return;
-    setSelectedKey(first.key);
-    form.reset(toFormValues(first));
-  }, [items, selectedKey, creating, preferredKey, form, toFormValues]);
 
   const applyAction = async (action: GuardAction<TItem>) => {
     if (action.type === 'open') {
       setSelectedKey(action.item.key);
+      setLoaded(action.item);
       setCreating(false);
       form.reset(p.toFormValues(action.item));
       return;
@@ -100,15 +99,17 @@ export function MarkdownFileCrudPanel<TItem extends MarkdownFileItem, TValues ex
     if (action.type === 'create') {
       setCreating(true);
       setSelectedKey(null);
+      setLoaded(null);
       form.reset(p.emptyValues);
       return;
     }
     if (!p.onDelete) return;
     setDeleting(true);
     try {
-      await p.onDelete(action.item);
+      await p.onDelete(action.item, { loaded });
       toastSuccess(`${p.entityLabel}已删除`);
       setSelectedKey(null);
+      setLoaded(null);
       setCreating(false);
       form.reset(p.emptyValues);
     } finally {
@@ -126,8 +127,9 @@ export function MarkdownFileCrudPanel<TItem extends MarkdownFileItem, TValues ex
     if (disabled) return;
     setSaving(true);
     try {
-      const saved = await p.onSave(values, { creating, current });
+      const saved = await p.onSave(values, { creating, current, loaded });
       setSelectedKey(saved.key);
+      setLoaded(saved);
       setCreating(false);
       form.reset(p.toFormValues(saved));
       toastSuccess(`${p.entityLabel}已保存`);
@@ -137,9 +139,6 @@ export function MarkdownFileCrudPanel<TItem extends MarkdownFileItem, TValues ex
       setSaving(false);
     }
   });
-
-  if (p.isPending) return <LoadingState rows={2} />;
-  if (p.items === undefined) return <ErrorState error={p.error} onRetry={p.onRetry} />;
 
   const delMeta =
     confirmAction?.type === 'delete'

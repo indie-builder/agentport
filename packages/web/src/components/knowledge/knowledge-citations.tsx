@@ -249,40 +249,44 @@ export function KnowledgeImage({
   alt: string;
   className: string;
 }) {
-  const [img, setImg] = useState<{ url?: string; err?: string }>({});
+  const reqKey = `${versionId}\0${name}`;
+  const [img, setImg] = useState<{ key: string; url?: string; err?: string } | null>(null);
   useEffect(() => {
     const ac = new AbortController();
     let url: string | null = null;
-    setImg({});
     fetchResponse(api.knowledgeVersionImageUrl(versionId, name), { credentials: 'include', signal: ac.signal })
       .then(async (res) => (res.ok ? res.blob() : Promise.reject(await responseApiError(res))))
       .then(
         (blob) => {
           if (ac.signal.aborted) return;
           url = URL.createObjectURL(blob);
-          setImg({ url });
+          setImg({ key: reqKey, url });
         },
         (e: unknown) => {
           if (!ac.signal.aborted)
-            setImg({ err: e instanceof ApiError && e.status ? httpMsg(e.status, true) : '连不上服务，请稍后重试。' });
+            setImg({
+              key: reqKey,
+              err: e instanceof ApiError && e.status ? httpMsg(e.status, true) : '连不上服务，请稍后重试。',
+            });
         },
       );
     return () => {
       ac.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [versionId, name]);
-  if (img.url)
+  }, [versionId, name, reqKey]);
+  const active = img?.key === reqKey ? img : null;
+  if (active?.url)
     return (
       <img
-        src={img.url}
+        src={active.url}
         alt={alt}
         loading="lazy"
         className={className}
-        onError={() => setImg({ err: '图片已下载但无法显示，请下载原件。' })}
+        onError={() => setImg({ key: reqKey, err: '图片已下载但无法显示，请下载原件。' })}
       />
     );
-  return img.err ? alert(img.err) : null;
+  return active?.err ? alert(active.err) : null;
 }
 
 export const stripImageReferences = (md: string) => md.replace(/!\[[^\]]*\]\(images\/[^)\s]*\)\s*/g, '');

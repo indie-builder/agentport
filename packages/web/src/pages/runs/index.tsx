@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Download, RefreshCw } from 'lucide-react';
-import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useMemo, useState } from 'react';
 
 import {
   col,
@@ -178,7 +178,7 @@ function RunPreviewSheet(p: {
 }
 
 export function RunsPage() {
-  const navigate = useNavigate();
+  const navigate = useNavigate({ from: '/runs/' });
   const location = useLocation();
   const me = useQuery(meQuery);
   const agents = useAgents();
@@ -190,21 +190,18 @@ export function RunsPage() {
   const since = range === 'all' ? undefined : utcWindowStart(Number(range)).toISOString();
   const focus = useTriggerFocus();
   const exportMenu = useRowActionsMenu<true>();
-  const searchRef = useRef(search);
-  searchRef.current = search;
-
   const setFilter = (patch: Partial<typeof search>, replace = false) =>
     navigate({ to: '/runs', search: { ...search, ...patch }, replace });
   const clearAll = () => setFilter({ agent: undefined, status: undefined, trigger: undefined, range: undefined });
   const openPreview = useCallback(
     (id: string, el: HTMLElement) => {
       focus.capture(el);
-      void navigate({ to: '/runs', search: { ...searchRef.current, preview: id }, replace: true });
+      void navigate({ to: '/runs', search: (prev) => ({ ...prev, preview: id }), replace: true });
     },
     [focus, navigate],
   );
   const closePreview = useCallback(
-    () => void navigate({ to: '/runs', search: { ...searchRef.current, preview: undefined }, replace: true }),
+    () => void navigate({ to: '/runs', search: (prev) => ({ ...prev, preview: undefined }), replace: true }),
     [navigate],
   );
 

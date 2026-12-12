@@ -1,6 +1,6 @@
 import { knowledgeAudioMetadataSchema, type KnowledgeDocument } from '@agentport/shared';
 import { FileText, GitCompare, Image, Layers, PanelLeftDashed, Pencil, Plus, Tags, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { CodeBlock } from '../../../components/code-block.js';
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
@@ -63,12 +63,10 @@ export function DocumentViewer(p: {
   const { versions } = useKnowledgeDocumentVersions(doc.id);
   const curVerId = versions.find((v) => v.isCurrent)?.id ?? doc.currentVersionId;
   const [selVerId, setSelVerId] = useState<string | null>(null);
-  const verId = selVerId ?? curVerId;
+  const validSelVerId = selVerId && (!versions.length || versions.some((v) => v.id === selVerId)) ? selVerId : null;
+  const verId = validSelVerId ?? curVerId;
   const selVer = versions.find((v) => v.id === verId);
   const isCurrent = verId !== null && verId === curVerId;
-  useEffect(() => {
-    if (selVerId && versions.length && !versions.some((v) => v.id === selVerId)) setSelVerId(null);
-  }, [selVerId, versions]);
 
   const markdown = useKnowledgeMarkdown(verId);
   const details = useKnowledgeVersionDetails(verId);
@@ -79,6 +77,7 @@ export function DocumentViewer(p: {
   const genSummary = useGenerateKnowledgeDocumentSummary(doc.baseId);
   const genTags = useGenerateKnowledgeDocumentTags(doc.baseId);
   const [tagJobId, setTagJobId] = useState<string | null>(null);
+  const toastedTagJobRef = useRef<string | null>(null);
   const tagJob = useKnowledgeDocumentJob(doc.baseId, doc.id, tagJobId);
   const tagBusy = genTags.isPending || (tagJobId !== null && !isTerminalKnowledgeJob(tagJob.data?.status));
   const toggle = useUpdateKnowledgeChunk(doc.baseId, doc.id, verId);
@@ -106,10 +105,10 @@ export function DocumentViewer(p: {
   const dialog = useDialogClose(p.onClose);
 
   useEffect(() => {
-    if (!tagJobId || !isTerminalKnowledgeJob(tagJob.data?.status)) return;
+    if (!tagJobId || toastedTagJobRef.current === tagJobId || !isTerminalKnowledgeJob(tagJob.data?.status)) return;
+    toastedTagJobRef.current = tagJobId;
     if (tagJob.data?.status === 'succeeded') toastSuccess('标签已生成');
     else toastError(new Error(knowledgeJobErrorText(tagJob.data?.error) ?? '标签生成失败'));
-    setTagJobId(null);
   }, [tagJobId, tagJob.data?.status, tagJob.data?.error]);
 
   return (

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import * as C from '@ui-sdk/react/command';
 import { Search } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import {
   BUILD_MENU,
@@ -55,6 +55,10 @@ export function CommandPalette({
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const composing = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (open) inputRef.current?.focus();
+  }, [open]);
   const dq = useDebouncedValue(query.trim().slice(0, 128), 200);
   const search = useQuery({ ...searchQuery(dq, 5), enabled: open && me?.authenticated === true && dq.length > 0 });
   const searchGroups = SEARCH_KIND_ORDER.map((kind) => ({
@@ -85,6 +89,7 @@ export function CommandPalette({
       <DialogContent
         showCloseButton={false}
         animated={false}
+        initialFocus={() => inputRef.current}
         aria-describedby={undefined}
         className="top-[12%] flex max-h-[min(72vh,36rem)] w-full max-w-[calc(100%-2rem)] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-[36rem]"
       >
@@ -102,7 +107,7 @@ export function CommandPalette({
           <div className="flex shrink-0 items-center gap-2.5 border-b border-line px-4 transition-colors focus-within:border-subtle">
             <Search aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
             <C.CommandInput
-              autoFocus
+              ref={inputRef}
               aria-label="搜索页面或操作"
               placeholder="搜索页面或操作…"
               onCompositionStart={() => {

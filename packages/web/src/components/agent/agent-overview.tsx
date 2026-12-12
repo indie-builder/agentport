@@ -6,7 +6,7 @@ import { Button as PrimitiveButton } from '@ui-sdk/react/button';
 import { createParts } from '@ui-sdk/react/primitive';
 import { createTooltipController } from '@ui-sdk/react/tooltip';
 import { ChevronRight, CircleAlert } from 'lucide-react';
-import { type CSSProperties, type ReactNode, useEffect, useState } from 'react';
+import { type CSSProperties, type ReactNode, useState } from 'react';
 
 import { errorMessage } from '../../lib/api.js';
 import type { AgentInstruction, AgentSection, AgentTab, MemoryView } from '../../lib/detail-tabs.js';
@@ -139,10 +139,13 @@ export function AgentOverview(p: {
   const rules = useQuery({ ...Q.agentRulesQuery(agentId), enabled: canRules });
   const styles = useQuery({ ...Q.agentOutputStylesQuery(agentId), enabled: canStyles });
   const [tooltip] = useState(() => createTooltipController<DailyPoint>());
-  const [days, setDays] = useState<7 | 30 | 90>(() => (p.usageDays === 7 || p.usageDays === 90 ? p.usageDays : 30));
-  useEffect(() => {
-    if (p.usageDays === 7 || p.usageDays === 30 || p.usageDays === 90) setDays(p.usageDays);
-  }, [p.usageDays]);
+  const propDays = p.usageDays === 7 || p.usageDays === 30 || p.usageDays === 90 ? p.usageDays : undefined;
+  const [days, setDays] = useState<7 | 30 | 90>(propDays ?? 30);
+  const [prevPropDays, setPrevPropDays] = useState(propDays);
+  if (propDays !== prevPropDays) {
+    setPrevPropDays(propDays);
+    if (propDays !== undefined) setDays(propDays);
+  }
 
   const stats = useQuery({ ...Q.agentStatsQuery(agentId, days), enabled: canViewRuns });
   const budget = Q.useAgentBudget(canCfg ? agentId : null);
