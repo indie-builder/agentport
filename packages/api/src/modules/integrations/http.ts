@@ -135,7 +135,7 @@ export function registerIntegrationsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHtt
     }
   });
 
-  app.get('/api/integrations/events/stream', liveStreamSvc, async (c) => {
+  app.get('/api/v1/events/stream', liveStreamSvc, async (c) => {
     const ctx = H.requestContext(c);
     let allowedAgents: Set<string> | null = null;
     if (bearerToken(ctx.request.headers.get('authorization') ?? undefined) !== undefined) {

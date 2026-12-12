@@ -1,6 +1,6 @@
 import { AppError } from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
-import type { CursorPage, ResourceAccessFilter } from '@agentport/shared';
+import { type CursorPage, decodeBase64Url, encodeBase64Url, type ResourceAccessFilter } from '@agentport/shared';
 import {
   and,
   type AnyColumn,
@@ -60,12 +60,11 @@ export function isCanonicalTimestamp(value: string): boolean {
   );
 }
 
-export const encodeJsonCursor = (payload: Record<string, string>) =>
-  Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+export const encodeJsonCursor = (payload: Record<string, string>) => encodeBase64Url(JSON.stringify(payload));
 
 export function decodeJsonCursor(raw: string): Record<string, unknown> | null {
-  const text = Buffer.from(raw, 'base64url').toString('utf8');
-  if (Buffer.from(text, 'utf8').toString('base64url') !== raw) return null;
+  const text = decodeBase64Url(raw);
+  if (text === null) return null;
   try {
     const parsed: unknown = JSON.parse(text);
     return isRecord(parsed) ? parsed : null;

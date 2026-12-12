@@ -13,7 +13,7 @@ const REPO = fileURLToPath(new URL('../', import.meta.url));
 const CLI = fileURLToPath(new URL('../packages/cli/dist/index.js', import.meta.url));
 const INT = '/api/integrations';
 const V1_PATHS =
-  '/v1/agents /v1/runs /v1/runs/{id} /v1/runs/{id}/cancel /v1/runs/{id}/instructions /v1/runs/{id}/events /v1/runs/{id}/outputs/download /webhooks/inbound/{id}';
+  '/v1/agents /v1/events/stream /v1/runs /v1/runs/{id} /v1/runs/{id}/cancel /v1/runs/{id}/instructions /v1/runs/{id}/events /v1/runs/{id}/outputs/download /webhooks/inbound/{id}';
 const WH_EVENTS = 'run.completed run.failed run.cancelled run.timeout approval.requested budget.alert webhook.test';
 type Tok = { id: string; token: string; previousTokenExpiresAt: string | null };
 type Wh = { id: string; secret: string; previousSecretExpiresAt: string | null };
@@ -218,7 +218,7 @@ test(FULL_NAME, { session: 'admin', timeout: 180_000 }, async ({ app, browser })
     expect([401, 403]).toContain(deniedMcp.status);
     const sHeaders = { authorization: `Bearer ${noMcp.token}`, accept: 'text/event-stream' };
     const sInit = { headers: sHeaders, signal: AbortSignal.timeout(5_000) };
-    const sRes = await fetch(`${baseUrl}${INT}/events/stream`, sInit);
+    const sRes = await fetch(`${baseUrl}/api/v1/events/stream`, sInit);
     if (sRes.status !== 403) await sRes.body?.cancel().catch(() => undefined);
     expect(sRes.status).toBe(403);
     expect(((await sRes.json()) as { code?: unknown }).code).toBe('FORBIDDEN');

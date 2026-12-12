@@ -56,8 +56,8 @@ const BASE = {
   sr: srec,
   r,
   sha: s.regex(/^[a-f0-9]{64}$/),
-  url: s.url(),
-  email: s.email(),
+  url: z.url(),
+  email: z.email(),
   uuid: z.uuid(),
   n0: n.nonnegative(),
 } as const;
@@ -204,7 +204,7 @@ function parseFieldType(t: string): z.ZodType {
   throw new Error(`Unknown schema token: ${t}`);
 }
 
-export const T = <Spec extends string, R extends z.ZodRawShape = Record<never, never>>(spec: Spec, extra?: R) => {
+function buildShape(spec: string, extra?: z.ZodRawShape): z.ZodRawShape {
   const shape: Record<string, z.ZodType> = {};
   if (spec) {
     for (const part of spec.split(',')) {
@@ -212,10 +212,12 @@ export const T = <Spec extends string, R extends z.ZodRawShape = Record<never, n
       shape[idx === -1 ? part : part.slice(0, idx)] = idx === -1 ? s : parseFieldType(part.slice(idx + 1));
     }
   }
-  return z.object(extra ? { ...shape, ...extra } : shape) as z.ZodObject<Omit<SpecShape<Spec>, keyof R> & R>;
-};
+  return extra ? { ...shape, ...extra } : shape;
+}
+export const T = <Spec extends string, R extends z.ZodRawShape = Record<never, never>>(spec: Spec, extra?: R) =>
+  z.object(buildShape(spec, extra)) as z.ZodObject<Omit<SpecShape<Spec>, keyof R> & R>;
 export const TS = <Spec extends string, R extends z.ZodRawShape = Record<never, never>>(spec: Spec, extra?: R) =>
-  T(spec, extra).strict();
+  z.strictObject(buildShape(spec, extra)) as z.ZodObject<Omit<SpecShape<Spec>, keyof R> & R, z.core.$strict>;
 export const E = <S extends string>(csv: S) => z.enum(csv.split(',') as SplitTuple<S>);
 export const L = <S extends string>(csv: S): Readonly<SplitTuple<S>> => csv.split(',') as SplitTuple<S>;
 export const F = <S extends string, V extends z.ZodType>(csv: S, schema: V) =>
@@ -316,10 +318,10 @@ export const ATTACHMENT_LIMITS = {
   messageBytes: 64 * KiB,
   bodyBytes: 16 * MiB,
 } as const;
-export const chatAttachmentInputSchema = obj({
+export const chatAttachmentInputSchema = sobj({
   filename: s.min(1, '附件文件名不能为空'),
   dataBase64: s.min(1, '附件内容不能为空'),
-}).strict();
+});
 export const chatAttachmentInputsSchema = arr(chatAttachmentInputSchema).max(
   ATTACHMENT_LIMITS.count,
   `每条消息最多 ${ATTACHMENT_LIMITS.count} 个附件`,

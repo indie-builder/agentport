@@ -35,7 +35,7 @@ export const authContract = {
       q: S.listQuerySchema.extend({ status: S.accountStatusSchema.optional(), roleId: B.oId }),
     }),
     create: accM('POST:201', S.accountSchema, { b: S.accountCreateSchema, e: C }),
-    status: accMB('PATCH /status', S.accountSchema, { b: obj({ status: S.accountStatusSchema }).strict(), e: C }),
+    status: accMB('PATCH /status', S.accountSchema, { b: z.strictObject({ status: S.accountStatusSchema }), e: C }),
     update: accMB('PATCH', S.accountSchema, { b: S.accountUpdateSchema, e: C }),
     password: accMB('POST /password', ok, { b: S.accountPasswordSchema }),
     delete: accMB('DELETE', ok, { e: C }),

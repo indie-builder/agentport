@@ -455,7 +455,7 @@ const packageServerSchema = du('kind', [
   TS('description:d:500,secretKeys:sa0,kind:l:generated', {
     name: slugSchema,
     baseUrl: httpUrlSchema,
-    tools: arr(apiToolInputSchema.extend({ enabled: b.default(true) }).strict())
+    tools: arr(sobj({ ...apiToolInputSchema.shape, enabled: b.default(true) }))
       .max(AGENT_PACKAGE_LIMITS.tools)
       .optional(),
   }).superRefine((entry, ctx) => {
@@ -477,8 +477,8 @@ const packageSubAgentSchema = TS(
     slug: slugSchema,
     maxBudgetUsd: n.positive().default(2),
     timeoutMs: posInt.default(600_000),
-    rules: arr(ruleInputSchema.strict()).max(AGENT_PACKAGE_LIMITS.rules).default([]),
-    outputStyles: arr(outputStyleInputSchema.extend({ isSelected: b.default(false) }).strict())
+    rules: arr(sobj(ruleInputSchema.shape)).max(AGENT_PACKAGE_LIMITS.rules).default([]),
+    outputStyles: arr(sobj({ ...outputStyleInputSchema.shape, isSelected: b.default(false) }))
       .max(AGENT_PACKAGE_LIMITS.outputStyles)
       .default([]),
   },

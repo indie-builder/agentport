@@ -86,7 +86,7 @@ export async function buildApp(
     c.set('context', req);
     await next();
     if (
-      c.req.path.startsWith('/api/v1/') &&
+      c.req.path.startsWith('/api/') &&
       c.res.status >= 400 &&
       c.res.headers.get('content-type')?.includes('application/json')
     ) {

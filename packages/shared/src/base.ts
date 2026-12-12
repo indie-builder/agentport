@@ -88,19 +88,44 @@ declare const TextEncoder: new () => { encode: (input: string) => Uint8Array };
 declare const TextDecoder: new () => { decode: (input: Uint8Array) => string };
 declare function btoa(input: string): string;
 declare function atob(input: string): string;
-const toBase64Url = (text: string): string =>
-  btoa(Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join(''))
+type Base64UrlUint8Array = Uint8Array & {
+  toBase64?: (options?: { alphabet?: 'base64' | 'base64url'; omitPadding?: boolean }) => string;
+};
+type Base64UrlUint8ArrayCtor = typeof Uint8Array & {
+  fromBase64?: (input: string, options?: { alphabet?: 'base64' | 'base64url' }) => Uint8Array;
+};
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
+export function encodeBase64Url(text: string): string {
+  const bytes = utf8Encoder.encode(text) as Base64UrlUint8Array;
+  if (typeof bytes.toBase64 === 'function') return bytes.toBase64({ alphabet: 'base64url', omitPadding: true });
+  return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '');
-export const encodeCursor = (parts: readonly string[]): string => toBase64Url(JSON.stringify(parts));
-export function decodeCursor(cursor: string, expectedParts: number): string[] | null {
+}
+export function decodeBase64Url(encoded: string): string | null {
   try {
-    const b64 = cursor.replace(/-/g, '+').replace(/_/g, '/');
-    const text = new TextDecoder().decode(
-      Uint8Array.from(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0)),
-    );
-    const parsed: unknown = toBase64Url(text) === cursor ? JSON.parse(text) : null;
+    const ctor = Uint8Array as Base64UrlUint8ArrayCtor;
+    const bytes =
+      typeof ctor.fromBase64 === 'function'
+        ? ctor.fromBase64(encoded, { alphabet: 'base64url' })
+        : Uint8Array.from(
+            atob(encoded.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (encoded.length % 4)) % 4)),
+            (c) => c.charCodeAt(0),
+          );
+    const text = utf8Decoder.decode(bytes);
+    return encodeBase64Url(text) === encoded ? text : null;
+  } catch {
+    return null;
+  }
+}
+export const encodeCursor = (parts: readonly string[]): string => encodeBase64Url(JSON.stringify(parts));
+export function decodeCursor(cursor: string, expectedParts: number): string[] | null {
+  const text = decodeBase64Url(cursor);
+  if (text === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(text);
     return Array.isArray(parsed) && parsed.length === expectedParts && parsed.every((p) => typeof p === 'string')
       ? (parsed as string[])
       : null;
@@ -120,7 +145,7 @@ export const serviceEnvShape = {
   DATABASE_URL: ne,
   APP_SECRET_KEY: s.min(32),
   ANTHROPIC_BASE_URL: s.optional(),
-  WREN_RUNTIME_URL: z.preprocess((v) => (v === '' ? undefined : v), s.url().default('')),
+  WREN_RUNTIME_URL: z.preprocess((v) => (v === '' ? undefined : v), z.url().default('')),
   SANDBOX_IMAGE: ne.default('agentport/sandbox:dev'),
   WORKSPACES_DIR: ne.default('./data/workspaces'),
   KNOWLEDGE_DIR: ne.default('./data/knowledge'),
@@ -129,10 +154,7 @@ export const serviceEnvShape = {
     s.default(''),
   ),
   DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(30),
-  DB_PREPARE: z.preprocess(
-    (v) => (v === 'false' || v === '0' ? false : v === 'true' || v === '1' ? true : v),
-    z.boolean().default(true),
-  ),
+  DB_PREPARE: z.stringbool({ truthy: ['true', '1'], falsy: ['false', '0'] }).default(true),
 };
 export function parseEnv<S extends z.ZodType>(schema: S, env: Record<string, string | undefined>): z.output<S> {
   const parsed = schema.safeParse(env);

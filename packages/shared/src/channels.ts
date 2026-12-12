@@ -205,10 +205,12 @@ export const externalRunInputSchema = TS('agentId:ne,conversationId:neo', {
   message: extMsgSchema,
   metadata: metadataSchema.optional(),
 });
+export type ExternalRunInput = z.input<typeof externalRunInputSchema>;
 export const externalRunAcceptedSchema = T('runId,conversationId', {
   status: runStatusSchema,
   metadata: metadataSchema.default({}),
 });
+export type ExternalRunAccepted = z.output<typeof externalRunAcceptedSchema>;
 const runPendingActionSchema = T('type:e:tool_approval|question,count:pi');
 export type RunPendingAction = Inf<typeof runPendingActionSchema>;
 export const externalRunStatusSchema = T(
