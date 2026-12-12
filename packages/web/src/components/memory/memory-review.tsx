@@ -21,6 +21,7 @@ import { CodeBlock } from '../code-block.js';
 import { col, CrudCollection, mkChip } from '../crud-collection.js';
 import { DetailInspector, type InspectorSectionSpec } from '../detail-inspector.js';
 import { FilterSelect } from '../filter-select.js';
+import { LineDiff } from '../line-diff.js';
 import * as St from '../states.js';
 import { StatusBadge } from '../status-badge.js';
 import { Button } from '../ui/button.js';
@@ -99,21 +100,6 @@ function decisionBadge(r: MemoryReview, rb: boolean) {
 const Code = ({ code }: { code: string }) => (
   <CodeBlock code={code} maxHeight="none" copyable={false} className={CLS.code} />
 );
-const Diff = ({ lt, lc, rt, rn }: { lt: string; lc: string; rt: string; rn: ReactNode }) => (
-  <div className="grid grid-cols-1 gap-4 @min-[680px]:grid-cols-2">
-    {(
-      [
-        [lt, <Code key="l" code={lc} />],
-        [rt, rn],
-      ] as const
-    ).map(([t, node]) => (
-      <div key={t} className="flex min-w-0 flex-col gap-1.5">
-        <h3 className="text-xs font-medium text-muted-foreground">{t}</h3>
-        {node}
-      </div>
-    ))}
-  </div>
-);
 
 function targetLink(r: MemoryReview) {
   const k = r.target.kind;
@@ -141,37 +127,22 @@ function buildSections(r: MemoryReview, canReadConvs: boolean, busy: boolean): I
   if (ok && !hasChanges(r)) {
     if (r.before.content?.trim()) secs.push({ title: '当前内容', content: <Code code={r.before.content} /> });
   } else {
-    const rn =
-      r.proposal?.proposedContent != null ? (
-        <Code code={r.proposal.proposedContent} />
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          {ok ? '未形成改进候选' : isActive(r) ? '审核进行中…' : '没有提案内容'}
-        </p>
-      );
     secs.push({
       title: '内容对比',
-      content: (
-        <Diff
-          lt={r.decision === 'applied' ? '采用前内容' : '修改前内容'}
-          lc={r.before.content ?? ''}
-          rt="提案内容"
-          rn={rn}
-        />
-      ),
+      content:
+        r.proposal?.proposedContent != null ? (
+          <LineDiff before={r.before.content ?? ''} after={r.proposal.proposedContent} maxHeight="none" />
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {ok ? '未形成改进候选' : isActive(r) ? '审核进行中…' : '没有提案内容'}
+          </p>
+        ),
     });
   }
   if (r.before.index && after.index && after.index.content !== r.before.index.content) {
     secs.push({
       title: '索引对比',
-      content: (
-        <Diff
-          lt="索引修改前内容"
-          lc={r.before.index.content ?? ''}
-          rt="索引提案内容"
-          rn={<Code code={after.index.content ?? ''} />}
-        />
-      ),
+      content: <LineDiff before={r.before.index.content ?? ''} after={after.index.content ?? ''} maxHeight="none" />,
     });
   }
   if (r.proposal)

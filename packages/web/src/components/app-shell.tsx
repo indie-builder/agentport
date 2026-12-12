@@ -26,9 +26,20 @@ const ERR_GATE_CLS =
   'flex min-h-screen flex-col items-center justify-center gap-3 bg-canvas text-sm text-muted-foreground';
 
 const LazyCommandPalette = lazy(() => import('./command-palette.js').then((m) => ({ default: m.CommandPalette })));
+const LazyInboxSheet = lazy(() => import('./attention-panel.js').then((m) => ({ default: m.InboxSheet })));
 const LazyKeyboardShortcutsDialog = lazy(() =>
   import('./keyboard-shortcuts-dialog.js').then((m) => ({ default: m.KeyboardShortcutsDialog })),
 );
+
+const GO_CHORD_ROUTES: Readonly<Record<string, { to: string; perm?: readonly A.MenuItem['permissionIds'][number][] }>> =
+  {
+    c: { to: '/chat', perm: ['conversations.read'] },
+    a: { to: '/agents', perm: ['agents.read'] },
+    k: { to: '/knowledge', perm: ['knowledge.read'] },
+    d: { to: '/data-domains', perm: ['data_domains.read'] },
+    s: { to: '/schedules', perm: ['schedules.read'] },
+    i: { to: '/notifications' },
+  };
 
 function useLazyOpen() {
   const [state, setState] = useState<[boolean, boolean]>([false, false]);
@@ -144,7 +155,8 @@ export function AppShell() {
   const [previewing, setPreviewing] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
-  const [palette, shortcutsDlg] = [useLazyOpen(), useLazyOpen()];
+  const [palette, inbox, shortcutsDlg] = [useLazyOpen(), useLazyOpen(), useLazyOpen()];
+  const goChordUntilRef = useRef(0);
   const [shortcutItems, setShortcutItems] = useState<ReturnType<typeof shortcuts.list>>([]);
   const searchHint = useShortcutHint('mod+k');
   const restoreToggleFocus = useRef(false);
@@ -225,10 +237,51 @@ export function AppShell() {
     }
   }, [sidebarMode]);
 
+  const openShortcuts = () => {
+    setShortcutItems(shortcuts.list());
+    shortcutsDlg.show();
+  };
   useShortcut(user ? 'mod+k' : null, palette.show, { description: '打开命令面板' });
-  useShortcut(user ? 'shift+?' : null, () => (setShortcutItems(shortcuts.list()), shortcutsDlg.show()), {
+  useShortcut(user ? 'mod+shift+i' : null, () => (inbox.open ? inbox.setOpen(false) : inbox.show()), {
+    description: '打开待办收件箱',
+  });
+  useShortcut(
+    user ? 'g' : null,
+    () => {
+      goChordUntilRef.current = Date.now() + 1000;
+    },
+    { description: '快速跳转（按 G 后按 C/A/K/D/S/I）' },
+  );
+  useShortcut(user ? 'shift+?' : null, openShortcuts, {
     description: '键盘快捷键',
   });
+  useEffect(() => {
+    if (!user) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (goChordUntilRef.current < Date.now()) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'g') return;
+      goChordUntilRef.current = 0;
+      const dest = GO_CHORD_ROUTES[key];
+      if (!dest) return;
+      if (dest.perm && !A.canAny(me.data, dest.perm)) return;
+      e.preventDefault();
+      void navigate({ href: dest.to });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [user, me.data, navigate]);
   useShortcut(preview && !mobileOpen && !accountOpen ? 'escape' : null, () => {
     if (document.activeElement === sidebarLogo.current) sidebarToggle.current?.focus();
     setPreviewing(false);
@@ -382,7 +435,18 @@ export function AppShell() {
       </div>
       {palette.mounted && (
         <Suspense fallback={null}>
-          <LazyCommandPalette me={me.data} open={palette.open} onOpenChange={palette.setOpen} />
+          <LazyCommandPalette
+            me={me.data}
+            open={palette.open}
+            onOpenChange={palette.setOpen}
+            onOpenInbox={inbox.show}
+            onOpenShortcuts={openShortcuts}
+          />
+        </Suspense>
+      )}
+      {inbox.mounted && (
+        <Suspense fallback={null}>
+          <LazyInboxSheet open={inbox.open} onOpenChange={inbox.setOpen} me={me.data} />
         </Suspense>
       )}
       {shortcutsDlg.mounted && (
