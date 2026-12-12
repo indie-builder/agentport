@@ -1,5 +1,5 @@
 import { type OpenUiAction, type OutputFile, type PublicRunQuestion } from '@agentport/shared';
-import { GitBranch, RotateCcw } from 'lucide-react';
+import { ClipboardList, GitBranch, RotateCcw, Sparkles } from 'lucide-react';
 import { memo, type ReactNode } from 'react';
 
 import type { ApprovalRequest } from '../../../lib/api.js';
@@ -41,6 +41,9 @@ export type ChatPaneFeatures = {
   branchingMessageId?: string | null | undefined;
   onRegenerate?: (() => void) | undefined;
   regenerating?: boolean | undefined;
+  onCreateSkillDraft?: ((runId: string) => void) | undefined;
+  creatingSkillDraftRunId?: string | null | undefined;
+  onCreateEvalCase?: ((runId: string, trigger: HTMLElement | null) => void) | undefined;
   openUi?: boolean | undefined;
   onAction?: ((action: OpenUiAction) => void) | undefined;
   openUiSnapshot?: OpenUiSnapshot | undefined;
@@ -52,6 +55,9 @@ export type HistoryChatFeatures = Pick<
   | 'onSelectOutput'
   | 'onBranchMessage'
   | 'branchingMessageId'
+  | 'onCreateSkillDraft'
+  | 'creatingSkillDraftRunId'
+  | 'onCreateEvalCase'
   | 'openUi'
   | 'onAction'
   | 'openUiSnapshot'
@@ -168,12 +174,39 @@ export const TurnView = memo(function TurnView(p: TurnViewProps) {
     : undefined;
   const turnSelf = firstUser ? firstUser.self !== false : true;
   const assistantText = turn.items.flatMap((i) => (i.kind === 'text' ? [i.text] : [])).join('\n\n');
-  const copyReply = assistantText.trim() ? (
-    <span className={REVEAL_CLS}>
-      <CopyButton value={assistantText} label="复制回复" variant="ghost" />
-    </span>
-  ) : null;
+  const hasAssistantText = Boolean(assistantText.trim());
   const turnRunId = turn.items.map((i) => (i.kind === 'notice' ? undefined : i.runId)).find((id) => id !== undefined);
+  const completedRunId =
+    !turn.user && !ctx.running && hasAssistantText
+      ? (turnRunId ?? (latest ? (latestCtx?.lastRun?.runId ?? latestCtx?.currentRunId ?? undefined) : undefined))
+      : undefined;
+  const skillBusy = completedRunId !== undefined && chat?.creatingSkillDraftRunId === completedRunId;
+  const replyActions =
+    hasAssistantText || (completedRunId && (chat?.onCreateSkillDraft || chat?.onCreateEvalCase)) ? (
+      <span className={cn(REVEAL_CLS, 'items-center gap-0.5', skillBusy && 'opacity-100')}>
+        {hasAssistantText && <CopyButton value={assistantText} label="复制回复" variant="ghost" />}
+        {completedRunId && chat?.onCreateSkillDraft && (
+          <IconBtn
+            variant="ghost"
+            size="icon-sm"
+            label="提炼技能草稿"
+            disabled={chat.creatingSkillDraftRunId != null}
+            aria-busy={skillBusy}
+            onClick={() => chat.onCreateSkillDraft?.(completedRunId)}
+            icon={<SpinIcon busy={skillBusy} icon={<Sparkles aria-hidden="true" />} />}
+          />
+        )}
+        {completedRunId && chat?.onCreateEvalCase && (
+          <IconBtn
+            variant="ghost"
+            size="icon-sm"
+            label="加入评估用例"
+            onClick={(e) => chat.onCreateEvalCase?.(completedRunId, e.currentTarget)}
+            icon={<ClipboardList aria-hidden="true" />}
+          />
+        )}
+      </span>
+    ) : null;
   const noReply = turn.user && nextIsUser;
   const outputRunId = turn.user
     ? noReply || latest
@@ -282,13 +315,13 @@ export const TurnView = memo(function TurnView(p: TurnViewProps) {
             {turnTodos && <TodoProgress todos={turnTodos} />}
             {!turn.user && latest && latestCtx && (
               <>
-                {(latestCtx.runFooter || latestCtx.lastRun || copyReply || latestCtx.onRegenerate) && (
+                {(latestCtx.runFooter || latestCtx.lastRun || replyActions || latestCtx.onRegenerate) && (
                   <div className="flex min-w-0 items-start gap-1.5">
                     <div className="min-w-0 flex-1">
                       {latestCtx.runFooter}
                       {latestCtx.lastRun && <RunMetricsLine run={latestCtx.lastRun} />}
                     </div>
-                    {copyReply}
+                    {replyActions}
                     {latestCtx.onRegenerate && (
                       <IconBtn
                         variant="ghost"
@@ -324,10 +357,10 @@ export const TurnView = memo(function TurnView(p: TurnViewProps) {
             <div className="min-w-0 flex-1">
               <RunMetricsLine run={historyRun} />
             </div>
-            {copyReply}
+            {replyActions}
           </div>
         ) : (
-          !latest && copyReply && <div className="mt-1 flex items-center">{copyReply}</div>
+          !latest && replyActions && <div className="mt-1 flex items-center">{replyActions}</div>
         )}
         {chat?.onSelectOutput && runFiles.length > 0 && (
           <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">

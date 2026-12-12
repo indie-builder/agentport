@@ -1,4 +1,4 @@
-import type { ConversationDetail, OutputContent } from '@agentport/shared';
+import type { OutputContent } from '@agentport/shared';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef } from 'react';
 
@@ -28,7 +28,7 @@ export const useConversation = (id: string | null) =>
   useInfiniteQuery({
     ...conversationInfiniteQuery(id),
     enabled: id !== null,
-    select: (d): ConversationDetail => {
+    select: (d) => {
       const first = d.pages[0];
       if (!first) throw new Error('会话分页为空');
       return {

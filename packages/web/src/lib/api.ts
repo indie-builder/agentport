@@ -177,6 +177,7 @@ export const api = {
     if (res.status === 202) return res.body;
     throw new ApiError(204, '该操作已在本地完成，不需要发起运行。');
   },
+  addInstruction: (runId: string, content: string) => rpc.chat.addInstruction({ params: { runId }, body: { content } }),
   saveOpenUiState: (
     conversationId: string,
     messageId: string,

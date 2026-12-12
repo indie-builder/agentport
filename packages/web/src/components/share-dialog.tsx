@@ -1,9 +1,10 @@
 import { Share2 } from 'lucide-react';
 import { useState } from 'react';
 
+import { copyTextToClipboard } from '../lib/chat-steering.js';
 import { formatDateTime } from '../lib/format.js';
 import { useCreateOutputShare, useOutputShares, useRevokeOutputShare } from '../lib/queries.js';
-import { toastSuccess } from '../lib/toast.js';
+import { toastError, toastSuccess } from '../lib/toast.js';
 import { CopyButton } from './copy-button.js';
 import { DialogShell } from './dialog-shell.js';
 import { ErrorState, LoadingState } from './states.js';
@@ -16,11 +17,13 @@ export function ShareDialog({
   runId,
   path,
   createdAt,
+  restricted = false,
 }: {
   conversationId: string;
   runId: string;
   path: string;
   createdAt: string | null;
+  restricted?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const shares = useOutputShares(open ? conversationId : null, open ? runId : null, open ? path : null);
@@ -29,6 +32,36 @@ export function ShareDialog({
   const items = shares.data?.items ?? [];
   const active = items.filter((s) => s.revokedAt === null);
   const pending = create.isPending || revoke.isPending;
+
+  const createAndCopy = () => {
+    if (restricted) return;
+    create.mutate(
+      { conversationId, runId, path },
+      {
+        onSuccess: async (share) => {
+          const url = `${window.location.origin}${share.urlPath}`;
+          const copied = await copyTextToClipboard(url);
+          toastSuccess(copied ? '分享链接已创建并复制' : '分享链接已创建，请手动复制');
+        },
+        onError: toastError,
+      },
+    );
+  };
+
+  if (restricted) {
+    return (
+      <Button
+        variant="outline"
+        size="sm"
+        disabled
+        title="该会话包含受限数据域查询结果，禁止公开分享"
+        aria-label="禁止公开分享（受限数据域）"
+      >
+        <Share2 data-icon="inline-start" />
+        禁止分享
+      </Button>
+    );
+  }
 
   return (
     <Dialog
@@ -103,9 +136,9 @@ export function ShareDialog({
                 className="self-start"
                 disabled={create.isPending}
                 aria-busy={create.isPending}
-                onClick={() => create.mutate({ conversationId, runId, path })}
+                onClick={createAndCopy}
               >
-                {create.isPending ? '正在创建…' : '创建分享链接'}
+                {create.isPending ? '正在创建…' : '创建并复制分享链接'}
               </Button>
             </div>
           )}

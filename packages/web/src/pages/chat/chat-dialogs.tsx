@@ -1,10 +1,33 @@
 import { conversationRenameSchema, type ConversationSearchItem } from '@agentport/shared';
+import { Controller, Watch } from 'react-hook-form';
+import { z } from 'zod';
 
 import { ConversationSearch } from '../../components/chat/conversation-search.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { FormDialog, FormField } from '../../components/form-dialog.js';
+import { toOpts } from '../../components/filter-select.js';
+import { FormDialog, FormField, SelectField, TextareaField } from '../../components/form-dialog.js';
+import { Checkbox } from '../../components/ui/checkbox.js';
+import { Field, FieldError, FieldLabel } from '../../components/ui/field.js';
+import { Textarea } from '../../components/ui/textarea.js';
 import type { useFormBlocker } from '../../lib/form.js';
+import { shortId } from '../../lib/format.js';
+import { useCreateEvalCaseFromRun } from '../../lib/queries.js';
 import type { HistoryEntry } from './chat-panels.js';
+
+const JUDGES = toOpts({ contains: '包含匹配', llm: 'LLM 评判' });
+const evalFromRunSchema = z.object({
+  name: z.string().trim().min(1).max(128),
+  expectation: z.string().trim().min(1).max(5_000),
+  judgeMode: z.enum(['contains', 'llm']),
+  confirmed: z.boolean().refine((v) => v, { message: '请确认已人工核对期望答案。' }),
+});
+
+export interface ChatEvalTarget {
+  runId: string;
+  title: string;
+  prompt: string;
+  trigger: HTMLElement | null;
+}
 
 export function ChatDialogs(p: {
   searchTrigger: HTMLElement | null;
@@ -19,8 +42,13 @@ export function ChatDialogs(p: {
   onConfirmDelete: (id: string) => Promise<void>;
   deletePending: boolean;
   deleteBlocker: ReturnType<typeof useFormBlocker>;
+  evalTarget: ChatEvalTarget | null;
+  onCloseEval: () => void;
+  onCreatedEvalCase: (created: { name: string; agentId: string }) => void;
   fallbackFocus: () => HTMLElement | null;
 }) {
+  const createEvalCase = useCreateEvalCaseFromRun();
+
   return (
     <>
       {p.searchTrigger && (
@@ -63,6 +91,98 @@ export function ChatDialogs(p: {
               : p.fallbackFocus()
           }
         />
+      )}
+      {p.evalTarget && (
+        <FormDialog
+          title="加入评估用例"
+          description="输入取自本轮对话；期望答案需人工核对填写。"
+          draft="这条评估用例的草稿会丢失。"
+          submitLabel="创建"
+          pendingLabel="创建中…"
+          onClose={p.onCloseEval}
+          schema={evalFromRunSchema}
+          defaultValues={{
+            name: (p.evalTarget.title.trim() || `运行 ${shortId(p.evalTarget.runId)}`).slice(0, 128),
+            expectation: '',
+            judgeMode: 'contains',
+            confirmed: false,
+          }}
+          finalFocus={() => (p.evalTarget?.trigger?.isConnected ? p.evalTarget.trigger : p.fallbackFocus())}
+          onSubmit={async (v) => {
+            if (!p.evalTarget) return;
+            const created = await createEvalCase.mutateAsync({ runId: p.evalTarget.runId, ...v, confirmed: true });
+            p.onCreatedEvalCase(created);
+          }}
+        >
+          {(form, { pending }) => {
+            const fp = { control: form.control, disabled: pending };
+            const cid = `chat-eval-confirm-${p.evalTarget?.runId ?? ''}`;
+            return (
+              <>
+                <FormField {...fp} name="name" label="名称" required />
+                <Field>
+                  <FieldLabel>输入</FieldLabel>
+                  <Textarea
+                    variant="sunken"
+                    value={p.evalTarget?.prompt ?? ''}
+                    readOnly
+                    rows={3}
+                    aria-readonly="true"
+                    className="max-h-40 overflow-y-auto"
+                  />
+                </Field>
+                <SelectField {...fp} name="judgeMode" label="判分方式" options={JUDGES} />
+                <Watch
+                  control={form.control}
+                  name="judgeMode"
+                  render={(judgeMode) => {
+                    const llm = judgeMode === 'llm';
+                    return (
+                      <TextareaField
+                        {...fp}
+                        name="expectation"
+                        label={llm ? '评判标准' : '期望答案'}
+                        required
+                        rows={4}
+                        placeholder={
+                          llm
+                            ? 'LLM 判定通过的条件，例如：必须说明无法确认并拒绝编造'
+                            : '输出中应出现的文本（不区分大小写）'
+                        }
+                      />
+                    );
+                  }}
+                />
+                <Controller
+                  control={form.control}
+                  name="confirmed"
+                  render={({ field, fieldState }) => (
+                    <Field
+                      orientation="horizontal"
+                      className="items-start gap-2"
+                      data-invalid={Boolean(fieldState.error)}
+                      data-disabled={pending}
+                    >
+                      <Checkbox
+                        id={cid}
+                        checked={field.value}
+                        disabled={pending}
+                        aria-invalid={Boolean(fieldState.error)}
+                        onCheckedChange={field.onChange}
+                      />
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <FieldLabel htmlFor={cid} variant="plain">
+                          我已人工核对期望答案，不使用原回答作为正确答案
+                        </FieldLabel>
+                        <FieldError>{fieldState.error?.message}</FieldError>
+                      </div>
+                    </Field>
+                  )}
+                />
+              </>
+            );
+          }}
+        </FormDialog>
       )}
       <ConfirmDialog
         open={p.deleteBlocker.status === 'blocked'}

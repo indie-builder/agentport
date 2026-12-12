@@ -1,4 +1,5 @@
 import { type OpenUiAction } from '@agentport/shared';
+import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import * as RS from '@ui-sdk/react/resizable';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -9,6 +10,7 @@ import { type OutputSelection } from '../../components/chat/conversation-outputs
 import { ErrorState, LoadingState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
 import { defined } from '../../components/ui/part-class.js';
+import { can } from '../../lib/access.js';
 import { type ApprovalRequest } from '../../lib/api.js';
 import { mergeOlderHistory, titleFromDetail } from '../../lib/chat-state.js';
 import { isActivePhase, useChatStore } from '../../lib/chat-store.js';
@@ -31,7 +33,7 @@ import {
   OPEN_UI_HANDLERS,
   storedHistorySize,
 } from './chat-column.js';
-import { ChatDialogs } from './chat-dialogs.js';
+import { ChatDialogs, type ChatEvalTarget } from './chat-dialogs.js';
 import { ChatWorkspaceLayout } from './chat-layout.js';
 import {
   type AgentSelectCtx,
@@ -82,8 +84,10 @@ function ChatWorkspace(p: {
   output: OutputSelection | null;
 }) {
   const { agentsQuery, agentId, conversationId, detail, output } = p;
+  const me = useQuery(Q.meQuery);
   const agents = agentsQuery.data ?? EMPTY_AGENTS;
   const navigate = useNavigate();
+  const dataDomainRestricted = Boolean(detail.data?.conversation.dataDomainRestricted);
   const agentsTruncated = Q.useAgentsTruncated().data ?? false;
   const agent = agents.find((a) => a.id === agentId) ?? null;
   const historyAgentId = agentId ?? (conversationId === null ? (agents.find((a) => a.isDefault)?.id ?? null) : null);
@@ -115,6 +119,7 @@ function ChatWorkspace(p: {
   const pendingDeleteRedirectRef = useRef(false);
   const [renaming, setRenaming] = useState<{ entry: HistoryEntry; trigger: HTMLElement } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string; trigger: HTMLElement } | null>(null);
+  const [evalTarget, setEvalTarget] = useState<ChatEvalTarget | null>(null);
   const [searchTrigger, setSearchTrigger] = useState<HTMLElement | null>(null);
   const desktop = useMediaQuery(MEDIA_LG);
   const wide = useMediaQuery(MEDIA_XL);
@@ -173,6 +178,7 @@ function ChatWorkspace(p: {
     setHistoryPrefix,
     captureRequest,
     regenerate: streamRegenerate,
+    steer: streamSteer,
     retryStream,
   } = stream;
 
@@ -208,6 +214,7 @@ function ChatWorkspace(p: {
   const branchMut = Q.useBranchConversation();
   const renameMut = Q.useRenameConversation();
   const deleteMut = Q.useDeleteConversation();
+  const skillDraftMut = Q.useSkillDraftFromRun();
   const deleteBlocker = useFormBlocker(false, deleteMut.isPending);
 
   const openConversation = (id: string) => {
@@ -282,6 +289,46 @@ function ChatWorkspace(p: {
 
   const { mutate: cancelRun } = cancelMut;
   const handleCancel = useCallback(() => runId && cancelRun(runId, { onError: toastError }), [runId, cancelRun]);
+  const handleSteer = useCallback(() => void streamSteer(), [streamSteer]);
+  const { mutate: createSkillDraft } = skillDraftMut;
+  const title = conversationId && detail.data ? titleFromDetail(detail.data) : '未命名会话';
+  const canCreateSkillDraft = !dataDomainRestricted && can(me.data, 'skills.create');
+  const canCreateEvalCase = !dataDomainRestricted && can(me.data, 'eval.manage');
+  const handleCreateSkillDraft = useCallback(
+    (targetRunId: string) =>
+      createSkillDraft(targetRunId, {
+        onSuccess: (skill) =>
+          toast.success(`已提炼技能草稿「${skill.name}」`, {
+            duration: 6000,
+            action: {
+              label: '查看草稿',
+              onAction: () => void navigate({ to: '/skills', search: { status: 'draft' } }),
+            },
+          }),
+        onError: toastError,
+      }),
+    [createSkillDraft, navigate],
+  );
+  const handleCreateEvalCase = useCallback(
+    (targetRunId: string, trigger: HTMLElement | null) => {
+      const items = useChatStore.getState().items;
+      const direct = items.find((i) => i.kind === 'user' && i.runId === targetRunId);
+      let prompt = direct?.kind === 'user' ? direct.text : '';
+      if (!prompt) {
+        const asstIdx = items.findIndex((i) => i.kind !== 'user' && i.kind !== 'notice' && i.runId === targetRunId);
+        for (let idx = (asstIdx < 0 ? items.length : asstIdx) - 1; idx >= 0; idx -= 1) {
+          const item = items[idx];
+          if (item?.kind === 'user') {
+            prompt = item.text;
+            break;
+          }
+        }
+      }
+      setEvalTarget({ runId: targetRunId, title, prompt, trigger });
+    },
+    [title],
+  );
+  const creatingSkillDraftRunId = skillDraftMut.isPending ? (skillDraftMut.variables ?? null) : null;
 
   const actionsRef = useRef({ decideApproval, onSelectOutput, branch, loadOlder, refetchDetail: detail.refetch });
   useEffect(() => {
@@ -355,6 +402,9 @@ function ChatWorkspace(p: {
       branchingMessageId,
       onRegenerate: handleRegenerate,
       regenerating: stream.regenerating,
+      onCreateSkillDraft: canCreateSkillDraft ? handleCreateSkillDraft : undefined,
+      creatingSkillDraftRunId,
+      onCreateEvalCase: canCreateEvalCase ? handleCreateEvalCase : undefined,
       openUi: openUiEnabled,
       onAction: openUiAction,
       openUiSnapshot,
@@ -374,6 +424,11 @@ function ChatWorkspace(p: {
       branchingMessageId,
       handleRegenerate,
       stream.regenerating,
+      canCreateSkillDraft,
+      handleCreateSkillDraft,
+      creatingSkillDraftRunId,
+      canCreateEvalCase,
+      handleCreateEvalCase,
       openUiEnabled,
       openUiAction,
       openUiSnapshot,
@@ -392,7 +447,6 @@ function ChatWorkspace(p: {
     truncated: agentsTruncated,
     onSwitch: switchAgent,
   };
-  const title = conversationId && detail.data ? titleFromDetail(detail.data) : '未命名会话';
 
   if (conversationId && !hasItems && !running && (detail.isError || detail.isPending)) {
     return (
@@ -480,6 +534,8 @@ function ChatWorkspace(p: {
       onResetAgentConversation={() => (resetWorkspace(null), void navigate({ to: '/chat', search: {}, replace: true }))}
       composerEnabled={composerEnabled}
       send={stream.send}
+      onSteer={handleSteer}
+      steering={stream.steering}
       composerRef={composerRef}
       showWelcome={showWelcome}
       historyReady={conversationId === null || (agentId !== null && hydrated)}
@@ -508,6 +564,7 @@ function ChatWorkspace(p: {
         workspaceToggleRef={workspaceToggleRef}
         composerRef={composerRef}
         conversationId={conversationId}
+        dataDomainRestricted={dataDomainRestricted}
         output={output}
         onSelectOutput={onSelectOutput}
         renderHistory={renderHistory}
@@ -536,6 +593,17 @@ function ChatWorkspace(p: {
         }}
         deletePending={deleteMut.isPending}
         deleteBlocker={deleteBlocker}
+        evalTarget={evalTarget}
+        onCloseEval={() => setEvalTarget(null)}
+        onCreatedEvalCase={(created) =>
+          toast.success(`已加入评估用例「${created.name}」`, {
+            duration: 6000,
+            action: {
+              label: '查看评估',
+              onAction: () => void navigate({ to: '/eval', search: { agent: created.agentId } }),
+            },
+          })
+        }
         fallbackFocus={() => composerRef.current}
       />
     </div>

@@ -130,6 +130,8 @@ export function ChatColumn(p: {
   onResetAgentConversation: () => void;
   composerEnabled: boolean;
   send: ReturnType<typeof useChatStream>['send'];
+  onSteer: () => void;
+  steering: boolean;
   composerRef: RefObject<HTMLTextAreaElement | null>;
   showWelcome: boolean;
   historyReady: boolean;
@@ -214,6 +216,9 @@ export function ChatColumn(p: {
           enabled={p.composerEnabled}
           {...(p.agentUnavailable ? { placeholder: '所属专家不可用，无法继续发送' } : {})}
           send={p.send}
+          allowQueue
+          onSteer={p.onSteer}
+          steering={p.steering}
           textareaRef={p.composerRef}
           welcome={p.showWelcome}
           historyReady={p.historyReady}

@@ -42,6 +42,16 @@ const uiToolOut = B.statusBodies(202, 200, S.openUiToolResultSchema);
 const pathQ = obj({ path: S.outputPathSchema });
 const uiStateOut = obj({ version: z.literal(1), blockKey: str });
 const uiAppOut = obj({ approvalId: str, ...B.nStrs('approvedAt expiresAt') });
+const chatConversationDetailSchema = S.conversationDetailSchema.extend({
+  conversation: S.publicConversationSchema.extend({ dataDomainRestricted: bool.default(false) }),
+});
+const E_RUN_INSTRUCTION = [
+  'CONFLICT',
+  'IDEMPOTENCY_KEY_CONFLICT',
+  'IDEMPOTENCY_IN_PROGRESS',
+  'CONTENT_BLOCKED',
+  'CONTENT_APPROVAL_REQUIRED',
+] as const;
 const [cv, cvId] = res('/conversations', { perm: 'conversations', entity: 'conversation' });
 const chR = scope('/chat', { perm: 'conversations' });
 export const chatContract = {
@@ -55,10 +65,16 @@ export const chatContract = {
   searchConversations: cv('GET /search', 'read', S.conversationSearchResponseSchema, {
     q: S.conversationSearchQuerySchema,
   }),
-  conversation: cvId('GET', 'read', S.conversationDetailSchema, { q: pq }),
+  conversation: cvId('GET', 'read', chatConversationDetailSchema, { q: pq }),
   renameConversation: cvId('PATCH', 'update', S.publicConversationSchema, { b: S.conversationRenameSchema }),
   deleteConversation: cvId('DELETE', 'delete', B.undefOut, { e: C }),
   cancelRun: ep('POST:202 /chat/{runId}/cancel', 'runs.cancel', ok, { p: typeIdObj({ runId: 'run' }) }),
+  addInstruction: chR('POST:201 /{runId}/instructions', 'update', S.externalRunInstructionResultSchema, {
+    p: typeIdObj({ runId: 'run' }),
+    b: S.externalRunInstructionInputSchema,
+    e: E_RUN_INSTRUCTION,
+    rl: 30,
+  }),
   branchConversation: cvId('POST:201 /branch', 'create', S.conversationBranchSchema, {
     b: obj({ fromMessageId: B.oId }),
     e: C,
