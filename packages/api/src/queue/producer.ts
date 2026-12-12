@@ -298,8 +298,7 @@ const wakeHub = (() => {
     c.onconnect = () => {
       if (!connected) return void (connected = true);
       channels.forEach((e, ch) => {
-        fire(e.listeners);
-        void c.subscribe(ch, e.onMsg).catch(logErr('redis'));
+        void c.subscribe(ch, e.onMsg).then(() => fire(e.listeners), logErr('redis'));
       });
     };
     return c;

@@ -254,17 +254,25 @@ async function handleToolApproval(c: Context<HttpEnv>) {
     sig.addEventListener('abort', onAbort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const subscribed = await wake.ready.then(
-        () => true,
-        (err) => (ctx.log.warn({ err, runId, approvalId: boundId }, 'approval wake subscribe failed'), false),
-      );
-      if (!subscribed) return c.json(cur.payload);
-      cur = await checkBound(boundId);
-      if (cur.kind === 'cancelled') return statusJson('cancelled');
-      if (cur.payload.status !== 'pending' || sig.aborted) return c.json(cur.payload);
-      timer = setTimeout(() => woken.resolve(), budgetMs);
-      timer.unref();
-      await woken.promise;
+      const subState = await Promise.race([
+        wake.ready.then(
+          () => 'ready' as const,
+          (err) => (
+            ctx.log.warn({ err, runId, approvalId: boundId }, 'approval wake subscribe failed'),
+            'failed' as const
+          ),
+        ),
+        woken.promise.then(() => 'woken' as const),
+      ]);
+      if (subState === 'failed' || sig.aborted) return c.json(cur.payload);
+      if (subState === 'ready') {
+        cur = await checkBound(boundId);
+        if (cur.kind === 'cancelled') return statusJson('cancelled');
+        if (cur.payload.status !== 'pending' || sig.aborted) return c.json(cur.payload);
+        timer = setTimeout(() => woken.resolve(), budgetMs);
+        timer.unref();
+        await woken.promise;
+      }
     } finally {
       clearTimeout(timer);
       sig.removeEventListener('abort', onAbort);

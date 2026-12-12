@@ -112,8 +112,9 @@ function getCancelSub(logger: Logger) {
     }
     const onWakeErr = (err: unknown) => (serviceLogger ?? logger).warn({ err }, 'wake resubscribe failed');
     for (const [ch, entry] of wakeHandlers) {
-      for (const fn of entry.listeners) fn();
-      void sub.subscribe(ch, entry.onMsg).catch(onWakeErr);
+      void sub.subscribe(ch, entry.onMsg).then(() => {
+        for (const fn of entry.listeners) fn();
+      }, onWakeErr);
     }
   };
   return sub;

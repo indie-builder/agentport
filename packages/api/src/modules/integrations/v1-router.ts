@@ -10,6 +10,7 @@ import { readIdempotencyKey } from '../../http/idempotency.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
 import { collectPages, cursorOption, invalidCursor, mapPage, requireCursorPage } from '../../http/pagination.js';
 import { listWorkspaceOutputs } from '../../lib/outputs.js';
+import { publishRunWake } from '../../queue/producer.js';
 import { checkPromptPolicy } from '../runs/access.js';
 import { cancelAgentRun } from '../runs/enqueue.js';
 import { authApiToken, authorizeExternalRun, submitExternalRun } from './auth.js';
@@ -133,6 +134,7 @@ export const v1Router = os.router({
       const ins = { runId: run.id, body: policy.payload, createdBy: tok.ownerBusinessId, fallbackDestination };
       const apr = policy.approvalId !== null ? { consumePolicyApprovalId: policy.approvalId } : {};
       const created = requireFound(await repo.runs.createExternalRunInstruction(c.db, { ...ins, ...apr }), 'run');
+      await publishRunWake(run.id);
       await auditIntegration(c, 'run.instruction_added', run.id, { instructionId: created.id, tokenId: tok.id });
       return created;
     }),
