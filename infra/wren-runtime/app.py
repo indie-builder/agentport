@@ -51,21 +51,29 @@ with suppress(Exception):
     logger.add(sys.stderr, level="WARNING")
 
 
-def _load_sensitive_fields():
-    exact = set()
-    with suppress(Exception):
-        from wren.model import field_registry as fr
-        for ds in fr.get_datasource_options():
-            for variant in fr.get_variants(ds) or [None]:
-                for field in fr.get_fields(ds, variant=variant):
-                    if field.sensitive:
-                        exact.add(field.name.lower())
-                        if field.alias:
-                            exact.add(field.alias.lower())
-    return frozenset(exact)
+_SENSITIVE_EXACT_FIELDS = None
+_SENSITIVE_FIELDS_LOCK = threading.Lock()
 
 
-SENSITIVE_EXACT_FIELDS = _load_sensitive_fields()
+def _get_sensitive_exact_fields():
+    global _SENSITIVE_EXACT_FIELDS
+    if _SENSITIVE_EXACT_FIELDS is not None:
+        return _SENSITIVE_EXACT_FIELDS
+    with _SENSITIVE_FIELDS_LOCK:
+        if _SENSITIVE_EXACT_FIELDS is not None:
+            return _SENSITIVE_EXACT_FIELDS
+        exact = set()
+        with suppress(Exception):
+            from wren.model import field_registry as fr
+            for ds in fr.get_datasource_options():
+                for variant in fr.get_variants(ds) or [None]:
+                    for field in fr.get_fields(ds, variant=variant):
+                        if field.sensitive:
+                            exact.add(field.name.lower())
+                            if field.alias:
+                                exact.add(field.alias.lower())
+        _SENSITIVE_EXACT_FIELDS = frozenset(exact)
+        return _SENSITIVE_EXACT_FIELDS
 
 
 def _log_err(error, log="", truncated=False):
@@ -78,7 +86,7 @@ def _collect_secrets(value, key=""):
     if isinstance(value, list):
         return [s for v in value for s in _collect_secrets(v, key)]
     kl = key.lower()
-    if isinstance(value, str) and (kl in SENSITIVE_EXACT_FIELDS or any(h in kl for h in SECRET_HINTS)):
+    if isinstance(value, str) and (kl in _get_sensitive_exact_fields() or any(h in kl for h in SECRET_HINTS)):
         secrets = [value]
         if kl in ("connection_url", "connectionurl", "dsn"):
             with suppress(ValueError):
@@ -291,6 +299,8 @@ def _harden_duckdb_connector(connector, source, conn):
     lock = getattr(connector, "_connection_lock", None)
 
     def _apply():
+        duckdb_conn.execute("SET memory_limit = '256MB'")
+        duckdb_conn.execute("SET threads = 2")
         duckdb_conn.execute(f"SET allowed_directories = [{dirs_sql}]")
         duckdb_conn.execute("SET enable_external_access = false")
 

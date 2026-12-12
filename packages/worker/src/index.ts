@@ -16,6 +16,7 @@ import { startKnowledgeReconciler } from './knowledge/reconcile.js';
 import { startKnowledgeScheduler } from './knowledge/scheduler.js';
 import { startMaintenanceWorker } from './maintenance.js';
 import { startWorkerModelProxy } from './model-proxy.js';
+import { configureOneShotConcurrency } from './one-shot-sdk.js';
 import {
   closeSharedQueueConnections,
   LONG_JOB_LOCK_OPTIONS,
@@ -44,6 +45,7 @@ import { sweepStaleWorkspaces } from './session-workspace.js';
 const c = loadConfig();
 const logger = createWorkerLogger(c);
 configureRunnerClient(c.REDIS_URL, logger);
+configureOneShotConcurrency(c.ONE_SHOT_MAX_CONCURRENT);
 installProcessGuards(logger);
 
 const workspacesDir = resolve(c.WORKSPACES_DIR);

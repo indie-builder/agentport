@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises';
+import { lstat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import * as core from '@agentport/core';
@@ -42,6 +42,7 @@ type FinFields = Partial<
 };
 const { agentRuns: AR, agents: AG, memoryReviews: MR, messages: MSG } = schema;
 const { runs: R, chat: C } = repo;
+const personalSyncCache = new core.LRUCache<string, number>({ max: 512 });
 
 export interface RunAgentJobDeps {
   db: Db;
@@ -174,10 +175,19 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         : undefined;
     const syncPersonal = async () => {
       if (!personalBizId) return;
+      const cacheKey = `${workspacesDir}\0${personalBizId}`;
+      const pref = await repo.access.getUserPreference(db, personalBizId);
+      const rev = pref?.revision ?? -1;
+      if (personalSyncCache.get(cacheKey) === rev) {
+        const file = join(core.personalMemoryDir(workspacesDir, personalBizId), S.PERSONAL_MEMORY_FILENAME);
+        const st = await lstat(file).catch(() => null);
+        if (st && !st.isSymbolicLink() && st.isFile() && st.nlink === 1) return;
+      }
       const key = repo.locks.memoryTargetLockKey({ kind: 'personal' }, personalBizId);
       await repo.locks.withAdvisoryLock(client, key, async () => {
-        const pref = await repo.access.getUserPreference(db, personalBizId);
-        await core.writePersonalMemoryProjection(workspacesDir, personalBizId, pref?.content ?? '');
+        const latest = await repo.access.getUserPreference(db, personalBizId);
+        await core.writePersonalMemoryProjection(workspacesDir, personalBizId, latest?.content ?? '');
+        personalSyncCache.set(cacheKey, latest?.revision ?? -1);
       });
     };
     const [children] = await Promise.all([H.loadChildren(db, agentId, def), syncPersonal()]);

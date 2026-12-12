@@ -12,7 +12,9 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { Config } from '../src/config.js';
+import { assertUsableImage } from '../src/knowledge/sdk-jobs.js';
 import { startWorkerModelProxy } from '../src/model-proxy.js';
+import { configureOneShotConcurrency, runOneShotSdkQuery } from '../src/one-shot-sdk.js';
 import { finalizeRun } from '../src/run-finish.js';
 import {
   closeRunnerClient,
@@ -24,7 +26,7 @@ import {
 import { createStreamBlockIds } from '../src/runner-runtimes.js';
 import type { Sandbox, SandboxChild, SandboxProvider } from '../src/sandbox/docker.js';
 import { SessionSandboxes } from '../src/sandbox/sessions.js';
-import { sweepStaleWorkspaces } from '../src/session-workspace.js';
+import { sweepStaleWorkspaces, syncWorkspaceToSession } from '../src/session-workspace.js';
 
 const APP_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url');
 const dialect = new PgDialect();
@@ -63,6 +65,7 @@ function makeTestConfig(overrides: Partial<Config> = {}): Config {
     SANDBOX_IDLE_TIMEOUT_MS: 300_000,
     SANDBOX_MAX_ACTIVE: 2,
     AGENT_MAX_CONCURRENT: 1,
+    ONE_SHOT_MAX_CONCURRENT: 1,
     RETAIN_RUN_DAYS: 30,
     RETAIN_MESSAGE_DAYS: 90,
     RETAIN_AGENT_VERSIONS: 10,
@@ -842,5 +845,150 @@ describe('SessionSandboxes write failure recovery & finalizeRun awaiting', () =>
     expect(state.audits).toHaveLength(1);
     expect(state.notifications).toHaveLength(1);
     expect(state.notifications[0]?.body).toBe('运行失败：sandbox boom');
+  });
+});
+
+describe('P0 memory hardening (sharp stats, one-shot semaphore, workspace fast-path)', () => {
+  test('assertUsableImage validates real images via stats and rejects corrupted or truncated bytes', async () => {
+    const sharpMod = (await import('sharp')).default;
+    const png = new Uint8Array(
+      await sharpMod({ create: { width: 8, height: 8, channels: 4, background: { r: 10, g: 20, b: 30, alpha: 1 } } })
+        .png()
+        .toBuffer(),
+    );
+    const jpeg = new Uint8Array(
+      await sharpMod({ create: { width: 8, height: 8, channels: 3, background: { r: 40, g: 50, b: 60 } } })
+        .jpeg()
+        .toBuffer(),
+    );
+
+    await assertUsableImage({ mimeType: 'image/png', data: png });
+    await assertUsableImage({ mimeType: 'image/jpeg', data: jpeg });
+
+    const expectDecodeFail = async (input: { mimeType: string; data: Uint8Array }) => {
+      let caught: unknown;
+      try {
+        await assertUsableImage(input);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain('图片无法解码');
+    };
+    await expectDecodeFail({ mimeType: 'image/png', data: png.subarray(0, png.length - 12) });
+    await expectDecodeFail({ mimeType: 'image/jpeg', data: new Uint8Array([0xff, 0xd8, 0xff, 0x00, 0x01]) });
+  });
+
+  test('runOneShotSdkQuery enforces concurrency semaphore and releases slot on abort while queued', async () => {
+    configureOneShotConcurrency(1);
+    const gate = Promise.withResolvers<void>();
+    let running = 0;
+    let maxRunning = 0;
+    const mkSuccess = () =>
+      ({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: 'ok',
+        session_id: 's_1',
+        duration_ms: 1,
+        duration_api_ms: 1,
+        num_turns: 1,
+        total_cost_usd: 0,
+        usage: { input_tokens: 1, output_tokens: 1 },
+        modelUsage: {},
+        permission_denials: [],
+        uuid: '00000000-0000-0000-0000-000000000003',
+      }) as never;
+
+    const cwd1 = mkdtempSync(join(tmpdir(), 'agentport-os1-'));
+    const cwd2 = mkdtempSync(join(tmpdir(), 'agentport-os2-'));
+    const cwd3 = mkdtempSync(join(tmpdir(), 'agentport-os3-'));
+
+    const p1 = runOneShotSdkQuery({
+      signal: new AbortController().signal,
+      cwd: cwd1,
+      create: () =>
+        (async function* () {
+          running += 1;
+          maxRunning = Math.max(maxRunning, running);
+          try {
+            await gate.promise;
+            yield mkSuccess();
+          } finally {
+            running -= 1;
+          }
+        })(),
+    });
+    const ac2 = new AbortController();
+    const p2 = runOneShotSdkQuery({
+      signal: ac2.signal,
+      cwd: cwd2,
+      create: () =>
+        (async function* () {
+          running += 1;
+          maxRunning = Math.max(maxRunning, running);
+          try {
+            yield mkSuccess();
+          } finally {
+            running -= 1;
+          }
+        })(),
+    });
+    const p3 = runOneShotSdkQuery({
+      signal: new AbortController().signal,
+      cwd: cwd3,
+      create: () =>
+        (async function* () {
+          running += 1;
+          maxRunning = Math.max(maxRunning, running);
+          try {
+            yield mkSuccess();
+          } finally {
+            running -= 1;
+          }
+        })(),
+    });
+
+    await Bun.sleep(10);
+    expect(running).toBe(1);
+    ac2.abort();
+    expect(await p2).toEqual({ status: 'aborted' });
+    expect(existsSync(cwd2)).toBe(false);
+
+    gate.resolve();
+    expect(await p1).toEqual({ status: 'success' });
+    expect(await p3).toEqual({ status: 'success' });
+    expect(maxRunning).toBe(1);
+  });
+
+  test('syncWorkspaceToSession uses fast-path when treeHash and dir metadata match and heals on mutation', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agentport-sync-fast-'));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const wsFiles: core.WorkspaceFiles = {
+      mcpJson: '{\n  "mcpServers": {}\n}\n',
+      claudeMd: '# Hello\n',
+      agentMd: '# Agent\n',
+      skills: [],
+      subAgents: [],
+      workflows: [],
+      rules: [{ slug: 'r1', content: '# Rule 1\n' }],
+      outputStyles: [],
+      selectedOutputStyle: null,
+      hookFiles: [],
+      plugins: [],
+      settingsJson: '{"env":{}}\n',
+    };
+
+    const h1 = await syncWorkspaceToSession(root, wsFiles, { omitMcpJson: true });
+    const h2 = await syncWorkspaceToSession(root, wsFiles, { omitMcpJson: true });
+    expect(h2).toBe(h1);
+    expect(existsSync(join(root, '.claude', 'rules', 'r1.md'))).toBe(true);
+
+    // Mutate top-level workspace dir to force fallback verification and restore missing file
+    rmSync(join(root, 'CLAUDE.md'));
+    const h3 = await syncWorkspaceToSession(root, wsFiles, { omitMcpJson: true });
+    expect(h3).toBe(h1);
+    expect(existsSync(join(root, 'CLAUDE.md'))).toBe(true);
   });
 });

@@ -3,12 +3,12 @@ import { logEvent, type Logger } from '@agentport/core/logger';
 import { createDb, type Database, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { Queue } from 'bullmq';
-import { eq } from 'drizzle-orm';
+import { asc, eq, gt } from 'drizzle-orm';
 
 import { createWorkerLogger, loadConfig } from './config.js';
 import { getSharedQueueConnection, startRedisWorker, withQueue } from './queue-worker.js';
 
-const [DAY_MS, OPS_ALERT_MS] = [86_400_000, 300_000];
+const [DAY_MS, OPS_ALERT_MS, CONV_BATCH_SIZE] = [86_400_000, 300_000, 500];
 type Retention = { runDays: number; messageDays: number; agentVersions: number };
 
 async function runOpsAlerts({ db, logger: log, redisUrl }: { db: Database; logger: Logger; redisUrl: string }) {
@@ -152,6 +152,27 @@ async function runOpsAlerts({ db, logger: log, redisUrl }: { db: Database; logge
   log.info({ failedRuns, failed, waiting, alerts: alerts.length }, 'operations alerts checked');
 }
 
+async function collectRetainedMessageIds(db: Database, workspacesDir: string): Promise<string[]> {
+  const retained = new Set<string>();
+  let lastId: string | undefined;
+  for (;;) {
+    const base = db
+      .select({ slug: schema.agents.slug, conversationId: schema.conversations.id })
+      .from(schema.conversations)
+      .innerJoin(schema.agents, eq(schema.agents.id, schema.conversations.agentId));
+    const batch = await (lastId === undefined ? base : base.where(gt(schema.conversations.id, lastId)))
+      .orderBy(asc(schema.conversations.id))
+      .limit(CONV_BATCH_SIZE);
+    if (!batch.length) break;
+    for (const c of batch) {
+      for (const id of await outputMessageAnchors({ root: workspacesDir, ...c })) retained.add(id);
+    }
+    if (batch.length < CONV_BATCH_SIZE) break;
+    lastId = batch.at(-1)?.conversationId;
+  }
+  return [...retained];
+}
+
 async function runMaintenance(db: Database, log: Logger, retain: Retention, workspacesDir: string) {
   const [startedAt, O] = [Date.now(), repo.ops];
   const s = await O.getRetentionSettings(db);
@@ -160,18 +181,15 @@ async function runMaintenance(db: Database, log: Logger, retain: Retention, work
     messageDays: s?.messageDays ?? retain.messageDays,
     agentVersions: s?.agentVersions ?? retain.agentVersions,
   };
-  const [agentVersionsDeleted, providerLogsDeleted, expiredExternalKeysDeleted, convs] = await Promise.all([
-    O.pruneAgentVersions(db, eff.agentVersions),
-    repo.platform.pruneProviderRequestLogs(db, new Date(Date.now() - eff.runDays * DAY_MS)),
-    repo.security.pruneExpiredExternalRequestKeys(db),
-    db
-      .select({ slug: schema.agents.slug, conversationId: schema.conversations.id })
-      .from(schema.conversations)
-      .innerJoin(schema.agents, eq(schema.agents.id, schema.conversations.agentId)),
-  ]);
-  const retained = new Set<string>();
-  for (const c of convs) for (const id of await outputMessageAnchors({ root: workspacesDir, ...c })) retained.add(id);
-  const pruneOpts = { retainedMessageIds: [...retained] };
+  const [agentVersionsDeleted, providerLogsDeleted, expiredExternalKeysDeleted, retainedMessageIds] = await Promise.all(
+    [
+      O.pruneAgentVersions(db, eff.agentVersions),
+      repo.platform.pruneProviderRequestLogs(db, new Date(Date.now() - eff.runDays * DAY_MS)),
+      repo.security.pruneExpiredExternalRequestKeys(db),
+      collectRetainedMessageIds(db, workspacesDir),
+    ],
+  );
+  const pruneOpts = { retainedMessageIds };
   const runs = await O.pruneRuns(db, eff.runDays, pruneOpts);
   const [openuiApprovalsDeleted, orphanMessagesDeleted, prunedChannel] = await Promise.all([
     O.pruneOpenUiApprovals(db, eff.runDays),
@@ -223,7 +241,7 @@ export async function startMaintenanceWorker(i: {
     S.MAINTENANCE_QUEUE,
     (q) =>
       Promise.all([
-        q.upsertJobScheduler('daily', { every: DAY_MS }, { name: 'daily' }),
+        q.upsertJobScheduler('daily', { every: DAY_MS }, { name: 'daily', opts: S.SHORT_JOB_RETENTION }),
         q.upsertJobScheduler(
           'ops-alerts',
           { every: OPS_ALERT_MS },
