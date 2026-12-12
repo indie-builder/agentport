@@ -158,7 +158,9 @@ export function startQueueReconciler<T = unknown>(o: {
   label: string;
   tick: (queue: Queue<T>) => Promise<void>;
 }) {
-  const qh = openQueue<T>(o.redisUrl, o.queue, { onError: () => o.logger.warn(`${o.label} queue connection failed`) });
+  const qh = openQueue<T>(o.redisUrl, o.queue, {
+    onError: (err) => o.logger.warn({ err }, `${o.label} queue connection failed`),
+  });
   const stop = startIntervalTicker(
     () => o.tick(qh.queue).catch((err: unknown) => o.logger.error({ err }, `${o.label} reconcile failed`)),
     o.intervalMs,
@@ -186,12 +188,15 @@ export type ShutdownStep = [label: string, close: () => Promise<unknown>];
 export async function runShutdown(o: {
   abort: () => void;
   logError: (label: string, err: unknown) => void;
+  logWarn?: (message: string, details?: Record<string, unknown>) => void;
   workers: ShutdownStep[];
   provider: ShutdownStep;
   steps: ShutdownStep[];
   finalSteps: ShutdownStep[];
   database: ShutdownStep;
   runsTimeoutMs?: number;
+  stepTimeoutMs?: number;
+  databaseTimeoutMs?: number;
 }): Promise<number> {
   let failed = false;
   const run = async ([label, close]: ShutdownStep) => {
@@ -204,13 +209,22 @@ export async function runShutdown(o: {
       return false;
     }
   };
+  const stepMs = o.stepTimeoutMs ?? 5_000;
   o.abort();
   const [runs, others] = [Promise.all(o.workers.map(run)), Promise.all(o.steps.map(run))];
   const runsOk = await waitClose(runs, o.runsTimeoutMs ?? WORKER_RUNS_CLOSE_TIMEOUT_MS);
-  const provOk = await run(o.provider);
-  const othersOk = await waitClose(others, 5_000);
+  await run(o.provider);
+  const othersOk = await waitClose(others, stepMs);
   let finalOk = true;
-  for (const s of o.finalSteps) finalOk = (await waitClose(run(s), 5_000)) && finalOk;
-  if (runsOk && provOk && othersOk && finalOk) await waitClose(run(o.database), 2_000);
+  for (const s of o.finalSteps) finalOk = (await waitClose(run(s), stepMs)) && finalOk;
+  if (!runsOk || !othersOk || !finalOk) {
+    o.logWarn?.('prior shutdown steps timed out before closing database', {
+      workersTimedOut: !runsOk,
+      stepsTimedOut: !othersOk,
+      finalStepsTimedOut: !finalOk,
+    });
+  }
+  const dbOk = await waitClose(run(o.database), o.databaseTimeoutMs ?? 2_000);
+  if (!dbOk) o.logWarn?.('database close timed out');
   return failed ? 1 : 0;
 }

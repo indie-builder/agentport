@@ -112,7 +112,7 @@ export const dockerHardeningArgs = (opts: { mountConfigTmpfs: boolean }) => [
   ),
 ];
 
-const [CLEANUP_MS, GRACEFUL_EXIT_MS] = [10_000, 1_500];
+const [CLEANUP_MS, GRACEFUL_EXIT_MS] = [10_000, 6_000];
 const abortErr = () => Object.assign(new Error('sandbox create aborted'), { name: 'AbortError' });
 const errDetail = (s: string) => s.trim().split('\n').at(-1)?.replace(/^/, ': ') ?? '';
 
@@ -201,7 +201,7 @@ export class DockerSandboxProvider implements SandboxProvider {
   async destroy(sandbox: Sandbox) {
     const { child, id } = sandbox;
     try {
-      // 正常退出优先关 stdin 通知 session-supervisor 退出，等 --rm 自清（短超时 1.5s），再兜底 docker rm -f。
+      // 正常退出优先关 stdin 通知 session-supervisor 退出，等 --rm 自清（超时 6s，大于 supervisor GRACE_MS 5s），再兜底 docker rm -f。
       if (child.exitCode === null && child.signalCode === null && typeof child.stdin.end === 'function') {
         try {
           await Promise.resolve(child.stdin.end()).catch(() => undefined);

@@ -22,7 +22,7 @@ const failRun = async (
   (await repo.runs.failUnstartedRun(db, runId, { error, errorKind, includeNeverStarted: errorKind === 'agent' })) !==
   undefined;
 
-async function peekRunJob(q: Queue<S.AgentRunJob>, runId: string) {
+async function peekRunJob(q: Pick<Queue<S.AgentRunJob>, 'getJob'>, runId: string) {
   const j = await q.getJob(runId);
   return j === undefined ? null : { j, st: await j.getState() };
 }
@@ -32,13 +32,14 @@ async function isDoneInDb(db: Database, runId: string): Promise<boolean> {
   return !r || (r.status !== 'queued' && r.status !== 'running' && !repo.runs.isNeverStartedFailure(r));
 }
 
-async function enqueueRun(
+export async function enqueueRun(
   db: Database,
   log: Logger,
-  q: Queue<S.AgentRunJob>,
+  q: Pick<Queue<S.AgentRunJob>, 'getJob' | 'add'>,
   job: { runId: string; agentId: string; conversationId: string; prompt: string },
-  sched: repo.ops.ScheduleRow,
-) {
+  sched: Pick<repo.ops.ScheduleRow, 'id' | 'name' | 'executeAsBusinessId'>,
+  notifyOnFailure = true,
+): Promise<void> {
   const check = async (cur: Awaited<ReturnType<typeof peekRunJob>>, quietRm: boolean) => {
     if (!cur) return 'add' as const;
     if (S.isActiveJobState(cur.st)) return 'active' as const;
@@ -49,52 +50,61 @@ async function enqueueRun(
     }
     return 'other' as const;
   };
+  let lastErr: unknown;
   for (let attempt = 1; attempt <= ENQUEUE_ATTEMPTS; attempt += 1) {
     try {
-      if ((await check(await peekRunJob(q, job.runId), false)) === 'active') return true;
+      if ((await check(await peekRunJob(q, job.runId), false)) === 'active') return;
       for (let v = 0; v < 2; v += 1) {
         await q.add('run', job, S.runEnqueueOptions(job.runId));
         const after = await peekRunJob(q, job.runId);
         const st = await check(after, v === 0);
-        if (st === 'active') return true;
+        if (st === 'active') return;
         if (st === 'removed' && v === 0) continue;
         throw new Error(`schedule run job ${job.runId} not active after enqueue (state=${after?.st ?? 'missing'})`);
       }
     } catch (err) {
+      lastErr = err;
       log.warn({ err, runId: job.runId, attempt }, 'schedule enqueue failed');
     }
   }
+  const failErr = () => (lastErr instanceof Error ? lastErr : new Error('定时任务入队失败'));
   const cur = await peekRunJob(q, job.runId).catch(() => undefined);
-  if (cur === undefined) return false;
-  if (cur !== null && S.isActiveJobState(cur.st)) return true;
-  if (cur?.st === 'completed') return isDoneInDb(db, job.runId).catch(() => false);
+  if (cur === undefined) throw failErr();
+  if (cur !== null && S.isActiveJobState(cur.st)) return;
+  if (cur?.st === 'completed') {
+    if (await isDoneInDb(db, job.runId).catch(() => false)) return;
+    throw failErr();
+  }
   if (await failRun(db, job.runId, '定时任务入队失败', 'infra')) {
     const after = await peekRunJob(q, job.runId).catch(() => undefined);
     if (after === undefined || after?.st === 'completed' || (after && S.isActiveJobState(after.st))) {
       await repo.chat
         .requeueInfraFailedRun(db, job.runId)
         .catch((err: unknown) => log.warn({ err, runId: job.runId }, 'schedule enqueue rollback revert failed'));
-      return Boolean(after && S.isActiveJobState(after.st));
+      if (after && S.isActiveJobState(after.st)) return;
+      throw failErr();
     }
-    await repo.notifications
-      .createScheduleFailedNotification(db, {
-        businessId: sched.executeAsBusinessId,
-        scheduleId: sched.id,
-        runId: job.runId,
-        title: '定时任务触发失败',
-        body: `定时任务「${sched.name}」未能启动运行，请打开定时任务查看`,
-      })
-      .catch((err: unknown) =>
-        log.warn({ err, scheduleId: sched.id, runId: job.runId }, 'schedule notification failed'),
-      );
+    if (notifyOnFailure) {
+      await repo.notifications
+        .createScheduleFailedNotification(db, {
+          businessId: sched.executeAsBusinessId,
+          scheduleId: sched.id,
+          runId: job.runId,
+          title: '定时任务触发失败',
+          body: `定时任务「${sched.name}」未能启动运行，请打开定时任务查看`,
+        })
+        .catch((err: unknown) =>
+          log.warn({ err, scheduleId: sched.id, runId: job.runId }, 'schedule notification failed'),
+        );
+    }
   }
-  return false;
+  throw failErr();
 }
 
 async function processScheduleTrigger(
   { db, logger: log, runsQueue }: { db: Database; logger: Logger; runsQueue: Queue<S.AgentRunJob> },
   job: Job<S.ScheduleTriggerJob>,
-): Promise<'fired' | 'skipped' | 'duplicate' | 'failed'> {
+): Promise<'fired' | 'skipped' | 'duplicate'> {
   const parsed = S.scheduleTriggerJobSchema.safeParse(job.data);
   if (!parsed.success) {
     log.warn({ data: job.data }, 'skip schedule trigger: invalid payload');
@@ -160,6 +170,7 @@ async function processScheduleTrigger(
     return skip(sched.id, { reason: 'content_policy', agentId: sched.agentId });
   }
 
+  const finalAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
   if (existing) {
     if (retryingFailed || prompt !== origPrompt) {
       const ready = await db.transaction(async (tx) => {
@@ -176,14 +187,15 @@ async function processScheduleTrigger(
       });
       if (!ready) return 'duplicate';
     }
-    const ok = await enqueueRun(
+    await enqueueRun(
       db,
       log,
       runsQueue,
       { runId: existing.id, agentId: existing.agentId, conversationId: existing.conversationId, prompt },
       sched,
+      finalAttempt,
     );
-    return ok ? 'fired' : 'failed';
+    return 'fired';
   }
 
   const [runId, conversationId, messageId] = [
@@ -205,9 +217,7 @@ async function processScheduleTrigger(
   if (claim === 'agent_disabled' || claim === 'budget_exceeded') {
     return skip(data.scheduleId, { reason: claim, agentId: sched.agentId });
   }
-  if (!(await enqueueRun(db, log, runsQueue, { runId, agentId: sched.agentId, conversationId, prompt }, sched))) {
-    return 'failed';
-  }
+  await enqueueRun(db, log, runsQueue, { runId, agentId: sched.agentId, conversationId, prompt }, sched, finalAttempt);
   await audit(db, log, 'schedule.fired', data.scheduleId, { runId, agentId: sched.agentId });
   log.info({ scheduleId: data.scheduleId, runId }, 'schedule fired');
   return 'fired';

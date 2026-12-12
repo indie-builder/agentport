@@ -8,6 +8,7 @@ import * as Bun from 'bun';
 import { isEntry, readTask, writeJson } from './ndjson.js';
 
 const TMP_DIR = (Bun.env.TMPDIR || '/tmp').replace(/\/+$/, '');
+const MAX_PLUGIN_OUTPUT_BYTES = S.SUPERVISOR_INPUT_MAX_BYTES - 1;
 const sanitize = (msg: string) => msg.replace(/\s+/g, ' ').trim().slice(0, 500);
 class ActionFailure extends Error {}
 const fail = (phase: string, msg: string): never => {
@@ -102,6 +103,7 @@ async function snapshotPlugin(cacheDir: string, installPath: string): Promise<S.
   const dec = new TextDecoder('utf-8', { fatal: true });
   const files: S.PluginFileInput[] = [];
   let totalBytes = 0;
+  let serializedBytes = 0;
   const walk = async (dir: string, prefix: string): Promise<void> => {
     const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
@@ -130,11 +132,29 @@ async function snapshotPlugin(cacheDir: string, installPath: string): Promise<S.
         rf(`插件文件超过 ${S.PLUGIN_FILE_MAX_CODE_UNITS} 字符：${rel}`);
       const parsed = S.pluginFileInputSchema.safeParse({ path: rel, content, executable: (info.mode & 0o111) !== 0 });
       if (!parsed.success) return rf(`插件路径或内容不合法：${rel}`);
+      serializedBytes += Buffer.byteLength(JSON.stringify(parsed.data), 'utf8');
+      if (serializedBytes >= MAX_PLUGIN_OUTPUT_BYTES) {
+        rf(`插件序列化大小超过 ${S.SUPERVISOR_INPUT_MAX_BYTES} 字节上限`);
+      }
       files.push(parsed.data);
     }
   };
   await walk(target, '');
   return files;
+}
+
+export function enforcePluginOutputCap(
+  output: S.NativePluginOutput,
+  phase = '输出',
+  maxBytes = MAX_PLUGIN_OUTPUT_BYTES,
+): S.NativePluginOutput {
+  if (!output.ok) return output;
+  const bytes = Buffer.byteLength(JSON.stringify(output), 'utf8');
+  if (bytes <= maxBytes) return output;
+  return {
+    ok: false,
+    error: `${phase}失败：${sanitize(`序列化输出（${bytes} 字节）超过 ${S.SUPERVISOR_INPUT_MAX_BYTES} 字节上限`)}`,
+  };
 }
 
 export async function runNativePluginAction(action: S.NativePluginAction): Promise<S.NativePluginOutput> {
@@ -147,7 +167,7 @@ export async function runNativePluginAction(action: S.NativePluginAction): Promi
     };
     if (action.action === 'list') {
       const uniq = new Map((await listRaw(p)).map((e) => [e.pluginId, { pluginId: e.pluginId, version: e.version }]));
-      return { ok: true, installed: [...uniq.values()] };
+      return enforcePluginOutputCap({ ok: true, installed: [...uniq.values()] }, '列表');
     }
     const phase = action.action === 'install' ? '安装' : '读取';
     let pluginId: string;
@@ -172,7 +192,10 @@ export async function runNativePluginAction(action: S.NativePluginAction): Promi
     if (!entry)
       return fail(phase, phase === '安装' ? `安装后未在目录中找到插件：${pluginId}` : `插件未安装：${pluginId}`);
     const files = await snapshotPlugin(p.pluginCacheDir, entry.installPath);
-    return { ok: true, plugin: { pluginId: entry.pluginId, version: entry.version }, files };
+    return enforcePluginOutputCap(
+      { ok: true, plugin: { pluginId: entry.pluginId, version: entry.version }, files },
+      phase,
+    );
   } catch (err) {
     const error = err instanceof ActionFailure ? err.message : `执行失败：${sanitize(S.errorText(err))}`;
     return { ok: false, error };

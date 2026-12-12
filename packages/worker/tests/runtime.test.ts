@@ -1,0 +1,846 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import * as core from '@agentport/core';
+import type { Logger } from '@agentport/core/logger';
+import { type Database, schema } from '@agentport/db';
+import * as S from '@agentport/shared';
+import type { RedisClient } from 'bun';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+
+import type { Config } from '../src/config.js';
+import { startWorkerModelProxy } from '../src/model-proxy.js';
+import { finalizeRun } from '../src/run-finish.js';
+import {
+  closeRunnerClient,
+  configureRunnerClient,
+  openRunCancel,
+  openRunWake,
+  runInSandbox,
+} from '../src/runner-client.js';
+import { createStreamBlockIds } from '../src/runner-runtimes.js';
+import type { Sandbox, SandboxChild, SandboxProvider } from '../src/sandbox/docker.js';
+import { SessionSandboxes } from '../src/sandbox/sessions.js';
+import { sweepStaleWorkspaces } from '../src/session-workspace.js';
+
+const APP_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url');
+const dialect = new PgDialect();
+
+function makeLogger(warns: Array<{ obj: unknown; msg: string }> = []): Logger {
+  const noop = () => undefined;
+  const logger = {
+    level: 'silent',
+    info: noop,
+    debug: noop,
+    trace: noop,
+    error: noop,
+    fatal: noop,
+    warn: (obj: unknown, msg?: string) => {
+      if (typeof obj === 'string') warns.push({ obj: undefined, msg: obj });
+      else warns.push({ obj, msg: msg ?? '' });
+    },
+    child: () => logger,
+  };
+  return logger as unknown as Logger;
+}
+
+function makeTestConfig(overrides: Partial<Config> = {}): Config {
+  return {
+    NODE_ENV: 'test',
+    LOG_LEVEL: 'error',
+    REDIS_URL: 'redis://127.0.0.1:6379',
+    DATABASE_URL: 'postgres://agentport:agentport@127.0.0.1:5432/agentport',
+    DB_POOL_MAX: 2,
+    WORKSPACES_DIR: tmpdir(),
+    SANDBOX_IMAGE: 'agentport/sandbox:dev',
+    SANDBOX_EGRESS: 'open',
+    SANDBOX_MEMORY: '1g',
+    SANDBOX_CPUS: 1,
+    SANDBOX_PIDS: 128,
+    SANDBOX_IDLE_TIMEOUT_MS: 300_000,
+    SANDBOX_MAX_ACTIVE: 2,
+    AGENT_MAX_CONCURRENT: 1,
+    RETAIN_RUN_DAYS: 30,
+    RETAIN_MESSAGE_DAYS: 90,
+    RETAIN_AGENT_VERSIONS: 10,
+    AGENT_TIMEOUT_MS: 60_000,
+    SCHEDULE_RECONCILE_MS: 300_000,
+    SANDBOX_MAX_FIELD_BYTES: S.DEFAULT_SANDBOX_MAX_FIELD_BYTES,
+    SANDBOX_API_URL: 'http://127.0.0.1:3000',
+    APP_SECRET_KEY,
+    ANTHROPIC_BASE_URL: 'http://127.0.0.1:9999',
+    ANTHROPIC_API_KEY: 'sk-env-fallback',
+    MODEL_PROXY_PORT: 0,
+    MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST: '127.0.0.1',
+    WREN_RUNTIME_URL: 'http://127.0.0.1:5010',
+    KNOWLEDGE_DIR: tmpdir(),
+    KNOWLEDGE_SUMMARY_MODEL: undefined,
+    EVAL_JUDGE_MODEL: undefined,
+    DATA_DOMAIN_ENRICH_MODEL: undefined,
+    KNOWLEDGE_PRIVATE_HOST_ALLOWLIST: '',
+    WEBHOOK_PRIVATE_HOST_ALLOWLIST: '',
+    ...overrides,
+  };
+}
+
+interface FakeProxyDbState {
+  activeRuns: Array<{
+    id: string;
+    status: string;
+    conversationId: string;
+    agentId: string;
+    modelTokenHash: string | null;
+  }>;
+  providers: Array<typeof schema.modelProviders.$inferSelect>;
+  providerRequestLogs: Array<Record<string, unknown>>;
+  notifications: Array<Record<string, unknown>>;
+  audits: Array<Record<string, unknown>>;
+  failMarkServedProvider?: boolean;
+  insertDelayMs?: number;
+}
+
+function makeFakeDb(state: FakeProxyDbState): Database {
+  const selectChain = () => {
+    let table: unknown = null;
+    let whereSql: SQL | undefined;
+    const run = async (): Promise<Array<Record<string, unknown>>> => {
+      const q = whereSql ? dialect.sqlToQuery(whereSql) : { sql: '', params: [] as unknown[] };
+      if (table === schema.agentRuns) {
+        if (q.sql.includes('"model_token_hash"') && q.params.length === 2) {
+          const [hash, status] = q.params;
+          return state.activeRuns
+            .filter((r) => r.modelTokenHash === hash && r.status === status)
+            .map((r) => ({ runId: r.id, conversationId: r.conversationId, agentId: r.agentId }));
+        }
+        return state.activeRuns.map((r) => ({ id: r.id, conversationId: r.conversationId }));
+      }
+      if (table === schema.modelProviders) {
+        return state.providers.filter((p) => p.enabled);
+      }
+      if (table === schema.contentPolicies || table === schema.policyApprovals || table === schema.budgetLimits) {
+        return [];
+      }
+      return [];
+    };
+    const chain = Object.assign(
+      Promise.resolve().then(() => run()),
+      {
+        from: (t: unknown) => ((table = t), chain),
+        innerJoin: () => chain,
+        where: (w: SQL | undefined) => ((whereSql = w), chain),
+        orderBy: () => chain,
+        for: () => chain,
+        limit: () => run(),
+      },
+    );
+    return chain;
+  };
+
+  const makeExec = () => ({
+    select: () => selectChain(),
+    execute: async () => [],
+    insert: (table: unknown) => ({
+      values: (vals: Record<string, unknown> | Array<Record<string, unknown>>) => {
+        const execInsert = async () => {
+          const rows = Array.isArray(vals) ? vals : [vals];
+          if (state.insertDelayMs) await Bun.sleep(state.insertDelayMs);
+          if (table === schema.providerRequestLogs) state.providerRequestLogs.push(...rows);
+          else if (table === schema.notifications) state.notifications.push(...rows);
+          else if (table === schema.auditLog) state.audits.push(...rows);
+          return rows;
+        };
+        const p = execInsert();
+        return Object.assign(p, {
+          onConflictDoNothing: () => ({
+            returning: async () => [{ id: 'ins_1' }],
+          }),
+          returning: () => p,
+        });
+      },
+    }),
+    update: (table: unknown) => ({
+      set: (vals: Record<string, unknown>) => ({
+        where: () => {
+          const execUpdate = async () => {
+            if (table === schema.agentRuns && 'servedProviderId' in vals && state.failMarkServedProvider) {
+              throw new Error('simulated markRunServedProvider failure');
+            }
+            return [
+              {
+                id: 'run_1',
+                channelId: null,
+                agentId: 'agt_1',
+                conversationId: 'conv_1',
+                initiatedBy: 'usr_1',
+                departmentId: null,
+                scheduleId: null,
+                trigger: 'chat',
+                costUsd: null,
+                metadata: {},
+              },
+            ];
+          };
+          const p = execUpdate();
+          return Object.assign(p, {
+            returning: () => p,
+          });
+        },
+      }),
+    }),
+    transaction: async <T>(fn: (tx: Database) => Promise<T>): Promise<T> => fn(db),
+  });
+
+  const db = makeExec() as unknown as Database;
+  return db;
+}
+
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  await closeRunnerClient();
+  while (cleanups.length) {
+    const fn = cleanups.pop();
+    if (fn) await fn();
+  }
+});
+
+describe('model-proxy token & stream hardening', () => {
+  test('issues random token != runId, rejects raw runId, accepts valid token, and rejects after revokeToken', async () => {
+    const upstream = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => Response.json({ data: [{ id: 'claude-sonnet-4-5' }] }),
+    });
+    cleanups.push(() => upstream.stop(true));
+
+    const runId = 'run_token_test_1';
+    const state: FakeProxyDbState = {
+      activeRuns: [{ id: runId, status: 'running', conversationId: 'conv_1', agentId: 'agt_1', modelTokenHash: null }],
+      providers: [],
+      providerRequestLogs: [],
+      notifications: [],
+      audits: [],
+    };
+    const proxy = await startWorkerModelProxy(
+      makeFakeDb(state),
+      makeTestConfig({ ANTHROPIC_BASE_URL: upstream.url.toString().replace(/\/+$/, '') }),
+      makeLogger(),
+    );
+    cleanups.push(() => proxy.close());
+
+    const token1 = proxy.issueToken(runId);
+    const token2 = proxy.issueToken(runId);
+    expect(token1).not.toBe(runId);
+    expect(token1.startsWith('mpk_')).toBe(true);
+    expect(token2).not.toBe(token1);
+    expect(state.activeRuns[0]).toBeDefined();
+    state.activeRuns[0]!.modelTokenHash = core.hashMcpToken(token2);
+
+    const rawRes = await fetch(`${proxy.localUrl}/v1/models`, {
+      headers: { authorization: `Bearer ${runId}` },
+    });
+    expect(rawRes.status).toBe(401);
+
+    const staleRes = await fetch(`${proxy.localUrl}/v1/models`, {
+      headers: { authorization: `Bearer ${token1}` },
+    });
+    expect(staleRes.status).toBe(401);
+
+    const okRes = await fetch(`${proxy.localUrl}/v1/models`, {
+      headers: { authorization: `Bearer ${token2}` },
+    });
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual({ data: [{ id: 'claude-sonnet-4-5' }] });
+
+    proxy.revokeToken(runId);
+    const revokedRes = await fetch(`${proxy.localUrl}/v1/models`, {
+      headers: { authorization: `Bearer ${token2}` },
+    });
+    expect(revokedRes.status).toBe(401);
+  });
+
+  test('records provider request on client SSE abort, logs markRunServedProvider failure, and enforces non-SSE idle timeout', async () => {
+    const enc = new TextEncoder();
+    const sseFirstChunk = enc.encode(
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+    );
+    let mode: 'sse' | 'stall-json' = 'sse';
+    let stallCtrl: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const upstream = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => {
+        if (mode === 'sse') {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const body = new ReadableStream<Uint8Array>({
+            start(ctrl) {
+              ctrl.enqueue(sseFirstChunk);
+              timer = setTimeout(() => {
+                try {
+                  ctrl.enqueue(enc.encode('event: message_stop\ndata: {"type":"message_stop"}\n\n'));
+                  ctrl.close();
+                } catch {}
+              }, 5_000);
+            },
+            cancel() {
+              clearTimeout(timer);
+            },
+          });
+          return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
+        const body = new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            stallCtrl = ctrl;
+            ctrl.enqueue(enc.encode('{"partial":'));
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    cleanups.push(() => {
+      try {
+        stallCtrl?.close();
+      } catch {}
+      return upstream.stop(true);
+    });
+
+    const warns: Array<{ obj: unknown; msg: string }> = [];
+    const runId = 'run_stream_test_1';
+    const state: FakeProxyDbState = {
+      activeRuns: [{ id: runId, status: 'running', conversationId: 'conv_1', agentId: 'agt_1', modelTokenHash: null }],
+      providers: [
+        {
+          id: 'mp_1',
+          name: 'test-provider',
+          protocol: 'anthropic',
+          baseUrl: upstream.url.toString().replace(/\/+$/, ''),
+          credentialEncrypted: await core.encryptSecrets({ credential: 'sk-provider-1' }, APP_SECRET_KEY),
+          models: ['claude-sonnet-4-5'],
+          priority: 1,
+          enabled: true,
+          monthlyBudgetUsd: null,
+          alertRatio: '0.8',
+          lastError: null,
+          lastErrorAt: null,
+          lastSuccessAt: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ],
+      providerRequestLogs: [],
+      notifications: [],
+      audits: [],
+      failMarkServedProvider: true,
+    };
+    const proxy = await startWorkerModelProxy(makeFakeDb(state), makeTestConfig(), makeLogger(warns), {
+      bodyIdleMs: 40,
+      streamIdleMs: 200,
+    });
+    cleanups.push(() => proxy.close());
+
+    const token = proxy.issueToken(runId);
+    state.activeRuns[0]!.modelTokenHash = core.hashMcpToken(token);
+
+    const sseRes = await fetch(`${proxy.localUrl}/v1/messages`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'claude-sonnet-4-5', stream: true, messages: [] }),
+    });
+    expect(sseRes.status).toBe(200);
+    const reader = sseRes.body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    await Bun.sleep(20);
+
+    expect(warns.some((w) => w.msg === 'model proxy served provider record failed')).toBe(true);
+    expect(state.providerRequestLogs.length).toBeGreaterThanOrEqual(1);
+    expect(state.providerRequestLogs[0]).toMatchObject({
+      providerId: 'mp_1',
+      runId,
+      statusCode: 499,
+      errorKind: null,
+    });
+
+    mode = 'stall-json';
+    state.failMarkServedProvider = false;
+    state.providerRequestLogs.length = 0;
+    const jsonRes = await fetch(`${proxy.localUrl}/v1/messages`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'claude-sonnet-4-5', stream: false, messages: [] }),
+    });
+    expect(jsonRes.status).toBe(200);
+    await jsonRes.text().catch(() => undefined);
+    await Bun.sleep(20);
+
+    expect(state.providerRequestLogs).toHaveLength(1);
+    expect(state.providerRequestLogs[0]).toMatchObject({
+      providerId: 'mp_1',
+      runId,
+      statusCode: 200,
+      errorKind: 'timeout',
+    });
+  });
+
+  test('cancels upstream body and records 499 when client aborts during SSE prefix read', async () => {
+    const enc = new TextEncoder();
+    const sentPrefix = Promise.withResolvers<void>();
+    let upstreamCancelled = false;
+    let streamTimer: ReturnType<typeof setTimeout> | undefined;
+    const upstream = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => {
+        const body = new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            ctrl.enqueue(enc.encode('event: ping\ndata: {}\n\n'));
+            sentPrefix.resolve();
+            streamTimer = setTimeout(() => {
+              try {
+                ctrl.close();
+              } catch {}
+            }, 5_000);
+          },
+          cancel() {
+            upstreamCancelled = true;
+            clearTimeout(streamTimer);
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    cleanups.push(() => {
+      clearTimeout(streamTimer);
+      return upstream.stop(true);
+    });
+
+    const runId = 'run_prefix_abort_1';
+    const state: FakeProxyDbState = {
+      activeRuns: [{ id: runId, status: 'running', conversationId: 'conv_1', agentId: 'agt_1', modelTokenHash: null }],
+      providers: [
+        {
+          id: 'mp_1',
+          name: 'test-provider',
+          protocol: 'anthropic',
+          baseUrl: upstream.url.toString().replace(/\/+$/, ''),
+          credentialEncrypted: await core.encryptSecrets({ credential: 'sk-provider-1' }, APP_SECRET_KEY),
+          models: ['claude-sonnet-4-5'],
+          priority: 1,
+          enabled: true,
+          monthlyBudgetUsd: null,
+          alertRatio: '0.8',
+          lastError: null,
+          lastErrorAt: null,
+          lastSuccessAt: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ],
+      providerRequestLogs: [],
+      notifications: [],
+      audits: [],
+    };
+    const proxy = await startWorkerModelProxy(makeFakeDb(state), makeTestConfig(), makeLogger());
+    cleanups.push(() => proxy.close());
+
+    const token = proxy.issueToken(runId);
+    state.activeRuns[0]!.modelTokenHash = core.hashMcpToken(token);
+
+    const ac = new AbortController();
+    const reqP = fetch(`${proxy.localUrl}/v1/messages`, {
+      method: 'POST',
+      signal: ac.signal,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'claude-sonnet-4-5', stream: true, messages: [] }),
+    });
+    await sentPrefix.promise;
+    await Bun.sleep(10);
+    ac.abort();
+    await reqP.catch(() => undefined);
+    await Bun.sleep(20);
+
+    expect(upstreamCancelled).toBe(true);
+    expect(state.providerRequestLogs).toHaveLength(1);
+    expect(state.providerRequestLogs[0]).toMatchObject({
+      providerId: 'mp_1',
+      runId,
+      statusCode: 499,
+      errorKind: null,
+    });
+  });
+});
+
+describe('runner-runtimes createStreamBlockIds', () => {
+  test('closes parent and subagent blocks independently on assistant_block_stop with parentToolUseId', () => {
+    const assignId = createStreamBlockIds();
+
+    const parentStart = assignId({
+      type: 'assistant_block_start',
+      blockIndex: 0,
+      kind: 'text',
+    }) as Extract<S.ChatEvent, { type: 'assistant_block_start' }>;
+    const subStart = assignId({
+      type: 'assistant_block_start',
+      blockIndex: 0,
+      kind: 'text',
+      parentToolUseId: 'tu_sub_1',
+    }) as Extract<S.ChatEvent, { type: 'assistant_block_start' }>;
+
+    expect(parentStart.streamBlockId).toBeDefined();
+    expect(subStart.streamBlockId).toBeDefined();
+    expect(subStart.streamBlockId).not.toBe(parentStart.streamBlockId);
+
+    const subStop = assignId({
+      type: 'assistant_block_stop',
+      blockIndex: 0,
+      parentToolUseId: 'tu_sub_1',
+    } as S.ChatEvent) as S.ChatEvent & { streamBlockId?: string };
+    expect(subStop.streamBlockId).toBe(subStart.streamBlockId);
+
+    const parentDeltaAfterSubStop = assignId({
+      type: 'text_delta',
+      blockIndex: 0,
+      text: 'still parent',
+    }) as Extract<S.ChatEvent, { type: 'text_delta' }>;
+    expect(parentDeltaAfterSubStop.streamBlockId).toBe(parentStart.streamBlockId);
+
+    const parentStop = assignId({
+      type: 'assistant_block_stop',
+      blockIndex: 0,
+    } as S.ChatEvent) as S.ChatEvent & { streamBlockId?: string };
+    expect(parentStop.streamBlockId).toBe(parentStart.streamBlockId);
+  });
+});
+
+describe('runner-client wake/cancel cleanup & start race', () => {
+  test('openRunWake and openRunCancel still unsubscribe when closed before subscribe resolves', async () => {
+    const subDeferred = new Map<string, PromiseWithResolvers<number>>();
+    const unsubCalls: Array<{ ch: string; listener: unknown }> = [];
+    const fakeRedis = {
+      onclose: null as ((err: Error) => void) | null,
+      onconnect: null as (() => void) | null,
+      subscribe(ch: string) {
+        const d = Promise.withResolvers<number>();
+        subDeferred.set(ch, d);
+        return d.promise;
+      },
+      async unsubscribe(ch: string, listener: unknown) {
+        unsubCalls.push({ ch, listener });
+      },
+      async exists() {
+        return 0;
+      },
+      async send() {
+        return 0;
+      },
+      close() {
+        return undefined;
+      },
+    };
+    configureRunnerClient('redis://127.0.0.1:6379', makeLogger(), () => fakeRedis as unknown as RedisClient);
+
+    const wakeCh = S.runWakeKey('run_wake_race');
+    const wakeSub = openRunWake('run_wake_race', () => undefined, makeLogger());
+    wakeSub.close();
+    expect(unsubCalls).toHaveLength(0);
+    subDeferred.get(wakeCh)!.resolve(1);
+    await wakeSub.ready;
+    await Bun.sleep(0);
+    expect(unsubCalls.some((c) => c.ch === wakeCh)).toBe(true);
+
+    const cancelCh = S.runCancelKey('run_cancel_race');
+    const cancelSub = openRunCancel('run_cancel_race', makeLogger());
+    cancelSub.close();
+    expect(unsubCalls.some((c) => c.ch === cancelCh)).toBe(false);
+    subDeferred.get(cancelCh)!.resolve(1);
+    await cancelSub.ready;
+    await Bun.sleep(0);
+    expect(unsubCalls.some((c) => c.ch === cancelCh)).toBe(true);
+  });
+
+  test('runInSandbox does not leak unhandledRejection when cancelled while start is pending and release rejects exec.started', async () => {
+    const rejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => rejections.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    cleanups.push(() => {
+      process.off('unhandledRejection', onUnhandled);
+    });
+
+    const ac = new AbortController();
+    const fakeRedis = {
+      onclose: null,
+      onconnect: null,
+      async subscribe() {
+        return 1;
+      },
+      async unsubscribe() {},
+      async exists() {
+        return 0;
+      },
+      async send() {
+        return 0;
+      },
+      close() {},
+    };
+    configureRunnerClient('redis://127.0.0.1:6379', makeLogger(), () => fakeRedis as unknown as RedisClient);
+    const cancel = openRunCancel('run_start_cancel', makeLogger(), ac.signal);
+    await cancel.ready;
+
+    const started = Promise.withResolvers<never>();
+    const out = await runInSandbox({
+      db: makeFakeDb({
+        activeRuns: [],
+        providers: [],
+        providerRequestLogs: [],
+        notifications: [],
+        audits: [],
+      }),
+      run: { id: 'run_start_cancel', initiatedBy: null, channelId: null },
+      timeoutMs: 10_000,
+      task: {
+        prompt: 'hi',
+        model: 'claude-sonnet-4-5',
+        maxTurns: 1,
+        maxBudgetUsd: 1,
+        permissionMode: 'default',
+        mcpServers: [],
+        mcpServerIds: {},
+        mcpApprovalTools: [],
+        skills: [],
+        hasWorkflows: false,
+        extraAllowedTools: [],
+        extraDisallowedTools: [],
+        allowSubAgents: false,
+        maxFieldBytes: 65_536,
+        plugins: [],
+        subAgents: [],
+        userMessageUuid: '00000000-0000-0000-0000-000000000001',
+        memoryPolicy: S.DEFAULT_MEMORY_POLICY,
+      },
+      lease: {
+        sandboxId: 'sbx_1',
+        sessionToken: 'stok_1',
+        runtimeEnvironment: {
+          environmentId: 'rte_1',
+          environmentName: 'default',
+          versionId: 'rtev_1',
+          imageId: 'agentport/sandbox:dev',
+        },
+        start: async () => {
+          queueMicrotask(() => ac.abort());
+          return started.promise;
+        },
+        release: async () => {
+          started.reject(new Error('lease released before the run settled'));
+        },
+      },
+      env: {},
+      cancel,
+      logger: makeLogger(),
+    });
+
+    cancel.close();
+    await Bun.sleep(20);
+    expect(out.status).toBe('cancelled');
+    expect(rejections).toHaveLength(0);
+  });
+});
+
+describe('sweepStaleWorkspaces cleanup', () => {
+  test('removes stale run dirs and leftover .mcp.json for inactive conversations while keeping active ones', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agentport-ws-sweep-'));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+
+    const staleRunDir = join(root, 'helper', 'run_stale_1');
+    const liveRunDir = join(root, 'helper', 'run_live_1');
+    const staleMcp = join(root, 'helper', 'session-sandboxes', 'conv_stale', 'workspace', '.mcp.json');
+    const staleSettings = join(
+      root,
+      'helper',
+      'session-sandboxes',
+      'conv_stale',
+      'workspace',
+      '.claude',
+      'settings.json',
+    );
+    const liveMcp = join(root, 'helper', 'session-sandboxes', 'conv_live', 'workspace', '.mcp.json');
+
+    mkdirSync(staleRunDir, { recursive: true });
+    mkdirSync(liveRunDir, { recursive: true });
+    mkdirSync(join(root, 'helper', 'session-sandboxes', 'conv_stale', 'workspace', '.claude'), { recursive: true });
+    mkdirSync(join(root, 'helper', 'session-sandboxes', 'conv_live', 'workspace'), { recursive: true });
+    writeFileSync(staleMcp, '{"mcpServers":{"secret":{"env":{"TOKEN":"abc"}}}}');
+    writeFileSync(staleSettings, '{}');
+    writeFileSync(liveMcp, '{"mcpServers":{}}');
+
+    const db = makeFakeDb({
+      activeRuns: [
+        { id: 'run_live_1', status: 'running', conversationId: 'conv_live', agentId: 'agt_1', modelTokenHash: null },
+      ],
+      providers: [],
+      providerRequestLogs: [],
+      notifications: [],
+      audits: [],
+    });
+
+    await sweepStaleWorkspaces(db, root, makeLogger());
+
+    expect(existsSync(staleRunDir)).toBe(false);
+    expect(existsSync(liveRunDir)).toBe(true);
+    expect(existsSync(staleMcp)).toBe(false);
+    expect(existsSync(staleSettings)).toBe(true);
+    expect(existsSync(liveMcp)).toBe(true);
+  });
+});
+
+describe('SessionSandboxes write failure recovery & finalizeRun awaiting', () => {
+  test('start and cancel settle without wedging when supervisor stdin write throws', async () => {
+    let throwWrite = false;
+    const stdoutCtrl = { current: null as ReadableStreamDefaultController<Uint8Array> | null };
+    const exited = Promise.withResolvers<number>();
+    const child: SandboxChild = {
+      stdin: {
+        write: () => {
+          if (throwWrite) throw new Error('broken pipe');
+          return 1;
+        },
+        end: () => undefined,
+      },
+      stdout: new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          stdoutCtrl.current = ctrl;
+          ctrl.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: 'ready' })}\n`));
+        },
+      }),
+      stderr: new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          ctrl.close();
+        },
+      }),
+      exited: exited.promise,
+      exitCode: null,
+      signalCode: null,
+      kill: () => {
+        stdoutCtrl.current?.close();
+        exited.resolve(0);
+      },
+    };
+    const sandbox: Sandbox = { id: 'sbx_write_err', child };
+    const provider: SandboxProvider = {
+      create: async () => sandbox,
+      destroy: async () => child.kill('SIGKILL'),
+      destroyById: async () => undefined,
+    };
+    const sessions = new SessionSandboxes({
+      provider,
+      idleTimeoutMs: 60_000,
+      maxActive: 1,
+      logger: makeLogger(),
+      resolveRuntimeEnvironment: async () => ({
+        environmentId: 'rte_1',
+        environmentName: 'default',
+        versionId: 'rtev_1',
+        imageId: 'agentport/sandbox:dev',
+      }),
+    });
+    cleanups.push(() => sessions.close());
+
+    const wsRoot = mkdtempSync(join(tmpdir(), 'agentport-sbx-write-'));
+    cleanups.push(() => rmSync(wsRoot, { recursive: true, force: true }));
+    const spec = {
+      agentId: 'agt_1',
+      conversationId: 'conv_write_1',
+      runtimeEnvironmentId: null,
+      workspaceDir: wsRoot,
+      outputsDir: wsRoot,
+      inputsDir: wsRoot,
+      sessionsDir: wsRoot,
+    };
+    const task: S.SandboxTaskInput = {
+      prompt: 'hi',
+      model: 'claude-sonnet-4-5',
+      maxTurns: 1,
+      maxBudgetUsd: 1,
+      permissionMode: 'default',
+      mcpServers: [],
+      mcpServerIds: {},
+      mcpApprovalTools: [],
+      skills: [],
+      hasWorkflows: false,
+      extraAllowedTools: [],
+      extraDisallowedTools: [],
+      allowSubAgents: false,
+      maxFieldBytes: 65_536,
+      plugins: [],
+      subAgents: [],
+      userMessageUuid: '00000000-0000-0000-0000-000000000002',
+      memoryPolicy: S.DEFAULT_MEMORY_POLICY,
+    };
+
+    const lease1 = await sessions.acquire(spec, new AbortController().signal, 'run_w_1');
+    let startErr: unknown;
+    throwWrite = true;
+    try {
+      await lease1.start({ runId: 'run_w_1', task, env: {}, onEvent: () => undefined, onStderr: () => undefined });
+    } catch (err) {
+      startErr = err;
+    }
+    expect(startErr).toBeInstanceOf(Error);
+    expect((startErr as Error).message).toContain('stdin write failed');
+    throwWrite = false;
+
+    const startPromise = lease1.start({
+      runId: 'run_w_2',
+      task,
+      env: {},
+      onEvent: () => undefined,
+      onStderr: () => undefined,
+    });
+    stdoutCtrl.current?.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: 'started', runId: 'run_w_2' })}\n`));
+    const exec = await startPromise;
+    throwWrite = true;
+    const settlement = await exec.cancel();
+    expect(settlement.state).toBe('unconfirmed');
+    await lease1.release({ reuse: false });
+  });
+
+  test('finalizeRun awaits audit and terminal notification and includes event.error', async () => {
+    const fakeRedis = {
+      onclose: null,
+      onconnect: null,
+      async send() {
+        return '1-0';
+      },
+      async expire() {
+        return 1;
+      },
+      close() {},
+    };
+    configureRunnerClient('redis://127.0.0.1:6379', makeLogger(), () => fakeRedis as unknown as RedisClient);
+
+    const state: FakeProxyDbState = {
+      activeRuns: [],
+      providers: [],
+      providerRequestLogs: [],
+      notifications: [],
+      audits: [],
+      insertDelayMs: 15,
+    };
+    const db = makeFakeDb(state);
+    const won = await finalizeRun({
+      db,
+      logger: makeLogger(),
+      runId: 'run_fin_1',
+      event: { type: 'run_finished', status: 'failed', error: 'sandbox boom' },
+      audit: { action: 'agent.run.finished', status: 'error', dedupeKey: 'aud_fin_1' },
+    });
+
+    expect(won).toBe(true);
+    expect(state.audits).toHaveLength(1);
+    expect(state.notifications).toHaveLength(1);
+    expect(state.notifications[0]?.body).toBe('运行失败：sandbox boom');
+  });
+});

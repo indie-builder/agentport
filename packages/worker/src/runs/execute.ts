@@ -210,7 +210,21 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         ...(p.personalDir ? { personalDir: hp(p.personalDir) } : {}),
         subAgentMemoryDirs,
       };
-      const wsOpts = { db, apiUrl, secretKey, logger, runId, agent: eff, def, children, uiFormat, memoryPolicy };
+      const wsOpts = {
+        db,
+        apiUrl,
+        secretKey,
+        logger,
+        runId,
+        agent: eff,
+        def,
+        children,
+        uiFormat,
+        memoryPolicy,
+        onTokensWritten: () => {
+          runTokensWritten = true;
+        },
+      };
       const msgQ = db.select({ id: MSG.id, content: MSG.content, sdkMessageUuid: MSG.sdkMessageUuid }).from(MSG);
       const [leaseRes, sdkStateRes, userMsgRes, wsRes] = await Promise.allSettled([
         RC.acquireSessionSandbox(runId, sessionSandboxes, sbxSpec, cancel),
@@ -218,6 +232,7 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         msgQ.where(msgW).limit(1),
         WS.prepareRunWorkspace(wsOpts),
       ]);
+      if (wsRes.status === 'fulfilled' && wsRes.value.serverRows.length > 0) runTokensWritten = true;
       const l = unwrap(leaseRes);
       [lease, stableWs, stableOut] = [l, p.workspaceDir, p.outputsDir];
       const [sdkState, [userMsg], ws] = [unwrap(sdkStateRes), unwrap(userMsgRes), unwrap(wsRes)];
@@ -326,12 +341,15 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         ? core.sha256Hex(JSON.stringify({ task: stableTask, wsTreeHash, mcpTopology: dynMcp.topology }))
         : undefined;
       const task: S.SandboxTaskInput = persistentKey ? { ...baseTask, persistentKey } : baseTask;
-      if (!persistentKey && !runTokensWritten) {
-        await R.setRunModelTokenHash(db, runId, core.hashMcpToken(runId));
+      let authToken = l.sessionToken;
+      if (persistentKey) {
+        modelProxy.bindSessionRun(l.sessionToken, { runId, conversationId, agentId });
+      } else {
+        authToken = modelProxy.issueToken(runId);
         runTokensWritten = true;
+        await R.setRunModelTokenHash(db, runId, core.hashMcpToken(authToken));
       }
-      const env = H.buildSandboxEnv(config, modelProxy, apiUrl, runId, persistentKey ? l.sessionToken : undefined);
-      if (persistentKey) modelProxy.bindSessionRun(l.sessionToken, { runId, conversationId, agentId });
+      const env = H.buildSandboxEnv(config, modelProxy, apiUrl, authToken);
       let outcome: RC.SandboxRunOutcome;
       try {
         const runOpts = { db, run, timeoutMs: eff.timeoutMs, task, lease: l, cancel, env, logger: runLog };
@@ -407,7 +425,7 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
     const forked = outcome.events.find((e) => e.type === 'session_forked');
     let persisted: Awaited<ReturnType<typeof persistRunMessages>> | undefined;
     let msgSaveErr: string | undefined;
-    const skipPersist = replacesRunId !== undefined && (willRetry || outcome.status !== 'succeeded');
+    const skipPersist = willRetry || (replacesRunId !== undefined && outcome.status !== 'succeeded');
 
     if (!skipPersist) {
       try {

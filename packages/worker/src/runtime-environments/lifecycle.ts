@@ -3,7 +3,6 @@ import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 
-import { queueState } from '../queue-state.js';
 import { startQueueReconciler, withQueue } from '../queue-worker.js';
 import { resolveLocalImageId } from '../sandbox/docker.js';
 import type { RuntimeEnvironmentResolver } from '../sandbox/sessions.js';
@@ -132,12 +131,22 @@ export async function syncStaleRuntimeEnvironments(deps: {
         deps.logger.warn({ err }, 'runtime environment base sync failed');
       }
     },
-    () => deps.logger.warn('runtime environment base sync queue connection failed'),
+    (err) => deps.logger.warn({ err }, 'runtime environment base sync queue connection failed'),
   );
 }
 
+export const runtimeBuildReenqueuePayload = (
+  versionId: string,
+  existingData?: Partial<S.RuntimeEnvironmentBuildJob> | null,
+): S.RuntimeEnvironmentBuildJob => ({
+  versionId,
+  ...(existingData?.autoPublishIfOnlineVersionId !== undefined
+    ? { autoPublishIfOnlineVersionId: existingData.autoPublishIfOnlineVersionId }
+    : {}),
+});
+
 export const startRuntimeEnvironmentBuildReconciler = (input: { db: Database; logger: Logger; redisUrl: string }) =>
-  startQueueReconciler<{ versionId: string }>({
+  startQueueReconciler<S.RuntimeEnvironmentBuildJob>({
     redisUrl: input.redisUrl,
     queue: S.RUNTIME_ENVIRONMENT_BUILDS_QUEUE,
     intervalMs: RECONCILE_MS,
@@ -147,8 +156,12 @@ export const startRuntimeEnvironmentBuildReconciler = (input: { db: Database; lo
       const now = Date.now();
       for (const row of await repo.platform.listPendingRuntimeEnvironmentBuilds(input.db)) {
         if (row.status === 'building' && now - (row.startedAt ?? row.createdAt).getTime() < BUILDING_GRACE_MS) continue;
-        const state = await queueState(queue, row.id).catch(() => undefined);
-        if (state === undefined) continue;
+        const existing = await queue
+          .getJob(row.id)
+          .then(async (job) => ({ job, state: job ? await job.getState() : null }))
+          .catch(() => undefined);
+        if (existing === undefined) continue;
+        const { job, state } = existing;
         if (row.status === 'building') {
           const timedOut = row.startedAt !== null && now - row.startedAt.getTime() > QUEUED_STALE_MS;
           if (!timedOut && state === 'active') continue;
@@ -166,9 +179,18 @@ export const startRuntimeEnvironmentBuildReconciler = (input: { db: Database; lo
           continue;
         }
         try {
+          const payload = runtimeBuildReenqueuePayload(row.id, job?.data);
           if (state !== null) await queue.remove(row.id).catch(() => undefined);
-          await queue.add(RUNTIME_ENVIRONMENT_BUILD_JOB, { versionId: row.id }, S.runtimeBuildEnqueueOptions(row.id));
-          input.logger.warn({ versionId: row.id }, 'runtime environment build re-enqueued');
+          await queue.add(RUNTIME_ENVIRONMENT_BUILD_JOB, payload, S.runtimeBuildEnqueueOptions(row.id));
+          input.logger.warn(
+            {
+              versionId: row.id,
+              ...(payload.autoPublishIfOnlineVersionId
+                ? { autoPublishIfOnlineVersionId: payload.autoPublishIfOnlineVersionId }
+                : {}),
+            },
+            'runtime environment build re-enqueued',
+          );
         } catch (err) {
           input.logger.warn({ err, versionId: row.id }, 'runtime environment build re-enqueue failed');
         }

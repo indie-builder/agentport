@@ -81,8 +81,7 @@ export async function resolveAgentVersionSnapshot(
   return ver.definition;
 }
 
-export function buildSandboxEnv(cfg: Config, proxy: ModelProxy, apiUrl: string, runId: string, sessionToken?: string) {
-  const token = sessionToken ?? proxy.issueToken(runId);
+export function buildSandboxEnv(cfg: Config, proxy: Pick<ModelProxy, 'url'>, apiUrl: string, token: string) {
   const env: Record<string, string> = {
     ...S.SANDBOX_RUNTIME_ENV,
     SANDBOX_API_URL: apiUrl,

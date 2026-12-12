@@ -7,6 +7,7 @@ import { Queue, QueueEvents, UnrecoverableError } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { type BackgroundProviderConfig, resolveBackgroundProviderEnv } from './background-provider.js';
 import { checkRunPromptPolicy } from './content-policy.js';
 import { resolveAgentVersionSnapshot } from './handlers.js';
 import { MESSAGES_NOT_SAVED_ERROR, MESSAGES_NOT_SAVED_MARKER } from './messages.js';
@@ -18,6 +19,7 @@ export type EvalJudgeConfig = {
   evalJudgeModel?: string | undefined;
   summaryModel?: string | undefined;
   anthropicBaseUrl?: string | undefined;
+  provider?: BackgroundProviderConfig | undefined;
 };
 
 const EVAL_CASE_CONCURRENCY = 3;
@@ -63,6 +65,7 @@ async function gradeCase(
   deps: {
     model: string | undefined;
     anthropicBaseUrl: string | undefined;
+    getEnvOverrides?: (model: string) => Promise<Record<string, string> | undefined>;
     queryFn?: OneShotQueryFn;
     signal?: AbortSignal;
   },
@@ -83,6 +86,7 @@ ${clip(i.expectation.trim() || '只要求有实质文本输出')}
 ${clip(i.output)}
 
 返回是否通过（pass）与简短中文理由（reason）。`;
+  const envOverrides = await deps.getEnvOverrides?.(deps.model);
   const out = await runStructuredSdkQuery({
     tmpPrefix: 'agentport-eval-judge-',
     signal: deps.signal ?? new AbortController().signal,
@@ -90,6 +94,7 @@ ${clip(i.output)}
     prompt: S.redactSecrets(prompt),
     model: deps.model,
     anthropicBaseUrl: deps.anthropicBaseUrl,
+    ...(envOverrides ? { envOverrides } : {}),
     schema: verdictSchema,
     maxTurns: 1,
     maxBudgetUsd: 0.1,
@@ -122,8 +127,29 @@ async function runOneCase(
     definitionSnapshot: S.AgentDefinition | null;
   },
   ctx: { runId: string | null },
+  signal?: AbortSignal,
 ): Promise<{ ok: true; output: string; prompt: string; actualTools: string[] } | { ok: false; output: string }> {
   const errOut = (output: string) => ({ ok: false as const, output });
+  if (signal?.aborted) return errOut(EVAL_SHUTDOWN_MSG);
+  const raceAbort = <T>(p: Promise<T>): Promise<T> => {
+    if (!signal) return p;
+    if (signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    p.catch(() => undefined);
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      p.then(
+        (v) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(v);
+        },
+        (err) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+      );
+    });
+  };
   let prompt: string | null;
   let admitted: Awaited<ReturnType<typeof repo.chat.admitChatRun>>;
   try {
@@ -134,6 +160,7 @@ async function runOneCase(
       subject: { kind: 'user', id: i.businessId },
     });
     if (prompt === null) return errOut('内容命中安全策略，评估已停止');
+    if (signal?.aborted) return errOut(EVAL_SHUTDOWN_MSG);
     admitted = await repo.chat.admitChatRun(db, {
       agentId: i.agentId,
       message: prompt,
@@ -153,13 +180,17 @@ async function runOneCase(
   const h = runHandles(redisUrl, log);
   let job: Awaited<ReturnType<Queue<S.AgentRunJob>['add']>>;
   try {
-    await Promise.all([h.qe.waitUntilReady(), h.rq.waitUntilReady()]);
-    job = await h.rq.add(
-      'run',
-      { runId, agentId: i.agentId, conversationId: admitted.conversationId, prompt },
-      S.runEnqueueOptions(runId),
+    await raceAbort(Promise.all([h.qe.waitUntilReady(), h.rq.waitUntilReady()]));
+    if (signal?.aborted) return errOut(EVAL_SHUTDOWN_MSG);
+    job = await raceAbort(
+      h.rq.add(
+        'run',
+        { runId, agentId: i.agentId, conversationId: admitted.conversationId, prompt },
+        S.runEnqueueOptions(runId),
+      ),
     );
   } catch (err) {
+    if (signal?.aborted) return errOut(EVAL_SHUTDOWN_MSG);
     return errOut(S.errorText(err));
   }
 
@@ -167,10 +198,12 @@ async function runOneCase(
   const deadline = Date.now() + timeoutMs;
   let [waitFailed, waitErr]: [boolean, unknown] = [false, undefined];
   try {
-    await job.waitUntilFinished(h.qe, timeoutMs);
+    await raceAbort(job.waitUntilFinished(h.qe, timeoutMs));
   } catch (err) {
+    if (signal?.aborted) return errOut(EVAL_SHUTDOWN_MSG);
     [waitFailed, waitErr] = [true, err];
   }
+  if (signal?.aborted) return errOut(EVAL_SHUTDOWN_MSG);
 
   try {
     const cur = await repo.chat.getRun(db, runId);
@@ -210,9 +243,11 @@ async function executeEvalRun(input: {
 }) {
   const { db, logger: log, redisUrl, evalRunId, judgeConfig: jc } = input;
   const E = repo.evalRepo;
+  let judgeEnvPromise: Promise<Record<string, string> | undefined> | undefined;
   const gradeDeps = {
     model: jc?.evalJudgeModel ?? jc?.summaryModel,
     anthropicBaseUrl: jc?.anthropicBaseUrl,
+    getEnvOverrides: (model: string) => (judgeEnvPromise ??= resolveBackgroundProviderEnv(db, model, jc?.provider)),
   };
   const evalRun = await E.getEvalRun(db, evalRunId);
   if (evalRun?.status !== 'running') return log.info({ evalRunId }, 'eval run no longer running, skipping');
@@ -253,6 +288,9 @@ async function executeEvalRun(input: {
   const scopes = [...new Set(grants.filter((g) => g.permissionId === 'eval.read').map((g) => g.scope))];
   const cases =
     evalRun.caseSnapshot ?? (await E.listAllCases(db, { businessId: evalRun.createdBy, scopes }, evalRun.agentId));
+  const hasOutboundPolicy = cases.some((c) => c.judgeMode === 'llm')
+    ? (await repo.security.listEnabledContentPolicies(db, evalRun.agentId)).some((p) => p.direction === 'outbound')
+    : false;
   let [passed, crashed, stopped] = [0, null as string | null, false];
   const batchAc = new AbortController();
   const stopBatch = () => {
@@ -314,6 +352,7 @@ async function executeEvalRun(input: {
                 definitionSnapshot: definition,
               },
               runCtx,
+              batchAc.signal,
             );
             if (res.ok) {
               const actual = new Set(res.actualTools);
@@ -325,11 +364,7 @@ async function executeEvalRun(input: {
               ];
               if (parts.length) trajReason = parts.join('；');
               if (stopped || !(await stillRunning())) return stopBatch();
-              const hasOut =
-                tc.judgeMode === 'llm' &&
-                (await repo.security.listEnabledContentPolicies(db, evalRun.agentId)).some(
-                  (p) => p.direction === 'outbound',
-                );
+              const hasOut = tc.judgeMode === 'llm' && hasOutboundPolicy;
               if (hasOut) judgeReason = OUTBOUND_REASON;
               else {
                 try {

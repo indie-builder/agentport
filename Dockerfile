@@ -75,6 +75,7 @@ RUN apk add --no-cache git poppler-utils bash \
  && bash --version | grep -q 'GNU bash' \
  && command -v pdftoppm \
  && command -v pdfinfo
+ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=production-sandbox --chown=node:node /repo ./
 RUN ln -s packages/sandbox/dist dist \

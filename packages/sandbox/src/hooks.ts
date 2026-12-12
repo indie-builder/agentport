@@ -109,12 +109,18 @@ function subAgentBoundaryHook(task: S.SandboxTask, pluginServers: string[], plug
   const plugins = new Set(pluginSkills.flatMap((n) => (n.includes(':') ? [n.slice(0, n.indexOf(':'))] : [])));
   return async (input) => {
     if (input.hook_event_name !== 'PreToolUse') return {};
-    const sub = input.agent_id === undefined ? null : subAgents.get(input.agent_type ?? '');
-    if (input.agent_id !== undefined && sub === undefined) return {};
+    const isSub = input.agent_id !== undefined;
+    const sub = isSub ? subAgents.get(input.agent_type ?? '') : null;
+    if (isSub && sub === undefined) {
+      if (input.tool_name === 'Skill') return deny('Unregistered sub-agents cannot invoke skills.');
+      if (input.tool_name.startsWith('mcp__'))
+        return deny(`MCP tool ${input.tool_name} is not allowed for unregistered sub-agents.`);
+      return {};
+    }
     if (input.tool_name === 'Skill') {
       const raw = isObj(input.tool_input) ? input.tool_input.skill : null;
       const skill = typeof raw === 'string' ? raw.trim().replace(/^\//, '') : '';
-      if (!skill) return {};
+      if (!skill) return isSub ? deny('Skill name is required for sub-agents.') : {};
       const c = skill.indexOf(':');
       if (c > 0 && plugins.has(skill.slice(0, c)))
         return sub ? deny(`Skill ${skill} comes from a plugin, which is not bound to sub-agents.`) : allow();
@@ -127,15 +133,21 @@ function subAgentBoundaryHook(task: S.SandboxTask, pluginServers: string[], plug
     let server: string | null = null;
     for (const n of allServers)
       if (input.tool_name.startsWith(`mcp__${n}__`) && (!server || n.length > server.length)) server = n;
-    if (!server) return {};
+    if (!server) return isSub ? deny(`MCP tool ${input.tool_name} is not bound to this agent.`) : {};
     return (sub?.servers ?? servers).has(server) ? allow() : deny(`MCP server ${server} is not bound to this agent.`);
   };
 }
+
+export type SandboxHookOptions = {
+  mcpConfigPath?: string;
+  approvalBackoffMs?: number;
+};
 
 function approvalHook(
   task: S.SandboxTask,
   runSignal: AbortSignal,
   getDynamicMcpServers?: () => S.DynamicMcpServers | undefined,
+  options?: SandboxHookOptions,
 ): HookCallback {
   type ApprovalServerTarget = {
     origin: string;
@@ -144,7 +156,10 @@ function approvalHook(
     runId: string;
     serverId: string;
   };
-  const mcpPath = join(S.WORKSPACE_CONTAINER_DIR, '.mcp.json');
+  const mcpPath = options?.mcpConfigPath ?? join(S.WORKSPACE_CONTAINER_DIR, '.mcp.json');
+  const approvalBackoffMs = options?.approvalBackoffMs ?? 2_000;
+  const approvalMaxBackoffMs =
+    options?.approvalBackoffMs !== undefined ? Math.max(approvalBackoffMs * 2.5, approvalBackoffMs) : 5_000;
   const tools = new Map(task.mcpApprovalTools.map((t) => [`mcp__${t.server}__${t.tool}`, t]));
   const fail = (msg: string) => deny(`工具审批${msg}，调用未执行。`);
   let cachedMtime: number | null = null;
@@ -173,8 +188,29 @@ function approvalHook(
         .catch(() => null);
       const mtime = st ? st.mtimeMs : null;
       if (cachedServers === null || mtime === null || mtime !== cachedMtime) {
-        const cfg: unknown = JSON.parse(await Bun.file(mcpPath).text());
-        if (!isObj(cfg) || !isObj(cfg.mcpServers)) return { ok: false, reason: '无法读取平台工具审批连接。' };
+        if (mtime === null) {
+          cachedServers = null;
+          cachedMtime = null;
+          serverTargets.clear();
+          return { ok: false, reason: '无法读取平台工具审批连接。' };
+        }
+        const raw = await Bun.file(mcpPath)
+          .text()
+          .catch(() => null);
+        let cfg: unknown = null;
+        if (raw !== null) {
+          try {
+            cfg = JSON.parse(raw);
+          } catch {
+            cfg = null;
+          }
+        }
+        if (!isObj(cfg) || !isObj(cfg.mcpServers)) {
+          cachedServers = null;
+          cachedMtime = null;
+          serverTargets.clear();
+          return { ok: false, reason: '无法读取平台工具审批连接。' };
+        }
         cachedServers = cfg.mcpServers;
         cachedMtime = mtime;
         serverTargets.clear();
@@ -185,7 +221,9 @@ function approvalHook(
     if (!target) {
       const entry: unknown = Reflect.get(source, serverName);
       if (!isObj(entry)) return { ok: false, reason: '平台工具审批连接缺失。' };
-      const conn = S.httpServerSchema.parse({ ...entry, name: serverName, kind: 'http' });
+      const connParsed = S.httpServerSchema.safeParse({ ...entry, name: serverName, kind: 'http' });
+      if (!connParsed.success) return { ok: false, reason: '平台工具审批连接配置无效。' };
+      const conn = connParsed.data;
       const serverId = task.mcpServerIds[serverName];
       const parsedHeaders = new Headers(conn.headers);
       const runId = parsedHeaders.get(S.APPROVAL_RUN_ID_HEADER);
@@ -222,10 +260,15 @@ function approvalHook(
     const headers = new Headers(target.headers);
 
     let approvalId: string | null = null;
-    let [failures, backoff, expiresAt] = [0, 2_000, Number.POSITIVE_INFINITY];
+    let failures = 0;
+    let backoff = approvalBackoffMs;
+    let expiresAt = Number.POSITIVE_INFINITY;
     while (!sig.aborted && Date.now() < expiresAt) {
-      let [delay, responded] = [2_000, false];
-      const bump = () => ([delay, backoff] = [backoff, Math.min(backoff * 2, 5_000)]);
+      let delay = approvalBackoffMs;
+      const bump = () => {
+        delay = backoff;
+        backoff = Math.min(backoff * 2, approvalMaxBackoffMs);
+      };
       const reqStarted = Date.now();
       const waitMs = approvalId
         ? Math.min(S.APPROVAL_LONG_POLL_MAX_MS, Math.max(0, Math.floor(expiresAt - reqStarted)))
@@ -240,12 +283,12 @@ function approvalHook(
           redirect: 'error',
           signal: AbortSignal.any([sig, AbortSignal.timeout(reqTimeoutMs)]),
         });
-        [responded, failures] = [true, 0];
         if ([401, 403, 404, 409].includes(res.status)) return fail('授权已失效');
-        if (res.status === 429)
-          delay = S.parseRetryAfterMs(res.headers.get('retry-after'), { minMs: 2_000 }) ?? backoff;
-        else if (res.ok) {
+        if (res.status === 429) {
+          delay = S.parseRetryAfterMs(res.headers.get('retry-after'), { minMs: approvalBackoffMs }) ?? backoff;
+        } else if (res.ok) {
           const st = S.toolApprovalResponseSchema.parse(await res.json());
+          failures = 0;
           if (sig.aborted) break;
           if (approvalId && st.approvalId !== approvalId) return fail('身份不一致');
           if (st.status === 'approved') return Date.now() >= expiresAt ? fail('已过期') : {};
@@ -255,12 +298,17 @@ function approvalHook(
           const wasInitialPut = approvalId === null;
           approvalId = st.approvalId;
           expiresAt = st.expiresAt ? Date.parse(st.expiresAt) : Number.POSITIVE_INFINITY;
-          backoff = 2_000;
+          backoff = approvalBackoffMs;
           delay = wasInitialPut || Date.now() - reqStarted >= 1_000 ? 0 : backoff;
-        } else if (res.status >= 500) bump();
-        else return fail('请求失败');
+        } else if (res.status >= 500) {
+          failures += 1;
+          bump();
+        } else {
+          return fail('请求失败');
+        }
       } catch {
-        if (!responded) failures += 1;
+        if (sig.aborted) break;
+        failures += 1;
         bump();
       }
       if (Date.now() >= expiresAt) return fail('已过期');
@@ -279,6 +327,7 @@ export function buildSandboxHooks(
   signal: AbortSignal,
   log: (m: string) => void,
   getDynamicMcpServers?: () => S.DynamicMcpServers | undefined,
+  options?: SandboxHookOptions,
 ) {
   const pre: HookCallback[] = [
     fileBoundaryHook(new Set(task.subAgents.map((s) => s.slug)), memWrite),
@@ -288,7 +337,7 @@ export function buildSandboxHooks(
     matcher: 'mcp__.*',
     timeout: S.MCP_APPROVAL_HOOK_TIMEOUT_SECONDS,
     onFailure: 'block' as const,
-    hooks: [approvalHook(task, signal, getDynamicMcpServers)],
+    hooks: [approvalHook(task, signal, getDynamicMcpServers, options)],
   };
   const prompt = task.memoryPolicy.injectPersonalMemory
     ? { UserPromptSubmit: [{ onFailure: 'block' as const, hooks: [personalMemoryHook(log)] }] }

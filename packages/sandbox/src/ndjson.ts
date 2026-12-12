@@ -1,14 +1,20 @@
 import { resolve } from 'node:path';
 
-import { createNdjsonReader } from '@agentport/shared';
+import { createNdjsonReader, errorText, SUPERVISOR_INPUT_MAX_BYTES } from '@agentport/shared';
 
 type StreamSrc = AsyncIterable<Uint8Array | string> | ReadableStream<Uint8Array>;
 
-export function pumpStream(source: StreamSrc, onText: (text: string) => void, onFlush?: () => void) {
+export function pumpStream(
+  source: StreamSrc,
+  onText: (text: string) => void,
+  onFlush?: () => void,
+  onError?: (err: unknown) => void,
+) {
   const reader = source instanceof ReadableStream ? source.getReader() : null;
   const it = reader ? null : (source as AsyncIterable<Uint8Array | string>)[Symbol.asyncIterator]();
   const pull = reader ? () => reader.read() : () => (it as AsyncIterator<Uint8Array | string>).next();
-  let [stopped, finished] = [false, false];
+  let stopped = false;
+  let finished = false;
   const stop = () => {
     if (stopped) return;
     stopped = true;
@@ -24,7 +30,11 @@ export function pumpStream(source: StreamSrc, onText: (text: string) => void, on
         if (rest) onText(rest);
         onFlush?.();
       }
-    } catch {
+    } catch (err) {
+      if (!stopped) {
+        if (onError) onError(err);
+        else console.error('[sandbox] stream read error:', errorText(err));
+      }
     } finally {
       finished = true;
       reader?.releaseLock();
@@ -35,7 +45,12 @@ export function pumpStream(source: StreamSrc, onText: (text: string) => void, on
 
 export function pumpNdjson(
   source: StreamSrc,
-  opts: { maxBytes?: number; onLine: (line: string) => void; onOverflow?: (m: number) => void },
+  opts: {
+    maxBytes?: number;
+    onLine: (line: string) => void;
+    onOverflow?: (m: number) => void;
+    onError?: (err: unknown) => void;
+  },
 ) {
   let stopped = false;
   const parser = createNdjsonReader({
@@ -47,6 +62,11 @@ export function pumpNdjson(
     source,
     (t) => !stopped && parser.push(t),
     () => !stopped && parser.flush(),
+    (err) => {
+      if (stopped) return;
+      if (opts.onError) opts.onError(err);
+      else console.error('[sandbox] ndjson stream error:', errorText(err));
+    },
   );
   return { done: pump.done, stop: () => ((stopped = true), pump.stop()) };
 }
@@ -58,11 +78,22 @@ export async function readTask<T>(
   invalidMessage: string,
 ): Promise<T> {
   process.stdin.unref?.();
-  const line = await new Promise<string | null>((res) => {
-    const p = pumpNdjson(Bun.stdin.stream(), { onLine: (l) => (p.stop(), res(l)) });
-    void p.done.then(() => res(null));
+  const line = await new Promise<string>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      p.stop();
+      fn();
+    };
+    const p = pumpNdjson(Bun.stdin.stream(), {
+      maxBytes: SUPERVISOR_INPUT_MAX_BYTES,
+      onLine: (l) => finish(() => resolve(l)),
+      onOverflow: (max) => finish(() => reject(new Error(`${label} exceeds ${max} byte limit`))),
+      onError: (err) => finish(() => reject(err instanceof Error ? err : new Error(errorText(err)))),
+    });
+    void p.done.then(() => finish(() => reject(new Error(`stdin closed before the ${label} arrived`))));
   });
-  if (line === null) throw new Error(`stdin closed before the ${label} arrived`);
   const parsed = schema.safeParse(JSON.parse(line));
   if (!parsed.success) throw new Error(invalidMessage);
   return parsed.data;

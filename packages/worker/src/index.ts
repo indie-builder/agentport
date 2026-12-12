@@ -44,6 +44,7 @@ import { sweepStaleWorkspaces } from './session-workspace.js';
 const c = loadConfig();
 const logger = createWorkerLogger(c);
 configureRunnerClient(c.REDIS_URL, logger);
+installProcessGuards(logger);
 
 const workspacesDir = resolve(c.WORKSPACES_DIR);
 const hostWorkspacesDir = resolve(c.HOST_WORKSPACES_DIR ?? c.WORKSPACES_DIR);
@@ -52,14 +53,6 @@ if (c.SANDBOX_EGRESS === 'none') {
 }
 
 const { db, client } = createDb(c.DATABASE_URL, { max: c.DB_POOL_MAX });
-const retain = {
-  runDays: c.RETAIN_RUN_DAYS,
-  messageDays: c.RETAIN_MESSAGE_DAYS,
-  agentVersions: c.RETAIN_AGENT_VERSIONS,
-};
-await repo.ops.ensureRetentionDefaults(db, retain);
-
-const resolveRuntimeEnvironment = createRuntimeEnvironmentResolver(db);
 const sandboxClosing = new AbortController();
 const provider = new DockerSandboxProvider({
   memory: c.SANDBOX_MEMORY,
@@ -68,168 +61,224 @@ const provider = new DockerSandboxProvider({
   egress: c.SANDBOX_EGRESS,
   closing: sandboxClosing.signal,
 });
-const modelProxy = await startWorkerModelProxy(db, c, logger);
-const sessionSandboxes = new SessionSandboxes({
-  provider,
-  idleTimeoutMs: c.SANDBOX_IDLE_TIMEOUT_MS,
-  maxActive: c.SANDBOX_MAX_ACTIVE,
-  resolveRuntimeEnvironment,
-  logger,
-  onSessionDestroy: (token) => modelProxy.revokeSessionToken(token),
-});
-const sessionCleanup = await startSessionCleanupChannel({ redisUrl: c.REDIS_URL, logger, sessions: sessionSandboxes });
-await sweepStaleWorkspaces(db, workspacesDir, logger);
+const workers: ShutdownStep[] = [];
+const steps: ShutdownStep[] = [];
+let modelProxy: Awaited<ReturnType<typeof startWorkerModelProxy>> | undefined;
+let sessionSandboxes: SessionSandboxes | undefined;
+let sessionCleanup: Awaited<ReturnType<typeof startSessionCleanupChannel>> | undefined;
 
-const base = { db, logger, redisUrl: c.REDIS_URL };
-const sbxBase = {
-  ...base,
-  provider,
-  resolveRuntimeEnvironment,
-  workspacesDir,
-  hostWorkspacesDir,
-  closingSignal: sandboxClosing.signal,
-};
-const runDeps = {
-  db,
-  client,
-  config: c,
-  logger,
-  workspacesDir,
-  hostWorkspacesDir,
-  sandboxClosing,
-  sessionSandboxes,
-  modelProxy,
-};
-const judgeConfig = {
-  evalJudgeModel: c.EVAL_JUDGE_MODEL,
-  summaryModel: c.KNOWLEDGE_SUMMARY_MODEL,
-  anthropicBaseUrl: c.ANTHROPIC_BASE_URL,
-};
+const closeResources = () =>
+  runShutdown({
+    abort: () => sandboxClosing.abort(),
+    logError: (label, err) => logger.error({ err }, `${label} cleanup failed`),
+    logWarn: (msg, meta) => logger.warn(meta ?? {}, msg),
+    workers,
+    runsTimeoutMs: WORKER_RUNS_CLOSE_TIMEOUT_MS,
+    provider: [
+      'sandbox provider',
+      () =>
+        sessionCleanup && sessionSandboxes
+          ? closeSessionRuntime(sessionCleanup, sessionSandboxes, provider, S.SESSION_CLEANUP_TIMEOUT_MS)
+          : (sessionSandboxes?.close() ?? Promise.resolve()).then(() => provider.destroyAll()),
+    ],
+    steps,
+    finalSteps: [
+      ['eval queue', closeEvalRunQueue],
+      ['shared queue redis', closeSharedQueueConnections],
+      ...(modelProxy ? [['model proxy', modelProxy.close] satisfies ShutdownStep] : []),
+      ['runner client', closeRunnerClient],
+    ],
+    database: ['postgres connections', () => client.close()],
+  });
 
-const runWorker = startRedisWorker({
-  queue: S.RUNS_QUEUE,
-  redisUrl: c.REDIS_URL,
-  logger,
-  concurrency: c.AGENT_MAX_CONCURRENT,
-  ...LONG_JOB_LOCK_OPTIONS,
-  processor: () => (job) => runAgentJob(job, runDeps),
-  onFailed: (job, err) => onRunJobFailed(db, logger, workspacesDir, job, err),
-});
-const evalWorker = startRedisWorker({
-  queue: S.EVAL_RUNS_QUEUE,
-  redisUrl: c.REDIS_URL,
-  logger,
-  concurrency: 1,
-  ...LONG_JOB_LOCK_OPTIONS,
-  processor: (signal) => (job) => runEvalJob({ ...base, judgeConfig, job, signal }),
-  onFailed: createEvalFailedHandler({ db, logger }),
-});
+try {
+  const retain = {
+    runDays: c.RETAIN_RUN_DAYS,
+    messageDays: c.RETAIN_MESSAGE_DAYS,
+    agentVersions: c.RETAIN_AGENT_VERSIONS,
+  };
+  await repo.ops.ensureRetentionDefaults(db, retain);
 
-const stopDefaultEnvRetry = await ensureDefaultEnvironmentWithRetry({
-  db,
-  ensureImage: (img, sig) => provider.ensureImage(img, sig),
-  sandboxImage: c.SANDBOX_IMAGE,
-  signal: sandboxClosing.signal,
-  logger,
-});
-const knowledgeScheduler = startKnowledgeScheduler(base);
-const scheduleScheduler = startScheduleScheduler({ ...base, reconcileMs: c.SCHEDULE_RECONCILE_MS });
-const baseSyncDone = syncStaleRuntimeEnvironments({
-  ...base,
-  sandboxImage: c.SANDBOX_IMAGE,
-  signal: sandboxClosing.signal,
-});
+  const resolveRuntimeEnvironment = createRuntimeEnvironmentResolver(db);
+  modelProxy = await startWorkerModelProxy(db, c, logger);
+  sessionSandboxes = new SessionSandboxes({
+    provider,
+    idleTimeoutMs: c.SANDBOX_IDLE_TIMEOUT_MS,
+    maxActive: c.SANDBOX_MAX_ACTIVE,
+    resolveRuntimeEnvironment,
+    logger,
+    onSessionDestroy: (token) => modelProxy?.revokeSessionToken(token),
+  });
+  const activeSandboxes = sessionSandboxes;
+  sessionCleanup = await startSessionCleanupChannel({ redisUrl: c.REDIS_URL, logger, sessions: activeSandboxes });
+  await sweepStaleWorkspaces(db, workspacesDir, logger);
 
-const trustedHosts = c.KNOWLEDGE_PRIVATE_HOST_ALLOWLIST.split(',')
-  .map((h) => h.trim())
-  .filter(Boolean);
-const [kbRec, kbW, maintW, rteW] = await Promise.all([
-  startKnowledgeReconciler(base),
-  startKnowledgeWorker({
+  const base = { db, logger, redisUrl: c.REDIS_URL };
+  const sbxBase = {
     ...base,
-    knowledgeDir: c.KNOWLEDGE_DIR,
-    wikiModel: c.KNOWLEDGE_WIKI_MODEL,
+    provider,
+    resolveRuntimeEnvironment,
+    workspacesDir,
+    hostWorkspacesDir,
+    closingSignal: sandboxClosing.signal,
+  };
+  const runDeps = {
+    db,
+    client,
+    config: c,
+    logger,
+    workspacesDir,
+    hostWorkspacesDir,
+    sandboxClosing,
+    sessionSandboxes,
+    modelProxy,
+  };
+  const providerConfig = {
+    secretKey: c.APP_SECRET_KEY,
+    nodeEnv: c.NODE_ENV,
+    allowlist: c.MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST,
+  };
+  const judgeConfig = {
+    evalJudgeModel: c.EVAL_JUDGE_MODEL,
     summaryModel: c.KNOWLEDGE_SUMMARY_MODEL,
     anthropicBaseUrl: c.ANTHROPIC_BASE_URL,
-    decrypt: (p) => decryptSecrets(p, c.APP_SECRET_KEY),
-    parser: { url: c.DOCLING_URL, key: c.DOCLING_TOKEN },
-    trustedHosts,
-    nodeEnv: c.NODE_ENV,
-  }),
-  startMaintenanceWorker({ ...base, retain, workspacesDir: c.WORKSPACES_DIR }),
-  startRuntimeEnvironmentBuildWorker({ ...base, sandboxImage: c.SANDBOX_IMAGE }),
-]);
-const ddBuildW = startDataDomainBuildWorker({ ...base, wrenRuntimeUrl: c.WREN_RUNTIME_URL });
-const ddEnrichW = startDataDomainEnrichmentWorker({
-  ...base,
-  enrichModel: c.DATA_DOMAIN_ENRICH_MODEL,
-  anthropicBaseUrl: c.ANTHROPIC_BASE_URL,
-  wrenRuntimeUrl: c.WREN_RUNTIME_URL,
-});
-const probeW = registerSandboxProbe({ ...sbxBase, secretKey: c.APP_SECRET_KEY, concurrency: c.AGENT_MAX_CONCURRENT });
-const pluginW = registerNativePlugins(sbxBase);
-const webhookRec = startWebhookDeliveryReconciler({
-  ...base,
-  secretKey: c.APP_SECRET_KEY,
-  nodeEnv: c.NODE_ENV,
-  allowlist: c.WEBHOOK_PRIVATE_HOST_ALLOWLIST,
-});
-const runRec = startReconciler({
-  ...base,
-  agentTimeoutMs: c.AGENT_TIMEOUT_MS,
-  cleanup: ({ conversationId, sandboxId, runId }) => sessionSandboxes.cleanup(conversationId, sandboxId, runId),
-});
+    provider: providerConfig,
+  };
 
-const steps: ShutdownStep[] = [
-  ['knowledge reconciler', kbRec],
-  ['knowledge worker', kbW.close],
-  ['maintenance worker', maintW.close],
-  ['sandbox probe', probeW.close],
-  ['native plugins', pluginW.close],
-  ['default runtime environment retry', stopDefaultEnvRetry],
-  ['runtime environment builds', rteW.close],
-  ['data domain builds', ddBuildW.close],
-  ['data domain enrichments', ddEnrichW.close],
-  ['data domain build reconciler', startDataDomainBuildReconciler({ db, logger })],
-  ['data domain enrichment reconciler', startDataDomainEnrichmentReconciler({ db, logger })],
-  ['runtime environment build reconciler', startRuntimeEnvironmentBuildReconciler(base)],
-  ['runtime environment base sync', () => baseSyncDone],
-  ['knowledge scheduler', () => knowledgeScheduler.close()],
-  ['schedule scheduler', () => scheduleScheduler.close()],
-  ['webhook delivery reconciler', webhookRec],
-  ['reconciler', runRec],
-];
+  const runWorker = startRedisWorker({
+    queue: S.RUNS_QUEUE,
+    redisUrl: c.REDIS_URL,
+    logger,
+    concurrency: c.AGENT_MAX_CONCURRENT,
+    ...LONG_JOB_LOCK_OPTIONS,
+    processor: () => (job) => runAgentJob(job, runDeps),
+    onFailed: (job, err) => onRunJobFailed(db, logger, workspacesDir, job, err),
+  });
+  workers.push(['main worker', runWorker.close]);
+  const evalWorker = startRedisWorker({
+    queue: S.EVAL_RUNS_QUEUE,
+    redisUrl: c.REDIS_URL,
+    logger,
+    concurrency: 1,
+    ...LONG_JOB_LOCK_OPTIONS,
+    processor: (signal) => (job) => runEvalJob({ ...base, judgeConfig, job, signal }),
+    onFailed: createEvalFailedHandler({ db, logger }),
+  });
+  workers.push(['eval worker', evalWorker.close]);
 
-installProcessGuards(logger);
-await knowledgeScheduler.sync().catch((err) => logger.error({ err }, 'knowledge scheduler sync failed'));
-await scheduleScheduler.sync().catch((err) => logger.error({ err }, 'schedule reconcile failed'));
+  const stopDefaultEnvRetry = await ensureDefaultEnvironmentWithRetry({
+    db,
+    ensureImage: (img, sig) => provider.ensureImage(img, sig),
+    sandboxImage: c.SANDBOX_IMAGE,
+    signal: sandboxClosing.signal,
+    logger,
+  });
+  steps.push(['default runtime environment retry', stopDefaultEnvRetry]);
+  const knowledgeScheduler = startKnowledgeScheduler(base);
+  steps.push(['knowledge scheduler', () => knowledgeScheduler.close()]);
+  const scheduleScheduler = startScheduleScheduler({ ...base, reconcileMs: c.SCHEDULE_RECONCILE_MS });
+  steps.push(['schedule scheduler', () => scheduleScheduler.close()]);
+  const baseSyncDone = syncStaleRuntimeEnvironments({
+    ...base,
+    sandboxImage: c.SANDBOX_IMAGE,
+    signal: sandboxClosing.signal,
+  }).catch((err: unknown) => logger.warn({ err }, 'runtime environment base sync failed'));
+  steps.push(['runtime environment base sync', () => baseSyncDone]);
+
+  const trustedHosts = c.KNOWLEDGE_PRIVATE_HOST_ALLOWLIST.split(',')
+    .map((h) => h.trim())
+    .filter(Boolean);
+  const asyncStarts = await Promise.allSettled([
+    startKnowledgeReconciler(base),
+    startKnowledgeWorker({
+      ...base,
+      knowledgeDir: c.KNOWLEDGE_DIR,
+      wikiModel: c.KNOWLEDGE_WIKI_MODEL,
+      summaryModel: c.KNOWLEDGE_SUMMARY_MODEL,
+      anthropicBaseUrl: c.ANTHROPIC_BASE_URL,
+      decrypt: (p) => decryptSecrets(p, c.APP_SECRET_KEY),
+      parser: { url: c.DOCLING_URL, key: c.DOCLING_TOKEN },
+      trustedHosts,
+      nodeEnv: c.NODE_ENV,
+      provider: providerConfig,
+    }),
+    startMaintenanceWorker({ ...base, retain, workspacesDir: c.WORKSPACES_DIR }),
+    startRuntimeEnvironmentBuildWorker({ ...base, sandboxImage: c.SANDBOX_IMAGE }),
+  ]);
+  const [kbRecRes, kbWRes, maintWRes, rteWRes] = asyncStarts;
+  if (kbRecRes.status === 'fulfilled') steps.push(['knowledge reconciler', kbRecRes.value]);
+  if (kbWRes.status === 'fulfilled') steps.push(['knowledge worker', kbWRes.value.close]);
+  if (maintWRes.status === 'fulfilled') steps.push(['maintenance worker', maintWRes.value.close]);
+  if (rteWRes.status === 'fulfilled') steps.push(['runtime environment builds', rteWRes.value.close]);
+  const firstRejected = asyncStarts.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (firstRejected) {
+    throw firstRejected.reason instanceof Error ? firstRejected.reason : new Error(S.errorText(firstRejected.reason));
+  }
+  if (rteWRes.status !== 'fulfilled') throw new Error('runtime environment worker startup failed');
+  const rteW = rteWRes.value;
+
+  const ddBuildW = startDataDomainBuildWorker({ ...base, wrenRuntimeUrl: c.WREN_RUNTIME_URL });
+  steps.push(['data domain builds', ddBuildW.close]);
+  const ddEnrichW = startDataDomainEnrichmentWorker({
+    ...base,
+    enrichModel: c.DATA_DOMAIN_ENRICH_MODEL,
+    anthropicBaseUrl: c.ANTHROPIC_BASE_URL,
+    wrenRuntimeUrl: c.WREN_RUNTIME_URL,
+    provider: providerConfig,
+  });
+  steps.push(['data domain enrichments', ddEnrichW.close]);
+  const probeW = registerSandboxProbe({ ...sbxBase, secretKey: c.APP_SECRET_KEY, concurrency: c.AGENT_MAX_CONCURRENT });
+  steps.push(['sandbox probe', probeW.close]);
+  const pluginW = registerNativePlugins(sbxBase);
+  steps.push(['native plugins', pluginW.close]);
+
+  await Promise.all([
+    runWorker.waitUntilReady(),
+    evalWorker.waitUntilReady(),
+    rteW.waitUntilReady(),
+    ddBuildW.waitUntilReady(),
+    ddEnrichW.waitUntilReady(),
+    probeW.waitUntilReady(),
+    pluginW.waitUntilReady(),
+    knowledgeScheduler.waitUntilReady(),
+    scheduleScheduler.waitUntilReady(),
+  ]);
+
+  steps.push([
+    'webhook delivery reconciler',
+    startWebhookDeliveryReconciler({
+      ...base,
+      secretKey: c.APP_SECRET_KEY,
+      nodeEnv: c.NODE_ENV,
+      allowlist: c.WEBHOOK_PRIVATE_HOST_ALLOWLIST,
+    }),
+  ]);
+  steps.push([
+    'reconciler',
+    startReconciler({
+      ...base,
+      agentTimeoutMs: c.AGENT_TIMEOUT_MS,
+      cleanup: ({ conversationId, sandboxId, runId }) => activeSandboxes.cleanup(conversationId, sandboxId, runId),
+    }),
+  ]);
+  steps.push(['data domain build reconciler', startDataDomainBuildReconciler({ db, logger })]);
+  steps.push(['data domain enrichment reconciler', startDataDomainEnrichmentReconciler({ db, logger })]);
+  steps.push(['runtime environment build reconciler', startRuntimeEnvironmentBuildReconciler(base)]);
+
+  await knowledgeScheduler.sync().catch((err) => logger.error({ err }, 'knowledge scheduler sync failed'));
+  await scheduleScheduler.sync().catch((err) => logger.error({ err }, 'schedule reconcile failed'));
+} catch (err) {
+  logger.error({ err }, 'worker startup failed');
+  await closeResources().catch((closeErr: unknown) => logger.error({ err: closeErr }, 'worker startup cleanup failed'));
+  process.exit(1);
+}
 
 let shuttingDown = false;
 const shutdown = async () => {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info('shutting down');
-  const code = await runShutdown({
-    abort: () => sandboxClosing.abort(),
-    logError: (label, err) => logger.error({ err }, `${label} cleanup failed`),
-    workers: [
-      ['main worker', runWorker.close],
-      ['eval worker', evalWorker.close],
-    ],
-    runsTimeoutMs: WORKER_RUNS_CLOSE_TIMEOUT_MS,
-    provider: [
-      'sandbox provider',
-      () => closeSessionRuntime(sessionCleanup, sessionSandboxes, provider, S.SESSION_CLEANUP_TIMEOUT_MS),
-    ],
-    steps,
-    finalSteps: [
-      ['eval queue', closeEvalRunQueue],
-      ['shared queue redis', closeSharedQueueConnections],
-      ['model proxy', modelProxy.close],
-      ['runner client', closeRunnerClient],
-    ],
-    database: ['postgres connections', () => client.close()],
-  });
+  const code = await closeResources();
   logEvent(logger, 'worker stopped', {});
   process.exit(code);
 };
