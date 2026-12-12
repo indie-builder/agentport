@@ -1,6 +1,4 @@
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { json } from '@codemirror/lang-json';
-import { markdown } from '@codemirror/lang-markdown';
 import { bracketMatching, indentOnInput } from '@codemirror/language';
 import { search, searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState, type Extension, Transaction } from '@codemirror/state';
@@ -10,7 +8,22 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SourceEditorProps } from './source-editor-props.js';
 
 type InnerProps = Omit<SourceEditorProps, 'className'>;
-const langExt = (l: InnerProps['language']): Extension => (l === 'json' ? json() : l === 'markdown' ? markdown() : []);
+const langCache = new Map<'json' | 'markdown', Promise<Extension>>();
+const loadLangExt = (l: InnerProps['language']): Promise<Extension> => {
+  if (l !== 'json' && l !== 'markdown') return Promise.resolve([]);
+  const cached = langCache.get(l);
+  if (cached) return cached;
+  const loader =
+    l === 'json'
+      ? import('@codemirror/lang-json').then((m) => m.json())
+      : import('@codemirror/lang-markdown').then((m) => m.markdown());
+  const promise = loader.catch((err) => {
+    langCache.delete(l);
+    throw err;
+  });
+  langCache.set(l, promise);
+  return promise;
+};
 
 const editorTheme = EditorView.theme({
   '&': { color: 'var(--color-fg)', backgroundColor: 'transparent' },
@@ -100,7 +113,7 @@ export function SourceEditorInner({
     }),
     [id, label, describedBy, invalid, disabled],
   );
-  const [init] = useState(() => ({ value, disabled, readOnly, language, attrs }));
+  const [init] = useState(() => ({ value, disabled, readOnly, attrs }));
 
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -120,7 +133,7 @@ export function SourceEditorInner({
           editorTheme,
           c.ro.of(EditorState.readOnly.of(init.disabled || init.readOnly)),
           c.ed.of(EditorView.editable.of(!init.disabled)),
-          c.lang.of(langExt(init.language)),
+          c.lang.of([]),
           c.attrs.of(EditorView.contentAttributes.of(init.attrs)),
           EditorView.updateListener.of(
             (u) => u.docChanged && !syncing.current && handlers.current.onChange(u.state.doc.toString()),
@@ -155,11 +168,26 @@ export function SourceEditorInner({
       effects: [
         c.ro.reconfigure(EditorState.readOnly.of(disabled || readOnly)),
         c.ed.reconfigure(EditorView.editable.of(!disabled)),
-        c.lang.reconfigure(langExt(language)),
         c.attrs.reconfigure(EditorView.contentAttributes.of(attrs)),
       ],
     });
-  }, [c, attrs, disabled, readOnly, language]);
+  }, [c, attrs, disabled, readOnly]);
+
+  useEffect(() => {
+    if (language !== 'json' && language !== 'markdown') {
+      viewRef.current?.dispatch({ effects: c.lang.reconfigure([]) });
+      return;
+    }
+    let cancelled = false;
+    void loadLangExt(language)
+      .then((ext) => {
+        if (!cancelled) viewRef.current?.dispatch({ effects: c.lang.reconfigure(ext) });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [c, language]);
 
   return <div ref={host} className="min-w-0 flex-1" />;
 }

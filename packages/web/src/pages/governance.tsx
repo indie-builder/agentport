@@ -1,4 +1,11 @@
-import * as S from '@agentport/shared';
+import {
+  type AlertSettings,
+  alertSettingsSchema,
+  type CostGroupBy,
+  type CostSummary,
+  type HandoverChecklist,
+  type HandoverTransferResult,
+} from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Activity, ArrowRight, ArrowRightLeft, Coins, Cpu, Layers, Plus } from 'lucide-react';
@@ -40,14 +47,14 @@ const TABS: readonly [GovernanceTab, string][] = [
   ['handover', '交接'],
   ['alerts', '告警'],
 ];
-const COST_GROUPS: readonly { value: S.CostGroupBy; label: string }[] = [
+const COST_GROUPS: readonly { value: CostGroupBy; label: string }[] = [
   { value: 'user', label: '按人' },
   { value: 'department', label: '按部门' },
   { value: 'model', label: '按模型' },
 ];
 const WINDOW_OPTS = ([7, 30, 90] as const).map((v) => ({ value: String(v), label: `${v} 天` }));
-const GROUP_LABEL: Record<S.CostGroupBy, string> = { user: '用户', department: '部门', model: '模型' };
-const HANDOVER_GROUPS: readonly [keyof S.HandoverChecklist['items'], string][] = [
+const GROUP_LABEL: Record<CostGroupBy, string> = { user: '用户', department: '部门', model: '模型' };
+const HANDOVER_GROUPS: readonly [keyof HandoverChecklist['items'], string][] = [
   ['agents', '专家'],
   ['knowledgeBases', '知识库'],
   ['dataDomains', '数据域'],
@@ -63,9 +70,9 @@ const ACCT_STATUS = {
   disabled: ['停用', 'default'],
 } as const;
 
-type CostRow = S.CostSummary['groups'][number];
+type CostRow = CostSummary['groups'][number];
 
-function CostSection({ days, groupBy }: { days: 7 | 30 | 90; groupBy: S.CostGroupBy }) {
+function CostSection({ days, groupBy }: { days: 7 | 30 | 90; groupBy: CostGroupBy }) {
   const summary = Q.useCostSummary(days, groupBy);
   if (summary.isPending) return <St.LoadingState rows={4} />;
   if (summary.isError) return <St.ErrorState error={summary.error} onRetry={() => void summary.refetch()} />;
@@ -160,7 +167,7 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
   const [receiver, setReceiver] = useState<{ id: string; name: string } | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [transferError, setTransferError] = useState<string | null>(null);
-  const [result, setResult] = useState<S.HandoverTransferResult | null>(null);
+  const [result, setResult] = useState<HandoverTransferResult | null>(null);
   const data = checklist.data ?? null;
   const total = data ? Object.values(data.counts).reduce((s, v) => s + v, 0) : 0;
   const nonEmpty = data ? HANDOVER_GROUPS.filter(([key]) => data.items[key].length > 0) : [];
@@ -320,7 +327,7 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
   );
 }
 
-const alertsSchema = S.alertSettingsSchema.omit({ updatedAt: true });
+const alertsSchema = alertSettingsSchema.omit({ updatedAt: true });
 const ALERT_ROWS = [
   [
     'runFailures',
@@ -354,7 +361,7 @@ const ALERT_ROWS = [
   ],
 ] as const;
 
-function AlertsForm({ settings, canManage }: { settings: S.AlertSettings; canManage: boolean }) {
+function AlertsForm({ settings, canManage }: { settings: AlertSettings; canManage: boolean }) {
   const update = Q.useUpdateAlertSettings();
   const { updatedAt: _, ...initial } = settings;
   const { control, handleSubmit, reset, formState } = useZodForm(alertsSchema, { defaultValues: initial });

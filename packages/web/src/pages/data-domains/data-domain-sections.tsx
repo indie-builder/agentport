@@ -2,7 +2,7 @@ import { dataDomainEnrichInputSchema, type DataDomainQueryLogList } from '@agent
 import { useQuery } from '@tanstack/react-query';
 import * as L from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Controller } from 'react-hook-form';
+import { Controller, useWatch, Watch } from 'react-hook-form';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import * as CC from '../../components/crud-collection.js';
@@ -462,7 +462,7 @@ export function EnrichmentSection(p: { id: string; readyVersions: Api.DataDomain
   const form = useZodForm(dataDomainEnrichInputSchema, {
     defaultValues: { sourceVersionId: versionOpts[0]?.value ?? '', instruction: '', knowledgeBaseIds: [] },
   });
-  const [srcId, instr] = [form.watch('sourceVersionId'), form.watch('instruction')];
+  const srcId = useWatch({ control: form.control, name: 'sourceVersionId' });
   const blockerPending = enrich.isPending || deciding;
   const blocker = useFormBlocker(form.formState.isDirty, blockerPending, { ignoreSamePath: true });
 
@@ -557,14 +557,20 @@ export function EnrichmentSection(p: { id: string; readyVersions: Api.DataDomain
             disabled={enrich.isPending}
           />
           <div>
-            <Button
-              type="submit"
-              disabled={enrich.isPending || !versionOpts.length || !instr.trim()}
-              aria-busy={enrich.isPending}
-            >
-              <L.Sparkles data-icon="inline-start" aria-hidden="true" />
-              {enrich.isPending ? '提交中…' : '生成提案'}
-            </Button>
+            <Watch
+              control={form.control}
+              name="instruction"
+              render={(instr) => (
+                <Button
+                  type="submit"
+                  disabled={enrich.isPending || !versionOpts.length || !instr.trim()}
+                  aria-busy={enrich.isPending}
+                >
+                  <L.Sparkles data-icon="inline-start" aria-hidden="true" />
+                  {enrich.isPending ? '提交中…' : '生成提案'}
+                </Button>
+              )}
+            />
           </div>
         </form>
       )}

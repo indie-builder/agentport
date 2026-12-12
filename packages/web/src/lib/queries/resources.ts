@@ -7,7 +7,16 @@ import { type ApiClient, rpc } from '../orpc.js';
 import { toast, toastError, toastSuccess } from '../toast.js';
 import { useDebouncedValue } from '../use-debounced-value.js';
 import * as F from './_factory.js';
-import { runQuery, runsInfiniteQuery } from './preload.js';
+import {
+  dataDomainsInfiniteQuery,
+  evalCasesInfiniteQuery,
+  evalRunsInfiniteQuery,
+  runQuery,
+  runsInfiniteQuery,
+  runtimeEnvironmentsInfiniteQuery,
+  serversInfiniteQuery,
+  skillsInfiniteQuery,
+} from './preload.js';
 
 export { runQuery };
 
@@ -35,7 +44,7 @@ export const useRun = (id: string, poll = true) =>
 export const useRunApprovals = (runId: string | null, active = true) => {
   const key = useMemo(() => RK.approvals(runId), [runId]);
   F.useRefetchWhenRunEnds(runId ?? '', active, key);
-  return F.useQ(key, () => rpc.runs.approvals({ params: { id: runId ?? '' } }), {
+  return F.useQ(key, ({ signal }) => rpc.runs.approvals({ params: { id: runId ?? '' } }, F.sig(signal)), {
     enabled: runId !== null,
     refetchInterval: active ? 2_000 : false,
   });
@@ -49,11 +58,17 @@ export const useSubmitRunFeedback = F.asIdBodyM('runId', rpc.runs.submitFeedback
 );
 export const useRunQuestions = (runId: string | null, active = true, poll = active) => {
   const key = useMemo(() => runQuestionsQueryKey(runId ?? ''), [runId]);
-  return F.useRunQuestionsBase(runId ?? '', active, key, () => rpc.runs.questions({ params: { id: runId ?? '' } }), {
-    enabled: runId !== null,
-    staleTime: 5_000,
-    poll,
-  });
+  return F.useRunQuestionsBase(
+    runId ?? '',
+    active,
+    key,
+    (signal) => rpc.runs.questions({ params: { id: runId ?? '' } }, F.sig(signal)),
+    {
+      enabled: runId !== null,
+      staleTime: 5_000,
+      poll,
+    },
+  );
 };
 export const useRespondToQuestion = () =>
   F.useRespondQuestionBase(
@@ -67,7 +82,7 @@ export const SERVERS_QUERY_KEY = F.SERVERS_QUERY_KEY;
 const sv = rpc.servers;
 const SV_TOOLS = k('tools');
 const SV_TOK = k('server-token');
-export const useServers = F.flatQ(SERVERS_QUERY_KEY, sv.list);
+export const useServers = (enabled = true) => useInfiniteQuery({ ...serversInfiniteQuery, enabled, select: F.flat });
 export const toolsQuery = F.qOpt(SV_TOOLS, sv.tools.list, F.M1);
 export const useTools = (id: string | null) => useQuery({ ...toolsQuery(id ?? ''), enabled: id !== null });
 export const useServerImpact = F.idQ(k('server-impact'), sv.impact, { staleTime: 0, refetchOnMount: 'always' });
@@ -97,8 +112,8 @@ export const useImportMcpFile = F.wrapM('mcpJson', sv.importFile, [SERVERS_QUERY
 export const useServerToken = (id: string) =>
   F.useQ(
     SV_TOK(id),
-    async () => {
-      const { maskedToken: token, endpoint } = await sv.token({ params: { id } });
+    async ({ signal }) => {
+      const { maskedToken: token, endpoint } = await sv.token({ params: { id } }, F.sig(signal));
       return { token, endpoint };
     },
     F.ST0,
@@ -149,10 +164,7 @@ const SK_FILES = k('skill-files');
 const skOpt = [SKILLS_QUERY_KEY, F.AGENT_OPTIONS_QUERY_KEY] as const;
 export const useSkillDraftFromRun = F.idM(rpc.runs.skillDraft, [SKILLS_QUERY_KEY]);
 export const useSkills = (o: { status?: S.Skill['status'] | undefined; enabled?: boolean | undefined } = {}) =>
-  F.usePage([...SKILLS_QUERY_KEY, o.status ?? 'all'], sk.list, 0, o.status ? { status: o.status } : {}, {
-    enabled: o.enabled ?? true,
-    select: F.flat,
-  });
+  useInfiniteQuery({ ...skillsInfiniteQuery(o.status), enabled: o.enabled ?? true, select: F.flat });
 export const useCreateSkill = F.bodyM(sk.create, [SKILLS_QUERY_KEY]);
 export const useImportSkillFile = F.wrapM('skillMd', sk.importFile, [SKILLS_QUERY_KEY]);
 export function useMarketSkills(view: S.MarketView, query: string) {
@@ -196,7 +208,7 @@ export const useApproveSkill = F.idM(sk.approve, skOpt);
 export const useRejectSkill = F.pFieldM('id', 'note', sk.reject, skOpt);
 export const useDeleteSkill = F.idM(sk.delete, [SKILLS_QUERY_KEY, F.AGENTS_QUERY_KEY]);
 export const useSkillFiles = (id: string, enabled = true) =>
-  F.useQ(SK_FILES(id), () => sk.files({ params: { id } }), { enabled });
+  F.useQ(SK_FILES(id), ({ signal }) => sk.files({ params: { id } }, F.sig(signal)), { enabled });
 export const useWriteSkillFile = F.sIdBodyM('path', sk.writeFile, (id) => (c, saved) => {
   const key = SK_FILES(id);
   c.setQueryData<S.SkillFile[]>(key, (cur) =>
@@ -230,14 +242,15 @@ export const dataDomainBuildShouldPoll = (v: Array<Pick<S.DataDomainVersion, 'st
 const verDetailQ =
   <T extends { status: S.DataDomainVersion['status'] }>(
     ns: string,
-    fn: (a: { params: { id: string; versionId: string } }) => Promise<T>,
+    fn: (a: { params: { id: string; versionId: string } }, o?: { signal?: AbortSignal }) => Promise<T>,
   ) =>
   (id: string, versionId: string) =>
-    F.useQ([ns, id, 'versions', versionId], () => fn({ params: { id, versionId } }), {
+    F.useQ([ns, id, 'versions', versionId], ({ signal }) => fn({ params: { id, versionId } }, F.sig(signal)), {
       enabled: Boolean(versionId),
       refetchInterval: F.poll(2_000, (d) => dataDomainBuildShouldPoll([d])),
     });
-export const useDataDomains = F.flatQ(['data-domains', 'list'], dd.list);
+export const useDataDomains = (enabled = true) =>
+  useInfiniteQuery({ ...dataDomainsInfiniteQuery, enabled, select: F.flat });
 export const useDataDomain = F.idQ(k('data-domains'), dd.detail);
 export const useDataDomainVersions = F.idQ(ddk('versions'), dd.versions, {
   refetchInterval: F.poll(2_000, dataDomainBuildShouldPoll),
@@ -261,7 +274,7 @@ export const useDataDomainEnrichmentProposals = F.idQ(ddk('enrichment-proposals'
 export const useDataDomainEnrichmentProposal = (id: string, proposalId: string, enabled: boolean) =>
   F.useQ(
     ['data-domains', id, 'enrichment-proposals', proposalId],
-    () => dd.proposalDetail({ params: { id, proposalId } }),
+    ({ signal }) => dd.proposalDetail({ params: { id, proposalId } }, F.sig(signal)),
     {
       enabled: Boolean(proposalId) && enabled,
     },
@@ -289,7 +302,8 @@ export const useDecideDataDomainApproval = F.p2BodyM('id', 'approvalId', dd.deci
 const RE_ALL = ['runtime-environments'] as const;
 const re = rpc.runtimeEnvironments;
 const reAll = [RE_ALL] as const;
-export const useRuntimeEnvironments = F.flatQ(RE_ALL, re.list);
+export const useRuntimeEnvironments = (enabled = true) =>
+  useInfiniteQuery({ ...runtimeEnvironmentsInfiniteQuery, enabled, select: F.flat });
 export const useRuntimeEnvironment = F.idQ(k('runtime-environments'), re.detail);
 export const useRuntimeEnvironmentVersions = F.idQ((id) => ['runtime-environments', id, 'versions'], re.versions, {
   refetchInterval: F.poll(2_000, dataDomainBuildShouldPoll),
@@ -307,10 +321,7 @@ const EV_CASES = ['eval-cases'] as const;
 const EV_RUNS = ['eval-runs'] as const;
 const EV_SAMPLES = k('eval-samples');
 export const useEvalCases = (agentId: string | null) =>
-  F.usePage(['eval-cases', agentId, 50], ev.cases.list, 50, agentId ? { agentId } : {}, {
-    enabled: agentId !== null,
-    staleTime: 0,
-  });
+  useInfiniteQuery({ ...evalCasesInfiniteQuery(agentId), enabled: agentId !== null });
 export const useCreateEvalCase = F.bodyM(ev.cases.create, [EV_CASES]);
 export const useCreateEvalCaseFromRun = F.bodyM(ev.cases.fromRun, async (c, created, input) => {
   const key = EV_SAMPLES(created.agentId);
@@ -319,7 +330,7 @@ export const useCreateEvalCaseFromRun = F.bodyM(ev.cases.fromRun, async (c, crea
   F.inv(c, key, EV_CASES, RK.feedbackAll);
 });
 export const useSampleEvalCandidates = (agentId: string) =>
-  F.useQ(EV_SAMPLES(agentId), () => ev.cases.sampleCandidates({ query: { agentId } }), {
+  F.useQ(EV_SAMPLES(agentId), ({ signal }) => ev.cases.sampleCandidates({ query: { agentId } }, F.sig(signal)), {
     enabled: Boolean(agentId),
     staleTime: 0,
   });
@@ -327,7 +338,8 @@ export const useImportEvalDataset = F.bodyM(ev.cases.import, (c, _, v) => F.inv(
 export const useUpdateEvalCase = F.idInM(ev.cases.update, [EV_CASES]);
 export const useDeleteEvalCase = F.idM(ev.cases.remove, [EV_CASES]);
 export const useEvalRuns = (agentId: string | null) =>
-  F.usePage(['eval-runs', agentId, 50], ev.runs.list, 50, agentId ? { agentId } : {}, {
+  useInfiniteQuery({
+    ...evalRunsInfiniteQuery(agentId),
     enabled: agentId !== null,
     refetchInterval: F.pollPages(3_000, (r) => r.status === 'running'),
   });
@@ -341,6 +353,10 @@ export const useEvalRun = F.nPQ('id', k('eval-run'), ev.runs.detail, {
   refetchInterval: F.poll(2_000, (d) => d.evalRun.status === 'running'),
 });
 export const useEvalComparison = (b: string | null, h: string | null) =>
-  F.useQ(['eval-comparison', b, h], () => ev.runs.compare({ params: { id: b ?? '' }, query: { head: h ?? '' } }), {
-    enabled: b !== null && h !== null && b !== h,
-  });
+  F.useQ(
+    ['eval-comparison', b, h],
+    ({ signal }) => ev.runs.compare({ params: { id: b ?? '' }, query: { head: h ?? '' } }, F.sig(signal)),
+    {
+      enabled: b !== null && h !== null && b !== h,
+    },
+  );

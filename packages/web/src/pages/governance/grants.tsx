@@ -1,4 +1,10 @@
-import * as S from '@agentport/shared';
+import {
+  type GovernanceResource,
+  type ResourceGrant,
+  resourceGrantInputSchema,
+  type ResourceKind,
+  resourceKindSchema,
+} from '@agentport/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { KeyRound, Plus, ShieldCheck } from 'lucide-react';
 import { useRef, useState } from 'react';
@@ -23,7 +29,7 @@ import { toastSuccess } from '../../lib/toast.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 import { AccountCombobox, mkCols } from './budgets.js';
 
-const KIND_LABEL: Record<S.ResourceKind, string> = {
+const KIND_LABEL: Record<ResourceKind, string> = {
   knowledge_base: '知识库',
   data_domain: '数据域',
   skill: '技能',
@@ -36,7 +42,7 @@ const PERMS = [
   ['canManage', 'grant-can-manage', '可管理', '包含全部管理操作'],
 ] as const;
 
-const { businessId: bidSchema, canUse: useSchema, canManage: manageSchema } = S.resourceGrantInputSchema.shape;
+const { businessId: bidSchema, canUse: useSchema, canManage: manageSchema } = resourceGrantInputSchema.shape;
 const grantSchema = z
   .object({ businessId: bidSchema, canUse: useSchema, canManage: manageSchema })
   .refine((v) => v.canUse || v.canManage, { message: '至少选择「可使用」或「可管理」。', path: ['canUse'] });
@@ -54,8 +60,8 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
   const revoke = Q.useDeleteResourceGrant();
   const focus = useTriggerFocus();
   const [adding, setAdding] = useState(false);
-  const [revoking, setRevoking] = useState<S.ResourceGrant | null>(null);
-  const cache = useRef(new Map<string, S.GovernanceResource>());
+  const [revoking, setRevoking] = useState<ResourceGrant | null>(null);
+  const cache = useRef(new Map<string, GovernanceResource>());
   const items = resources.data ?? [];
   for (const item of items) cache.current.set(`${kind}:${item.id}`, item);
   const selected = items.find((i) => i.id === resourceId) ?? cache.current.get(`${kind}:${resourceId}`) ?? null;
@@ -69,7 +75,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
     setAdding(true);
   };
 
-  const columns = mkCols<S.ResourceGrant>([
+  const columns = mkCols<ResourceGrant>([
     [
       'account',
       '账户',
@@ -132,7 +138,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
             className="w-full min-w-0"
             options={toOpts(KIND_LABEL)}
             onValueChange={(next) => {
-              const p = S.resourceKindSchema.safeParse(next);
+              const p = resourceKindSchema.safeParse(next);
               if (p.success) go({ resourceKind: p.data, resourceId: undefined, resourceQ: undefined });
             }}
           />

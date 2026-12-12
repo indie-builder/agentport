@@ -1,7 +1,8 @@
-import * as S from '@agentport/shared';
+import { type ApiTool, apiToolApprovalModeSchema, apiToolParamsInSchema, type Server } from '@agentport/shared';
 import { Toolbar, ToolbarButton } from '@ui-sdk/react/toolbar';
 import * as I from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { Watch } from 'react-hook-form';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
@@ -47,8 +48,8 @@ const toolSchema = z
     method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']),
     pathTemplate: z.string(),
     inputSchema: z.string(),
-    paramsIn: S.apiToolParamsInSchema,
-    approvalMode: S.apiToolApprovalModeSchema,
+    paramsIn: apiToolParamsInSchema,
+    approvalMode: apiToolApprovalModeSchema,
   })
   .superRefine((v, ctx) => {
     const res = validateToolInput({ ...v, inputSchema: {} }, v.inputSchema);
@@ -66,16 +67,16 @@ const BLANK_TOOL: z.infer<typeof toolSchema> = {
   approvalMode: 'allow',
 };
 
-export function ToolEditorDialog(p: { server: S.Server; onClose: () => void; finalFocus: () => HTMLElement | null }) {
+export function ToolEditorDialog(p: { server: Server; onClose: () => void; finalFocus: () => HTMLElement | null }) {
   const { server } = p;
   const d = useDialogClose(p.onClose);
   const tools = Q.useTools(server.id);
   const remove = Q.useDeleteTool(server.id);
   const setEnabled = Q.useSetToolEnabled(server.id);
   const batchSet = Q.useBatchSetToolsEnabled(server.id);
-  const [editing, setEditing] = useState<S.ApiTool | null>(null);
-  const [deleting, setDeleting] = useState<S.ApiTool | null>(null);
-  const [testing, setTesting] = useState<S.ApiTool | null>(null);
+  const [editing, setEditing] = useState<ApiTool | null>(null);
+  const [deleting, setDeleting] = useState<ApiTool | null>(null);
+  const [testing, setTesting] = useState<ApiTool | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const testTrig = useTriggerFocus();
   const switching = useRef(false);
@@ -109,7 +110,7 @@ export function ToolEditorDialog(p: { server: S.Server; onClose: () => void; fin
       setBatchRunning(false);
     }
   };
-  const setTool = async (vars: { toolId: string; enabled?: boolean; approvalMode?: S.ApiTool['approvalMode'] }) => {
+  const setTool = async (vars: { toolId: string; enabled?: boolean; approvalMode?: ApiTool['approvalMode'] }) => {
     if (switching.current || busy) return;
     switching.current = true;
     try {
@@ -241,7 +242,7 @@ export function ToolEditorDialog(p: { server: S.Server; onClose: () => void; fin
                           items={APPROVAL_OPTIONS}
                           disabled={editing?.id === t.id || busy}
                           onValueChange={(v) =>
-                            v !== null && void setTool({ toolId: t.id, approvalMode: v as S.ApiTool['approvalMode'] })
+                            v !== null && void setTool({ toolId: t.id, approvalMode: v as ApiTool['approvalMode'] })
                           }
                         >
                           <Sel.SelectTrigger className="w-full" aria-label={`审批策略 ${t.name}`}>
@@ -353,7 +354,7 @@ const TOOL_TEXT_FIELDS = [
 
 function ToolForm(p: {
   serverId: string;
-  tool: S.ApiTool | null;
+  tool: ApiTool | null;
   disabled: boolean;
   onDirtyChange: (d: boolean) => void;
   onPendingChange: (p: boolean) => void;
@@ -492,17 +493,23 @@ function ToolForm(p: {
           className="gap-1.5 sm:col-span-2"
         />
         <div className="flex items-start pt-2">
-          <Button type="submit" size="sm" disabled={pending || !form.watch('name')}>
-            {pending ? (
-              '保存中…'
-            ) : tool ? (
-              '保存更改'
-            ) : (
-              <>
-                <I.Plus /> 添加
-              </>
+          <Watch
+            control={form.control}
+            name="name"
+            render={(name) => (
+              <Button type="submit" size="sm" disabled={pending || !name}>
+                {pending ? (
+                  '保存中…'
+                ) : tool ? (
+                  '保存更改'
+                ) : (
+                  <>
+                    <I.Plus /> 添加
+                  </>
+                )}
+              </Button>
             )}
-          </Button>
+          />
         </div>
       </form>
       <ConfirmDialog

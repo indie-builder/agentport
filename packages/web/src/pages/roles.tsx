@@ -1,4 +1,4 @@
-import * as S from '@agentport/shared';
+import { PERMISSION_IDS, roleMatrixInputSchema, systemKeySchema } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
@@ -21,6 +21,7 @@ import * as T from '../components/ui/table.js';
 import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group.js';
 import { SCOPE_LABELS, SCOPE_ORDER } from '../lib/access-scopes.js';
 import * as A from '../lib/access.js';
+import type { AccessScope, PermissionDefinition } from '../lib/api.js';
 import { ApiError, errorMessage, type Role, type RoleMatrix } from '../lib/api.js';
 import { useTriggerFocus } from '../lib/dialog-guard.js';
 import { useFormBlocker } from '../lib/form.js';
@@ -31,23 +32,21 @@ import { rolesSearchSchema } from '../routes/-search.js';
 
 const formSchema = z
   .object({
-    expectedRevision: S.roleMatrixInputSchema.shape.expectedRevision,
+    expectedRevision: roleMatrixInputSchema.shape.expectedRevision,
     roles: z.array(
       z.object({
         roleId: z.string().nullable(),
-        systemKey: S.systemKeySchema.nullable(),
-        name: z.string().trim().pipe(S.roleMatrixInputSchema.shape.roles.element.shape.name),
-        scopes: z.custom<S.AccessScope[][]>(() => true),
+        systemKey: systemKeySchema.nullable(),
+        name: z.string().trim().pipe(roleMatrixInputSchema.shape.roles.element.shape.name),
+        scopes: z.custom<AccessScope[][]>(() => true),
       }),
     ),
   })
   .superRefine(({ roles }, ctx) => {
     const seen = new Map<string, number[]>();
     roles.forEach((r, i) => seen.set(r.name, [...(seen.get(r.name) ?? []), i]));
-    for (const idxs of seen.values())
-      if (idxs.length > 1)
-        for (const i of idxs)
-          ctx.addIssue({ code: 'custom', path: ['roles', i, 'name'], message: '角色名称不能重复。' });
+    for (const i of [...seen.values()].filter((v) => v.length > 1).flat())
+      ctx.addIssue({ code: 'custom', path: ['roles', i, 'name'], message: '角色名称不能重复。' });
   });
 
 type FormValues = z.input<typeof formSchema>;
@@ -59,19 +58,19 @@ type ScopePath = `roles.${number}.scopes.${number}`;
 type Recent = { roleName: string; label: string; action: string };
 type FlatRow =
   | { kind: 'group'; id: string; depth: number; group: A.PermissionTreeGroup; open: boolean }
-  | { kind: 'leaf'; id: string; depth: number; leaf: S.PermissionDefinition };
+  | { kind: 'leaf'; id: string; depth: number; leaf: PermissionDefinition };
 type Modal = null | { kind: 'reload' } | { kind: 'delete'; key: string } | { kind: 'save'; count: number };
 type Actions = {
   open: (k: string, el: HTMLElement | null) => void;
-  leaf: (i: number, l: S.PermissionDefinition) => void;
+  leaf: (i: number, l: PermissionDefinition) => void;
   group: (i: number, g: A.PermissionTreeGroup) => void;
   name: (i: number, n: string) => void;
-  scopes: (i: number, l: S.PermissionDefinition, s: S.AccessScope[]) => void;
+  scopes: (i: number, l: PermissionDefinition, s: AccessScope[]) => void;
 };
 type MatrixCtx = {
   control: RHF.Control<FormValues>;
   baseline: Baseline;
-  perms: readonly S.PermissionDefinition[];
+  perms: readonly PermissionDefinition[];
   tree: A.PermissionTreeGroup[];
   canManage: boolean;
   pending: boolean;
@@ -85,14 +84,14 @@ const useCtx = () => {
   if (!c) throw new Error('missing MatrixCtx');
   return c;
 };
-const permIdx = new Map<string, number>(S.PERMISSION_IDS.map((id, i) => [id, i]));
+const permIdx = new Map<string, number>(PERMISSION_IDS.map((id, i) => [id, i]));
 const idxOf = (id: string) => {
   const i = permIdx.get(id);
   if (i === undefined) throw new Error(`未知权限 ${id}`);
   return i;
 };
-const NO_PERMS: S.PermissionDefinition[] = [];
-const NO_SCOPES: S.AccessScope[] = [];
+const NO_PERMS: PermissionDefinition[] = [];
+const NO_SCOPES: AccessScope[] = [];
 const CHANGE_LABELS = { added: '新增', removed: '撤销', scopes: '范围调整' } as const;
 const SEARCH_TIP = '搜索期间自动展开匹配路径，清空搜索后可恢复折叠';
 const CONFLICT_MSG = '角色矩阵已在其他窗口更新。当前草稿已保留，保存时会再次校验版本；重新加载会放弃草稿。';
@@ -116,11 +115,11 @@ const flattenTree = (
         ]
       : [head];
   });
-const sortScopes = (sc: readonly S.AccessScope[]) => SCOPE_ORDER.filter((s) => sc.includes(s));
+const sortScopes = (sc: readonly AccessScope[]) => SCOPE_ORDER.filter((s) => sc.includes(s));
 const roleKey = (r: RoleField) => r.roleId ?? r.id;
 const displayOf = (n: string) => n.trim() || '未命名角色';
 const savedName = (id: string | null, b: Baseline) => (id === null ? undefined : b.get(id)?.name);
-const diffKind = (b: Baseline, rid: string | null, pi: number, after: readonly (S.AccessScope | undefined)[]) => {
+const diffKind = (b: Baseline, rid: string | null, pi: number, after: readonly (AccessScope | undefined)[]) => {
   const prev = (rid === null ? undefined : b.get(rid)?.scopes?.[pi]) ?? NO_SCOPES;
   return prev.length === after.length && prev.every((s) => after.includes(s))
     ? null
@@ -136,10 +135,10 @@ const matrixValues = (m: RoleMatrix): FormValues => ({
     roleId: r.id,
     name: r.name,
     systemKey: r.systemKey,
-    scopes: S.PERMISSION_IDS.map((id) => sortScopes(r.grants.filter((g) => g.permissionId === id).map((g) => g.scope))),
+    scopes: PERMISSION_IDS.map((id) => sortScopes(r.grants.filter((g) => g.permissionId === id).map((g) => g.scope))),
   })),
 });
-const countChanged = (roles: readonly FormRole[], b: Baseline, perms: readonly S.PermissionDefinition[]) =>
+const countChanged = (roles: readonly FormRole[], b: Baseline, perms: readonly PermissionDefinition[]) =>
   roles.reduce(
     (n, r) => n + perms.filter((l) => diffKind(b, r.roleId, idxOf(l.id), r.scopes[idxOf(l.id)] ?? NO_SCOPES)).length,
     0,
@@ -230,7 +229,7 @@ export function RolesPage() {
   };
   const patchSearch = (p: { role?: string | undefined; q?: string | undefined }, replace = true) =>
     void navigate({ to: '/roles', search: (prev) => ({ ...prev, ...p }), replace });
-  const applyScopes = (ri: number, label: string, action: string, updates: [number, S.AccessScope[]][]) => {
+  const applyScopes = (ri: number, label: string, action: string, updates: [number, AccessScope[]][]) => {
     recentAction.current = { roleName: displayOf(getValues(`roles.${ri}.name`)), label, action };
     for (const [pi, sc] of updates) setValue(`roles.${ri}.scopes.${pi}`, sc, { shouldDirty: true });
     setConflict(null);
@@ -251,7 +250,7 @@ export function RolesPage() {
       if (searching) return;
       const ids = A.groupLeafIds(group);
       const on = ids.every((id) => getValues(`roles.${ri}.scopes.${idxOf(id)}`).length > 0);
-      const ups = ids.flatMap((id): [number, S.AccessScope[]][] => {
+      const ups = ids.flatMap((id): [number, AccessScope[]][] => {
         const pi = idxOf(id);
         const fb = perms.find((l) => l.id === id)?.scopes[0];
         return on ? [[pi, []]] : !getValues(`roles.${ri}.scopes.${pi}`).length && fb ? [[pi, [fb]]] : [];
@@ -307,7 +306,7 @@ export function RolesPage() {
               .filter((s) => l.scopes.includes(s))
               .map((scope) => ({ permissionId: l.id, scope })),
           );
-    const parsed = S.roleMatrixInputSchema.safeParse({
+    const parsed = roleMatrixInputSchema.safeParse({
       expectedRevision: values.expectedRevision,
       roles: values.roles.map((r) => ({
         ...(r.roleId === null ? {} : { id: r.roleId }),
@@ -357,7 +356,7 @@ export function RolesPage() {
   const clearQ = () => patchSearch({ q: undefined });
   const addRole = () => {
     append(
-      { roleId: null, systemKey: null, name: `新角色 ${fields.length + 1}`, scopes: S.PERMISSION_IDS.map(() => []) },
+      { roleId: null, systemKey: null, name: `新角色 ${fields.length + 1}`, scopes: PERMISSION_IDS.map(() => []) },
       { shouldFocus: false },
     );
     setAddingRole(true);
@@ -662,7 +661,7 @@ const cell = (
   </T.TableCell>
 );
 
-const LeafCell = React.memo(function LeafCell({ role, i, leaf }: RC & { leaf: S.PermissionDefinition }) {
+const LeafCell = React.memo(function LeafCell({ role, i, leaf }: RC & { leaf: PermissionDefinition }) {
   const { control, baseline, canManage, pending, act } = useCtx();
   const pi = idxOf(leaf.id);
   const { field } = RHF.useController({ control, name: `roles.${i}.scopes.${pi}` });
@@ -786,7 +785,7 @@ function RoleSettingsBody({ role, i, onDelete }: RC & { onDelete: (key: string) 
       {needle ? `显示 ${filtered.length} / ${granted.length} 项` : `共 ${granted.length} 项`}
     </span>
   ) : undefined;
-  const renderLeaf = (leaf: S.PermissionDefinition) => {
+  const renderLeaf = (leaf: PermissionDefinition) => {
     const val = (scopes[idxOf(leaf.id)] ?? NO_SCOPES).filter((s) => leaf.scopes.includes(s));
     return (
       <div key={leaf.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5">
@@ -804,7 +803,7 @@ function RoleSettingsBody({ role, i, onDelete }: RC & { onDelete: (key: string) 
           aria-label={`${displayName}：${leaf.label} 授权范围`}
           value={val}
           disabled={disabled || role.systemKey === 'admin'}
-          onValueChange={(n) => act.current.scopes(i, leaf, n as S.AccessScope[])}
+          onValueChange={(n) => act.current.scopes(i, leaf, n as AccessScope[])}
         >
           {SCOPE_ORDER.filter((s) => leaf.scopes.includes(s)).map((s) => (
             <ToggleGroupItem key={s} value={s} aria-label={`${SCOPE_LABELS[s]}范围`}>

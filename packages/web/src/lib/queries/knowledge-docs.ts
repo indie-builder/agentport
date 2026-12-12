@@ -1,13 +1,19 @@
 import { KNOWLEDGE_JOB_TIMEOUT_MS, type KnowledgeDocumentVersion, type KnowledgeJob } from '@agentport/shared';
 import type * as S from '@agentport/shared';
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 
 import { ApiError, type KnowledgeFaqBatchResult, type KnowledgeFaqDetail, nativeRequest } from '../api.js';
 import { type ApiClient, rpc } from '../orpc.js';
 import * as F from './_factory.js';
 import { useDrainPages } from './client.js';
-import { knowledgeBaseQuery, knowledgeFoldersQuery, knowledgeTagsQuery } from './preload.js';
+import {
+  knowledgeBasePinsQuery,
+  knowledgeBaseQuery,
+  knowledgeBasesInfiniteQuery,
+  knowledgeFoldersQuery,
+  knowledgeTagsQuery,
+} from './preload.js';
 
 const kr = rpc.knowledge;
 const { bases: kb, documents: kd, jobs: kj, faqs: kf, sources: ks, wiki: kw } = kr;
@@ -79,7 +85,7 @@ const [kBase, kDoc, kDocV, kMan] = [k('base'), k('document'), k('document-versio
 const [kChk, kFld, kTag, kGr] = [k('chunks'), k('folders'), k('tags'), k('wiki-graph')];
 
 export const knowledgeJobQuery = (id: string | null) =>
-  F.qO(kp('job', id ?? ''), () => kj.get({ params: { jobId: id ?? '' } }), {
+  F.qO(kp('job', id ?? ''), ({ signal }) => kj.get({ params: { jobId: id ?? '' } }, F.sig(signal)), {
     enabled: id !== null,
     retry: (n, e) => !isMissingJob(e) && n < 1,
     refetchInterval: (q) =>
@@ -130,8 +136,9 @@ async function runFaqBatch(id: string, body: FaqBatchInput): Promise<KnowledgeFa
 }
 
 // --- Bases, Taxonomy, Documents, Chunks & Jobs ---
-export const useKnowledgeBases = F.flatQ(K.bases, kb.list);
-export const useKnowledgeBasePins = F.sQ(PINS, (o) => kb.pins({}, o), { retry: false });
+export const useKnowledgeBases = (enabled = true) =>
+  useInfiniteQuery({ ...knowledgeBasesInfiniteQuery, enabled, select: F.flat });
+export const useKnowledgeBasePins = (enabled = true) => useQuery({ ...knowledgeBasePinsQuery, enabled });
 export const useSetKnowledgeBasePin = F.asIdBodyM('baseId', kb.setPin, [PINS]);
 export const useKnowledgeBase = (id: string) => useQuery(knowledgeBaseQuery(id));
 export const useKnowledgeBaseSummary = F.idQ(k('base-summary'), kb.summary, {
@@ -141,7 +148,7 @@ export const useKnowledgeBaseSummary = F.idQ(k('base-summary'), kb.summary, {
 export const useKnowledgeBaseActivity = (id: string) =>
   F.useQ(
     kp('base-activity', id),
-    async () => (await kb.activity({ params: { id }, query: { limit: 20 } })).items,
+    async ({ signal }) => (await kb.activity({ params: { id }, query: { limit: 20 } }, F.sig(signal))).items,
     F.ST0,
   );
 export const useCreateKnowledgeBase = F.bodyM(kb.create, [K.bases]);
@@ -363,7 +370,7 @@ export function useKnowledgeFaqDrafts(documentIds: string[], enabled: boolean) {
   const chunkIds = chunk(documentIds);
   const queries = chunkIds.map((ids) => ({
     queryKey: kp('faq-drafts', ...ids),
-    queryFn: () => kf.drafts({ body: { documentIds: ids } }),
+    queryFn: ({ signal }: { signal: AbortSignal }) => kf.drafts({ body: { documentIds: ids } }, F.sig(signal)),
     enabled: enabled && ids.length > 0,
     staleTime: 0,
   }));
@@ -391,7 +398,8 @@ export function useKnowledgeFaqImportJobs(baseId: string, jobIds: string[]) {
   const chunkIds = chunk(jobIds);
   const queries = chunkIds.map((ids) => ({
     queryKey: kp('jobs', 'batch', baseId, ...ids),
-    queryFn: () => kj.list({ query: { baseId, ids, limit: ids.length } }),
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      kj.list({ query: { baseId, ids, limit: ids.length } }, F.sig(signal)),
     enabled: ids.length > 0,
     retry: (n: number, e: unknown) => !isMissingJob(e) && n < 1,
     refetchInterval: (q: { state: { data?: { items: Array<{ status: string }> } | undefined; error?: unknown } }) =>
@@ -457,8 +465,11 @@ export const useTestKnowledgeSource = F.pM('sourceId', ks.test);
 export const useKnowledgeSyncItems = (sId: string | null, rId: string | null, status?: 'failed' | 'skipped') =>
   F.useCur(
     kp('sync-items', sId ?? '', rId ?? '', status ?? 'all'),
-    (c) =>
-      ks.runItems({ params: { sourceId: sId ?? '', syncRunId: rId ?? '' }, query: F.cq(c, status ? { status } : {}) }),
+    (c, s) =>
+      ks.runItems(
+        { params: { sourceId: sId ?? '', syncRunId: rId ?? '' }, query: F.cq(c, status ? { status } : {}) },
+        F.sig(s),
+      ),
     { enabled: sId !== null && rId !== null },
   );
 export const useSyncKnowledgeSource = F.sPM(
@@ -469,11 +480,15 @@ export const useSyncKnowledgeSource = F.sPM(
 export function useKnowledgeSourceRuns(sourceId: string | null) {
   const client = useQueryClient();
   const settled = useRef(new Set<string>());
-  const q = F.useQ(K.sourceRuns(sourceId ?? ''), () => ks.runs({ params: { sourceId: sourceId ?? '' }, query: {} }), {
-    enabled: sourceId !== null,
-    select: (p) => p.items,
-    refetchInterval: (st) => (knowledgeShouldPoll(st.state.data?.items) ? 2_000 : false),
-  });
+  const q = F.useQ(
+    K.sourceRuns(sourceId ?? ''),
+    ({ signal }) => ks.runs({ params: { sourceId: sourceId ?? '' }, query: {} }, F.sig(signal)),
+    {
+      enabled: sourceId !== null,
+      select: (p) => p.items,
+      refetchInterval: (st) => (knowledgeShouldPoll(st.state.data?.items) ? 2_000 : false),
+    },
+  );
   useEffect(() => {
     for (const run of q.data ?? []) {
       if (!isTerminalKnowledgeJob(run.status) || settled.current.has(run.id)) continue;
@@ -485,7 +500,7 @@ export function useKnowledgeSourceRuns(sourceId: string | null) {
 }
 export const useKnowledgeWikiPages = F.idFlatQ(K.wikiPages, kb.wikiPages);
 export const useKnowledgeWikiPage = (id: string | null) =>
-  F.useQ(K.wikiPage(id ?? ''), () => kw.get({ params: { pageId: id ?? '' }, query: {} }), {
+  F.useQ(K.wikiPage(id ?? ''), ({ signal }) => kw.get({ params: { pageId: id ?? '' }, query: {} }, F.sig(signal)), {
     enabled: id !== null,
     staleTime: 0,
   });
@@ -495,12 +510,13 @@ export const useLoadOlderKnowledgeWikiVersions = F.mut(({ pageId, cursor }: { pa
 export const useCreateKnowledgeWikiPage = F.sBodyM(kb.createWikiPage, (id) => [K.wikiPages(id), kGr(id)]);
 export const useSaveKnowledgeWikiPage = F.sPatchM('pageId', kw.update, wikiInv);
 export const useKnowledgeWikiGraph = (id: string, enabled = true) =>
-  F.useQ(kGr(id), () => kb.wikiGraph({ params: { id } }), { enabled, staleTime: 30_000 });
+  F.useQ(kGr(id), ({ signal }) => kb.wikiGraph({ params: { id } }, F.sig(signal)), { enabled, staleTime: 30_000 });
 export const useKnowledgeWikiLinks = F.nPQ('pageId', K.wikiLinks, kw.links, { staleTime: 5_000 });
 export const useKnowledgeWikiDiff = (p: string | null, f: string | null, t: string | null) =>
   F.useQ(
     kp('wiki-diff', p ?? '', f ?? '', t ?? ''),
-    () => kw.diff({ params: { pageId: p ?? '' }, query: { fromVersionId: f ?? '', toVersionId: t ?? '' } }),
+    ({ signal }) =>
+      kw.diff({ params: { pageId: p ?? '' }, query: { fromVersionId: f ?? '', toVersionId: t ?? '' } }, F.sig(signal)),
     { enabled: p !== null && f !== null && t !== null, ...F.M1 },
   );
 export const useGenerateKnowledgeWikiPage = F.mut(({ pageId, instruction }: { pageId: string; instruction?: string }) =>
@@ -511,16 +527,23 @@ export const usePublishKnowledgeWikiVersion = F.sPFieldM('pageId', 'versionId', 
 export const useKnowledgeWikiCitationVersion = (pageId: string, versionId: string) =>
   F.useQ(
     kp('wiki-citation-version', pageId, versionId),
-    () => findPagedVersion((c) => kw.versions({ params: { pageId }, query: F.cq(c) }), versionId),
+    ({ signal }) =>
+      findPagedVersion((c) => kw.versions({ params: { pageId }, query: F.cq(c) }, F.sig(signal)), versionId),
     F.M1,
   );
 export const useKnowledgeModelProfiles = () =>
-  F.useQ(PROFILES, async () => (await mp.list({ query: {} })).flatMap((p) => ('endpointUrl' in p ? [p] : [])), F.M1);
+  F.useQ(
+    PROFILES,
+    async ({ signal }) => (await mp.list({ query: {} }, F.sig(signal))).flatMap((p) => ('endpointUrl' in p ? [p] : [])),
+    F.M1,
+  );
 export const useKnowledgeModelProfileSelections = () =>
   F.useQ(
     [...PROFILES, 'selection'],
-    async () =>
-      (await mp.list({ query: { view: 'selection' } })).flatMap((p) => ('supportsImageVectors' in p ? [p] : [])),
+    async ({ signal }) =>
+      (await mp.list({ query: { view: 'selection' } }, F.sig(signal))).flatMap((p) =>
+        'supportsImageVectors' in p ? [p] : [],
+      ),
     F.M1,
   );
 export const useCreateKnowledgeModelProfile = F.bodyM(mp.create, [PROFILES]);

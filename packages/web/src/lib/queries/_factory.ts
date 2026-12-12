@@ -1,6 +1,7 @@
 import type { CursorPage, PublicQuestionResponse, PublicRunQuestion } from '@agentport/shared';
 import {
   type InfiniteData,
+  infiniteQueryOptions,
   type QueryClient,
   type QueryKey,
   queryOptions,
@@ -84,6 +85,20 @@ export const verBody = <B>({ id, input, expectedUpdatedAt }: { id: S; input: B; 
 
 export const qO = <T>(queryKey: QKey, queryFn: (ctx: { signal: AbortSignal }) => Promise<T>, o?: QO<T>) =>
   queryOptions({ queryKey, queryFn, ...o });
+export const pageInfO = <P extends Page, Q extends Obj = Empty>(
+  queryKey: QKey,
+  fn: QFn<PQ<Q>, P>,
+  l = 0,
+  e: Q = {} as Q,
+  o?: { staleTime?: number },
+) =>
+  infiniteQueryOptions({
+    queryKey,
+    queryFn: ({ pageParam, signal }) => fn({ query: pg(l, pageParam, e) }, sig(signal)),
+    initialPageParam: undefined as S | undefined,
+    getNextPageParam: (last) => last?.nextCursor ?? undefined,
+    ...o,
+  });
 export const useQ = <T, R = T>(queryKey: QKey, queryFn: (ctx: { signal: AbortSignal }) => Promise<T>, o?: QO<T, R>) =>
   useQuery({ queryKey, queryFn, ...o });
 export const useNat = <T>(
@@ -311,7 +326,7 @@ export function useRunQuestionsBase(
   id: S,
   active: boolean,
   key: QKey,
-  load: () => Promise<RunQuestionList>,
+  load: (signal?: AbortSignal) => Promise<RunQuestionList>,
   o: { enabled?: boolean; staleTime: number; poll?: boolean },
 ) {
   const c = useQueryClient();
@@ -319,7 +334,7 @@ export function useRunQuestionsBase(
   useRefetchWhenRunEnds(id, active, key);
   return useQ<RunQuestionList>(
     key,
-    async () => ({
+    async ({ signal }) => ({
       items: (c.getQueryData<RunQuestionList>(key)?.items ?? []).reduce(
         (out, item) => {
           const i = out.findIndex((q) => q.requestId === item.requestId);
@@ -327,7 +342,7 @@ export function useRunQuestionsBase(
           else out.push(item);
           return out;
         },
-        [...(await load()).items],
+        [...(await load(signal)).items],
       ),
     }),
     { ...rest, refetchInterval: poll ? 2_000 : false },

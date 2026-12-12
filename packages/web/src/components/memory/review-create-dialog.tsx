@@ -12,7 +12,7 @@ import { Link } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { MessageSquare, X } from 'lucide-react';
 import { useRef, useState } from 'react';
-import type { UseFormReturn } from 'react-hook-form';
+import { type UseFormReturn, useWatch, Watch } from 'react-hook-form';
 import { z } from 'zod';
 
 import type { AgentSummary } from '../../lib/api.js';
@@ -98,15 +98,18 @@ function CreateFields({
   pending: boolean;
   p: CreateProps;
 }) {
-  const v = form.watch();
-  const convs = usePersonalConversations(v.sourceExpertId || null);
+  const [sourceExpertId, sources, targetKind, targetAgentId, ruleChoice, memoryChoice] = useWatch({
+    control: form.control,
+    name: ['sourceExpertId', 'sources', 'targetKind', 'targetAgentId', 'ruleChoice', 'memoryChoice'],
+  });
+  const convs = usePersonalConversations(sourceExpertId || null);
   const rules = useQuery({
-    ...agentRulesQuery(v.targetAgentId),
-    enabled: v.targetKind === 'agent_rule' && Boolean(v.targetAgentId) && p.perms.readRule,
+    ...agentRulesQuery(targetAgentId),
+    enabled: targetKind === 'agent_rule' && Boolean(targetAgentId) && p.perms.readRule,
   });
   const memory = useQuery({
-    ...agentMemoryQuery(v.targetAgentId),
-    enabled: v.targetKind === 'agent_memory' && Boolean(v.targetAgentId) && p.perms.readMem,
+    ...agentMemoryQuery(targetAgentId),
+    enabled: targetKind === 'agent_memory' && Boolean(targetAgentId) && p.perms.readMem,
   });
   const truncated = useAgentsTruncated().data ?? false;
   const enabled = p.agents.filter((a) => a.enabled);
@@ -116,11 +119,11 @@ function CreateFields({
       o.value === 'personal' ||
       (o.value === 'agent_memory' ? p.perms.readMem && p.perms.writeMem : p.perms.readRule && p.perms.writeRule),
   );
-  const isRule = v.targetKind === 'agent_rule';
+  const isRule = targetKind === 'agent_rule';
   const subOpts = isRule
     ? ensureOpt(
         [...(rules.data ?? []).map((r) => ({ value: r.slug, label: r.slug })), { value: NEW_KEY, label: '新规则…' }],
-        v.ruleChoice,
+        ruleChoice,
       )
     : ensureOpt(
         [
@@ -133,9 +136,8 @@ function CreateFields({
           })),
           { value: NEW_KEY, label: '新主题…' },
         ],
-        v.memoryChoice,
+        memoryChoice,
       );
-  const modelAgent = p.agents.find((a) => a.id === v.modelAgentId);
   const srcErr = form.formState.errors.sources?.message;
 
   const setSources = (next: CreateValues['sources']) => form.setValue('sources', next, { shouldDirty: true });
@@ -183,24 +185,24 @@ function CreateFields({
         <div className="flex items-center justify-between gap-2">
           <FieldTitle id="memory-review-sources-label">来源会话</FieldTitle>
           <span className="text-xs text-muted-foreground">
-            已选 {v.sources.length} / {MAX_SRC}
+            已选 {sources.length} / {MAX_SRC}
           </span>
         </div>
         <FilterSelect
-          value={v.sourceExpertId}
+          value={sourceExpertId}
           options={agentOpts}
           label="来源专家"
           className="w-full sm:w-56"
           onValueChange={(n) => {
-            if (n === v.sourceExpertId) return;
+            if (n === sourceExpertId) return;
             form.setValue('sourceExpertId', n, { shouldDirty: true });
             setSources([]);
             form.clearErrors('sources');
           }}
         />
-        {v.sources.length > 0 && (
+        {sources.length > 0 && (
           <ul aria-label="已选来源会话" className="flex flex-wrap gap-1.5">
-            {v.sources.map((s) => {
+            {sources.map((s) => {
               const name = p.agents.find((a) => a.id === s.agentId)?.name ?? s.agentId;
               return (
                 <li
@@ -215,7 +217,7 @@ function CreateFields({
                     aria-label={`移除来源会话 ${s.title || s.conversationId}`}
                     disabled={pending}
                     className="inline-flex size-5 shrink-0 items-center justify-center rounded-icon text-muted-foreground hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    onClick={() => setSources(v.sources.filter((i) => i.conversationId !== s.conversationId))}
+                    onClick={() => setSources(sources.filter((i) => i.conversationId !== s.conversationId))}
                   >
                     <X className="size-3" aria-hidden="true" />
                   </ButtonPrimitive>
@@ -242,7 +244,7 @@ function CreateFields({
                 action={
                   <Link
                     to="/chat"
-                    search={v.sourceExpertId ? { agent: v.sourceExpertId } : {}}
+                    search={sourceExpertId ? { agent: sourceExpertId } : {}}
                     className={buttonVariants({ variant: 'link', size: 'sm' })}
                   >
                     去对话
@@ -253,13 +255,13 @@ function CreateFields({
             {convs.data && convs.data.length > 0 && (
               <ul className="divide-y">
                 {convs.data.map((c) => {
-                  const checked = v.sources.some((s) => s.conversationId === c.id);
+                  const checked = sources.some((s) => s.conversationId === c.id);
                   return (
                     <li key={c.id} className="flex items-center gap-2 px-3 py-2 text-sm hover:bg-hover">
                       <Checkbox
                         id={`review-src-${c.id}`}
                         checked={checked}
-                        disabled={pending || (!checked && v.sources.length >= MAX_SRC)}
+                        disabled={pending || (!checked && sources.length >= MAX_SRC)}
                         onCheckedChange={() => toggle(c)}
                       />
                       <label htmlFor={`review-src-${c.id}`} className="min-w-0 flex-1 cursor-pointer truncate text-fg">
@@ -278,7 +280,7 @@ function CreateFields({
         {agentField('modelAgentId', '执行专家', pending || !p.perms.useAgents)}
         <SelectField control={form.control} name="targetKind" label="目标" options={targetOpts} disabled={pending} />
       </div>
-      {v.targetKind !== 'personal' && (
+      {targetKind !== 'personal' && (
         <div className="grid gap-4 sm:grid-cols-2">
           {agentField('targetAgentId', '目标专家', pending, () => {
             form.setValue('ruleChoice', NEW_KEY, { shouldDirty: true });
@@ -296,7 +298,7 @@ function CreateFields({
               disabled={pending}
             />
             {!isRule && memory.isError && <ErrorState error={memory.error} onRetry={() => void memory.refetch()} />}
-            {(isRule ? v.ruleChoice : v.memoryChoice) === NEW_KEY && (
+            {(isRule ? ruleChoice : memoryChoice) === NEW_KEY && (
               <FormField
                 control={form.control}
                 name={isRule ? 'newRuleSlug' : 'newMemoryName'}
@@ -309,22 +311,35 @@ function CreateFields({
           </div>
         </div>
       )}
-      <TextareaField
+      <Watch
         control={form.control}
         name="instruction"
-        label={`审核指令（可选 · ${v.instruction.length}/${MAX_INSTR}）`}
-        placeholder="例如：只整理长期有效的偏好"
-        rows={2}
-        disabled={pending}
+        render={(instr) => (
+          <TextareaField
+            control={form.control}
+            name="instruction"
+            label={`审核指令（可选 · ${instr.length}/${MAX_INSTR}）`}
+            placeholder="例如：只整理长期有效的偏好"
+            rows={2}
+            disabled={pending}
+          />
+        )}
       />
-      {modelAgent && (
-        <p className="text-xs text-muted-foreground">
-          将使用「{modelAgent.name}」{modelAgent.model ? `（${modelAgent.model}）` : ''}
-          {modelAgent.maxBudgetUsd === undefined ? '' : `，单次预算上限 $${modelAgent.maxBudgetUsd}`}
-          {modelAgent.timeoutMs === undefined ? '' : ` / 超时 ${fmtTimeout(modelAgent.timeoutMs)}`}
-          ；生成结果仍需审核才会写入。
-        </p>
-      )}
+      <Watch
+        control={form.control}
+        name="modelAgentId"
+        render={(modelAgentId) => {
+          const modelAgent = p.agents.find((a) => a.id === modelAgentId);
+          return modelAgent ? (
+            <p className="text-xs text-muted-foreground">
+              将使用「{modelAgent.name}」{modelAgent.model ? `（${modelAgent.model}）` : ''}
+              {modelAgent.maxBudgetUsd === undefined ? '' : `，单次预算上限 $${modelAgent.maxBudgetUsd}`}
+              {modelAgent.timeoutMs === undefined ? '' : ` / 超时 ${fmtTimeout(modelAgent.timeoutMs)}`}
+              ；生成结果仍需审核才会写入。
+            </p>
+          ) : null;
+        }}
+      />
     </>
   );
 }

@@ -1,4 +1,8 @@
-import * as S from '@agentport/shared';
+import {
+  DEFAULT_RUNTIME_DOCKERFILE,
+  DEFAULT_RUNTIME_ENVIRONMENT_NAME,
+  type RuntimeEnvironment,
+} from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Plus } from 'lucide-react';
@@ -15,8 +19,8 @@ import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 
 const envSchema = z.object({ name: z.string().trim().min(1), dockerfile: z.string() });
-const defaultBadge = (e: S.RuntimeEnvironment) =>
-  e.isDefault && e.name !== S.DEFAULT_RUNTIME_ENVIRONMENT_NAME ? <Badge variant="secondary">默认</Badge> : null;
+const defaultBadge = (e: RuntimeEnvironment) =>
+  e.isDefault && e.name !== DEFAULT_RUNTIME_ENVIRONMENT_NAME ? <Badge variant="secondary">默认</Badge> : null;
 
 export function RuntimeEnvironmentsPage() {
   const envs = Q.useRuntimeEnvironments();
@@ -46,7 +50,7 @@ export function RuntimeEnvironmentsPage() {
       .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
   }, [envs.data, q]);
 
-  const envLink = (e: S.RuntimeEnvironment) => (
+  const envLink = (e: RuntimeEnvironment) => (
     <Link
       to="/runtime-environments/$environmentId"
       params={{ environmentId: e.id }}
@@ -59,7 +63,7 @@ export function RuntimeEnvironmentsPage() {
   );
 
   const columns = [
-    col<S.RuntimeEnvironment>(
+    col<RuntimeEnvironment>(
       'name',
       '名称',
       (e) => (
@@ -70,7 +74,7 @@ export function RuntimeEnvironmentsPage() {
       ),
       { locked: true, width: 'minmax(220px,2fr)', sortValue: (e) => e.name },
     ),
-    col<S.RuntimeEnvironment>(
+    col<RuntimeEnvironment>(
       'onlineVersion',
       '线上版本',
       (e) =>
@@ -81,7 +85,7 @@ export function RuntimeEnvironmentsPage() {
         ),
       { width: 'minmax(140px,1fr)', sortValue: (e) => e.onlineVersionId },
     ),
-    col<S.RuntimeEnvironment>(
+    col<RuntimeEnvironment>(
       'updatedAt',
       '更新时间',
       (e) => <span className="text-muted-foreground">{formatRelative(e.updatedAt)}</span>,
@@ -151,7 +155,7 @@ export function RuntimeEnvironmentsPage() {
             draft="填写的内容会丢失。"
             triggerRef={createRef}
             schema={envSchema}
-            defaultValues={{ name: '', dockerfile: S.DEFAULT_RUNTIME_DOCKERFILE }}
+            defaultValues={{ name: '', dockerfile: DEFAULT_RUNTIME_DOCKERFILE }}
             onClose={() => setCreating(false)}
             onSubmit={async (values) => {
               const env = await create.mutateAsync(values);

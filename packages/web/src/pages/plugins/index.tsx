@@ -1,4 +1,10 @@
-import * as S from '@agentport/shared';
+import {
+  nativePluginInstallInputSchema,
+  PLUGIN_ZIP_MAX_BYTES,
+  pluginInputSchema,
+  type PluginWithAgentCount,
+  slugSchema,
+} from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
@@ -34,7 +40,7 @@ import { compareBySort } from '../../lib/sort.js';
 import { toast, toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
 
-type Plugin = S.PluginWithAgentCount;
+type Plugin = PluginWithAgentCount;
 type Modal = null | { k: 'edit' | 'del'; p: Plugin } | { k: 'install' };
 
 const srcOf = (p: Plugin) => (p.sourceId ? p.sourceId.slice(p.sourceId.indexOf('@') + 1) : '本地 ZIP');
@@ -48,8 +54,8 @@ const capsOf = ({ capabilities: c }: Plugin) =>
     .filter(Boolean)
     .join(' · ') || '—';
 
-const editSchema = S.pluginInputSchema.pick({ slug: true, name: true, description: true });
-const installSchema = S.nativePluginInstallInputSchema.extend({ slug: S.slugSchema.or(z.literal('')) });
+const editSchema = pluginInputSchema.pick({ slug: true, name: true, description: true });
+const installSchema = nativePluginInstallInputSchema.extend({ slug: slugSchema.or(z.literal('')) });
 const INSTALL_FIELDS = [
   ['marketplace', '市场来源', 'owner/repo 或 https://…', true],
   ['plugin', '插件名', 'plugin-name', true],
@@ -93,7 +99,7 @@ export function PluginsPage() {
   }, [all, query, sort]);
 
   const importZip = async (file: File) => {
-    if (file.size > S.PLUGIN_ZIP_MAX_BYTES) return toastError(new Error('插件包不能超过 4 MB，请精简后重试。'));
+    if (file.size > PLUGIN_ZIP_MAX_BYTES) return toastError(new Error('插件包不能超过 4 MB，请精简后重试。'));
     const slug = file.name
       .replace(/\.zip$/i, '')
       .toLowerCase()

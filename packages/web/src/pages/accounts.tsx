@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
-import type { Control, FieldPath, FieldValues } from 'react-hook-form';
+import { type Control, Controller, type FieldPath, type FieldValues } from 'react-hook-form';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../components/confirm-dialog.js';
@@ -63,15 +63,10 @@ const stBadge = (st: Account['status']) => (
 );
 const checkBid = (v: string) => {
   const n = Array.from(v).length;
-  return !n
-    ? '请填写业务 ID。'
-    : n > 160
-      ? '业务 ID 最多 160 个字符。'
-      : /\s/u.test(v)
-        ? '业务 ID 不能包含空白字符。'
-        : isValidBusinessId(v)
-          ? null
-          : '业务 ID 不能包含控制字符。';
+  if (!n) return '请填写业务 ID。';
+  if (n > 160) return '业务 ID 最多 160 个字符。';
+  if (/\s/u.test(v)) return '业务 ID 不能包含空白字符。';
+  return isValidBusinessId(v) ? null : '业务 ID 不能包含控制字符。';
 };
 const nameField = z
   .string()
@@ -861,7 +856,6 @@ function CreateAccountDialog(p: {
       }}
     >
       {(form, { pending }) => {
-        const roleIds = form.watch('roleIds');
         const fp = { control: form.control, disabled: pending, required: true };
         return (
           <>
@@ -872,11 +866,17 @@ function CreateAccountDialog(p: {
             </div>
             <PwdField {...fp} name="password" label="初始密码" />
             {p.canAssignRoles && (
-              <RoleFieldSet
-                dir={p.roleDir}
-                selected={roleIds}
-                disabled={pending}
-                onToggle={(id) => form.setValue('roleIds', toggleId(roleIds, id), { shouldDirty: true })}
+              <Controller
+                control={form.control}
+                name="roleIds"
+                render={({ field: f }) => (
+                  <RoleFieldSet
+                    dir={p.roleDir}
+                    selected={f.value}
+                    disabled={pending}
+                    onToggle={(id) => f.onChange(toggleId(f.value, id))}
+                  />
+                )}
               />
             )}
             {restoreMsg && (

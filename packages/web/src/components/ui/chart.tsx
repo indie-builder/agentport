@@ -6,7 +6,6 @@ import * as R from 'recharts';
 
 import { cn } from '@/lib/cn';
 
-const THEMES = { light: '', dark: '.dark' } as const;
 const INITIAL_DIM = { width: 320, height: 200 } as const;
 const SAFE_KEY = /^[A-Za-z0-9_-]+$/;
 const CHART_CLS =
@@ -15,7 +14,7 @@ const CHART_CLS =
 export type ChartConfig = Record<
   string,
   { label?: React.ReactNode; icon?: React.ComponentType } & (
-    { color?: string; theme?: never } | { color?: never; theme: Record<keyof typeof THEMES, string> }
+    { color?: string; theme?: never } | { color?: never; theme: { light: string; dark?: string } }
   )
 >;
 
@@ -35,6 +34,7 @@ export function ChartContainer({
   children,
   config,
   initialDimension = INITIAL_DIM,
+  style,
   ...props
 }: React.ComponentProps<'div'> & {
   config: ChartConfig;
@@ -43,24 +43,16 @@ export function ChartContainer({
 }) {
   const uid = React.useId();
   const chartId = `chart-${id ?? uid.replace(/:/g, '')}`;
-  const entries = Object.entries(config).filter(([k, c]) => SAFE_KEY.test(k) && (c.theme ?? c.color));
-  const css = entries.length
-    ? Object.entries(THEMES)
-        .map(
-          ([t, p]) =>
-            `${p} [data-chart=${chartId}] {\n${entries
-              .map(([k, c]) => {
-                const col = c.theme?.[t as keyof typeof c.theme] ?? c.color;
-                return col ? `  --color-${k}: ${col};` : null;
-              })
-              .join('\n')}\n}`,
-        )
-        .join('\n')
-    : null;
+  const colorStyle: Record<string, string> = {};
+  for (const [k, c] of Object.entries(config)) {
+    if (!SAFE_KEY.test(k)) continue;
+    const col = c.theme?.light ?? c.color;
+    if (col) colorStyle[`--color-${k}`] = col;
+  }
+  const mergedStyle = Object.keys(colorStyle).length ? ({ ...colorStyle, ...style } as React.CSSProperties) : style;
   return (
     <ChartContext.Provider value={{ config }}>
-      <div data-slot="chart" data-chart={chartId} className={cn(CHART_CLS, className)} {...props}>
-        {css && <style dangerouslySetInnerHTML={{ __html: css }} />}
+      <div data-slot="chart" data-chart={chartId} className={cn(CHART_CLS, className)} style={mergedStyle} {...props}>
         <R.ResponsiveContainer initialDimension={initialDimension}>{children}</R.ResponsiveContainer>
       </div>
     </ChartContext.Provider>

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { CircleStop, History, Play } from 'lucide-react';
 import { type ComponentProps, useRef, useState } from 'react';
+import { Watch } from 'react-hook-form';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
@@ -107,27 +108,35 @@ function CaseDialog(p: {
     >
       {(form, { pending }) => {
         const f = { control: form.control, disabled: pending };
-        const llm = form.watch('judgeMode') === 'llm';
         return (
           <>
             <FormField {...f} name="name" label="名称" required placeholder="例如：拒绝编造不存在的工具" />
             <TextareaField {...f} name="prompt" label="输入" required rows={5} placeholder="发送给专家的完整输入" />
             <SelectField {...f} name="judgeMode" label="判分方式" options={JUDGES} />
-            <TextareaField
-              {...f}
-              name="expectation"
-              label={llm ? '评判标准' : '期望包含'}
-              rows={2}
-              placeholder={
-                llm
-                  ? 'LLM 判定通过的条件，例如：必须说明无法确认并拒绝编造'
-                  : '输出中应出现的文本（不区分大小写）；留空则只要求有文本输出'
-              }
-              description={
-                llm
-                  ? '由 LLM 依据这条标准判断输出是否通过，并记录评判理由。'
-                  : '最小判定，不做语义判断；需要更严格时写更具体的片段。'
-              }
+            <Watch
+              control={form.control}
+              name="judgeMode"
+              render={(judgeMode) => {
+                const llm = judgeMode === 'llm';
+                return (
+                  <TextareaField
+                    {...f}
+                    name="expectation"
+                    label={llm ? '评判标准' : '期望包含'}
+                    rows={2}
+                    placeholder={
+                      llm
+                        ? 'LLM 判定通过的条件，例如：必须说明无法确认并拒绝编造'
+                        : '输出中应出现的文本（不区分大小写）；留空则只要求有文本输出'
+                    }
+                    description={
+                      llm
+                        ? '由 LLM 依据这条标准判断输出是否通过，并记录评判理由。'
+                        : '最小判定，不做语义判断；需要更严格时写更具体的片段。'
+                    }
+                  />
+                );
+              }}
             />
             {(['expectedTools', 'forbiddenTools'] as const).map((name) => {
               const exp = name === 'expectedTools';

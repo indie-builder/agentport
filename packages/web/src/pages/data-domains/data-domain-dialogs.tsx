@@ -1,13 +1,24 @@
-import * as S from '@agentport/shared';
+import {
+  businessIdSchema,
+  dataDomainApprovalDecisionSchema,
+  dataDomainConnectionTestInputSchema,
+  type DataDomainDatasource,
+  dataDomainIdentityInputSchema,
+  dataDomainInputSchema,
+  dataDomainQueryApprovalModeSchema,
+  SECRET_MASK,
+} from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { type RefObject, useEffect, useState } from 'react';
-import type {
-  ArrayPath,
-  FieldArray,
-  FieldError as RhfErr,
-  FieldPath,
-  FieldValues,
-  UseFormReturn,
+import {
+  type ArrayPath,
+  type FieldArray,
+  type FieldError as RhfErr,
+  type FieldPath,
+  type FieldValues,
+  type UseFormReturn,
+  useWatch,
+  Watch,
 } from 'react-hook-form';
 import { z } from 'zod';
 
@@ -58,7 +69,7 @@ const connObjSchema = z.object({
   format: str,
 });
 type ConnObj = z.infer<typeof connObjSchema>;
-const emptyConn = (ds: S.DataDomainDatasource): ConnObj => ({
+const emptyConn = (ds: DataDomainDatasource): ConnObj => ({
   host: '',
   port: ds === 'postgres' ? '5432' : '',
   database: '',
@@ -170,8 +181,8 @@ const sameRecord = (a: Record<string, string>, b: Record<string, string>) => {
   return ak.length === Object.keys(b).length && ak.every((k) => Object.hasOwn(b, k) && a[k] === b[k]);
 };
 
-const ddShape = S.dataDomainInputSchema.shape;
-const domainSchema = (initialDs: S.DataDomainDatasource | null) =>
+const ddShape = dataDomainInputSchema.shape;
+const domainSchema = (initialDs: DataDomainDatasource | null) =>
   z
     .object({
       name: ddShape.name,
@@ -180,7 +191,7 @@ const domainSchema = (initialDs: S.DataDomainDatasource | null) =>
       datasource: ddShape.datasource,
       conn: connObjSchema,
       extraConnection: kvSchema,
-      queryApprovalMode: S.dataDomainQueryApprovalModeSchema,
+      queryApprovalMode: dataDomainQueryApprovalModeSchema,
     })
     .superRefine((v, ctx) => {
       const add = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
@@ -208,7 +219,9 @@ const domainSchema = (initialDs: S.DataDomainDatasource | null) =>
 
 type DomainForm = z.infer<ReturnType<typeof domainSchema>>;
 
-function buildConnection(v: DomainForm): Record<string, string> {
+type ConnDraft = Pick<DomainForm, 'datasource' | 'conn' | 'extraConnection'>;
+
+function buildConnection(v: ConnDraft): Record<string, string> {
   const out = { ...parseKv(v.extraConnection, '参数名').record };
   for (const [k] of GUIDED[v.datasource]) {
     const val = v.conn[k].trim();
@@ -218,7 +231,7 @@ function buildConnection(v: DomainForm): Record<string, string> {
   return out;
 }
 
-const isConnModified = (v: DomainForm, dm: DataDomain | null) =>
+const isConnModified = (v: ConnDraft, dm: DataDomain | null) =>
   !dm || v.datasource !== dm.datasource || !sameRecord(buildConnection(v), dm.maskedConnection);
 
 function defaultsFromDomain(dm: DataDomain | null): DomainForm {
@@ -259,7 +272,7 @@ function DomainFields({
   const testSaved = Q.useTestSavedDataDomainConnection(domain?.id ?? '');
   const [res, setRes] = useState<{ ok: boolean; error?: string | undefined } | null>(null);
   const c = form.control;
-  const v = form.watch();
+  const datasource = useWatch({ control: c, name: 'datasource' });
   const testingNow = testDraft.isPending || testSaved.isPending;
 
   useEffect(() => onTesting(testingNow), [onTesting, testingNow]);
@@ -270,7 +283,7 @@ function DomainFields({
     return () => sub.unsubscribe();
   }, [form]);
 
-  const handleDsChange = (next: S.DataDomainDatasource) => {
+  const handleDsChange = (next: DataDomainDatasource) => {
     if (next === form.getValues('datasource')) return;
     const dirty = { shouldDirty: true };
     form.setValue('datasource', next, dirty);
@@ -280,20 +293,19 @@ function DomainFields({
     setRes(null);
   };
 
-  const showTestBtn = domain && !isConnModified(v, domain) ? canTestSaved : canTest;
   const runTest = async () => {
     const cur = form.getValues();
     setRes(null);
     const saved = domain !== null && !isConnModified(cur, domain);
-    let draftInput: { datasource: S.DataDomainDatasource; connection: Record<string, string> } | undefined;
+    let draftInput: { datasource: DataDomainDatasource; connection: Record<string, string> } | undefined;
     if (!saved) {
       const { issues } = parseKv(cur.extraConnection, '参数名');
       if (issues[0]) return setRes({ ok: false, error: issues[0].message });
       const connection = buildConnection(cur);
       if (!Object.keys(connection).length) return setRes({ ok: false, error: '请先填写连接配置' });
-      if (Object.values(connection).some((val) => val === S.SECRET_MASK))
+      if (Object.values(connection).some((val) => val === SECRET_MASK))
         return setRes({ ok: false, error: '请重新填写脱敏密码，或先保存更改后再测试已保存连接' });
-      const parsed = S.dataDomainConnectionTestInputSchema.safeParse({ datasource: cur.datasource, connection });
+      const parsed = dataDomainConnectionTestInputSchema.safeParse({ datasource: cur.datasource, connection });
       if (!parsed.success) return setRes({ ok: false, error: parsed.error.issues[0]?.message ?? '请检查连接配置' });
       draftInput = parsed.data;
     }
@@ -334,12 +346,12 @@ function DomainFields({
             disabled={d}
             invalid={invalid}
             describedBy={describedBy}
-            onValueChange={(next) => handleDsChange(next as S.DataDomainDatasource)}
+            onValueChange={(next) => handleDsChange(next as DataDomainDatasource)}
           />
         )}
       </FormField>
       <Fd.FieldGroup className="grid gap-3 sm:grid-cols-2">
-        {GUIDED[v.datasource].map(([k, label, placeholder, required]) => (
+        {GUIDED[datasource].map(([k, label, placeholder, required]) => (
           <FormField
             key={k}
             control={c}
@@ -351,7 +363,7 @@ function DomainFields({
             disabled={d}
           />
         ))}
-        {v.datasource === 'postgres' && (
+        {datasource === 'postgres' && (
           <FormField
             control={c}
             name="conn.password"
@@ -362,9 +374,9 @@ function DomainFields({
           >
             {(field, { id, invalid, describedBy }) => {
               const a11y = { id, 'aria-invalid': invalid, 'aria-describedby': describedBy, 'data-agent-secret': true };
-              return field.value === S.SECRET_MASK ? (
+              return field.value === SECRET_MASK ? (
                 <IG.InputGroup data-disabled={d}>
-                  <IG.InputGroupInput {...a11y} value={S.SECRET_MASK} readOnly disabled={d} />
+                  <IG.InputGroupInput {...a11y} value={SECRET_MASK} readOnly disabled={d} />
                   <IG.InputGroupAddon align="inline-end">
                     <IG.InputGroupButton disabled={d} onClick={() => field.onChange('')}>
                       清除重设
@@ -403,20 +415,28 @@ function DomainFields({
         disabled={d}
         secret
       />
-      {(showTestBtn || res) && (
-        <div className="flex flex-wrap items-center gap-3">
-          {showTestBtn && (
-            <SmBtn type="button" disabled={d} aria-busy={testingNow} onClick={() => void runTest()}>
-              {testingNow ? '测试中…' : '测试连接'}
-            </SmBtn>
-          )}
-          {res && (
-            <p role="status" className={res.ok ? 'text-sm text-success' : 'text-sm text-danger'}>
-              {res.ok ? '连接成功' : `连接失败：${res.error ?? '未知错误'}`}
-            </p>
-          )}
-        </div>
-      )}
+      <Watch
+        control={c}
+        name={['datasource', 'conn', 'extraConnection']}
+        render={([ds, conn, extraConnection]) => {
+          const showTestBtn =
+            domain && !isConnModified({ datasource: ds, conn, extraConnection }, domain) ? canTestSaved : canTest;
+          return showTestBtn || res ? (
+            <div className="flex flex-wrap items-center gap-3">
+              {showTestBtn && (
+                <SmBtn type="button" disabled={d} aria-busy={testingNow} onClick={() => void runTest()}>
+                  {testingNow ? '测试中…' : '测试连接'}
+                </SmBtn>
+              )}
+              {res && (
+                <p role="status" className={res.ok ? 'text-sm text-success' : 'text-sm text-danger'}>
+                  {res.ok ? '连接成功' : `连接失败：${res.error ?? '未知错误'}`}
+                </p>
+              )}
+            </div>
+          ) : null;
+        }}
+      />
       <SelectField control={c} name="queryApprovalMode" label="查询审批" options={APPROVAL_MODES} disabled={d} />
     </>
   );
@@ -470,9 +490,9 @@ export function DataDomainFormDialog(p: {
   );
 }
 
-const idSchema = z.object({ businessId: S.businessIdSchema, properties: kvSchema }).superRefine((v, ctx) => {
+const idSchema = z.object({ businessId: businessIdSchema, properties: kvSchema }).superRefine((v, ctx) => {
   const { issues } = parseKv(v.properties, '属性名', {
-    rec: S.dataDomainIdentityInputSchema.shape.properties,
+    rec: dataDomainIdentityInputSchema.shape.properties,
     emptyMsg: '请至少填写一项属性',
   });
   for (const i of issues) ctx.addIssue({ code: 'custom', path: ['properties', ...i.path], message: i.message });
@@ -515,30 +535,36 @@ function IdentityFields({
           {acc.isError && <St.ErrorState error={acc.error} onRetry={() => void acc.refetch()} />}
           {acc.data?.items.length === 0 && <St.EmptyState variant="filter" scale="inline" title="没有匹配的业务用户" />}
           {acc.data && acc.data.items.length > 0 && (
-            <Lb.Listbox
-              aria-label="可选择的业务用户"
-              value={form.watch('businessId') || null}
-              disabled={d}
-              aria-invalid={Boolean(err) || undefined}
-              aria-describedby={err ? 'dd-id-biz-err' : undefined}
-              className="max-h-48 overflow-y-auto"
-              onValueChange={(n) =>
-                n !== null && form.setValue('businessId', n, { shouldDirty: true, shouldValidate: true })
-              }
-            >
-              {acc.data.items.map((a) => (
-                <Lb.ListboxItem key={a.businessId} value={a.businessId} label={a.name || a.businessId} size="md">
-                  <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-start">
-                    <span className="truncate">{a.name || a.businessId}</span>
-                    <span className="truncate font-mono text-xs text-muted-foreground">
-                      {a.businessId}
-                      {a.status === 'active' ? '' : ' · 已停用'}
-                    </span>
-                  </span>
-                  <Lb.ListboxItemIndicator />
-                </Lb.ListboxItem>
-              ))}
-            </Lb.Listbox>
+            <Watch
+              control={form.control}
+              name="businessId"
+              render={(businessId) => (
+                <Lb.Listbox
+                  aria-label="可选择的业务用户"
+                  value={businessId || null}
+                  disabled={d}
+                  aria-invalid={Boolean(err) || undefined}
+                  aria-describedby={err ? 'dd-id-biz-err' : undefined}
+                  className="max-h-48 overflow-y-auto"
+                  onValueChange={(n) =>
+                    n !== null && form.setValue('businessId', n, { shouldDirty: true, shouldValidate: true })
+                  }
+                >
+                  {acc.data.items.map((a) => (
+                    <Lb.ListboxItem key={a.businessId} value={a.businessId} label={a.name || a.businessId} size="md">
+                      <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-start">
+                        <span className="truncate">{a.name || a.businessId}</span>
+                        <span className="truncate font-mono text-xs text-muted-foreground">
+                          {a.businessId}
+                          {a.status === 'active' ? '' : ' · 已停用'}
+                        </span>
+                      </span>
+                      <Lb.ListboxItemIndicator />
+                    </Lb.ListboxItem>
+                  ))}
+                </Lb.Listbox>
+              )}
+            />
           )}
           <Fd.FieldError id="dd-id-biz-err">{err}</Fd.FieldError>
         </Fd.FieldSet>
@@ -612,7 +638,7 @@ export function IdentityDialog(p: {
   );
 }
 
-const decisionSchema = z.object({ note: S.dataDomainApprovalDecisionSchema.shape.note.unwrap() });
+const decisionSchema = z.object({ note: dataDomainApprovalDecisionSchema.shape.note.unwrap() });
 
 export function ApprovalDecisionDialog(p: {
   dataDomainId: string;

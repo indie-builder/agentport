@@ -101,7 +101,7 @@ export function useConversationSearch(q: string, enabled: boolean, limit = 20) {
   return F.usePage(key, ch.searchConversations, limit, q ? { q } : {}, { enabled, staleTime: 0 });
 }
 export function usePublicOutputShare(id: string, token: string | null) {
-  const q = F.useQ(['public-output-share', id, token], () => api.publicOutputShare(id, token ?? ''), {
+  const q = F.useQ(['public-output-share', id, token], ({ signal }) => api.publicOutputShare(id, token ?? '', signal), {
     ...pubOpts,
     enabled: token !== null,
   });
@@ -110,9 +110,9 @@ export function usePublicOutputShare(id: string, token: string | null) {
 export const usePublicOutputSharePreview = (id: string, token: string, kind: Exclude<SharePreviewKind, 'none'>) =>
   F.useQ<{ kind: 'blob'; blob: Blob } | { kind: 'text'; content: string }>(
     ['public-output-share-preview', id, token, kind],
-    async () =>
+    async ({ signal }) =>
       kind === 'image' || kind === 'pdf'
-        ? { kind: 'blob', blob: await api.publicOutputShareDownload(id, token) }
-        : { kind: 'text', content: (await api.publicOutputShareContent(id, token)).content },
+        ? { kind: 'blob', blob: await api.publicOutputShareDownload(id, token, signal) }
+        : { kind: 'text', content: (await api.publicOutputShareContent(id, token, signal)).content },
     pubOpts,
   );

@@ -1,4 +1,4 @@
-import * as S from '@agentport/shared';
+import { type ContentPolicy, contentPolicyCreateSchema } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { ArrowUpRight, Plus } from 'lucide-react';
@@ -28,12 +28,12 @@ const TABS = [
 ] as const;
 const ACT_O = Sq.opts(Sq.ACT);
 
-const policySchema = S.contentPolicyCreateSchema
+const policySchema = contentPolicyCreateSchema
   .pick({ name: true, direction: true, action: true, matchType: true, pattern: true })
   .extend({
-    description: S.contentPolicyCreateSchema.shape.description.unwrap(),
-    priority: S.contentPolicyCreateSchema.shape.priority.unwrap(),
-    enabled: S.contentPolicyCreateSchema.shape.enabled.unwrap(),
+    description: contentPolicyCreateSchema.shape.description.unwrap(),
+    priority: contentPolicyCreateSchema.shape.priority.unwrap(),
+    enabled: contentPolicyCreateSchema.shape.enabled.unwrap(),
     caseSensitive: z.boolean(),
     agentId: z.string().max(160),
   });
@@ -121,11 +121,11 @@ function PoliciesSection({
   const remove = Q.useDeleteSecurityPolicy();
   const rows = q.data ?? [];
   const insp = Sq.useLive(rows);
-  const [editing, setEditing] = useState<S.ContentPolicy | null>(null);
-  const [deleting, setDeleting] = useState<S.ContentPolicy | null>(null);
+  const [editing, setEditing] = useState<ContentPolicy | null>(null);
+  const [deleting, setDeleting] = useState<ContentPolicy | null>(null);
   const [toggling, setToggling] = useState(false);
 
-  const toggle = async (p: S.ContentPolicy) => {
+  const toggle = async (p: ContentPolicy) => {
     if (toggling) return;
     setToggling(true);
     try {

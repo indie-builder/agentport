@@ -1,4 +1,10 @@
-import * as S from '@agentport/shared';
+import {
+  type MemoryReview,
+  memoryReviewAfter,
+  type MemoryReviewEvidenceKind,
+  memoryReviewHasChanges,
+  type MemoryReviewTarget,
+} from '@agentport/shared';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import * as L from 'lucide-react';
@@ -30,7 +36,7 @@ const VIEW_OPTS = [
   { value: 'done', label: '已处理' },
 ] as const;
 const VIEW_ORDER: Record<ReviewView, number> = { pending: 0, generating: 1, aborted: 2, done: 3 };
-const EVIDENCE_LABEL: Record<S.MemoryReviewEvidenceKind, string> = {
+const EVIDENCE_LABEL: Record<MemoryReviewEvidenceKind, string> = {
   user_fact: '用户事实',
   confirmed_decision: '已确认决定',
   assistant_suggestion: '助手建议',
@@ -53,10 +59,9 @@ const PERM_IDS = [
   'agents.rules.write',
 ] as const;
 
-const hasChanges = (r: S.MemoryReview) =>
-  r.proposal !== null && S.memoryReviewHasChanges(r.target, r.before, r.proposal);
-const isActive = (r: S.MemoryReview) => r.status === 'queued' || r.status === 'running';
-const viewOf = (r: S.MemoryReview): ReviewView =>
+const hasChanges = (r: MemoryReview) => r.proposal !== null && memoryReviewHasChanges(r.target, r.before, r.proposal);
+const isActive = (r: MemoryReview) => r.status === 'queued' || r.status === 'running';
+const viewOf = (r: MemoryReview): ReviewView =>
   isActive(r)
     ? 'generating'
     : r.status !== 'succeeded'
@@ -64,11 +69,11 @@ const viewOf = (r: S.MemoryReview): ReviewView =>
       : r.decision === 'pending' && hasChanges(r)
         ? 'pending'
         : 'done';
-const statusBadge = (st: S.MemoryReview['status']) => (
+const statusBadge = (st: MemoryReview['status']) => (
   <StatusBadge tone={runStatusVariant[st]}>{runStatusLabel[st]}</StatusBadge>
 );
 
-function targetInfo(t: S.MemoryReviewTarget, agents?: AgentSummary[]) {
+function targetInfo(t: MemoryReviewTarget, agents?: AgentSummary[]) {
   if (t.kind === 'personal') return { label: '个人记忆', detail: null, shared: false };
   const name = agents?.find((a) => a.id === t.agentId)?.name ?? t.agentId;
   return t.kind === 'agent_memory'
@@ -76,7 +81,7 @@ function targetInfo(t: S.MemoryReviewTarget, agents?: AgentSummary[]) {
     : { label: '专家规则', detail: `${name} / ${t.slug}`, shared: true };
 }
 
-function decisionBadge(r: S.MemoryReview, rb: boolean) {
+function decisionBadge(r: MemoryReview, rb: boolean) {
   if (r.status !== 'succeeded') return null;
   const [label, tone]: [string, 'default' | 'success' | 'warn' | 'outline'] =
     r.decision === 'pending'
@@ -110,7 +115,7 @@ const Diff = ({ lt, lc, rt, rn }: { lt: string; lc: string; rt: string; rn: Reac
   </div>
 );
 
-function targetLink(r: S.MemoryReview) {
+function targetLink(r: MemoryReview) {
   const k = r.target.kind;
   const label = `${r.decision === 'rejected' ? '查看当前' : '查看'}${k === 'personal' ? '个人记忆' : k === 'agent_memory' ? '专家记忆' : '专家规则'}`;
   return k === 'personal' ? (
@@ -129,9 +134,9 @@ function targetLink(r: S.MemoryReview) {
   );
 }
 
-function buildSections(r: S.MemoryReview, canReadConvs: boolean, busy: boolean): InspectorSectionSpec[] {
+function buildSections(r: MemoryReview, canReadConvs: boolean, busy: boolean): InspectorSectionSpec[] {
   const ok = r.status === 'succeeded';
-  const after = r.proposal ? S.memoryReviewAfter(r.target, r.before, r.proposal.proposedContent) : r.before;
+  const after = r.proposal ? memoryReviewAfter(r.target, r.before, r.proposal.proposedContent) : r.before;
   const secs: InspectorSectionSpec[] = [];
   if (ok && !hasChanges(r)) {
     if (r.before.content?.trim()) secs.push({ title: '当前内容', content: <Code code={r.before.content} /> });
@@ -254,12 +259,11 @@ export function MemoryReviews() {
     Q.useCancelMemoryReview(),
     Q.useRollbackMemoryChange(),
   ];
-  const canReadT = (t: S.MemoryReviewTarget) =>
-    t.kind === 'personal' || (t.kind === 'agent_memory' ? readMem : readRule);
-  const canWriteT = (t: S.MemoryReviewTarget) =>
+  const canReadT = (t: MemoryReviewTarget) => t.kind === 'personal' || (t.kind === 'agent_memory' ? readMem : readRule);
+  const canWriteT = (t: MemoryReviewTarget) =>
     t.kind === 'personal' || (t.kind === 'agent_memory' ? writeMem : writeRule);
 
-  const seedRef = useRef<S.MemoryReview | null>(null);
+  const seedRef = useRef<MemoryReview | null>(null);
   const [createFocus, detailFocus] = [useTriggerFocus(), useTriggerFocus()];
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const busy = apply.isPending || reject.isPending || cancel.isPending || rollback.isPending;
@@ -293,8 +297,8 @@ export function MemoryReviews() {
       (q.data?.items ?? []).flatMap((c) => (c.reversesChangeId ? [c.reversesChangeId] : [])),
     ),
   );
-  const isRb = (r: S.MemoryReview) => r.appliedChangeId !== null && reversed.has(r.appliedChangeId);
-  const openCreate = (seed: S.MemoryReview | null = null) => ((seedRef.current = seed), go({ create: true }));
+  const isRb = (r: MemoryReview) => r.appliedChangeId !== null && reversed.has(r.appliedChangeId);
+  const openCreate = (seed: MemoryReview | null = null) => ((seedRef.current = seed), go({ create: true }));
   const runAct = (id: string, fn: () => Promise<unknown>, ok?: string, stale?: boolean) => {
     setErrors((p) => ({ ...p, [id]: null }));
     void fn().then(
@@ -312,7 +316,7 @@ export function MemoryReviews() {
 
   const canCreate = canReview && canReadConvs && canReadAgents && useAgents;
   const agentList = agents.data?.items;
-  const tInfo = (r: S.MemoryReview) => targetInfo(r.target, agentList);
+  const tInfo = (r: MemoryReview) => targetInfo(r.target, agentList);
   const clearFilters = () => go({ agent: undefined, stage: undefined });
   const filterChips = [
     ...mkChip('agent', '专家', agentId ? (agentList?.find((a) => a.id === agentId)?.name ?? agentId) : false, () =>
@@ -323,7 +327,7 @@ export function MemoryReviews() {
     ),
   ];
 
-  const viewBtn = (r: S.MemoryReview) => {
+  const viewBtn = (r: MemoryReview) => {
     const t = tInfo(r);
     const sum =
       r.proposal?.summary ??
@@ -345,19 +349,19 @@ export function MemoryReviews() {
   };
 
   const columns = [
-    col<S.MemoryReview>('target', '目标', (r) => (
+    col<MemoryReview>('target', '目标', (r) => (
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="truncate font-medium text-fg">{tInfo(r).detail ?? tInfo(r).label}</span>
         {r.proposal && <span className="line-clamp-1 text-xs text-muted-foreground">{r.proposal.summary}</span>}
       </div>
     )),
-    col<S.MemoryReview>('decision', '处理状态', (r) => decisionBadge(r, isRb(r)) ?? '—'),
-    col<S.MemoryReview>('status', '运行状态', (r) => statusBadge(r.status)),
-    col<S.MemoryReview>('cost', '成本', (r) => (r.costUsd ? formatCost(r.costUsd) : '—'), { numeric: true }),
-    col<S.MemoryReview>('action', '', viewBtn),
+    col<MemoryReview>('decision', '处理状态', (r) => decisionBadge(r, isRb(r)) ?? '—'),
+    col<MemoryReview>('status', '运行状态', (r) => statusBadge(r.status)),
+    col<MemoryReview>('cost', '成本', (r) => (r.costUsd ? formatCost(r.costUsd) : '—'), { numeric: true }),
+    col<MemoryReview>('action', '', viewBtn),
   ];
 
-  const renderFooter = (r: S.MemoryReview) => {
+  const renderFooter = (r: MemoryReview) => {
     const [active, rb, canAct] = [isActive(r), isRb(r), canReadT(r.target) && canWriteT(r.target)];
     const t = tInfo(r);
     const tLabel = t.detail ? `${t.label}（${t.detail}）` : t.label;
