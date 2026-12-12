@@ -64,6 +64,13 @@
       "when": 1797067315590,
       "tag": "0008_perf_index_cleanup",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797084787747,
+      "tag": "0009_tech_debt_indexes",
+      "breakpoints": true
     }
   ]
 }

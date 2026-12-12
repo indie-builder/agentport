@@ -422,7 +422,7 @@ export type FinishJobInput = {
   probeResult?: KnowledgeSourceProbeResult | null;
 };
 
-export const finishJob = (db: Database, id: string, i: FinishJobInput) =>
+export const finishJob = (db: DbHandle, id: string, i: FinishJobInput) =>
   db.transaction(async (tx) => {
     const [endedAt, err] = [new Date(), i.error ?? null];
     const row = await jobs.update(

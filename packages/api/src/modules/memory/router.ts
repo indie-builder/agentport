@@ -407,13 +407,12 @@ export const memoryReviewsRouter = ros.router({
     }
     const ex = await mem.findReviewByRequest(c.db, u, key);
     if (ex) return replayRev(c, ex, hash, b, q.scope);
+    await authorizeObject(c, 'agents.use', { agentId: maid }, AGENT_SELECTION_MISSING_MESSAGE);
+    const authed = await authzIn(c, q.scope, b.sources, t);
     const ag = (await agR.getAgent(c.db, maid)) ?? notFound('agent');
     if (!ag.enabled) fail('AGENT_DISABLED', '该智能体已停用，无法执行记忆审核');
     const ver = ag.publishedVersion === null ? null : await agR.getAgentVersion(c.db, maid, ag.publishedVersion);
     const bgt = { agentId: maid, initiatedBy: u, definition: ver?.definition ?? null };
-    await c.db.transaction((tx) => repo.governance.assertRunBudget(tx, bgt));
-    await authorizeObject(c, 'agents.use', { agentId: maid }, AGENT_SELECTION_MISSING_MESSAGE);
-    const authed = await authzIn(c, q.scope, b.sources, t);
     const root = c.config.WORKSPACES_DIR;
     if (t.kind === 'agent_memory') {
       const pol = (await agR.getAgentMemoryPolicy(c.db, t.agentId)) ?? S.DEFAULT_MEMORY_POLICY;
@@ -445,7 +444,10 @@ export const memoryReviewsRouter = ros.router({
     const r2 = { ...r1, sources, instruction: b.instruction, before, agentVersion: ag.publishedVersion };
     let rev: Awaited<ReturnType<typeof mem.createReviewWithRun>>;
     try {
-      rev = await mem.createReviewWithRun(c.db, r2);
+      rev = await c.db.transaction(async (tx) => {
+        await repo.governance.assertRunBudget(tx, bgt);
+        return mem.createReviewWithRun(tx, r2);
+      });
     } catch (e) {
       if (!isPgCode(e, '23505')) throw e;
       const raced = await mem.findReviewByRequest(c.db, u, key);

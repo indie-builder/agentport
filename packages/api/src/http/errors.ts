@@ -46,8 +46,54 @@ export function rethrowConflict(
   throw err;
 }
 
+function findAggregateMatch(
+  error: AggregateError,
+  seen = new Set<unknown>(),
+): { appError: AppError; source: unknown } | null {
+  if (seen.has(error)) return null;
+  seen.add(error);
+  let directInternal: { appError: AppError; source: unknown } | null = null;
+  for (const item of error.errors) {
+    if (item instanceof AggregateError) {
+      const nested = findAggregateMatch(item, seen);
+      if (nested && nested.appError.code !== 'INTERNAL_ERROR') return nested;
+      directInternal ??= nested;
+      continue;
+    }
+    if (isAppError(item)) {
+      if (item.code !== 'INTERNAL_ERROR') return { appError: item, source: item };
+      directInternal ??= { appError: item, source: item };
+      continue;
+    }
+    const mapped = toAppError(item);
+    if (mapped.code !== 'INTERNAL_ERROR') return { appError: mapped, source: item };
+  }
+  return directInternal;
+}
+
+function aggregateToAppError(error: AggregateError): AppError {
+  const match = findAggregateMatch(error);
+  if (match) {
+    const m = match.appError;
+    return new AppError(m.code, m.message, {
+      retryable: m.retryable,
+      ...(m.path !== undefined && { path: m.path }),
+      ...(m.resource !== undefined && { resource: m.resource }),
+      ...(m.resourceId !== undefined && { resourceId: m.resourceId }),
+      ...(m.hint !== undefined && { hint: m.hint }),
+      ...(m.extra !== undefined && { extra: m.extra }),
+      cause: error,
+    });
+  }
+  return new AppError('INTERNAL_ERROR', error.message || 'Internal server error', {
+    cause: error,
+    extra: { errorCount: error.errors.length },
+  });
+}
+
 export function toAppError(error: unknown): AppError {
   if (isAppError(error)) return error;
+  if (error instanceof AggregateError) return aggregateToAppError(error);
   if (error instanceof z.ZodError) {
     const first = error.issues[0];
     return new AppError('INVALID_INPUT', first?.message ?? INVALID_REQUEST_MESSAGE, {
@@ -85,11 +131,12 @@ export const publicErrorMessage = (error: AppError): string =>
 
 export function errorProblem(requestId: string, error: unknown): Problem {
   const e = toAppError(error);
+  const issueSource = error instanceof AggregateError ? (findAggregateMatch(error)?.source ?? error) : error;
   const issues =
-    error instanceof z.ZodError
-      ? error.issues
-      : error instanceof ORPCError && error.status === 400 && error.cause instanceof ValidationError
-        ? error.cause.issues
+    issueSource instanceof z.ZodError
+      ? issueSource.issues
+      : issueSource instanceof ORPCError && issueSource.status === 400 && issueSource.cause instanceof ValidationError
+        ? issueSource.cause.issues
         : undefined;
   const extra =
     e.extra === undefined

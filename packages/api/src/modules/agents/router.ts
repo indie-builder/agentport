@@ -137,7 +137,9 @@ const getRule = async (c: Ctx, agentId: string, slug: string) =>
   )[0];
 
 type MemTarget = Parameters<typeof withMemoryTargetLock>[1];
-type MemExtra = { manualContent: string | null } | { after: { content: string | null; globs: string; index: null } };
+type MemExtra = (
+  { manualContent: string | null } | { after: { content: string | null; globs: string; index: null } }
+) & { beforeContent?: string | null };
 async function withLockedMem<T>(
   c: Ctx,
   id: string,
@@ -460,7 +462,7 @@ export const agentsRouter = os.router({
       'agents.memory.write',
       (agentId) => ({ kind: 'agent_memory', agentId, name: params.name }),
       async (row, _u, _t, write) => {
-        await write({ manualContent: body.content });
+        await write({ manualContent: body.content, ...(body.before !== undefined && { beforeContent: body.before }) });
         return (
           (await readMemoryFile(c.config.WORKSPACES_DIR, row.slug, params.name)) ??
           fail('INTERNAL_ERROR', 'memory file disappeared after write')
@@ -470,15 +472,16 @@ export const agentsRouter = os.router({
     await U.auditAgent(c, 'memory.write', agent.id, { name: params.name });
     return result;
   }),
-  deleteMemory: os.deleteMemory.handler(async ({ context: c, input: { params } }) => {
+  deleteMemory: os.deleteMemory.handler(async ({ context: c, input: { params, body } }) => {
     const { agent, result } = await withLockedMem(
       c,
       params.id,
       'agents.memory.write',
       (agentId) => ({ kind: 'agent_memory', agentId, name: params.name }),
       async (_row, uid, target, write) => {
-        if ((await readMemoryTarget(c.db, c.config.WORKSPACES_DIR, target, uid)).content === null) return false;
-        await write({ manualContent: null });
+        const cur = await readMemoryTarget(c.db, c.config.WORKSPACES_DIR, target, uid);
+        if (cur.content === null && (body?.before === undefined || body.before === null)) return false;
+        await write({ manualContent: null, ...(body?.before !== undefined && { beforeContent: body.before }) });
         return true;
       },
     );
@@ -495,22 +498,29 @@ export const agentsRouter = os.router({
       'agents.rules.write',
       (agentId) => ({ kind: 'agent_rule', agentId, slug: params.slug }),
       async (row, _u, _t, write) => {
-        await write({ after: { content: body.content, globs: body.globs, index: null } });
+        await write({
+          after: { content: body.content, globs: body.globs, index: null },
+          ...(body.before !== undefined && { beforeContent: body.before }),
+        });
         return (await getRule(c, row.id, params.slug)) ?? fail('INTERNAL_ERROR', 'rule disappeared after write');
       },
     );
     await U.auditAgent(c, 'rule.written', agent.id, { slug: result.slug });
     return result;
   }),
-  deleteRule: os.deleteRule.handler(async ({ context: c, input: { params } }) => {
+  deleteRule: os.deleteRule.handler(async ({ context: c, input: { params, body } }) => {
     const { agent, result } = await withLockedMem(
       c,
       params.id,
       'agents.rules.write',
       (agentId) => ({ kind: 'agent_rule', agentId, slug: params.slug }),
       async (row, _u, _t, write) => {
-        if (!(await getRule(c, row.id, params.slug))) return false;
-        await write({ after: { content: null, globs: '', index: null } });
+        if (!(await getRule(c, row.id, params.slug)) && (body?.before === undefined || body.before === null))
+          return false;
+        await write({
+          after: { content: null, globs: '', index: null },
+          ...(body?.before !== undefined && { beforeContent: body.before }),
+        });
         return true;
       },
     );

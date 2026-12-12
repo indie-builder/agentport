@@ -146,7 +146,7 @@ export const getApiTool = atCrud.get;
 export const getApiToolByName = (db: DbHandle, serverId: string, toolName: string) =>
   C.getOne(db, at, eq(at.serverId, serverId), eq(at.name, toolName));
 export const createApiTool = (db: DbHandle, input: ApiToolWrite) => atCrud.insert(db, { id: newId('tool'), ...input });
-export const updateApiTool = (db: Database, serverId: string, toolId: string, patch: ApiToolPatch) =>
+export const updateApiTool = (db: DbHandle, serverId: string, toolId: string, patch: ApiToolPatch) =>
   atCrud.update(db, toolId, C.patchFields(patch), eq(at.serverId, serverId));
 
 export const listEnabledGeneratedToolNames = (db: Database, serverIds: string[]) =>

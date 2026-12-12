@@ -61,7 +61,15 @@ function rateLimitKey(c: HttpContext): string {
   return `ip:${req.remoteAddress}`;
 }
 
-export function createSecurity(context: AppContext) {
+const isGlobalRateLimitPath = (path: string): boolean =>
+  path.startsWith('/api/') || path === '/mcp' || path.startsWith('/mcp/');
+
+export type SecurityDeps = {
+  evalRateLimits?: typeof evalRateLimits | undefined;
+};
+
+export function createSecurity(context: AppContext, deps?: SecurityDeps) {
+  const runRateLimits = deps?.evalRateLimits ?? evalRateLimits;
   const disabled = resolveRuntimeFlags(context.config).rateLimitDisabled;
   const trustedOrigins = getTrustedOrigins(context.config);
   let closed = false;
@@ -74,7 +82,7 @@ export function createSecurity(context: AppContext) {
     let results: Array<[number, number]>;
     try {
       if (closed) throw new Error('rate-limit store closed');
-      results = await evalRateLimits(context.config.REDIS_URL, keys, maxes);
+      results = await runRateLimits(context.config.REDIS_URL, keys, maxes);
     } catch (cause) {
       throw new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { cause, retryable: true });
     }
@@ -106,7 +114,7 @@ export function createSecurity(context: AppContext) {
   }
 
   async function limitGlobal(c: HttpContext, routeLimit?: RateLimitBucket): Promise<void> {
-    const runGlobal = c.req.path.startsWith('/api/') && !c.get('globalRateLimited');
+    const runGlobal = isGlobalRateLimitPath(c.req.path) && !c.get('globalRateLimited');
     if (runGlobal) c.set('globalRateLimited', true);
     const buckets: RateLimitBucket[] = [];
     if (runGlobal) buckets.push({ max: 600, bucket: 'global' });

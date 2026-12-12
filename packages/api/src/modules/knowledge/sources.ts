@@ -192,11 +192,15 @@ export const baseSourceHandlers = {
     assertCron(b.syncCron);
     const issues = configIssues(b.type, b.config, b.secrets, b.ranges);
     if (issues.length) M.bad(issues.join('；'));
-    const { source, ranges } = await K.createSource(c.db, {
-      ...b,
-      baseId: base.id,
-      secretsEncrypted: (await encryptIfAny(c, b.secrets)) ?? null,
-    });
+    const { source, ranges } = await K.createSource(
+      c.db,
+      {
+        ...b,
+        baseId: base.id,
+        secretsEncrypted: (await encryptIfAny(c, b.secrets)) ?? null,
+      },
+      M.auditEntry(c, 'knowledge.source.created', undefined, { baseId: base.id, type: b.type, name: b.name }),
+    );
     return toSource(source, ranges);
   }),
 };
@@ -215,9 +219,10 @@ export const sourceHandlers = {
     }
     let parsed: KnowledgeSourceInput | null = null;
     if (b.config !== undefined || b.secrets !== undefined || b.ranges !== undefined) {
-      const stored = source.secretsEncrypted
-        ? await decryptSecrets(source.secretsEncrypted, c.config.APP_SECRET_KEY).catch(() => null)
-        : null;
+      const stored =
+        source.secretsEncrypted && b.secrets === undefined
+          ? await decryptSecrets(source.secretsEncrypted, c.config.APP_SECRET_KEY)
+          : null;
       const res = knowledgeSourceInputSchema.safeParse({
         type: source.type,
         name: b.name ?? source.name,
@@ -247,14 +252,22 @@ export const sourceHandlers = {
       syncCron: b.syncCron,
       ranges: parsed && b.ranges !== undefined ? parsed.ranges : undefined,
     });
-    const result = await K.replaceSourceScope(c.db, source.id, patch).catch((e) =>
+    const audit = M.auditEntry(c, 'knowledge.source.updated', source.id, {
+      baseId: source.baseId,
+      fields: Object.keys(patch),
+    });
+    const result = await K.replaceSourceScope(c.db, source.id, patch, audit).catch((e) =>
       rethrowConflict(e, '存在重复的来源范围'),
     );
     return { ...toSource(result.source, result.ranges), disabledDocumentIds: result.disabledDocumentIds };
   }),
   remove: H.sources.remove.handler(async ({ input: { params, query }, context: c }) => {
-    await M.authSource(c, params.sourceId, 'knowledge.sources.manage');
-    return (await K.deleteSource(c.db, params.sourceId, query.documents)) ?? M.notFound('来源');
+    const source = await M.authSource(c, params.sourceId, 'knowledge.sources.manage');
+    const audit = M.auditEntry(c, 'knowledge.source.deleted', source.id, {
+      baseId: source.baseId,
+      documents: query.documents,
+    });
+    return (await K.deleteSource(c.db, params.sourceId, query.documents, audit)) ?? M.notFound('来源');
   }),
   test: H.sources.test.handler(async ({ input: { params }, context: c }) => {
     const source = await M.authSource(c, params.sourceId, 'knowledge.sources.manage');
@@ -275,8 +288,9 @@ export const sourceHandlers = {
     };
   }),
   sync: H.sources.sync.handler(async ({ input: { params }, context: c }) => {
-    await M.authSource(c, params.sourceId, 'knowledge.execute');
-    const { job, run } = await M.enqueueSourceSync(c, params.sourceId);
+    const source = await M.authSource(c, params.sourceId, 'knowledge.execute');
+    const audit = M.auditEntry(c, 'knowledge.source.synced', source.id, { baseId: source.baseId });
+    const { job, run } = await M.enqueueSourceSync(c, params.sourceId, audit);
     return { jobId: job.id, syncRunId: run.id };
   }),
   runs: H.sources.runs.handler(async ({ input: { params, query }, context: c }) => {

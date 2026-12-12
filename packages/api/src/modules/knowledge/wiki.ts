@@ -5,6 +5,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { z } from 'zod';
 
 import type { RequestContext as Ctx } from '../../http/context.js';
+import { isPgCode } from '../../http/errors.js';
 import { pageOptions, requireCursorPage } from '../../http/pagination.js';
 import * as M from './common.js';
 
@@ -70,54 +71,69 @@ async function publishWithIndex(
     `${page.slug}.md`,
     schema.knowledgeDocuments,
   ];
-  const committed = await c.db.transaction(async (tx) => {
-    const updated = await K.publishWikiVersionTx(tx, page.id, version.id);
-    if (!updated) return null;
-    const [existing] = await tx
-      .select()
-      .from(D)
-      .where(
-        and(eq(D.baseId, page.baseId), eq(D.contentKind, 'wiki'), sql`${D.metadata} ->> 'wikiPageId' = ${page.id}`),
-      )
-      .limit(1);
-    const metadata = {
-      ...existing?.metadata,
-      wikiPageId: page.id,
-      wikiVersionId: version.id,
-      originalFilename: filename,
-    };
-    let doc: Awaited<ReturnType<typeof K.createDocument>>;
-    if (existing) doc = (await K.updateDocument(tx, existing.id, { title: updated.title, metadata })) ?? existing;
-    else {
-      await repo.governance.assertKnowledgeDocumentQuota(tx, page.baseId);
-      doc = await K.createDocument(tx, {
-        baseId: page.baseId,
-        title: updated.title,
-        sourceType: 'manual',
-        mimeType: 'text/markdown',
-        sizeBytes: data.length,
-        contentKind: 'wiki',
-        metadata,
-      });
-    }
-    const payload = {
-      type: 'ingest' as const,
-      documentId: doc.id,
-      publish: 'automatic' as const,
-      input: { blobSha256: sha, filename, mimeType: 'text/markdown', expectedCurrentVersionId: doc.currentVersionId },
-      versionMetadata: { wikiPageId: page.id, wikiVersionId: version.id },
-    };
-    const job = await M.createJob(tx, payload, page.baseId, doc.id);
-    await M.writeAuditTx(
-      tx,
-      c,
-      audit?.action ?? 'knowledge.wiki.published',
-      page.id,
-      audit?.input ?? { baseId: page.baseId, versionId: version.id },
-    );
-    return { page: updated, jobId: job.id };
-  });
-  if (!committed) C.fail('NOT_FOUND', VERSION_NOT_IN_PAGE);
+  const runTx = () =>
+    c.db.transaction(async (tx) => {
+      await M.lockBaseForQuotaTx(tx, page.baseId);
+      const updated = await K.publishWikiVersionTx(tx, page.id, version.id);
+      if (!updated) return null;
+      const [existing] = await tx
+        .select()
+        .from(D)
+        .where(
+          and(eq(D.baseId, page.baseId), eq(D.contentKind, 'wiki'), sql`${D.metadata} ->> 'wikiPageId' = ${page.id}`),
+        )
+        .limit(1)
+        .for('update');
+      const metadata = {
+        ...existing?.metadata,
+        wikiPageId: page.id,
+        wikiVersionId: version.id,
+        originalFilename: filename,
+      };
+      let doc: Awaited<ReturnType<typeof K.createDocument>>;
+      if (existing) doc = (await K.updateDocument(tx, existing.id, { title: updated.title, metadata })) ?? existing;
+      else {
+        await repo.governance.assertKnowledgeDocumentQuota(tx, page.baseId);
+        doc = await K.createDocument(tx, {
+          baseId: page.baseId,
+          title: updated.title,
+          sourceType: 'manual',
+          mimeType: 'text/markdown',
+          sizeBytes: data.length,
+          contentKind: 'wiki',
+          metadata,
+        });
+      }
+      const payload = {
+        type: 'ingest' as const,
+        documentId: doc.id,
+        publish: 'automatic' as const,
+        input: {
+          blobSha256: sha,
+          filename,
+          mimeType: 'text/markdown',
+          expectedCurrentVersionId: doc.currentVersionId,
+        },
+        versionMetadata: { wikiPageId: page.id, wikiVersionId: version.id },
+      };
+      const job = await M.createJob(tx, payload, page.baseId, doc.id);
+      await M.writeAuditTx(
+        tx,
+        c,
+        audit?.action ?? 'knowledge.wiki.published',
+        page.id,
+        audit?.input ?? { baseId: page.baseId, versionId: version.id },
+      );
+      return { page: updated, jobId: job.id };
+    });
+  let res: Awaited<ReturnType<typeof runTx>>;
+  try {
+    res = await runTx();
+  } catch (err) {
+    if (!isPgCode(err, '23505')) throw err;
+    res = await runTx();
+  }
+  const committed = res ?? C.fail('NOT_FOUND', VERSION_NOT_IN_PAGE);
   await M.enqueueAfterCommit(c.log, { id: committed.jobId });
   await repo.governance.notifyKnowledgeDocumentQuota(c.db, page.baseId);
   return committed.page;

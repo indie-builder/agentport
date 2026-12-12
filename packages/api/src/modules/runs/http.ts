@@ -5,7 +5,7 @@ import type { Hono } from 'hono';
 import { z } from 'zod';
 
 import { attachmentResponse } from '../../http/attachment.js';
-import { type HttpEnv, parseRequest, requestContext } from '../../http/context.js';
+import { actorOf, type HttpEnv, parseRequest, requestContext } from '../../http/context.js';
 import { access } from '../../http/middleware.js';
 import { runExportQuerySchema } from '../../http/native-schemas.js';
 import { requireCursorPage } from '../../http/pagination.js';
@@ -34,7 +34,23 @@ export function registerRunExportHttp(app: Hono<HttpEnv>): void {
           .where(and(inArray(schema.agentRuns.id, ids), eq(schema.conversations.dataDomainRestricted, true)))
       : [];
     const restricted = new Set(rows.map((r) => r.id));
-    return exportJson('agentport/runs@1', { items: page.items.filter((i) => !restricted.has(i.id)) }, 'runs.json');
+    const items = page.items.filter((i) => !restricted.has(i.id));
+    await repo.audit.writeAudit(ctx.db, ctx.log, {
+      actor: actorOf(ctx),
+      action: 'agent.run.exported',
+      input: {
+        mode: 'list',
+        count: items.length,
+        excludedRestricted: restricted.size,
+        ...(q.agentId && { agentId: q.agentId }),
+        ...(q.status && { status: q.status }),
+        ...(q.trigger && { trigger: q.trigger }),
+        ...(q.since && { since: q.since }),
+      },
+      status: 'ok',
+      requestId: ctx.requestId,
+    });
+    return exportJson('agentport/runs@1', { items }, 'runs.json');
   });
   app.get('/api/runs/:id/export', guard, async (c) => {
     const [ctx, id] = [requestContext(c), c.req.param('id')];
@@ -42,6 +58,19 @@ export function registerRunExportHttp(app: Hono<HttpEnv>): void {
     const d = (await repo.runs.getRunDetail(ctx.db, id)) ?? notFound('run', RUN_MISSING);
     if (await repo.chat.isConversationDataDomainRestricted(ctx.db, d.run.conversationId))
       fail('FORBIDDEN', '该会话包含受限数据域查询结果，禁止导出');
+    await repo.audit.writeAudit(ctx.db, ctx.log, {
+      actor: actorOf(ctx),
+      action: 'agent.run.exported',
+      target: id,
+      input: {
+        mode: 'trajectory',
+        agentId: d.run.agentId,
+        conversationId: d.run.conversationId,
+        steps: d.steps.length,
+      },
+      status: 'ok',
+      requestId: ctx.requestId,
+    });
     return exportJson('agentport/run-trajectory@1', d, `run-${id}.json`);
   });
 }

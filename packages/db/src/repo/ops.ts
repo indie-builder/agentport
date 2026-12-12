@@ -49,6 +49,7 @@ const {
   channelMessages: chm,
   conversations: cv,
   evalRuns: er,
+  memoryReviews: mr,
   messages: msg,
   notifications: ntf,
   platformSettings: ps,
@@ -558,11 +559,10 @@ function admitScheduleRun(
         ? await C.forShare(tx, asch, eq(asch.id, i.scheduleId), eq(asch.enabled, true))
         : inactive
           ? null
-          : await C.updateById(
+          : await C.forUpd(
               tx,
               asch,
-              i.scheduleId,
-              { lastRunAt: new Date(i.recordedAt ?? i.triggerAt) },
+              eq(asch.id, i.scheduleId),
               eq(asch.enabled, true),
               sql`(${asch.lastRunAt} is null or ${asch.lastRunAt} < ${new Date(i.triggerAt).toISOString()})`,
             );
@@ -579,6 +579,9 @@ function admitScheduleRun(
     } catch (error) {
       if (isAppError(error) && error.code === 'BUDGET_EXCEEDED') return 'budget_exceeded' as const;
       throw error;
+    }
+    if (i.mode === 'trigger') {
+      await C.updateById(tx, asch, i.scheduleId, { lastRunAt: new Date(i.recordedAt ?? i.triggerAt) });
     }
     await tx.insert(cv).values({
       id: i.conversationId,
@@ -669,19 +672,25 @@ export async function pruneAgentVersions(db: Database, keepPerAgent: number) {
   );
 }
 
+const pendingReviewMsg = (convCol: AnyColumn | SQL, idCol: AnyColumn | SQL) =>
+  sql`exists (select 1 from ${mr} rev where rev.decision = 'pending' and (rev.sources @> jsonb_build_array(jsonb_build_object('conversationId', ${convCol})) or (rev.proposal is not null and rev.proposal->'evidence' @> jsonb_build_array(jsonb_build_object('messageId', ${idCol})))))`;
+
 export async function pruneRuns(db: Database, olderThanDays: number, opts: { retainedMessageIds?: string[] } = {}) {
   const days = positive(olderThanDays, 'olderThanDays');
   const retained = sql`${msg.id} = any(${sql.param(db.$client.array(opts.retainedMessageIds ?? [], 'TEXT'))}::text[])`;
   const hasAtt = sql`${attLen(msg.content)} > 0`;
+  const keepMsg = sql`(${retained} or (${msg.role} = 'user' and ${hasAtt}) or ${pendingReviewMsg(msg.conversationId, msg.id)})`;
   let runs = 0;
   let messages = 0;
   while (true) {
     const [row] = await db.execute(sql`
       with doomed as (select r.id from ${ar} r where r.status in (${TERMINAL_SQL})
         and (r.started_at is null or r.started_at < date_trunc('month', now(), 'UTC') or (r.provider_id is null and r.served_provider_id is null))
-        and ${olderThan(sql`coalesce(r.ended_at, r.started_at)`, days)} limit ${C.PRUNE_BATCH}),
-      detached as (update ${msg} set run_id = null where ${msg.runId} in (select id from doomed) and (${retained} or (${msg.role} = 'user' and ${hasAtt})) returning 1),
-      deleted as (delete from ${msg} where ${msg.runId} in (select id from doomed) and not ${retained} and not (${msg.role} = 'user' and ${hasAtt}) returning 1),
+        and ${olderThan(sql`coalesce(r.ended_at, r.started_at)`, days)}
+        and not exists (select 1 from ${mr} rev where rev.run_id = r.id)
+        limit ${C.PRUNE_BATCH}),
+      detached as (update ${msg} set run_id = null where ${msg.runId} in (select id from doomed) and ${keepMsg} returning 1),
+      deleted as (delete from ${msg} where ${msg.runId} in (select id from doomed) and not ${keepMsg} returning 1),
       pruned as (delete from ${ar} where ${ar.id} in (select id from doomed) returning 1)
       select (select count(*)::int from deleted) as messages, (select count(*)::int from pruned) as runs`);
     const batchRuns = Number(row?.runs ?? 0);
@@ -698,7 +707,8 @@ export function pruneOrphanMessages(db: Database, olderThanDays: number, opts: {
     olderThanDays,
     (days, limit) => sql`delete from ${msg} where ${msg.id} in (select m.id from ${msg} m
       where m.run_id is null and ${olderThan(sql`m.created_at`, days)} and not (m.id = any(${retained})) and ${attLen(sql`m.content`)} = 0
-        and not exists (select 1 from conversations c where c.id = m.conversation_id and c.branch_of_message_id is not null) limit ${limit})`,
+        and not exists (select 1 from conversations c where c.id = m.conversation_id and c.branch_of_message_id is not null)
+        and not ${pendingReviewMsg(sql`m.conversation_id`, sql`m.id`)} limit ${limit})`,
   );
 }
 

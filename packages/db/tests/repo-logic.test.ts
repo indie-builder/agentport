@@ -1,0 +1,398 @@
+import { describe, expect, test } from 'bun:test';
+
+import { AppError } from '@agentport/core';
+import { getTableName, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+
+import type { Database, Transaction } from '../src/client.js';
+import { BUSINESS_ID_COLUMNS, findMissingBusinessIds } from '../src/repo/access.js';
+import { retryOnVersionConflict } from '../src/repo/agents-versions.js';
+import { touchApiToken } from '../src/repo/integrations.js';
+import { chainHash, detailValue, verifyAuditChain, writeAuditInTx } from '../src/repo/ops-audit.js';
+import { claimScheduleTrigger, pruneRuns } from '../src/repo/ops.js';
+import * as S from '../src/schema.js';
+
+const dialect = new PgDialect();
+
+function pgUniqueVersionErr(constraint = 'agent_versions_agent_version_idx', errno = '23505') {
+  return Object.assign(new Error('duplicate key value violates unique constraint'), { errno, constraint });
+}
+
+describe('ops-audit detailValue & hash-chain v2', () => {
+  test('preserves string/null fields and coerces finite numbers, booleans, and nested values', () => {
+    const res = detailValue({
+      policyId: 'pol_1',
+      note: null,
+      version: 3,
+      enabled: true,
+      disabled: false,
+      ratio: 0.25,
+      omit: undefined,
+      nonFinite: Infinity,
+      at: new Date('2026-01-02T03:04:05.000Z'),
+      tags: ['b', 'a'],
+      nested: { z: 2, a: 1 },
+    });
+
+    expect(res).toEqual({
+      policyId: 'pol_1',
+      note: null,
+      version: '3',
+      enabled: 'true',
+      disabled: 'false',
+      ratio: '0.25',
+      nonFinite: null,
+      at: '2026-01-02T03:04:05.000Z',
+      tags: '["b","a"]',
+      nested: '{"a":1,"z":2}',
+    });
+  });
+
+  test('returns null for nullish, primitive, array, or unserializable detail values', () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+
+    expect(detailValue(null)).toBeNull();
+    expect(detailValue(undefined)).toBeNull();
+    expect(detailValue('text')).toBeNull();
+    expect(detailValue(42)).toBeNull();
+    expect(detailValue(['a'])).toBeNull();
+    expect(detailValue(circular)).toBeNull();
+  });
+
+  test('writeAuditInTx produces valid canonical v2 hash chain verified by verifyAuditChain', async () => {
+    type StoredAudit = typeof S.auditLog.$inferSelect;
+    const stored: StoredAudit[] = [];
+
+    const tx = {
+      execute: async () => [],
+      select: (cols: Record<string, unknown>) => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({
+              limit: async () => {
+                if ('hash' in cols && Object.keys(cols).length === 1) {
+                  const last = stored.at(-1);
+                  return last ? [{ hash: last.hash }] : [];
+                }
+                return [];
+              },
+            }),
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: async (rows: Array<typeof S.auditLog.$inferInsert>) => {
+          for (const row of rows) {
+            stored.push({
+              id: row.id,
+              actor: row.actor ?? 'system',
+              actorKind: row.actorKind ?? 'service',
+              subjectBusinessId: row.subjectBusinessId ?? null,
+              action: row.action,
+              target: row.target ?? null,
+              inputDigest: row.inputDigest ?? null,
+              detail: row.detail ?? null,
+              status: row.status,
+              durationMs: row.durationMs ?? null,
+              requestId: row.requestId ?? null,
+              createdAt: row.createdAt ?? new Date(),
+              prevHash: row.prevHash ?? null,
+              hash: row.hash ?? null,
+              chainSeq: stored.length + 1,
+            });
+          }
+        },
+      }),
+    } as unknown as Transaction;
+
+    await writeAuditInTx(tx, {
+      actor: 'user_1',
+      action: 'security.tool_policy.updated',
+      target: 'pol_1',
+      status: 'ok',
+      detail: { policyId: 'pol_1', version: 2, enabled: true, note: null },
+    });
+    await writeAuditInTx(tx, {
+      actor: 'system',
+      action: 'maintenance.pruned',
+      status: 'ok',
+      detail: { runsDeleted: 12, dryRun: false },
+    });
+
+    expect(stored).toHaveLength(2);
+    expect(stored[0]!.detail).toEqual({ policyId: 'pol_1', version: '2', enabled: 'true', note: null });
+    expect(stored[1]!.detail).toEqual({ runsDeleted: '12', dryRun: 'false' });
+    expect(stored[0]!.hash).toBe(chainHash(stored[0]!));
+    expect(stored[1]!.prevHash).toBe(stored[0]!.hash);
+
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({
+              limit: async (limit: number) =>
+                stored.slice(0, limit).map((row) => ({
+                  ...row,
+                  detailType: row.detail === null ? null : 'object',
+                })),
+            }),
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const okRes = await verifyAuditChain(db);
+    expect(okRes).toEqual({ ok: true, checked: 2, brokenSeq: null, nextAfterSeq: null, complete: true });
+
+    stored[1] = { ...stored[1]!, detail: { runsDeleted: '999', dryRun: 'false' } };
+    const tampered = await verifyAuditChain(db);
+    expect(tampered).toEqual({ ok: false, checked: 1, brokenSeq: '2', nextAfterSeq: null, complete: false });
+  });
+});
+
+describe('access.ts business ID column registry', () => {
+  test('includes all required tables with zero duplicate columns', () => {
+    const keys = BUSINESS_ID_COLUMNS.map((col) => `${getTableName(col.table)}.${col.name}`);
+    expect(new Set(keys).size).toBe(keys.length);
+
+    const required = [
+      'channels.created_by',
+      'channel_members.business_id',
+      'channel_messages.author_business_id',
+      'api_tokens.owner_business_id',
+      'webhook_endpoints.owner_business_id',
+      'notifications.business_id',
+    ];
+    for (const k of required) expect(keys).toContain(k);
+
+    const byKey = new Map(BUSINESS_ID_COLUMNS.map((col) => [`${getTableName(col.table)}.${col.name}`, col]));
+    expect(byKey.get('channels.created_by')?.notNull).toBe(true);
+    expect(byKey.get('channel_members.business_id')?.notNull).toBe(true);
+    expect(byKey.get('channel_messages.author_business_id')?.notNull).toBe(false);
+    expect(byKey.get('api_tokens.owner_business_id')?.notNull).toBe(true);
+    expect(byKey.get('webhook_endpoints.owner_business_id')?.notNull).toBe(true);
+    expect(byKey.get('notifications.business_id')?.notNull).toBe(true);
+  });
+
+  test('findMissingBusinessIds queries every registered table when missing from users', async () => {
+    const executedSql: string[] = [];
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: async () => [],
+        }),
+      }),
+      execute: async (query: SQL) => {
+        executedSql.push(dialect.sqlToQuery(query).sql);
+        return [{ id: 'biz_from_channel' }];
+      },
+    } as unknown as Database;
+
+    const missing = await findMissingBusinessIds(db, ['biz_from_channel', 'biz_unknown']);
+    expect(missing).toEqual(['biz_unknown']);
+    expect(executedSql).toHaveLength(1);
+    const unionSql = executedSql[0]!;
+    for (const tbl of [
+      '"channels"',
+      '"channel_members"',
+      '"channel_messages"',
+      '"api_tokens"',
+      '"webhook_endpoints"',
+      '"notifications"',
+    ]) {
+      expect(unionSql).toContain(tbl);
+    }
+    expect(unionSql).toContain('"channel_messages"."author_business_id" is not null');
+  });
+});
+
+describe('agents-versions retryOnVersionConflict', () => {
+  test('retries up to 4 times on PG 23505 agent_versions_agent_version_idx and succeeds on 5th try', async () => {
+    let calls = 0;
+    const out = await retryOnVersionConflict(async () => {
+      calls += 1;
+      if (calls <= 4) throw pgUniqueVersionErr();
+      return 'ok';
+    });
+    expect(out).toBe('ok');
+    expect(calls).toBe(5);
+  });
+
+  test('throws retryable CONFLICT AppError after 4 retries fail', async () => {
+    let calls = 0;
+    let caught: unknown;
+    try {
+      await retryOnVersionConflict(async () => {
+        calls += 1;
+        throw pgUniqueVersionErr();
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(calls).toBe(5);
+    expect(caught).toBeInstanceOf(AppError);
+    expect((caught as AppError).code).toBe('CONFLICT');
+    expect((caught as AppError).retryable).toBe(true);
+  });
+
+  test('rethrows unrelated errors immediately without retrying', async () => {
+    let calls = 0;
+    const otherErr = pgUniqueVersionErr('some_other_idx', '23505');
+    let caught: unknown;
+    try {
+      await retryOnVersionConflict(async () => {
+        calls += 1;
+        throw otherErr;
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(calls).toBe(1);
+    expect(caught).toBe(otherErr);
+  });
+});
+
+describe('integrations touchApiToken & ops guards', () => {
+  test('touchApiToken adds 60-second SQL throttle predicate', async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const db = {
+      update: (table: unknown) => ({
+        set: (values: Record<string, unknown>) => ({
+          where: async (cond: SQL) => {
+            const q = dialect.sqlToQuery(
+              // Build equivalent update filter SQL via dialect directly
+              cond,
+            );
+            queries.push({ sql: q.sql, params: q.params });
+            expect(table).toBe(S.apiTokens);
+            expect(values.lastUsedAt).toBeDefined();
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    await touchApiToken(db, 'tok_123');
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.sql).toContain('"api_tokens"."last_used_at" is null');
+    expect(queries[0]!.sql).toContain("interval '60 seconds'");
+    expect(queries[0]!.params).toContain('tok_123');
+  });
+
+  test('claimScheduleTrigger does not update last_run_at when budget is exceeded', async () => {
+    const updatedTables: unknown[] = [];
+    const scheduleRow = {
+      id: 'sch_1',
+      agentId: 'ag_1',
+      name: 'Daily',
+      createdBy: 'biz_1',
+      executeAsBusinessId: 'biz_1',
+      cron: '0 * * * *',
+      prompt: 'hi',
+      timezone: 'UTC',
+      missedPolicy: 'skip' as const,
+      enabled: true,
+      lastRunAt: null,
+      nextDueAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const agentRow = {
+      id: 'ag_1',
+      enabled: true,
+      archivedAt: null,
+      deletedAt: null,
+      model: 'claude-sonnet-4-5',
+      publishedVersion: null,
+    };
+    const budgetRow = {
+      id: 'bgt_1',
+      scopeKind: 'user',
+      scopeId: 'biz_1',
+      metric: 'cost_usd_month',
+      limitValue: '10.00',
+      alertRatio: '0.80',
+      enabled: true,
+    };
+
+    const makeChain = (rows: unknown[]) => {
+      const result: Promise<unknown[]> & {
+        limit: () => typeof result;
+        for: () => typeof result;
+        orderBy: () => typeof result;
+        groupBy: () => typeof result;
+      } = Object.assign(Promise.resolve(rows), {
+        limit: () => result,
+        for: () => result,
+        orderBy: () => result,
+        groupBy: () => result,
+      });
+      return result;
+    };
+
+    const tx = {
+      execute: async () => [],
+      select: (cols?: Record<string, unknown>) => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (cols && 'v' in cols && Object.keys(cols).length === 1) {
+              return makeChain(table === S.agentSchedules ? [{ v: 'ag_1' }] : [{ v: null }]);
+            }
+            if (cols && 'id' in cols && 'used' in cols) {
+              return makeChain([{ id: 'biz_1', used: 15 }]);
+            }
+            if (table === S.agentSchedules) return makeChain([scheduleRow]);
+            if (table === S.agents) return makeChain([agentRow]);
+            if (table === S.budgetLimits) return makeChain([budgetRow]);
+            return makeChain([]);
+          },
+        }),
+      }),
+      update: (table: unknown) => {
+        updatedTables.push(table);
+        return {
+          set: () => ({
+            where: () => ({
+              returning: async () => [scheduleRow],
+            }),
+          }),
+        };
+      },
+    } as unknown as Transaction;
+
+    const db = {
+      transaction: async <T>(fn: (t: Transaction) => Promise<T>) => fn(tx),
+    } as unknown as Database;
+
+    const status = await claimScheduleTrigger(db, {
+      scheduleId: 'sch_1',
+      runId: 'run_1',
+      conversationId: 'conv_1',
+      messageId: 'msg_1',
+      prompt: 'hi',
+      triggerAt: Date.now(),
+    });
+
+    expect(status).toBe('budget_exceeded');
+    expect(updatedTables).toEqual([]);
+  });
+
+  test('pruneRuns SQL excludes memory_reviews runs and pending memory review conversation/evidence messages', async () => {
+    const queries: string[] = [];
+    const db = {
+      $client: { array: (vals: string[]) => vals },
+      execute: async (query: SQL) => {
+        queries.push(dialect.sqlToQuery(query).sql);
+        return [{ runs: 0, messages: 0 }];
+      },
+    } as unknown as Database;
+
+    await pruneRuns(db, 30, { retainedMessageIds: [] });
+    expect(queries).toHaveLength(1);
+    const sqlText = queries[0]!;
+    expect(sqlText).toContain('not exists (select 1 from "memory_reviews" rev where rev.run_id = r.id)');
+    expect(sqlText).toContain("rev.decision = 'pending'");
+    expect(sqlText).toContain("jsonb_build_object('conversationId',");
+    expect(sqlText).toContain("jsonb_build_object('messageId',");
+  });
+});

@@ -58,14 +58,14 @@ export function deleteConversationWithSandboxes(i: {
     });
     return (await chat.deleteConversation(db, { ...i.deletion, expected: snap })) ? snap : null;
   };
-  return repo.locks.withAdvisoryLock(i.client, repo.locks.AGENT_BINDINGS_LOCK_KEY, run, 40_000);
+  return repo.locks.withAdvisoryLock(i.client, `conversation:${i.deletion.id}`, run, 40_000);
 }
-export const deleteCreatedConversation = (c: Pick<Ctx, 'client' | 'config'>, id: string, uid: string) =>
-  deleteConversationWithSandboxes({
-    client: c.client,
-    redisUrl: c.config.REDIS_URL,
-    deletion: { id, access: { businessId: uid, scopes: ['own_data'] } },
-  });
+export async function deleteCreatedConversation(c: Pick<Ctx, 'db'>, id: string, uid: string) {
+  const deletion = { id, access: { businessId: uid, scopes: ['own_data' as const] } };
+  const snap = await chat.prepareConversationDeletion(c.db, deletion);
+  if (!snap || snap.targets.some((t) => t.sandboxIds.length > 0)) return null;
+  return (await chat.deleteConversation(c.db, { ...deletion, expected: snap })) ? snap : null;
+}
 const admitMeta = (
   ag: { publishedVersion: number | null },
   p: { eventId: string | null; approvalId: string | null },

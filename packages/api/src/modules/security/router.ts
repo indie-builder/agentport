@@ -1,6 +1,6 @@
 import { securityContract } from '@agentport/contract/security';
 import { fail } from '@agentport/core';
-import { repo } from '@agentport/db';
+import { repo, type Transaction } from '@agentport/db';
 
 import { requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
@@ -25,15 +25,24 @@ const uid = (c: Ctx) => requireUser(c).businessId;
 const pg = (q: { limit: number; cursor?: string | undefined }) => ({ limit: q.limit, ...cursorOption(q.cursor) });
 const must = <T>(v: T | null, m: string): T => v ?? fail('NOT_FOUND', m);
 const serT = (r: repo.security.ToolApprovalPolicyRow) => JSON.stringify(Object.fromEntries(T_KS.map((k) => [k, r[k]])));
-const audT = (c: Ctx, act: string, target: string, d: Record<string, unknown>) => {
-  const a1 = { actor: actorOf(c), action: `security.tool_policy.${act}`, target };
-  const a2 = { detail: { policyId: target, ...d }, status: 'ok' as const, requestId: c.requestId };
-  return repo.audit.writeAudit(c.db, c.log, { ...a1, ...a2 });
-};
-const savePol = async (c: Ctx, act: string, r: repo.security.ContentPolicyRow) => {
-  await audit(c, act, r.id, { matchType: r.matchType, direction: r.direction, action: r.action });
-  return r;
-};
+const audTTx = (tx: Transaction, c: Ctx, act: string, target: string, d: Record<string, unknown>) =>
+  repo.audit.writeAuditInTx(tx, {
+    actor: actorOf(c),
+    action: `security.tool_policy.${act}`,
+    target,
+    detail: { policyId: target, ...d },
+    status: 'ok',
+    requestId: c.requestId,
+  });
+const auditPolTx = (tx: Transaction, c: Ctx, act: string, r: repo.security.ContentPolicyRow) =>
+  repo.audit.writeAuditInTx(tx, {
+    actor: actorOf(c),
+    action: `security.${act}`,
+    target: r.id,
+    input: { matchType: r.matchType, direction: r.direction, action: r.action },
+    status: 'ok',
+    requestId: c.requestId,
+  });
 type Sel = Record<'serverId' | 'toolId' | 'agentId' | 'role', string | null>;
 async function checkSel(c: Ctx, s: Sel) {
   const bad: (m: string, f: string) => never = (m, f) => fail('INVALID_INPUT', m, { path: `/body/${f}` });
@@ -51,15 +60,38 @@ async function checkSel(c: Ctx, s: Sel) {
 export const securityRouter = os.router({
   policies: {
     list: os.policies.list.handler(({ context: c }) => sec.listContentPolicies(c.db)),
-    create: os.policies.create.handler(async ({ input: i, context: c }) =>
-      savePol(c, 'policy.created', await sec.createContentPolicy(c.db, i.body, uid(c))),
-    ),
+    create: os.policies.create.handler(async ({ input: i, context: c }) => {
+      const userId = uid(c);
+      return c.db.transaction(async (tx) => {
+        const r = await sec.createContentPolicy(tx, i.body, userId);
+        await auditPolTx(tx, c, 'policy.created', r);
+        return r;
+      });
+    }),
     update: os.policies.update.handler(async ({ input: i, context: c }) =>
-      savePol(c, 'policy.updated', must(await sec.updateContentPolicy(c.db, i.params.id, i.body), POL_NF)),
+      must(
+        await c.db.transaction(async (tx) => {
+          const r = await sec.updateContentPolicy(tx, i.params.id, i.body);
+          if (!r) return null;
+          await auditPolTx(tx, c, 'policy.updated', r);
+          return r;
+        }),
+        POL_NF,
+      ),
     ),
     remove: os.policies.remove.handler(async ({ input: i, context: c }) => {
-      if (!(await sec.deleteContentPolicy(c.db, i.params.id))) fail('NOT_FOUND', POL_NF);
-      await audit(c, 'policy.deleted', i.params.id);
+      const ok = await c.db.transaction(async (tx) => {
+        if (!(await sec.deleteContentPolicy(tx, i.params.id))) return false;
+        await repo.audit.writeAuditInTx(tx, {
+          actor: actorOf(c),
+          action: 'security.policy.deleted',
+          target: i.params.id,
+          status: 'ok',
+          requestId: c.requestId,
+        });
+        return true;
+      });
+      if (!ok) fail('NOT_FOUND', POL_NF);
     }),
   },
   events: {
@@ -109,24 +141,37 @@ export const securityRouter = os.router({
   toolPolicies: {
     list: os.toolPolicies.list.handler(({ context: c }) => sec.listToolApprovalPolicies(c.db)),
     create: os.toolPolicies.create.handler(async ({ input: i, context: c }) => {
+      const userId = uid(c);
       await checkSel(c, i.body);
-      const r = await sec.createToolApprovalPolicy(c.db, i.body, uid(c));
-      await audT(c, 'created', r.id, { to: serT(r) });
-      return r;
+      return c.db.transaction(async (tx) => {
+        const r = await sec.createToolApprovalPolicy(tx, i.body, userId);
+        await audTTx(tx, c, 'created', r.id, { to: serT(r) });
+        return r;
+      });
     }),
     update: os.toolPolicies.update.handler(async ({ input: { params, body: p }, context: c }) => {
+      const userId = uid(c);
       const v = <K extends keyof Sel>(cur: Sel, k: K) => (p[k] !== undefined ? p[k] : cur[k]);
       const fn = (cur: Sel) => {
         const s = { serverId: v(cur, 'serverId'), toolId: v(cur, 'toolId') };
         return checkSel(c, { ...s, agentId: v(cur, 'agentId'), role: v(cur, 'role') });
       };
-      const res = must(await sec.updateToolApprovalPolicy(c.db, params.id, p, uid(c), fn), TOOL_NF);
-      await audT(c, 'updated', res.updated.id, { from: serT(res.previous), to: serT(res.updated) });
-      return res.updated;
+      const updated = await c.db.transaction(async (tx) => {
+        const res = await sec.updateToolApprovalPolicy(tx, params.id, p, userId, fn);
+        if (!res) return null;
+        await audTTx(tx, c, 'updated', res.updated.id, { from: serT(res.previous), to: serT(res.updated) });
+        return res.updated;
+      });
+      return must(updated, TOOL_NF);
     }),
     remove: os.toolPolicies.remove.handler(async ({ input: i, context: c }) => {
-      const r = must(await sec.deleteToolApprovalPolicy(c.db, i.params.id), TOOL_NF);
-      await audT(c, 'deleted', r.id, { from: serT(r), to: null });
+      const deleted = await c.db.transaction(async (tx) => {
+        const r = await sec.deleteToolApprovalPolicy(tx, i.params.id);
+        if (!r) return null;
+        await audTTx(tx, c, 'deleted', r.id, { from: serT(r), to: null });
+        return r;
+      });
+      must(deleted, TOOL_NF);
     }),
   },
 });

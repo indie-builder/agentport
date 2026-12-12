@@ -14,6 +14,7 @@ import { requestBodyLimit } from '../../http/body-limit.js';
 import type { AppContext, HttpEnv, RequestContext } from '../../http/context.js';
 import { INVALID_BEARER_TOKEN_MESSAGE, INVALID_JSON_BODY_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
+import { collectPages } from '../../http/pagination.js';
 import { isRunCancelRequested, openApprovalWake, subscribeRun } from '../../queue/producer.js';
 import { errText, mcpServerHandler, sleepAbort, textResult } from '../mcp-kit.js';
 import { checkPromptPolicy } from '../runs/access.js';
@@ -260,7 +261,7 @@ const approvalPayload = (a: {
 async function resolvePlatformMcpAuth(c: RequestContext, expected: string | null, rawToken: string | undefined) {
   if (expected !== null && tokenMatches(expected, rawToken)) {
     c.principal = { kind: 'service', serviceId: 'mcp' };
-    await c.limit(60, 'mcp:platform');
+    await c.limitGlobal({ max: 60, bucket: 'mcp:platform' });
     const a = schema.agents;
     const rows = await c.db
       .select({ slug: a.slug, name: a.name, description: a.description })
@@ -290,14 +291,23 @@ async function resolvePlatformMcpAuth(c: RequestContext, expected: string | null
     throw err;
   }
   const principal = requireUser(c);
-  const allowed = tok.allowedAgentIds === null ? null : new Set(tok.allowedAgentIds);
-  const list = await repo.agents.listAgents(c.db, accessFilter(c, 'agents.use'), undefined, {
-    enabled: true,
-    sort: 'name',
-  });
-  const rows = list
-    .filter((a) => allowed === null || allowed.has(a.id))
-    .map(({ slug, name, description }) => ({ slug, name, description }));
+  const access = accessFilter(c, 'agents.use');
+  const list =
+    tok.allowedAgentIds?.length === 0
+      ? []
+      : await collectPages(async ({ cursor, limit = 200 }) => {
+          const anchor = cursor === undefined ? undefined : S.decodeCursor(cursor, 2);
+          if (cursor !== undefined && !anchor?.[1]) return null;
+          return repo.agents.listAgents(c.db, {
+            access,
+            enabled: true,
+            sort: 'name',
+            limit,
+            allowedAgentIds: tok.allowedAgentIds,
+            ...(anchor?.[1] ? { cursor: anchor[1], cursorSort: anchor[0] } : {}),
+          });
+        });
+  const rows = list.map(({ slug, name, description }) => ({ slug, name, description }));
   return { rows, principal, tok };
 }
 
@@ -397,7 +407,7 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: AppContext & { inv
   app.on('POST', '/api/servers/import-file', requestBodyLimit(8 * 1024 * 1024));
   const invoker = deps.invoker ?? createInvoker(deps);
   const mcpRate: MiddlewareHandler<HttpEnv> = async (c, next) => (
-    await c.get('context').limit(60, 'mcp:server'),
+    await c.get('context').limitGlobal({ max: 60, bucket: 'mcp:server' }),
     next()
   );
   const mcpBody = requestBodyLimit(1_048_576);

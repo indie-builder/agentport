@@ -485,7 +485,7 @@ export const replaceAutoTags = (db: Database, docId: string, tagIds: string[]) =
     await insertDocTagsTx(tx, docId, [...new Set(tagIds)], 'auto');
   });
 
-export async function getDocumentTagNames(db: Database, docIds: string[]) {
+export async function getDocumentTagNames(db: DbHandle, docIds: string[]) {
   const out = new Map<string, string[]>(docIds.map((id) => [id, []]));
   if (!docIds.length) return out;
   const rows = await db
@@ -565,7 +565,6 @@ export const saveWikiDraft = (
     generatedBy: WikiVerRow['generatedBy'];
     expectedVersion?: string | null;
     structure?: WikiStructure;
-    sources?: Array<{ documentId: string | null; versionId: string | null; chunkId: string | null }>;
   },
   audit?: KnowledgeAuditEntry,
 ) =>
