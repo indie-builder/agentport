@@ -9,6 +9,7 @@ import { createPasswordCrypto } from './password.js';
 import { AUTH_COOKIE, AUTH_MAX_AGE_SECONDS } from './types.js';
 
 const SESSION_COOKIE_CACHE_MAX_AGE_SECONDS = 60;
+const PROCESS_BOOT_ID = crypto.randomUUID().slice(0, 8);
 const sessionCacheEpoch = new LRUCache<string, number>({
   max: 10_000,
   ttl: (SESSION_COOKIE_CACHE_MAX_AGE_SECONDS + 30) * 1000,
@@ -34,7 +35,7 @@ function sessionCacheVersion(sess: { id?: string }, u: Record<string, unknown>):
   const s = sess.id ? (sessionCacheEpoch.get(`s:${sess.id}`) ?? 0) : 0;
   const uid = typeof u.id === 'string' ? (sessionCacheEpoch.get(`u:${u.id}`) ?? 0) : 0;
   const biz = typeof u.businessId === 'string' ? (sessionCacheEpoch.get(`b:${u.businessId}`) ?? 0) : 0;
-  return s === 0 && uid === 0 && biz === 0 ? '1' : `1:${s}:${uid}:${biz}`;
+  return s === 0 && uid === 0 && biz === 0 ? PROCESS_BOOT_ID : `${PROCESS_BOOT_ID}:${s}:${uid}:${biz}`;
 }
 
 export function createAuth(cfg: Config, db: dbS.Database) {

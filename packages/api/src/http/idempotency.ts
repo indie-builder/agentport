@@ -13,12 +13,20 @@ import { SERVICE_UNAVAILABLE_MESSAGE } from './errors.js';
 
 const IN_PROGRESS_TTL_SECONDS = 60;
 const COMPLETED_TTL_SECONDS = 86_400;
-const RELEASE_LOCK_LUA =
-  "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
-const COMMIT_DONE_LUA =
-  "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]); return 1 else return 0 end";
-const RENEW_LOCK_LUA =
-  "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('EXPIRE', KEYS[1], ARGV[2]) else return 0 end";
+type LuaScript = { source: string; sha: string };
+const luaScript = (source: string): LuaScript => ({
+  source,
+  sha: new Bun.CryptoHasher('sha1').update(source).digest('hex'),
+});
+const RELEASE_LOCK_LUA = luaScript(
+  "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
+);
+const COMMIT_DONE_LUA = luaScript(
+  "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]); return 1 else return 0 end",
+);
+const RENEW_LOCK_LUA = luaScript(
+  "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('EXPIRE', KEYS[1], ARGV[2]) else return 0 end",
+);
 
 type IdempotencyRecord<T, R = never> =
   | { state: 'in_progress'; requestHash: string; owner: string }
@@ -42,8 +50,16 @@ const unavailable = (cause: unknown) =>
   new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { cause, retryable: true });
 
 export const closeIdempotency = () => redisPool.close();
-const evalRedis = async (url: string, script: string, key: string, ...args: string[]) =>
-  (await redisPool.get(url)).send('EVAL', [script, '1', key, ...args]);
+async function evalRedis(url: string, script: LuaScript, key: string, ...args: string[]) {
+  const client = await redisPool.get(url);
+  const evalArgs = ['1', key, ...args];
+  try {
+    return await client.send('EVALSHA', [script.sha, ...evalArgs]);
+  } catch (err) {
+    if (!(err instanceof Error) || !err.message.includes('NOSCRIPT')) throw err;
+    return client.send('EVAL', [script.source, ...evalArgs]);
+  }
+}
 const logCommitFailure = (ctx: RequestContext, scope: string, err: unknown, msg: string) =>
   (typeof ctx.log.error === 'function' ? ctx.log.error.bind(ctx.log) : ctx.log.warn.bind(ctx.log))({ err, scope }, msg);
 

@@ -454,7 +454,7 @@ export const updateCount = async <T extends AnyPgTable>(
       .update(table)
       .set(set)
       .where(whereAnd(...where))
-      .returning()
+      .returning({ _: sql<number>`1` })
   ).length;
 
 export const updateExists = async <T extends AnyPgTable>(
@@ -477,7 +477,12 @@ export const deleteOne = async <T extends AnyPgTable>(
   )[0] as RowOf<T> | undefined) ?? null;
 
 export const deleteWhere = async <T extends AnyPgTable>(db: DbHandle, table: T, ...where: (SQL | undefined)[]) =>
-  (await deleteOne(db, table, ...where)) !== null;
+  (
+    await db
+      .delete(table)
+      .where(whereAnd(...where))
+      .returning({ _: sql<number>`1` })
+  ).length > 0;
 
 export function entityCrud<T extends IdTable>(table: T) {
   return {

@@ -310,6 +310,7 @@ type AgentPageOptions = AgentListOptions & { access: SH.AccessFilter; limit: num
     configAccess: SH.AccessFilter;
     cursor: string;
     cursorSort: string;
+    allowedAgentIds: readonly string[] | null;
   }>;
 
 export function listAgents(db: Database, options: AgentPageOptions): Promise<C.CursorPage<AgentListRow> | null>;
@@ -327,9 +328,8 @@ export async function listAgents(
 ): Promise<AgentListRow[] | C.CursorPage<AgentListRow> | null> {
   const paged = 'access' in a;
   const [acc, cfgAcc, o] = paged ? [a.access, a.configAccess, a] : [a, cfg, opts];
-  const sort = o.sort ?? 'createdAt';
+  const [sort, status] = [o.sort ?? 'createdAt', o.status ?? 'active'];
   if (paged && a.cursor !== undefined && a.cursorSort !== sort) return null;
-  const status = o.status ?? 'active';
   const lifeVis =
     status === 'active' || acc.scopes.includes('platform')
       ? undefined
@@ -349,7 +349,9 @@ export async function listAgents(
     : undefined;
   const tagW = o.tag === undefined ? undefined : sql`${ag.tags} @> ${JSON.stringify([o.tag])}::text::jsonb`;
   const favW = o.favorite === undefined ? undefined : o.favorite ? fav : sql`not ${fav}`;
-  const scope = and(listScope(acc), lifeWhere[status], lifeVis, C.optEq(ag.enabled, o.enabled), matchQ, tagW, favW);
+  const ids = paged ? a.allowedAgentIds : undefined;
+  const extra = and(matchQ, tagW, favW, ids == null ? undefined : ids.length ? inArray(ag.id, [...ids]) : sql`false`);
+  const scope = and(listScope(acc), lifeWhere[status], lifeVis, C.optEq(ag.enabled, o.enabled), extra);
   let bound: SQL | undefined;
   if (paged && a.cursor !== undefined) {
     const time = C.cursorValueSql<string | null>(sort === 'recent' ? lu.lastUsedAt : ag.createdAt);
@@ -367,21 +369,19 @@ export async function listAgents(
         : sql`(${lu.lastUsedAt} is null or ${lu.lastUsedAt} < ${anc.time}::timestamptz or (${lu.lastUsedAt} = ${anc.time}::timestamptz and ${after}))`;
     bound = sort === 'name' ? after : sort === 'createdAt' ? tsB : recB;
   }
-  const cfgScope = cfgAcc ? readScope(cfgAcc) : sql`false`;
+  const [cfgScope, lat] = [cfgAcc ? readScope(cfgAcc) : sql`false`, sql`true`];
   const ord =
     sort === 'name'
       ? C.orderPair(ag.name, ag.id, 'asc')
       : sort === 'recent'
         ? [sql`${lu.lastUsedAt} desc nulls last`, ...C.orderPair(ag.name, ag.id, 'asc')]
         : C.orderPair(ag.createdAt, ag.id, 'desc');
-  const srv = sql<
-    string[] | null
-  >`case when ${cfgScope ?? sql`true`} and not ${ag.isDefault} then coalesce((select array_agg(s.server_id order by s.server_id) from ${asrv} s where s.agent_id = ${ag.id}), '{}'::text[]) else null end`;
+  const srv =
+    sql`case when ${cfgScope ?? lat} and not ${ag.isDefault} then coalesce((select array_agg(s.server_id order by s.server_id) from ${asrv} s where s.agent_id = ${ag.id}), '{}'::text[]) else null end` as SQL<
+      string[] | null
+    >;
   const cols = { ...AGENT_COLS, serverIds: srv, isFavorite: sql<boolean>`${fav}`, lastUsedAt: lu.lastUsedAt };
-  const q1 = db
-    .select(cols)
-    .from(ag)
-    .leftJoinLateral(lu, sql`true`);
+  const q1 = db.select(cols).from(ag).leftJoinLateral(lu, lat);
   const base = q1.where(and(scope, bound)).orderBy(...ord);
   const lim = paged ? a.limit + 1 : o.limit;
   const rows = await (lim === undefined ? base : base.limit(lim));

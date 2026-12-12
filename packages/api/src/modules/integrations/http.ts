@@ -2,7 +2,6 @@ import * as C from '@agentport/core';
 import { fail } from '@agentport/core';
 import { repo } from '@agentport/db';
 import * as S from '@agentport/shared';
-import { RedisClient } from 'bun';
 import type { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
@@ -16,6 +15,7 @@ import { readIdempotencyKey } from '../../http/idempotency.js';
 import { access } from '../../http/middleware.js';
 import { beginSse } from '../../http/sse.js';
 import * as O from '../../lib/outputs.js';
+import { subscribeWebhookLive } from '../../queue/producer.js';
 import { sendOutputDownload } from '../chat/access.js';
 import { openSse, sseUnavail, streamRunSse } from '../runs/stream.js';
 import { authApiToken, authorizeExternalRun, loadPrincipal, submitExternalRun } from './auth.js';
@@ -37,16 +37,18 @@ function parseJsonBody<T>(raw: string, schema: { parse(v: unknown): T }): T {
     throw err;
   }
 }
+const ALLOWED_WEBHOOK_EVENTS = new Set<string>(S.webhookEventTypeSchema.options);
 function parseEventFilter(raw: string | undefined): Set<S.WebhookEventType> | null {
   if (!raw?.trim()) return null;
   const parsed = raw
     .split(',')
     .map((v) => v.trim())
     .filter(Boolean)
-    .map((v) => {
-      const r = S.webhookEventTypeSchema.safeParse(v);
-      return r.success ? r.data : fail('INVALID_INPUT', `不支持的事件类型: ${v}`, { path: '/query/events' });
-    });
+    .map((v) =>
+      ALLOWED_WEBHOOK_EVENTS.has(v)
+        ? (v as S.WebhookEventType)
+        : fail('INVALID_INPUT', `不支持的事件类型: ${v}`, { path: '/query/events' }),
+    );
   return parsed.length ? new Set(parsed) : null;
 }
 
@@ -150,36 +152,44 @@ export function registerIntegrationsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHtt
     }
     const ownerBusinessId = requireUser(ctx).businessId;
     const eventFilter = parseEventFilter(c.req.query('events'));
+    const rawLastEventId = c.req.header('last-event-id')?.trim();
+    const lastEventId = rawLastEventId && S.isRedisStreamId(rawLastEventId) ? rawLastEventId : '$';
     beginSse(c, deps.timeout);
-    const channel = `webhook:live:${ownerBusinessId}`;
     return streamSSE(c, async (stream) => {
       const s = await openSse(stream, c.req.raw.signal, S.SSE_HEARTBEAT_MS);
       if (s.closed) return;
-      const sub = new RedisClient(ctx.config.REDIS_URL, { connectionTimeout: 3_000, autoReconnect: true });
-      sub.onclose = (err) => {
-        if (!s.closed) {
-          ctx.log.warn({ err, ownerBusinessId }, 'live webhook stream redis closed');
-          s.finish();
-        }
-      };
       try {
-        await sub.subscribe(channel, (rawPayload, received) => {
-          if (s.closed || received !== channel) return;
-          const ev = S.parseJsonAs(rawPayload, S.liveWebhookEventSchema);
-          if (!ev || (eventFilter && !eventFilter.has(ev.eventType))) return;
-          if (allowedAgents !== null) {
-            const p = S.parseJsonAs(ev.payload, payloadAgentSchema);
-            if (!p || !allowedAgents.has(p.data.agentId)) return;
-          }
-          void stream.writeSSE({ event: 'webhook', data: JSON.stringify(ev) }).catch(() => s.finish());
-        });
+        s.sub = await subscribeWebhookLive(
+          ownerBusinessId,
+          async (ev, streamId) => {
+            if (s.closed) return;
+            if (eventFilter && !eventFilter.has(ev.eventType)) return;
+            if (allowedAgents !== null) {
+              const p = S.parseJsonAs(ev.payload, payloadAgentSchema);
+              if (!p || !allowedAgents.has(p.data.agentId)) return;
+            }
+            try {
+              await stream.writeSSE({
+                event: 'webhook',
+                ...(streamId !== undefined ? { id: streamId } : {}),
+                data: JSON.stringify(ev),
+              });
+            } catch (err) {
+              ctx.log.warn({ err, ownerBusinessId }, 'live webhook stream write failed');
+              s.finish();
+            }
+          },
+          s.subAbort.signal,
+          lastEventId,
+          () => s.finish(),
+        );
+        if (s.closed) {
+          s.sub.close();
+          return;
+        }
         await s.ended;
       } catch (err) {
         ctx.log.error({ err, ownerBusinessId }, 'live webhook stream subscribe failed');
-      } finally {
-        await sub.unsubscribe(channel).catch(() => undefined);
-        sub.onclose = () => undefined;
-        sub.close();
         s.finish();
       }
     });

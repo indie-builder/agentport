@@ -198,13 +198,26 @@ export class AgentportClient {
 
   readonly events = {
     stream: (
-      opts?: RequestOptions & { events?: readonly WebhookEventType[] | undefined; maxReconnects?: number | undefined },
-    ) =>
-      this.streamSse(
+      opts?: RequestOptions & {
+        events?: readonly WebhookEventType[] | undefined;
+        lastEventId?: string | undefined;
+        maxReconnects?: number | undefined;
+      },
+    ) => {
+      let lastEventId = opts?.lastEventId;
+      return this.streamSse(
         `/api/integrations/events/stream${queryStr({ events: csvOpt(opts?.events) })}`,
         liveWebhookEventSchema,
-        { ...opts, map: (ev) => ev },
-      ),
+        {
+          ...opts,
+          headers: () => (lastEventId ? { 'last-event-id': lastEventId } : undefined),
+          onSse: (sse) => {
+            if (sse.id !== undefined) lastEventId = sse.id;
+          },
+          map: (ev) => ev,
+        },
+      );
+    },
   };
 
   constructor(options: AgentportClientOptions) {
@@ -283,7 +296,9 @@ export class AgentportClient {
     },
   ): AsyncGenerator<R> {
     const maxReconnects = Math.max(0, cfg.maxReconnects ?? 5);
-    for (let reconnect = 0; ; reconnect += 1) {
+    let serverRetryMs: number | undefined;
+    let reconnect = 0;
+    for (;;) {
       if (cfg.signal?.aborted) return;
       let received = 0;
       try {
@@ -295,11 +310,17 @@ export class AgentportClient {
           maxRetries: this.maxRetries,
         });
         if (!res.body) throw new Error('SSE response did not include a readable body');
-        for await (const sse of parseSseStream(res.body)) {
+        for await (const sse of parseSseStream(res.body, {
+          onRetry: (ms) => {
+            serverRetryMs = Math.min(60_000, ms);
+          },
+        })) {
+          if (sse.retry !== undefined) serverRetryMs = Math.min(60_000, sse.retry);
           cfg.onSse?.(sse);
           const parsed = parseJsonSchema(sse.data, schema);
           if (!parsed) continue;
           received += 1;
+          reconnect = 0;
           yield cfg.map(parsed, sse);
           if (cfg.isTerminal?.(parsed)) return;
         }
@@ -310,8 +331,10 @@ export class AgentportClient {
         if (reconnect >= maxReconnects) throw err;
       }
       if (cfg.signal?.aborted || reconnect >= maxReconnects) return;
+      const delayMs = retryDelayMs(reconnect, serverRetryMs);
+      reconnect += 1;
       try {
-        await sleepAborted(retryDelayMs(reconnect), cfg.signal);
+        await sleepAborted(delayMs, cfg.signal);
       } catch (err) {
         if (cfg.signal?.aborted || isAbort(err)) return;
         throw err;

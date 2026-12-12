@@ -35,6 +35,10 @@ function isoDateParams(values: QueryValues): QueryValues {
   return values.map((value) => (value instanceof Date ? value.toISOString() : value));
 }
 
+function isTransactionSql(client: SQL): client is Bun.TransactionSQL {
+  return 'savepoint' in client && typeof client.savepoint === 'function';
+}
+
 function withIsoDateParams<T extends SQL>(client: T): T {
   const unsafe = client.unsafe.bind(client);
   client.unsafe = (text, values) => unsafe(text, isoDateParams(values));
@@ -48,6 +52,18 @@ function withIsoDateParams<T extends SQL>(client: T): T {
     }
     return begin((tx) => first(withIsoDateParams(tx)));
   }) as typeof client.begin;
+  if (isTransactionSql(client)) {
+    const savepoint = client.savepoint.bind(client);
+    client.savepoint = ((
+      first: string | ((sp: Bun.SavepointSQL) => unknown),
+      second?: (sp: Bun.SavepointSQL) => unknown,
+    ) => {
+      if (typeof first === 'string') {
+        return savepoint(first, (sp) => second?.(withIsoDateParams(sp)));
+      }
+      return savepoint((sp) => first(withIsoDateParams(sp)));
+    }) as typeof client.savepoint;
+  }
   return client;
 }
 

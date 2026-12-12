@@ -1,18 +1,37 @@
-export type SseEvent = { id?: string | undefined; event?: string | undefined; data: string };
+export type SseEvent = {
+  id?: string | undefined;
+  event?: string | undefined;
+  retry?: number | undefined;
+  data: string;
+};
 
-export async function* parseSseStream(body: ReadableStream<Uint8Array>): AsyncGenerator<SseEvent> {
+export interface ParseSseOptions {
+  onRetry?: ((retryMs: number) => void) | undefined;
+}
+
+export async function* parseSseStream(
+  body: ReadableStream<Uint8Array>,
+  opts?: ParseSseOptions,
+): AsyncGenerator<SseEvent> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let id: string | undefined;
   let event: string | undefined;
+  let retry: number | undefined;
   let data: string[] = [];
 
   const flush = (): SseEvent | null => {
     const out = data.length
-      ? { ...(id !== undefined ? { id } : {}), ...(event !== undefined ? { event } : {}), data: data.join('\n') }
+      ? {
+          ...(id !== undefined ? { id } : {}),
+          ...(event !== undefined ? { event } : {}),
+          ...(retry !== undefined ? { retry } : {}),
+          data: data.join('\n'),
+        }
       : null;
     id = event = undefined;
+    if (out) retry = undefined;
     data = [];
     return out;
   };
@@ -28,6 +47,13 @@ export async function* parseSseStream(body: ReadableStream<Uint8Array>): AsyncGe
     if (field === 'data') data.push(val);
     else if (field === 'event') event = val;
     else if (field === 'id' && !val.includes('\0')) id = val;
+    else if (field === 'retry' && /^\d+$/.test(val)) {
+      const ms = Number(val);
+      if (Number.isSafeInteger(ms)) {
+        retry = ms;
+        opts?.onRetry?.(ms);
+      }
+    }
     return null;
   };
 

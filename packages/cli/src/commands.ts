@@ -225,7 +225,12 @@ async function streamRunToOutput(
     const ev = item.event;
     if (json) {
       printNdjson(item);
-      if (ev.type === 'error' || ev.type === 'run_unavailable') code = 1;
+      if (
+        ev.type === 'error' ||
+        ev.type === 'run_unavailable' ||
+        (ev.type === 'run_finished' && ev.status !== 'succeeded')
+      )
+        code = 1;
       continue;
     }
     if (ev.type === 'text_delta') {
@@ -250,6 +255,7 @@ async function streamRunToOutput(
         ev.error !== undefined ? `error=${ev.error}` : '',
       ].filter(Boolean);
       errOut(`[done] ${parts.join(' ')}`);
+      if (ev.status !== 'succeeded') code = 1;
     } else if (ev.type === 'error' || ev.type === 'run_unavailable') {
       endDelta();
       errOut(`[${ev.type}] ${ev.message}`);
@@ -462,12 +468,15 @@ const COMMANDS: readonly CommandSpec[] = [
       );
       const provided = s('secret')?.trim();
       const secret = provided || randomWebhookSecret();
+      const userAgent = `Agentport-CLI/${await readCliVersion()}`;
       errOut(`Ready! Forwarding events to ${forwardTo}`);
       if (!provided) errOut(`Signing secret (ephemeral): ${secret}`);
       if (events?.length) errOut(`Filtering events: ${events.join(', ')}`);
 
+      const LISTEN_CONCURRENCY = 8;
       await withSignal(async (signal) => {
-        for await (const ev of c.events.stream({ events, signal })) {
+        const inFlight = new Set<Promise<void>>();
+        const forwardEvent = async (ev: { eventId: string; eventType: string; payload: string }) => {
           const sig = await signWebhookPayload([secret], Math.floor(Date.now() / 1000), ev.payload);
           const t0 = performance.now();
           let status: number | null = null;
@@ -478,7 +487,7 @@ const COMMANDS: readonly CommandSpec[] = [
               method: 'POST',
               headers: {
                 'content-type': 'application/json',
-                'user-agent': 'Agentport-CLI/1.0',
+                'user-agent': userAgent,
                 'X-Agentport-Event': ev.eventType,
                 'X-Agentport-Delivery': ev.eventId,
                 [WEBHOOK_SIGNATURE_HEADER]: sig,
@@ -488,7 +497,7 @@ const COMMANDS: readonly CommandSpec[] = [
             });
             status = res.status;
           } catch (err) {
-            if (signal.aborted) break;
+            if (signal.aborted) return;
             error = err instanceof Error ? err.message : String(err);
           } finally {
             await res?.body?.cancel().catch(() => undefined);
@@ -499,6 +508,20 @@ const COMMANDS: readonly CommandSpec[] = [
             const st = status !== null ? `HTTP ${status}` : `ERROR (${error ?? 'failed'})`;
             out(`${new Date().toISOString()}  ${ev.eventType}  ${ev.eventId}  -> ${st} (${latencyMs}ms)`);
           }
+        };
+
+        try {
+          for await (const ev of c.events.stream({ events, signal })) {
+            if (signal.aborted) break;
+            while (inFlight.size >= LISTEN_CONCURRENCY) await Promise.race(inFlight);
+            if (signal.aborted) break;
+            const task = forwardEvent(ev).finally(() => {
+              inFlight.delete(task);
+            });
+            inFlight.add(task);
+          }
+        } finally {
+          await Promise.allSettled(inFlight);
         }
       });
     },
