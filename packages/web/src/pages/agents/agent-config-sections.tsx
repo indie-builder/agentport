@@ -274,12 +274,6 @@ const Section = ({ id, title, children }: { id: Sh.SectionId; title: string; chi
   </section>
 );
 
-const hasMissingId = (ids: readonly string[], loaded: readonly { id: string }[] | undefined) => {
-  if (!ids.length) return false;
-  const seen = new Set((loaded ?? []).map((x) => x.id));
-  return ids.some((id) => !seen.has(id));
-};
-
 export function AgentConfigSection(p: {
   section: Sh.SectionId;
   full: Agent;
@@ -327,7 +321,7 @@ export function AgentConfigSection(p: {
     Q.useServers(needServers),
     Q.useKnowledgeBases(needKb),
     Q.useDataDomains(needDd),
-    Q.useSkills({ enabled: needSkills }),
+    Q.useSkills({ status: 'published', enabled: needSkills }),
     Q.usePlugins({ enabled: needPlugins }),
     Q.useExperts(),
     Q.useRuntimeEnvironments(needRuntimeEnvs),
@@ -347,37 +341,6 @@ export function AgentConfigSection(p: {
         'runtimeEnvironmentId',
       ],
     });
-  const idSet = new Set(serverIds);
-  const kbServerIds = new Set((knowledgeBases.data ?? []).map((b) => b.serverId));
-  const nonKbServerIds = serverIds.filter((id) => !kbServerIds.has(id));
-  const missingDataDomain = (servers.data ?? []).some(
-    (s) =>
-      s.kind === 'data_domain' &&
-      idSet.has(s.id) &&
-      !(dataDomains.data ?? []).some(
-        (d) => (s.config.dataDomainId && d.id === s.config.dataDomainId) || `dd-${d.slug}` === s.name,
-      ),
-  );
-  Q.useDrainPages(skills, needSkills && (activatedPickers.has('skills') || hasMissingId(skillIds, skills.data)));
-  Q.useDrainPages(
-    plugins,
-    needPlugins &&
-      (activatedPickers.has('plugins') ||
-        hasMissingId(
-          pluginBindings.map((b) => b.pluginId),
-          plugins.data,
-        )),
-  );
-  Q.useDrainPages(
-    servers,
-    needServers &&
-      (activatedPickers.has('servers') ||
-        activatedPickers.has('data-domains') ||
-        hasMissingId(nonKbServerIds, servers.data)),
-  );
-  Q.useDrainPages(dataDomains, needDd && (activatedPickers.has('data-domains') || missingDataDomain));
-  Q.useDrainPages(runtimeEnvs, needRuntimeEnvs);
-
   const subDetails = useQueries({
     queries: needCapOrPreview && !isSubAgent ? subAgentIds.map((id) => Q.agentDetailQuery(id, true)) : [],
   });
@@ -394,6 +357,34 @@ export function AgentConfigSection(p: {
     subDetails,
     subAgentIds,
   });
+
+  const idSet = new Set(serverIds);
+  const drain = Sh.configDrainFlags({
+    needCap,
+    needCapOrPreview,
+    isSubAgent,
+    perms,
+    need: { srv: needServers, dd: needDd, sk: needSkills, pl: needPlugins, rt: needRuntimeEnvs },
+    activated: activatedPickers,
+    serverIds,
+    skillIds,
+    subAgentIds,
+    pluginIds: pluginBindings.map((b) => b.pluginId),
+    servers: servers.data,
+    kbs: knowledgeBases.data,
+    dds: dataDomains.data,
+    skills: skills.data,
+    plugins: plugins.data,
+    options: options.data,
+    agents: agents.data,
+    subDetails,
+    cat,
+  });
+  Q.useDrainPages(skills, drain.skills);
+  Q.useDrainPages(plugins, drain.plugins);
+  Q.useDrainPages(servers, drain.servers);
+  Q.useDrainPages(dataDomains, drain.dataDomains);
+  Q.useDrainPages(runtimeEnvs, drain.runtimeEnvs);
 
   const previewServers = [
     ...(perms.srv ? (servers.data ?? []).filter((s) => idSet.has(s.id)).map(previewServerEntry) : []),

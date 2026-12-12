@@ -116,7 +116,7 @@ async function cleanupDockerImages(opts: Opts, nowMs: number) {
     const [id = '', ref = ''] = l.trim().split('\t');
     if (!id) continue;
     const refs = refsById.get(id) ?? [];
-    if (ref && ref !== '<none>:<none>' && !refs.includes(ref)) refs.push(ref);
+    if (ref && !ref.includes('<none>') && !refs.includes(ref)) refs.push(ref);
     refsById.set(id, refs);
   }
   const cands: { id: string; label: string; targets: string[] }[] = [];

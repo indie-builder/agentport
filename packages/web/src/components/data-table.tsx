@@ -2,8 +2,12 @@ import {
   elementScroll,
   observeElementOffset,
   observeElementRect,
+  observeWindowOffset,
+  observeWindowRect,
   type VirtualItem,
   Virtualizer,
+  type VirtualizerOptions,
+  windowScroll,
 } from '@tanstack/react-virtual';
 import { createFocusRecovery, createRovingFocus, definePrimitive, selects } from '@ui-sdk/core';
 import { createParts } from '@ui-sdk/react/primitive';
@@ -161,35 +165,38 @@ const ROW_ESTIMATE_PX = 56;
 const SCROLL_OVERFLOW_RE = /^(?:auto|scroll|overlay)$/;
 
 function findScrollParent(el: Element | null): HTMLElement | null {
-  let cur = el?.parentElement ?? null;
-  while (cur) {
+  let cur = el?.closest('[data-slot="table-container"]')?.parentElement ?? el?.parentElement ?? null;
+  while (cur && cur !== document.documentElement && cur !== document.body) {
     if (SCROLL_OVERFLOW_RE.test(getComputedStyle(cur).overflowY)) return cur;
     cur = cur.parentElement;
   }
-  return document.scrollingElement instanceof HTMLElement ? document.scrollingElement : null;
+  return null;
 }
 
 const EMPTY_VIRTUAL_ITEMS: VirtualItem[] = [];
 
-function useRowVirtualizer(options: {
+function useRowVirtualizer<TScroll extends Element | Window>(options: {
   count: number;
-  getScrollElement: () => HTMLElement | null;
+  getScrollElement: () => TScroll | null;
   estimateSize: () => number;
   getItemKey: (index: number) => string;
   measureElement: (el: Element) => number;
   scrollMargin: number;
   enabled: boolean;
+  observeElementRect: VirtualizerOptions<TScroll, Element>['observeElementRect'];
+  observeElementOffset: VirtualizerOptions<TScroll, Element>['observeElementOffset'];
+  scrollToFn: VirtualizerOptions<TScroll, Element>['scrollToFn'];
+  initialOffset?: () => number;
 }) {
+  const { initialOffset, ...restOptions } = options;
   const [, rerender] = useReducer((x: number) => x + 1, 0);
   const measuringRef = useRef(false);
-  const resolved = {
-    ...options,
-    observeElementRect,
-    observeElementOffset,
-    scrollToFn: elementScroll,
+  const resolved: VirtualizerOptions<TScroll, Element> = {
+    ...restOptions,
+    ...(initialOffset ? { initialOffset } : {}),
     initialRect: { width: 1000, height: 800 },
     overscan: 8,
-    onChange: (_inst: Virtualizer<HTMLElement, Element>, sync: boolean) => {
+    onChange: (_inst, sync) => {
       if (sync && !measuringRef.current) flushSync(rerender);
       else rerender();
     },
@@ -272,6 +279,7 @@ export function DataTable<T>({
   const pickerRef = useRef<HTMLDivElement>(null);
   const tbodyRef = useRef<HTMLTableSectionElement>(null);
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
+  const [useWindowScroll, setUseWindowScroll] = useState(false);
   const [scrollMargin, setScrollMargin] = useState(0);
   const sourceById = useMemo(() => new Map(columns.map((c) => [c.id, c])), [columns]);
 
@@ -349,19 +357,21 @@ export function DataTable<T>({
     if (!virtualized || !tbodyRef.current) return;
     const parent = findScrollParent(tbodyRef.current);
     setScrollEl((prev) => (prev === parent ? prev : parent));
-    if (!parent) return;
-    const parentTop =
-      parent === document.scrollingElement || parent === document.documentElement
-        ? 0
-        : parent.getBoundingClientRect().top;
+    setUseWindowScroll(parent === null);
     const nextMargin = Math.max(
       0,
-      Math.round(tbodyRef.current.getBoundingClientRect().top - parentTop + parent.scrollTop),
+      Math.round(
+        parent
+          ? tbodyRef.current.getBoundingClientRect().top - parent.getBoundingClientRect().top + parent.scrollTop
+          : tbodyRef.current.getBoundingClientRect().top + window.scrollY,
+      ),
     );
     setScrollMargin((prev) => (prev === nextMargin ? prev : nextMargin));
   }, [virtualized, sortedRows.length, visible.length, expanded]);
 
   const getScrollElement = useCallback(() => scrollEl, [scrollEl]);
+  const getWindowElement = useCallback((): Window | null => (typeof window !== 'undefined' ? window : null), []);
+  const getWindowInitialOffset = useCallback(() => (typeof window !== 'undefined' ? window.scrollY : 0), []);
   const estimateSize = useCallback(() => ROW_ESTIMATE_PX, []);
   const getItemKey = useCallback((index: number) => rowKey(sortedRows[index] as T), [rowKey, sortedRows]);
   const measureElement = useCallback((el: Element) => {
@@ -370,15 +380,32 @@ export function DataTable<T>({
     const extra = next?.hasAttribute('data-expanded-row') ? next.getBoundingClientRect().height : 0;
     return base + extra;
   }, []);
-  const virtualizer = useRowVirtualizer({
-    count: virtualized ? sortedRows.length : 0,
+  const elVirtualizer = useRowVirtualizer({
+    count: virtualized && !useWindowScroll ? sortedRows.length : 0,
     getScrollElement,
     estimateSize,
     getItemKey,
     measureElement,
     scrollMargin,
-    enabled: virtualized,
+    enabled: virtualized && !useWindowScroll && scrollEl !== null,
+    observeElementRect,
+    observeElementOffset,
+    scrollToFn: elementScroll,
   });
+  const winVirtualizer = useRowVirtualizer({
+    count: virtualized && useWindowScroll ? sortedRows.length : 0,
+    getScrollElement: getWindowElement,
+    estimateSize,
+    getItemKey,
+    measureElement,
+    scrollMargin,
+    enabled: virtualized && useWindowScroll,
+    observeElementRect: observeWindowRect,
+    observeElementOffset: observeWindowOffset,
+    scrollToFn: windowScroll,
+    initialOffset: getWindowInitialOffset,
+  });
+  const virtualizer = useWindowScroll ? winVirtualizer : elVirtualizer;
 
   const { measure: measureVirtualizer } = virtualizer;
   useEffect(() => {
