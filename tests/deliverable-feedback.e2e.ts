@@ -4,7 +4,14 @@ import { test } from '@e2e-dev/web';
 import { expect, type Locator } from 'e2e';
 
 import * as B from './support/browser-api.js';
-import { FEEDBACK_BAD_MARKER, FEEDBACK_GOOD_MARKER, OUTPUT_WRITE_MARKER } from './support/execution-stack.js';
+import {
+  FEEDBACK_BAD_MARKER,
+  FEEDBACK_GOOD_MARKER,
+  OUTPUT_WRITE_MARKER,
+  requireExecutionStack,
+} from './support/execution-stack.js';
+
+await requireExecutionStack();
 
 const [created, fx] = [[] as string[], B.fixtureFor('deliverable-feedback')];
 const OPT = { session: 'admin' as const, timeout: 600_000 };
@@ -34,9 +41,10 @@ test('rejects, accepts and converts a delivered run into an evaluation case', OP
   type Ex = (d: Locator) => Promise<void>;
   const review = async (runId: string, btn: string, star: string, shot: string, dec: string, extra?: Ex) => {
     await app.open(`/runs/${runId}`);
+    await u.tapTab(/^交付与验收/);
     await u.see('尚未验收', true);
     const d = await u.openDlg(btn, `${btn}本次成果`, true, 15_000);
-    await d.getByRole('button', { name: star }).tap();
+    await d.getByRole('radio', { name: star }).tap();
     if (extra) await extra(d);
     await snap(shot);
     await d.getByRole('button', { name: btn, exact: true }).tap();
@@ -64,7 +72,7 @@ test('rejects, accepts and converts a delivered run into an evaluation case', OP
   };
   const rej = await review(r1.id, '退回', '2 星', 'deliverable-feedback-reject-dialog', 'rejected', fillRej);
   const rejShot = async (shot: string) => {
-    await u.visAll([u.txt('交付验收', true), u.txt('已退回', true).first()]);
+    await u.visAll([u.txt('验收记录', true), u.txt('已退回', true).first()]);
     await B.saveShot(app, shots, shot);
   };
   const baseFb = { output_path: 'feedback-report.md', created_by: bizId };
@@ -81,11 +89,18 @@ test('rejects, accepts and converts a delivered run into an evaluation case', OP
   const rejRows = r1Rows.filter((r) => r.decision === 'rejected');
   expect(rejRows.length === 1 && r1Rows.some((r) => r.id === rej.id)).toBe(true);
   await app.open(`/runs/${r1.id}`);
+  await u.tapTab(/^交付与验收/);
   await u.vis(u.btn('转为评测用例'));
   const evDlg = await u.openDlg('转为评测用例', '新建评估用例', undefined, 15_000);
   const createBtn = evDlg.getByRole('button', { name: '创建', exact: true });
   await createBtn.tap();
-  await u.vis(evDlg.getByText('期望答案需要人工填写。', { exact: true }), 15_000);
+  await u.visAll(
+    [
+      evDlg.getByText('不能为空，请填写后再保存', { exact: true }),
+      evDlg.getByText('请确认已人工核对期望答案。', { exact: true }),
+    ],
+    15_000,
+  );
   expect(await fx('evalCaseForFeedback', rej.id)).toBeNull();
   await evDlg.getByLabel(/^期望答案/).fill('42');
   await evDlg.getByLabel(/我已人工核对期望答案/).tap();
@@ -125,5 +140,6 @@ test('rejects, accepts and converts a delivered run into an evaluation case', OP
   expect(await fx('countEvalCases', agentId)).toBe(2);
   await browser.setViewport({ width: 1200, height: 900 });
   await app.open(`/runs/${r1.id}`);
+  await u.tapTab(/^交付与验收/);
   await rejShot('deliverable-feedback-rejected-1200');
 });

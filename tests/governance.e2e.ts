@@ -52,9 +52,13 @@ test('governance 对象授权、预算拦截与离职交接', { session: 'admin'
     const skill = await as(alice, () => api.post<{ id: string }>('/api/skills', skBody, 201));
     skillId = skill.id;
     const skUrl = `/api/skills/${skill.id}`;
-    expect((await api.get<{ id: string }[]>('/api/skills', 200)).some((r) => r.id === skill.id)).toBe(true);
+    expect((await api.get<{ items: { id: string }[] }>('/api/skills', 200)).items.some((r) => r.id === skill.id)).toBe(
+      true,
+    );
     await as(bob, async () => {
-      expect((await api.get<{ id: string }[]>('/api/skills', 200)).some((r) => r.id === skill.id)).toBe(false);
+      expect(
+        (await api.get<{ items: { id: string }[] }>('/api/skills', 200)).items.some((r) => r.id === skill.id),
+      ).toBe(false);
       await api.get(skUrl, 404);
     });
     await as(charlie, () => api.get('/api/skills', 403));
@@ -134,8 +138,8 @@ test('governance 告警回读、成本汇总与页面冒烟', OPT2, async ({ app
   await u.vis(u.h1('治理'), 60_000);
   const tabs = [
     ['成本', () => screen.getByRole('radio', { name: '按人', exact: true })],
-    ['预算', () => u.btn('新建预算', true)],
-    ['部门', () => u.btn('新建部门', true)],
+    ['预算', () => u.btn('新建预算', true).first()],
+    ['部门', () => u.btn('新建部门', true).first()],
     ['授权', () => u.txt('先选择一个资源', true)],
     ['交接', () => u.txt('1. 选择离职账户', true)],
     ['告警', () => u.btn('保存设置', true)],

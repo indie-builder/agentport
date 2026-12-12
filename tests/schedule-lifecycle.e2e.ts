@@ -10,14 +10,18 @@ await requireExecutionStack();
 type Sched = { id: string; timezone: string; description: string; nextDueAt: string | null };
 type SRun = { id: string; status: string; error: string | null; scheduleId?: string | null };
 const [fx, SC] = [B.fixtureFor('schedules'), '/api/schedules'];
-function cronAhead(timeZone: string, mins = 2) {
-  const expected = new Date(Date.now() + mins * 60_000);
-  expected.setUTCSeconds(0, 0);
+function cronAt(timeZone: string, expected: Date) {
   const fmt = new Intl.DateTimeFormat('en-US', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const parts = fmt.formatToParts(expected);
   const [h, m] = ['hour', 'minute'].map((t) => Number(parts.find((p) => p.type === t)?.value));
   if (!Number.isInteger(h) || !Number.isInteger(m)) throw new Error(`无法解析 ${timeZone} 时/分`);
   return { cron: `${m} ${h} * * *`, expected, hhmm: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}` };
+}
+function nextTriggerMinute(minLeadMs = 15_000) {
+  const expected = new Date(Date.now() + minLeadMs);
+  expected.setUTCSeconds(0, 0);
+  expected.setUTCMinutes(expected.getUTCMinutes() + 1);
+  return expected;
 }
 const NAME = 'schedule lifecycle: timezone firing, catch-up, failure notification and retry';
 test(NAME, { session: 'admin', timeout: 900_000 }, async ({ app, screen, browser }) => {
@@ -35,10 +39,13 @@ test(NAME, { session: 'admin', timeout: 900_000 }, async ({ app, screen, browser
     return r;
   };
   try {
-    const ny = cronAhead('America/New_York');
+    const target = nextTriggerMinute();
+    const [ny, sh] = [cronAt('America/New_York', target), cronAt('Asia/Shanghai', target)];
     const first = await mk(`E2E 纽约 ${s}`, 'America/New_York', ny.cron, `E2E schedule New York ${s}`);
-    const expDue = ny.expected.toISOString();
+    const second = await mk(`E2E 上海 ${s}`, 'Asia/Shanghai', sh.cron, `E2E-CHANNEL-FAIL 定时失败 ${s}`);
+    const expDue = target.toISOString();
     expect(first).toMatchObject({ nextDueAt: expDue, timezone: 'America/New_York', description: `每天 ${ny.hhmm}` });
+    expect(second).toMatchObject({ nextDueAt: expDue, timezone: 'Asia/Shanghai', description: `每天 ${sh.hhmm}` });
     const run1 = await B.waitUntil('纽约定时运行成功', 240_000, async () => {
       const rs = await runsOf(first.id);
       const bad = rs.find((r) => r.status === 'failed' || r.status === 'timeout');
@@ -57,11 +64,8 @@ test(NAME, { session: 'admin', timeout: 900_000 }, async ({ app, screen, browser
     await B.waitUntil('补跑运行成功', 240_000, twoOk);
     await B.sleep(4_000);
     expect(await fx('countScheduleRuns', first.id)).toBe(2);
-    const sh = cronAhead('Asia/Shanghai');
-    const second = await mk(`E2E 上海 ${s}`, 'Asia/Shanghai', sh.cron, `E2E-CHANNEL-FAIL 定时失败 ${s}`);
-    expect(second.nextDueAt).toBe(sh.expected.toISOString());
     const findFail = () => runsOf(second.id).then((rs) => rs.find((r) => r.status === 'failed') ?? null);
-    const failed = await B.waitUntil('定时运行失败', 600_000, findFail);
+    const failed = await B.waitUntil('定时运行失败', 180_000, findFail);
     expect(typeof failed.error === 'string' && failed.error !== '').toBe(true);
     type Note = { kind: string; link: string; createdAt: string };
     const isFail = (x: Note) => x.kind === 'schedule_failed' && x.link === '/schedules' && x.createdAt >= startedAt;

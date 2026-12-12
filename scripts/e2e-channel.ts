@@ -189,25 +189,25 @@ function startFakeAnthropic(port: number): FakeModel {
         }
     }
     if (prompt.includes('E2E-CHANNEL-FAIL')) {
-      messageRequests.push({ at: Date.now(), path: p, prompt, reply: 'E2E-CHANNEL-FAIL injected 500' });
-      return jRes(500, {
+      messageRequests.push({ at: Date.now(), path: p, prompt, reply: 'E2E-CHANNEL-FAIL injected 400' });
+      return jRes(400, {
         type: 'error',
-        error: { type: 'api_error', message: 'E2E-CHANNEL-FAIL injected upstream failure' },
+        error: { type: 'invalid_request_error', message: 'E2E-CHANNEL-FAIL injected upstream failure' },
       });
     }
     const conv = convParts.join('\n');
-    const trimP = prompt.trimStart();
+    const trimP = prompt.replace(/^(?:\s*<system-reminder>[\s\S]*?<\/system-reminder>\s*)+/, '').trimStart();
     let fb: { text: string; content: string } | null = null;
     const isFb = trimP.startsWith(es.FEEDBACK_BAD_MARKER) || trimP.startsWith(es.FEEDBACK_GOOD_MARKER);
     if (isFb && (hasAsst || tools.some((x) => x.name === 'Write'))) {
-      if (prompt.includes(es.FEEDBACK_GOOD_MARKER)) fb = fbFixed;
+      if (trimP.includes(es.FEEDBACK_GOOD_MARKER)) fb = fbFixed;
       else {
         if (!hasAsst) {
-          const c = (fbCounts.get(prompt) ?? 0) + 1;
-          fbCounts.set(prompt, c);
-          fbVersions.set(prompt, c === 1 ? fbInit : fbFixed);
+          const c = (fbCounts.get(trimP) ?? 0) + 1;
+          fbCounts.set(trimP, c);
+          fbVersions.set(trimP, c === 1 ? fbInit : fbFixed);
         }
-        fb = fbVersions.get(prompt) ?? fbInit;
+        fb = fbVersions.get(trimP) ?? fbInit;
       }
     }
     const attHit = conv.includes('E2E-CHANNEL-ATTACH') ? findPrompt(msgs, 'E2E-CHANNEL-ATTACH') : null;
