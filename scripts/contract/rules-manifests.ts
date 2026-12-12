@@ -7,6 +7,12 @@ import type { ContractContext, RuleModule } from './context.js';
 const allowedTrustedDeps = new Set(['esbuild', 'msgpackr-extract']);
 const node24Re = /^(?:[\^~]?24(?:\.(?:\d+(?:\.(?:\d+|x|X|\*))?|x|X|\*))?|>=24(?:\.\d+){0,2}\s+<25(?:\.0){0,2})$/;
 const exactSemverRe = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const coupledCatalogFamilies: readonly (readonly [string, readonly string[]])[] = [
+  ['@orpc/*', ['@orpc/contract', '@orpc/openapi', '@orpc/server', '@orpc/zod', '@orpc/client', '@orpc/openapi-client']],
+  ['@modelcontextprotocol/*', ['@modelcontextprotocol/client', '@modelcontextprotocol/server']],
+  ['@openuidev/{lang-core,react-lang}', ['@openuidev/lang-core', '@openuidev/react-lang']],
+];
+const coupledCatalogDeps = new Set(coupledCatalogFamilies.flatMap(([, members]) => members));
 const dockerNodeRe = /^\s*FROM\s+(?:--\S+\s+)*(?:[^\s/]+\/)*node(?::|@|\s|$)/i;
 const dockerNode24Re = /^\s*FROM\s+(?:--\S+\s+)*(?:[^\s/]+\/)*node:24(?:\.\d+)*(?:-|\s|@|$)/i;
 const depFields = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
@@ -62,6 +68,17 @@ function checkManifests(ctx: ContractContext): void {
           report('ui-sdk-exact-catalog-pin', `package.json: catalog["${n}"] 须精确 semver`);
       if (typeof cVer === 'string' && typeof rVer === 'string' && cVer !== rVer)
         report('ui-sdk-exact-catalog-pin', 'package.json: @ui-sdk/core 与 @ui-sdk/react 版本须一致');
+      for (const [family, members] of coupledCatalogFamilies) {
+        const vers = new Set<string>();
+        for (const dep of members) {
+          const v = rootCat[dep];
+          if (typeof v !== 'string' || !exactSemverRe.test(v))
+            report('catalog-shared-deps', `package.json: catalog["${dep}"] 须精确 semver（${family} 家族）`);
+          else vers.add(v);
+        }
+        if (vers.size > 1)
+          report('catalog-shared-deps', `package.json: ${family} 家族 catalog 版本须一致（${[...vers].join(', ')}）`);
+      }
       if (Array.isArray(m.trustedDependencies))
         for (const d of m.trustedDependencies)
           if (typeof d !== 'string' || !allowedTrustedDeps.has(d))
@@ -72,6 +89,8 @@ function checkManifests(ctx: ContractContext): void {
       for (const [dep, ver] of Object.entries(m[field] ?? {})) {
         if (dep.startsWith('@ui-sdk/') && ver !== 'catalog:')
           report('ui-sdk-exact-catalog-pin', `${rel}: ${field}["${dep}"] 须用 "catalog:"`);
+        if (coupledCatalogDeps.has(dep) && ver !== 'catalog:')
+          report('catalog-shared-deps', `${rel}: ${field}["${dep}"] 须用 "catalog:"`);
         if (typeof ver !== 'string' || !ver.startsWith('workspace:'))
           shared.set(dep, [...(shared.get(dep) ?? []), { pkgDir: name, pkgPath: rel, field, version: ver }]);
       }

@@ -124,20 +124,20 @@ export function AgentsPage() {
     ...(favoriteOnly ? { favorite: 'true' as const } : {}),
     ...(sort === 'name' || sort === 'recent' ? { sort } : {}),
   });
+  const [pendingImport, setPendingImport] = useState<File | null>(null);
   const [agentTags, favorite, archive, restore, remove, runtimeEnvs] = [
     Q.useAgentTags(),
     Q.useSetAgentFavorite(),
     Q.useArchiveAgent(),
     Q.useRestoreAgent(),
     Q.useDeleteAgent(),
-    Q.useRuntimeEnvironments(),
+    Q.useRuntimeEnvironments(pendingImport !== null),
   ];
-  Q.useDrainPages(runtimeEnvs);
+  Q.useDrainPages(runtimeEnvs, pendingImport !== null);
 
   const [createRole, setCreateRole] = useState<S.AgentInput['role'] | null>(null);
   const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
   const [importing, setImporting] = useState(false);
-  const [pendingImport, setPendingImport] = useState<File | null>(null);
   const [pendingFavs, setPendingFavs] = useState<Set<string>>(() => new Set());
   const [badgeId, setBadgeId] = useState<string | null>(null);
   const [importCtrl] = useState(createFileInputController);

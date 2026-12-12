@@ -1,3 +1,10 @@
+import {
+  elementScroll,
+  observeElementOffset,
+  observeElementRect,
+  type VirtualItem,
+  Virtualizer,
+} from '@tanstack/react-virtual';
 import { createFocusRecovery, createRovingFocus, definePrimitive, selects } from '@ui-sdk/core';
 import { createParts } from '@ui-sdk/react/primitive';
 import {
@@ -10,7 +17,21 @@ import {
   Columns3,
   GripVertical,
 } from 'lucide-react';
-import { type CSSProperties, Fragment, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  Fragment,
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
+import { flushSync } from 'react-dom';
 
 import { cn } from '../lib/cn.js';
 import { readJsonStorage, writeStorage } from '../lib/storage.js';
@@ -135,6 +156,73 @@ function reorderColumns(columns: { id: string; locked?: boolean }[], from: numbe
   return columns.map((c) => (c.locked ? c.id : (next[i++] ?? c.id)));
 }
 
+const VIRTUALIZE_THRESHOLD = 100;
+const ROW_ESTIMATE_PX = 56;
+const SCROLL_OVERFLOW_RE = /^(?:auto|scroll|overlay)$/;
+
+function findScrollParent(el: Element | null): HTMLElement | null {
+  let cur = el?.parentElement ?? null;
+  while (cur) {
+    if (SCROLL_OVERFLOW_RE.test(getComputedStyle(cur).overflowY)) return cur;
+    cur = cur.parentElement;
+  }
+  return document.scrollingElement instanceof HTMLElement ? document.scrollingElement : null;
+}
+
+const EMPTY_VIRTUAL_ITEMS: VirtualItem[] = [];
+
+function useRowVirtualizer(options: {
+  count: number;
+  getScrollElement: () => HTMLElement | null;
+  estimateSize: () => number;
+  getItemKey: (index: number) => string;
+  measureElement: (el: Element) => number;
+  scrollMargin: number;
+  enabled: boolean;
+}) {
+  const [, rerender] = useReducer((x: number) => x + 1, 0);
+  const measuringRef = useRef(false);
+  const resolved = {
+    ...options,
+    observeElementRect,
+    observeElementOffset,
+    scrollToFn: elementScroll,
+    initialRect: { width: 1000, height: 800 },
+    overscan: 8,
+    onChange: (_inst: Virtualizer<HTMLElement, Element>, sync: boolean) => {
+      if (sync && !measuringRef.current) flushSync(rerender);
+      else rerender();
+    },
+  };
+  const [instance] = useState(() => {
+    const v = new Virtualizer(resolved);
+    const origMeasure = v.measureElement;
+    v.measureElement = (node) => {
+      measuringRef.current = true;
+      try {
+        origMeasure(node);
+      } finally {
+        measuringRef.current = false;
+      }
+    };
+    return v;
+  });
+  instance.setOptions(resolved);
+  useLayoutEffect(() => instance._didMount(), [instance]);
+  useLayoutEffect(() => instance._willUpdate());
+  return {
+    virtualItems: options.enabled ? instance.getVirtualItems() : EMPTY_VIRTUAL_ITEMS,
+    totalSize: options.enabled ? instance.getTotalSize() : 0,
+    scrollMargin: instance.options.scrollMargin,
+    measureElement: instance.measureElement,
+    measure: useCallback(() => instance.measure(), [instance]),
+    scrollToIndex: useCallback(
+      (index: number, opts?: { align?: 'start' | 'end' | 'center' | 'auto' }) => instance.scrollToIndex(index, opts),
+      [instance],
+    ),
+  };
+}
+
 const fallbackCell = (row: unknown, id: string): string => {
   const v = (row as Record<string, unknown>)[id];
   if (typeof v === 'string') return v;
@@ -179,8 +267,12 @@ export function DataTable<T>({
   const [prefs, setPrefs] = useState(() => readPrefs(storageKey, columns));
   const [sorting, setSorting] = useState<SortingState>(initialSorting);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [mountedExpanded, setMountedExpanded] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
+  const tbodyRef = useRef<HTMLTableSectionElement>(null);
+  const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
   const sourceById = useMemo(() => new Map(columns.map((c) => [c.id, c])), [columns]);
 
   useEffect(() => {
@@ -251,6 +343,184 @@ export function DataTable<T>({
     setPrefs((p) => ({ ...p, visibility: { ...p.visibility, [id]: p.visibility[id] === false } }));
 
   const hasRowInteraction = Boolean(renderExpanded ?? onRowClick);
+  const virtualized = !loading && sortedRows.length > VIRTUALIZE_THRESHOLD;
+
+  useLayoutEffect(() => {
+    if (!virtualized || !tbodyRef.current) return;
+    const parent = findScrollParent(tbodyRef.current);
+    setScrollEl((prev) => (prev === parent ? prev : parent));
+    if (!parent) return;
+    const parentTop =
+      parent === document.scrollingElement || parent === document.documentElement
+        ? 0
+        : parent.getBoundingClientRect().top;
+    const nextMargin = Math.max(
+      0,
+      Math.round(tbodyRef.current.getBoundingClientRect().top - parentTop + parent.scrollTop),
+    );
+    setScrollMargin((prev) => (prev === nextMargin ? prev : nextMargin));
+  }, [virtualized, sortedRows.length, visible.length, expanded]);
+
+  const getScrollElement = useCallback(() => scrollEl, [scrollEl]);
+  const estimateSize = useCallback(() => ROW_ESTIMATE_PX, []);
+  const getItemKey = useCallback((index: number) => rowKey(sortedRows[index] as T), [rowKey, sortedRows]);
+  const measureElement = useCallback((el: Element) => {
+    const base = el.getBoundingClientRect().height;
+    const next = el.nextElementSibling;
+    const extra = next?.hasAttribute('data-expanded-row') ? next.getBoundingClientRect().height : 0;
+    return base + extra;
+  }, []);
+  const virtualizer = useRowVirtualizer({
+    count: virtualized ? sortedRows.length : 0,
+    getScrollElement,
+    estimateSize,
+    getItemKey,
+    measureElement,
+    scrollMargin,
+    enabled: virtualized,
+  });
+
+  const { measure: measureVirtualizer } = virtualizer;
+  useEffect(() => {
+    if (virtualized) measureVirtualizer();
+  }, [virtualized, measureVirtualizer, expanded, mountedExpanded, visible.length]);
+
+  const handleVirtualKeyDown = (e: KeyboardEvent<HTMLTableSectionElement>) => {
+    if (!virtualized || (e.key !== 'Home' && e.key !== 'End')) return;
+    if (!(e.target instanceof HTMLElement) || !e.target.matches('button[data-row]')) return;
+    const targetIndex = e.key === 'Home' ? 0 : sortedRows.length - 1;
+    if (targetIndex < 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    virtualizer.scrollToIndex(targetIndex, { align: e.key === 'Home' ? 'start' : 'end' });
+    requestAnimationFrame(() => {
+      tbodyRef.current?.querySelector<HTMLButtonElement>(`button[data-row][data-row-index="${targetIndex}"]`)?.focus();
+    });
+  };
+
+  const virtualItems = virtualizer.virtualItems;
+  const topPad =
+    virtualized && virtualItems.length > 0 ? Math.max(0, (virtualItems[0]?.start ?? 0) - virtualizer.scrollMargin) : 0;
+  const bottomPad =
+    virtualized && virtualItems.length > 0
+      ? Math.max(0, virtualizer.totalSize - ((virtualItems.at(-1)?.end ?? 0) - virtualizer.scrollMargin))
+      : 0;
+
+  const renderDataRow = (row: T, rowIndex: number) => {
+    const key = rowKey(row);
+    const expandable = Boolean(renderExpanded) && (canExpand ? canExpand(row) : true);
+    const isOpen = expandable && expanded === key;
+    const mountExpanded = expandable && (isOpen || mountedExpanded === key);
+    const exp = mountExpanded ? (renderExpanded?.(row) ?? null) : null;
+    const interactive = (rowInteractive?.(row) ?? true) && (expandable || Boolean(onRowClick));
+    const panelId = `${tableId}-row-panel-${key}`;
+    return (
+      <Fragment key={key}>
+        <TableRow
+          role="row"
+          variant="grid"
+          active={isOpen}
+          deferred={!virtualized && sortedRows.length > 30 && !isOpen}
+          {...(virtualized
+            ? { ref: virtualizer.measureElement, 'data-index': rowIndex, 'aria-rowindex': rowIndex + 2 }
+            : {})}
+          onClick={
+            interactive
+              ? (e) => {
+                  const t = e.target as Element;
+                  if (!e.currentTarget.contains(t)) return;
+                  const ctrl = t.closest(
+                    'a, button, input, select, textarea, label, [role="button"], [role="checkbox"], [contenteditable], [tabindex]',
+                  );
+                  if (ctrl && e.currentTarget.contains(ctrl)) return;
+                  e.currentTarget.querySelector<HTMLButtonElement>('button[data-row]')?.click();
+                }
+              : undefined
+          }
+          className={cn(
+            'grid min-h-14 w-full grid-cols-(--table-cols) items-start text-left',
+            interactive ? 'cursor-pointer' : 'cursor-default',
+          )}
+          style={colStyle}
+        >
+          {visible.map((c, idx) => (
+            <TableCell
+              key={c.id}
+              role="cell"
+              className={cn(
+                'min-w-0 px-0 py-2 whitespace-normal wrap-anywhere [&_.truncate]:overflow-visible [&_.truncate]:whitespace-normal [&_.truncate]:text-clip',
+                c.numeric && 'text-right font-mono tabular-nums text-muted-foreground',
+                c.align === 'end' && 'text-right',
+              )}
+            >
+              <div className={cn(idx === 0 && interactive && 'flex items-center gap-1')}>
+                {idx === 0 && interactive && (
+                  <DataTableRowTrigger
+                    value={key}
+                    index={rowIndex}
+                    data-row=""
+                    data-row-index={rowIndex}
+                    data-variant="ghost"
+                    data-size="icon-sm"
+                    className={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
+                    aria-label={`${expandable ? (isOpen ? '收起' : '展开') : '打开'} ${rowLabel?.(row) ?? key}`}
+                    aria-expanded={expandable ? isOpen : undefined}
+                    aria-controls={isOpen ? panelId : undefined}
+                    onClick={(e) => {
+                      if (expandable) {
+                        if (isOpen) {
+                          setExpanded(null);
+                        } else {
+                          setExpanded(key);
+                          setMountedExpanded(key);
+                        }
+                      }
+                      onRowClick?.(row, e.currentTarget);
+                    }}
+                  >
+                    {expandable ? (
+                      isOpen ? (
+                        <ChevronDown aria-hidden="true" />
+                      ) : (
+                        <ChevronRight aria-hidden="true" />
+                      )
+                    ) : (
+                      <ArrowUpRight aria-hidden="true" />
+                    )}
+                  </DataTableRowTrigger>
+                )}
+                <div className="min-w-0">{c.cell ? c.cell(row) : fallbackCell(row, c.id)}</div>
+              </div>
+            </TableCell>
+          ))}
+          <TableCell role="cell" className="min-w-0 p-0" />
+        </TableRow>
+        {mountExpanded && (
+          <TableRow
+            role="row"
+            hover="none"
+            bordered={isOpen}
+            aria-hidden={isOpen ? undefined : true}
+            data-expanded-row=""
+            className="block"
+          >
+            <TableCell id={panelId} role="cell" colSpan={visible.length + 1} className="block p-0 whitespace-normal">
+              <Collapsible
+                open={isOpen}
+                onOpenChangeComplete={(open) => {
+                  if (!open) setMountedExpanded((cur) => (cur === key ? null : cur));
+                }}
+              >
+                <CollapsibleContent animated>
+                  {exp !== null && <div className={hasRowInteraction ? 'py-4 pl-10 pr-3' : 'px-3 py-4'}>{exp}</div>}
+                </CollapsibleContent>
+              </Collapsible>
+            </TableCell>
+          </TableRow>
+        )}
+      </Fragment>
+    );
+  };
   const hiddenSet = new Set(
     Object.entries(prefs.visibility)
       .filter(([, v]) => !v)
@@ -274,6 +544,7 @@ export function DataTable<T>({
         role="table"
         aria-label={label}
         aria-busy={loading}
+        {...(virtualized ? { 'aria-rowcount': sortedRows.length + 1 } : {})}
         className="block min-w-(--table-min-w)"
         style={{ '--table-min-w': `${minWidth}px` } as CSSProperties}
       >
@@ -424,7 +695,7 @@ export function DataTable<T>({
           </TableRow>
         </TableHeader>
         <DataTableRows>
-          <TableBody role="rowgroup" className="block">
+          <TableBody ref={tbodyRef} role="rowgroup" onKeyDownCapture={handleVirtualKeyDown} className="block">
             {loading && rows.length === 0 ? (
               Array.from({ length: 5 }, (_, i) => `sk-${i}`).map((k) => (
                 <TableRow key={k} role="row" hover="none" className="block">
@@ -443,111 +714,28 @@ export function DataTable<T>({
                   )}
                 </TableCell>
               </TableRow>
+            ) : virtualized ? (
+              <>
+                {topPad > 0 && (
+                  <tr
+                    aria-hidden="true"
+                    role="presentation"
+                    className="block h-(--vt-h)"
+                    style={{ '--vt-h': `${topPad}px` } as CSSProperties}
+                  />
+                )}
+                {virtualItems.map((vItem) => renderDataRow(sortedRows[vItem.index] as T, vItem.index))}
+                {bottomPad > 0 && (
+                  <tr
+                    aria-hidden="true"
+                    role="presentation"
+                    className="block h-(--vt-h)"
+                    style={{ '--vt-h': `${bottomPad}px` } as CSSProperties}
+                  />
+                )}
+              </>
             ) : (
-              sortedRows.map((row, rowIndex) => {
-                const key = rowKey(row);
-                const expandable = Boolean(renderExpanded) && (canExpand ? canExpand(row) : true);
-                const isOpen = expandable && expanded === key;
-                const exp = isOpen ? (renderExpanded?.(row) ?? null) : null;
-                const interactive = (rowInteractive?.(row) ?? true) && (expandable || Boolean(onRowClick));
-                const panelId = `${tableId}-row-panel-${key}`;
-                return (
-                  <Fragment key={key}>
-                    <TableRow
-                      role="row"
-                      variant="grid"
-                      active={isOpen}
-                      deferred={sortedRows.length > 30 && !isOpen}
-                      onClick={
-                        interactive
-                          ? (e) => {
-                              const t = e.target as Element;
-                              if (!e.currentTarget.contains(t)) return;
-                              const ctrl = t.closest(
-                                'a, button, input, select, textarea, label, [role="button"], [role="checkbox"], [contenteditable], [tabindex]',
-                              );
-                              if (ctrl && e.currentTarget.contains(ctrl)) return;
-                              e.currentTarget.querySelector<HTMLButtonElement>('button[data-row]')?.click();
-                            }
-                          : undefined
-                      }
-                      className={cn(
-                        'grid min-h-14 w-full grid-cols-(--table-cols) items-start text-left',
-                        interactive ? 'cursor-pointer' : 'cursor-default',
-                      )}
-                      style={colStyle}
-                    >
-                      {visible.map((c, idx) => (
-                        <TableCell
-                          key={c.id}
-                          role="cell"
-                          className={cn(
-                            'min-w-0 px-0 py-2 whitespace-normal wrap-anywhere [&_.truncate]:overflow-visible [&_.truncate]:whitespace-normal [&_.truncate]:text-clip',
-                            c.numeric && 'text-right font-mono tabular-nums text-muted-foreground',
-                            c.align === 'end' && 'text-right',
-                          )}
-                        >
-                          <div className={cn(idx === 0 && interactive && 'flex items-center gap-1')}>
-                            {idx === 0 && interactive && (
-                              <DataTableRowTrigger
-                                value={key}
-                                index={rowIndex}
-                                data-row=""
-                                data-variant="ghost"
-                                data-size="icon-sm"
-                                className={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
-                                aria-label={`${expandable ? (isOpen ? '收起' : '展开') : '打开'} ${rowLabel?.(row) ?? key}`}
-                                aria-expanded={expandable ? isOpen : undefined}
-                                aria-controls={expandable ? panelId : undefined}
-                                onClick={(e) => {
-                                  if (expandable) setExpanded(isOpen ? null : key);
-                                  onRowClick?.(row, e.currentTarget);
-                                }}
-                              >
-                                {expandable ? (
-                                  isOpen ? (
-                                    <ChevronDown aria-hidden="true" />
-                                  ) : (
-                                    <ChevronRight aria-hidden="true" />
-                                  )
-                                ) : (
-                                  <ArrowUpRight aria-hidden="true" />
-                                )}
-                              </DataTableRowTrigger>
-                            )}
-                            <div className="min-w-0">{c.cell ? c.cell(row) : fallbackCell(row, c.id)}</div>
-                          </div>
-                        </TableCell>
-                      ))}
-                      <TableCell role="cell" className="min-w-0 p-0" />
-                    </TableRow>
-                    {expandable && (
-                      <TableRow
-                        role="row"
-                        hover="none"
-                        bordered={isOpen}
-                        aria-hidden={isOpen ? undefined : true}
-                        className="block"
-                      >
-                        <TableCell
-                          id={panelId}
-                          role="cell"
-                          colSpan={visible.length + 1}
-                          className="block p-0 whitespace-normal"
-                        >
-                          <Collapsible open={isOpen}>
-                            <CollapsibleContent animated>
-                              {exp !== null && (
-                                <div className={hasRowInteraction ? 'py-4 pl-10 pr-3' : 'px-3 py-4'}>{exp}</div>
-                              )}
-                            </CollapsibleContent>
-                          </Collapsible>
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </Fragment>
-                );
-              })
+              sortedRows.map((row, rowIndex) => renderDataRow(row, rowIndex))
             )}
           </TableBody>
         </DataTableRows>

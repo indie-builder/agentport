@@ -4,8 +4,6 @@
     "lib": ["esnext", "dom", "dom.iterable"],
     "noEmit": true,
     "composite": false,
-    "incremental": true,
-    "tsBuildInfoFile": "./.cache/tsc/e2e.tsbuildinfo",
     "declaration": false,
     "declarationMap": false,
     "sourceMap": false,

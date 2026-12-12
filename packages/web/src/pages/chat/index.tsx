@@ -251,9 +251,13 @@ function ChatWorkspace(p: {
       useChatStore.getState().setHistoryOpen(false);
     };
   }, []);
+  const composerEnabled = agentId === null || agent !== null;
   useEffect(() => {
-    if (!running && !hasItems) composerRef.current?.focus();
-  }, [running, hasItems]);
+    if (running || hasItems || !composerEnabled) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest('[role="dialog"], [role="alertdialog"]')) return;
+    composerRef.current?.focus();
+  }, [running, hasItems, composerEnabled]);
   useEffect(() => {
     if (useChatStore.getState().conversationId !== conversationId) resetWorkspace(conversationId);
   }, [conversationId, resetWorkspace]);
@@ -626,7 +630,7 @@ function ChatWorkspace(p: {
         )}
         <Composer
           agent={agent}
-          enabled={agentId === null || agent !== null}
+          enabled={composerEnabled}
           {...(agentUnavailable ? { placeholder: '所属专家不可用，无法继续发送' } : {})}
           send={stream.send}
           textareaRef={composerRef}

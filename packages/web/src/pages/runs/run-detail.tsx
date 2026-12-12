@@ -59,7 +59,7 @@ export function RunDetailPage() {
   const questions = Q.useRunQuestions(runId, active);
   const convId = run.data?.conversation.id ?? null;
   const outputs = Q.useConversationOutputs(convId, runId);
-  Q.useDrainPages(outputs);
+  Q.useDrainPages(outputs, (search.tab ?? 'trace') === 'delivery');
   Q.useRefetchWhenRunEnds(runId, isActiveRunStatus(status), Q.chatKeys.runOutputs(convId, runId));
 
   const [rerunMut, cancelMut, draftMut, approveMut, denyMut] = [

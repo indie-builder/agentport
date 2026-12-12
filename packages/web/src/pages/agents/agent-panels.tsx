@@ -550,10 +550,18 @@ export function DraftPreview(p: {
   servers: PreviewServerEntry[];
   skills: NonNullable<RenderInput['skills']>;
   subAgents: NonNullable<RenderInput['subAgents']>;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className="rounded-item border">
+    <Collapsible
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        p.onOpenChange?.(next);
+      }}
+      className="rounded-item border"
+    >
       <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-1.5 rounded-item px-3 py-2.5 text-sm text-muted-foreground transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <ChevronRight
           className={cn(

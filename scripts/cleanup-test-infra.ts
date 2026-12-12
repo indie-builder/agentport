@@ -6,6 +6,10 @@ import { loadTestEnv } from './test-env.js';
 
 const REDIS_RE = /^(?:backend_test|pace_visual)_redis_[0-9a-f]{16}$/;
 const LABELS = new Set(['agentport.test.ephemeral=1', 'agentport.test.reusable=1']);
+const EPHEMERAL_IMAGE_LABEL = 'agentport.test.ephemeral=1';
+const TEST_IMAGE_RE =
+  /^(?:agentport\/test-[a-z0-9._-]+:(?:ephemeral|test)-[a-z0-9._-]+|(?:backend_test|e2e_channel|pace_visual)_[a-z0-9._-]+:[a-z0-9._-]+)$/;
+const PROTECTED_IMAGE_RE = /^agentport\/(?:sandbox|api|worker|web):(?:dev|latest|v?\d+\.\d+\.\d+(?:[-+].*)?)$/;
 const DB_RE = /^(?:backend_test|e2e_channel|visual|pace_visual)_[a-z0-9_]+$/;
 const TPL_RE = /^backend_test_tpl_[0-9a-f]+$/;
 const USAGE = '用法: bun scripts/cleanup-test-infra.ts [--dry-run] [--all] [--max-age-minutes <n>] [-h|--help]';
@@ -91,6 +95,58 @@ async function cleanupDocker(opts: Opts, nowMs: number) {
   return s;
 }
 
+async function cleanupDockerImages(opts: Opts, nowMs: number) {
+  const s = newStats();
+  const [allRes, labeledRes] = await Promise.all([
+    docker(['images', '--no-trunc', '--format', '{{.ID}}\t{{.Repository}}:{{.Tag}}']),
+    docker(['images', '--filter', `label=${EPHEMERAL_IMAGE_LABEL}`, '--no-trunc', '--format', '{{.ID}}']),
+  ]);
+  if (allRes.code !== 0 || labeledRes.code !== 0) {
+    const err = firstLine(allRes.code !== 0 ? allRes.stderr : labeledRes.stderr);
+    return (console.info(`[docker-image] 跳过镜像清理（Docker 不可用）: ${err}`), s);
+  }
+  const labeledIds = new Set(
+    labeledRes.stdout
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean),
+  );
+  const refsById = new Map<string, string[]>();
+  for (const l of allRes.stdout.split('\n')) {
+    const [id = '', ref = ''] = l.trim().split('\t');
+    if (!id) continue;
+    const refs = refsById.get(id) ?? [];
+    if (ref && ref !== '<none>:<none>' && !refs.includes(ref)) refs.push(ref);
+    refsById.set(id, refs);
+  }
+  const cands: { id: string; label: string; targets: string[] }[] = [];
+  for (const [id, refs] of refsById) {
+    if (refs.some((r) => PROTECTED_IMAGE_RE.test(r))) continue;
+    const byLabel = labeledIds.has(id);
+    const byPrefix = refs.length > 0 && refs.every((r) => TEST_IMAGE_RE.test(r));
+    if (!byLabel && !byPrefix) continue;
+    const shortId = id.replace(/^sha256:/, '').slice(0, 12);
+    cands.push({ id, label: refs[0] ?? shortId, targets: refs.length > 0 ? refs : [id] });
+  }
+  s.matched = cands.length;
+  const created = new Map<string, number>();
+  if (cands.length && !opts.all) {
+    const ins = await docker(['image', 'inspect', '--format', '{{.Id}}\t{{.Created}}', ...cands.map((c) => c.id)]);
+    if (ins.code === 0)
+      for (const l of ins.stdout.split('\n')) {
+        const [raw = '', iso = ''] = l.trim().split('\t');
+        const ms = parseMs(iso);
+        if (raw && ms !== null) created.set(raw, ms);
+      }
+  }
+  const ctx = { tag: 'docker-image', noun: '镜像', opts, nowMs, s };
+  for (const c of cands)
+    await cleanItem(ctx, c.label, created.get(c.id) ?? null, null, () =>
+      docker(['rmi', ...c.targets]).then((r) => (r.code === 0 ? null : firstLine(r.stderr))),
+    );
+  return s;
+}
+
 async function cleanupPostgres(opts: Opts, nowMs: number) {
   const s = newStats();
   const url = process.env.DATABASE_URL?.trim();
@@ -154,12 +210,15 @@ const scope = opts.all ? '全部测试资源 (--all)' : `早于 ${opts.maxAgeMin
 console.info(
   `[cleanup-test-infra] ${opts.dryRun ? '预览模式 (--dry-run)' : '执行模式'} | 范围: ${scope}${envFile ? ` | env: ${envFile}` : ''}`,
 );
-const [d, p] = await Promise.all([cleanupDocker(opts, nowMs), cleanupPostgres(opts, nowMs)]);
+const [[d, img], p] = await Promise.all([
+  cleanupDocker(opts, nowMs).then(async (dc) => [dc, await cleanupDockerImages(opts, nowMs)] as const),
+  cleanupPostgres(opts, nowMs),
+]);
 const act = opts.dryRun ? '待清理' : '已清理';
 const fmt = (s: Stats) => `匹配 ${s.matched}（${act} ${s.removed}，跳过 ${s.skipped}，失败 ${s.failed}）`;
-console.info(`[cleanup-test-infra] 汇总: 容器${fmt(d)} | 数据库${fmt(p)}`);
+console.info(`[cleanup-test-infra] 汇总: 容器${fmt(d)} | 镜像${fmt(img)} | 数据库${fmt(p)}`);
 if (p.preservedTemplates > 0 && !opts.all)
   console.info(
     `[cleanup-test-infra] 已保留 ${p.preservedTemplates} 个模板缓存库 (backend_test_tpl_*)；如需一并清理请追加 --all。`,
   );
-if (d.failed > 0 || p.failed > 0) process.exitCode = 1;
+if (d.failed > 0 || img.failed > 0 || p.failed > 0) process.exitCode = 1;
