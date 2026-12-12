@@ -106,7 +106,10 @@ export const createApiToken = (db: Database, i: TokCreate) =>
 export const revokeApiToken = (db: Database, biz: string, id: string) =>
   C.updateExists(db, tok, { revokedAt: new Date(), updatedAt: new Date() }, ...tokOwn(id, biz), isNull(tok.revokedAt));
 export const touchApiToken = async (db: Database, id: string) => {
-  await db.update(tok).set({ lastUsedAt: new Date() }).where(eq(tok.id, id));
+  await db
+    .update(tok)
+    .set({ lastUsedAt: sql`now()` })
+    .where(and(eq(tok.id, id), or(isNull(tok.lastUsedAt), sql`${tok.lastUsedAt} < now() - interval '60 seconds'`)));
 };
 export const getApiTokenByHash = async (db: DbHandle, hash: string) => {
   const match = or(

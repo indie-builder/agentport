@@ -1,16 +1,17 @@
-import { mkdir, utimes } from 'node:fs/promises';
+import { mkdir, rm, utimes } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 import { knowledgeContract } from '@agentport/contract/knowledge';
 import * as C from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
-import { type Database, repo, type schema } from '@agentport/db';
+import { type Database, repo, schema, type Transaction } from '@agentport/db';
 import {
   knowledgeEnqueueOptions,
   type KnowledgeJobPayload,
   type PermissionId,
   type ResourceAccessLevel,
 } from '@agentport/shared';
+import { eq } from 'drizzle-orm';
 
 import { requireResource, requireUser } from '../../http/access.js';
 import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
@@ -162,8 +163,8 @@ export async function enqueue(
   return job;
 }
 
-export async function enqueueSourceSync(c: Ctx, sourceId: string) {
-  const created = await K.createSyncJob(c.db, sourceId);
+export async function enqueueSourceSync(c: Ctx, sourceId: string, audit?: Parameters<typeof K.createSyncJob>[2]) {
+  const created = await K.createSyncJob(c.db, sourceId, audit);
   if (created.status === 'not_found') notFound('来源');
   if (created.status === 'not_active') conf('来源未启用，无法同步');
   if (created.status === 'in_progress') conf('该来源已有同步任务在进行中');
@@ -171,7 +172,26 @@ export async function enqueueSourceSync(c: Ctx, sourceId: string) {
   return created;
 }
 
-export async function storeBlob(dir: string, data: Uint8Array) {
+export async function lockBaseForQuotaTx(tx: Transaction, baseId: string): Promise<void> {
+  const B = schema.knowledgeBases;
+  const [base] = await tx.select({ id: B.id }).from(B).where(eq(B.id, baseId)).limit(1).for('update');
+  if (!base) notFound('知识库');
+}
+
+export async function withTrackedCleanup<T>(run: (track: (path: string) => void) => Promise<T>): Promise<T> {
+  const createdPaths: string[] = [];
+  const track = (path: string) => {
+    createdPaths.push(path);
+  };
+  try {
+    return await run(track);
+  } catch (err) {
+    await Promise.all(createdPaths.map((p) => rm(p, { recursive: true, force: true }).catch(() => undefined)));
+    throw err;
+  }
+}
+
+export async function storeBlob(dir: string, data: Uint8Array): Promise<string> {
   const sha = C.sha256Hex(data);
   await C.writeKnowledgeBlob(dir, sha, data);
   return sha;
@@ -209,6 +229,8 @@ export async function ingestNewDocument(
   await repo.governance.assertKnowledgeDocumentQuota(c.db, i.baseId);
   const sha = await storeBlob(c.config.KNOWLEDGE_DIR, i.data);
   const { doc, job } = await c.db.transaction(async (tx) => {
+    await lockBaseForQuotaTx(tx, i.baseId);
+    await repo.governance.assertKnowledgeDocumentQuota(tx, i.baseId);
     const doc = await K.createDocument(tx, {
       baseId: i.baseId,
       folderId: i.folderId,

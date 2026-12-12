@@ -6,7 +6,7 @@ import {
 } from '@agentport/shared';
 import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 
-import type { Database, Transaction } from '../client.js';
+import type { Database, DbHandle, Transaction } from '../client.js';
 import * as S from '../schema.js';
 import * as C from './crud.js';
 import * as KB from './knowledge-bases.js';
@@ -54,7 +54,7 @@ type FaqImportBase = { baseId: string; importBatchId: string; audit?: AuditEntry
 type FaqTxCtx = { tx: Transaction; base: typeof kb.$inferSelect; faqDocs: DocRow[]; docById: Map<string, DocRow> };
 
 const faqTx = <T>(
-  db: Database,
+  db: DbHandle,
   base: FaqImportBase,
   inactiveMsg: string,
   fn: (ctx: FaqTxCtx) => Promise<T>,
@@ -109,7 +109,7 @@ const assertFaqStatesMatch = (
   );
 
 export const saveFaqImportDrafts = (
-  db: Database,
+  db: DbHandle,
   i: FaqImportBase & {
     mode: KnowledgeFaqImportMode;
     expectedState: KnowledgeFaqImportState[];

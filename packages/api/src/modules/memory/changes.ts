@@ -8,8 +8,9 @@ import type { RequestContext as Ctx } from '../../http/context.js';
 import * as MF from './memory-files.js';
 
 const P_LIM = `个人偏好最多 ${S.PERSONAL_MEMORY_MAX_CHARS} 个字符，请精简后保存`;
-const [STALE, PENDING, IDX] = [
+const [STALE, MANUAL_STALE, PENDING, IDX] = [
   '目标内容在审核后已被修改，请重新生成',
+  '目标内容已被修改，请刷新后重试',
   '存在未完成的记忆写入，请先重试原操作或重新生成',
   S.INDEX_FILE_NAME,
 ];
@@ -21,10 +22,11 @@ type Log = { warn(obj: unknown, msg?: string): void };
 type Extra = { id?: string; rev?: string | null; revOf?: string | null };
 type Ins = Parameters<typeof mem.insertChange>[1];
 type State = { content: string | null; globs: string | null; index: Snap['index']; revision?: number };
+type BeforeOpt = { before?: Snap; beforeContent?: never } | { before?: never; beforeContent?: string | null };
 type Base = Record<'workspacesDir' | 'businessId', string> &
-  Partial<Record<'sourceReviewRunId' | 'reversesChangeId', string | null>> & {
+  Partial<Record<'sourceReviewRunId' | 'reversesChangeId', string | null>> &
+  BeforeOpt & {
     target: Tgt;
-    before?: Snap;
     logger?: Log;
   };
 type WriteInput = Base & ({ after: Snap; manualContent?: never } | { after?: never; manualContent: string | null });
@@ -314,14 +316,17 @@ export async function writeMemoryTargetLocked(db: Db, inp: WriteInput) {
     const chg: string[] = [];
     if ((base.content ?? null) !== (after.content ?? null)) chg.push(t.name);
     if (t.name !== IDX && !eqI(base.index, after.index)) chg.push(IDX);
-    if (t.name !== IDX && cur.content === null && after.content !== null)
-      await assertTopicCapacity(db, root, slug, t.agentId);
-    if (mc !== undefined) assertLimits(t, after, mc === null ? [] : [IDX]);
+    if (inp.beforeContent !== undefined && (cur.content ?? null) !== inp.beforeContent) {
+      fail('CONFLICT_STALE', MANUAL_STALE);
+    }
     if (inp.before !== undefined) {
       if (inp.reversesChangeId !== undefined) {
         for (const n of chg) if (fOf(t, inp.before, n) !== fOf(t, cur, n)) cfl(S.MEMORY_ROLLBACK_STALE_MESSAGE);
       } else if (!eqS(cur, inp.before)) fail('CONFLICT_STALE', STALE);
     }
+    if (t.name !== IDX && cur.content === null && after.content !== null)
+      await assertTopicCapacity(db, root, slug, t.agentId);
+    if (mc !== undefined) assertLimits(t, after, mc === null ? [] : [IDX]);
     if (!chg.length) {
       if (inp.before === undefined) {
         const f = { agentId: t.agentId, kind: 'agent_memory' as const, name: t.name, limit: 1 };
@@ -361,6 +366,9 @@ export async function writeMemoryTargetLocked(db: Db, inp: WriteInput) {
       }
       throw error;
     }
+  }
+  if (inp.beforeContent !== undefined && (cur.content ?? null) !== inp.beforeContent) {
+    fail('CONFLICT_STALE', MANUAL_STALE);
   }
   if (inp.before !== undefined && !eqS(cur, inp.before)) fail('CONFLICT_STALE', STALE);
   if (eqS(cur, after)) return inp.before === undefined ? null : txRec(db, insOf(inp.before));

@@ -1,4 +1,4 @@
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import * as C from '@agentport/core';
@@ -106,15 +106,23 @@ async function assertNoConflict(db: Database, baseId: string, faq: S.KnowledgeFa
     )
       M.conf('FAQ 正向问已存在，请修改问题或答案');
 }
-async function buildArtifact(dir: string, docId: string, faq: S.KnowledgeFaq, title: string) {
+async function buildArtifact(
+  dir: string,
+  docId: string,
+  faq: S.KnowledgeFaq,
+  title: string,
+  track: (path: string) => void,
+  creating: boolean,
+) {
   const [id, md, json] = [newId('knowledgeVersion'), faqMd(faq), JSON.stringify(faq, null, 2)];
   const mdPath = C.knowledgeVersionMarkdownPath(dir, docId, id);
-  await M.storeBlob(dir, Buffer.from(json, 'utf8'));
+  const blobSha256 = await M.storeBlob(dir, Buffer.from(json, 'utf8'));
+  track(creating ? C.knowledgeDocumentDir(dir, docId) : C.knowledgeVersionDir(dir, docId, id));
   await mkdir(dirname(mdPath), { recursive: true });
   await Bun.write(mdPath, md);
   return {
     id,
-    blobSha256: C.sha256Hex(json),
+    blobSha256,
     markdownSha256: C.sha256Hex(md),
     originalFilename: `${title}.faq.json`,
     mimeType: 'application/json',
@@ -139,14 +147,13 @@ async function writeFaqVer(
     docPatch?: Parameters<typeof K.updateDocument>[2];
   },
 ) {
-  const [art, creating] = [
-    await buildArtifact(c.config.KNOWLEDGE_DIR, p.docId, p.faq, p.title),
-    p.createFolderId !== undefined,
-  ];
-  let job: Awaited<ReturnType<typeof M.createJob>>;
-  try {
-    job = await c.db.transaction(async (tx) => {
-      if (creating)
+  const creating = p.createFolderId !== undefined;
+  const job = await M.withTrackedCleanup(async (track) => {
+    const art = await buildArtifact(c.config.KNOWLEDGE_DIR, p.docId, p.faq, p.title, track, creating);
+    return c.db.transaction(async (tx) => {
+      if (creating) {
+        await M.lockBaseForQuotaTx(tx, p.base.id);
+        await repo.governance.assertKnowledgeDocumentQuota(tx, p.base.id);
         await K.createDocument(tx, {
           id: p.docId,
           baseId: p.base.id,
@@ -158,7 +165,7 @@ async function writeFaqVer(
           sizeBytes: Buffer.byteLength(JSON.stringify(p.faq), 'utf8'),
           metadata: { originalFilename: art.originalFilename },
         });
-      else if (p.docPatch && Object.keys(p.docPatch).length) await K.updateDocument(tx, p.docId, p.docPatch);
+      } else if (p.docPatch && Object.keys(p.docPatch).length) await K.updateDocument(tx, p.docId, p.docPatch);
       if (p.tags !== undefined)
         await K.setDocumentTags(
           tx,
@@ -189,13 +196,7 @@ async function writeFaqVer(
       await M.writeAuditTx(tx, c, p.action, p.docId, { title: p.title, question: p.faq.question });
       return j;
     });
-  } catch (err) {
-    const dir = creating
-      ? C.knowledgeDocumentDir(c.config.KNOWLEDGE_DIR, p.docId)
-      : C.knowledgeVersionDir(c.config.KNOWLEDGE_DIR, p.docId, art.id);
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    throw err;
-  }
+  });
   await M.enqueueAfterCommit(c.log, job);
   return job.id;
 }
@@ -317,7 +318,7 @@ export const baseFaqHandlers = {
       const docs = await K.getDocumentsByIds(
         c.db,
         b.items.map((i) => i.documentId),
-      ).catch(() => new Map<string, M.DocumentRow>());
+      );
       const missing = (documentId: string) =>
         results.push({ documentId, status: 'failed', code: 'NOT_FOUND', message: 'FAQ 不存在或不属于该知识库' });
       for (const item of b.items) {
@@ -395,11 +396,8 @@ export const baseFaqHandlers = {
       if (b.mode === 'replace') M.bad('替换批次为空，未执行删除');
       return { status: 200, body: res };
     }
-    await repo.governance.assertKnowledgeDocumentQuota(
-      c.db,
-      base.id,
-      plan.drafts.filter((x) => x.operation === 'add').length,
-    );
+    const addCount = plan.drafts.filter((x) => x.operation === 'add').length;
+    await repo.governance.assertKnowledgeDocumentQuota(c.db, base.id, addCount);
     const [importBatchId, byId] = [F.newFaqImportBatchId(), new Map(existing.map((e) => [e.documentId, e]))];
     const targets =
       b.mode === 'replace'
@@ -408,16 +406,6 @@ export const baseFaqHandlers = {
             const e = byId.get(x.documentId);
             return e ? [e] : [];
           });
-    const drafts: repo.knowledge.FaqImportDraftInput[] = await Promise.all(
-      plan.drafts.map(async (d) => {
-        const title = d.faq.question.slice(0, 300);
-        return {
-          ...d,
-          version: await buildArtifact(c.config.KNOWLEDGE_DIR, d.documentId, d.faq, title),
-          ...(d.operation === 'add' && { title, folderId: null }),
-        };
-      }),
-    );
     const expectedState = targets.map(
       ({ documentId, publishedVersionId: currentVersionId, latestDraftVersionId, updatedAt }) => ({
         documentId,
@@ -431,13 +419,38 @@ export const baseFaqHandlers = {
       mode: b.mode,
       counts: plan.counts,
     });
-    const saved = await K.saveFaqImportDrafts(c.db, {
-      baseId: base.id,
-      importBatchId,
-      mode: b.mode,
-      drafts,
-      expectedState,
-      audit,
+    const saved = await M.withTrackedCleanup(async (track) => {
+      const drafts: repo.knowledge.FaqImportDraftInput[] = await Promise.all(
+        plan.drafts.map(async (d) => {
+          const title = d.faq.question.slice(0, 300);
+          return {
+            ...d,
+            version: await buildArtifact(
+              c.config.KNOWLEDGE_DIR,
+              d.documentId,
+              d.faq,
+              title,
+              track,
+              d.operation === 'add',
+            ),
+            ...(d.operation === 'add' && { title, folderId: null }),
+          };
+        }),
+      );
+      return c.db.transaction(async (tx) => {
+        if (addCount > 0) {
+          await M.lockBaseForQuotaTx(tx, base.id);
+          await repo.governance.assertKnowledgeDocumentQuota(tx, base.id, addCount);
+        }
+        return K.saveFaqImportDrafts(tx, {
+          baseId: base.id,
+          importBatchId,
+          mode: b.mode,
+          drafts,
+          expectedState,
+          audit,
+        });
+      });
     });
     const jobs = new Map(saved.items.map((i) => [i.documentId, i]));
     await M.enqueueAfterCommit(

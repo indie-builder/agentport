@@ -1,15 +1,14 @@
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 
 import * as C from '@agentport/core';
 import { assertSafeUrl } from '@agentport/core/net-guard';
 import { newId, repo, schema } from '@agentport/db';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 
 import { requirePermission } from '../../http/access.js';
 import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
 import { withIdempotency } from '../../http/idempotency.js';
-import { requireCursorPage } from '../../http/pagination.js';
 import * as M from './common.js';
 import { deleteDocument, reprocessDocument, updateDocument } from './documents.js';
 import { searchKnowledge } from './retrieval.js';
@@ -30,10 +29,22 @@ const ACCEPTED_TYPES: Record<string, string> = {
 const assertManual = (doc: M.DocumentRow) =>
   doc.sourceType === 'manual' && doc.contentKind === 'document' ? doc : M.bad('只有手写文档可以编辑正文');
 
+const V = schema.knowledgeDocumentVersions;
 const pendingDraft = async (c: Ctx, doc: M.DocumentRow) =>
-  requireCursorPage(await K.listDocumentVersions(c.db, doc.id, { limit: 200 })).items.find(
-    (r) => r.metadata.publication === 'draft' && r.id !== doc.currentVersionId,
-  ) ?? null;
+  (
+    await c.db
+      .select({ id: V.id })
+      .from(V)
+      .where(
+        and(
+          eq(V.documentId, doc.id),
+          sql`${V.metadata} ->> 'publication' = 'draft'`,
+          ...(doc.currentVersionId === null ? [] : [ne(V.id, doc.currentVersionId)]),
+        ),
+      )
+      .orderBy(desc(V.version))
+      .limit(1)
+  )[0] ?? null;
 
 async function copyDocument(c: Ctx, doc: M.DocumentRow): Promise<string> {
   if (doc.contentKind === 'wiki') M.conf('Wiki 索引文档不能复制为普通文档');
@@ -45,8 +56,9 @@ async function copyDocument(c: Ctx, doc: M.DocumentRow): Promise<string> {
   await repo.governance.assertKnowledgeDocumentQuota(c.db, doc.baseId);
   const chunks = await M.collectChunks(c.db, ver.id);
   const [newDocId, newVerId, dir] = [newId('knowledgeDocument'), newId('knowledgeVersion'), c.config.KNOWLEDGE_DIR];
-  await mkdir(C.knowledgeVersionDir(dir, newDocId, newVerId), { recursive: true });
-  try {
+  await M.withTrackedCleanup(async (track) => {
+    track(C.knowledgeDocumentDir(dir, newDocId));
+    await mkdir(C.knowledgeVersionDir(dir, newDocId, newVerId), { recursive: true });
     const md = (await M.readVersionMarkdown(dir, doc.id, ver.id)) ?? chunks.map((x) => x.content).join('\n\n');
     await Bun.write(C.knowledgeVersionMarkdownPath(dir, newDocId, newVerId), md);
     await M.copyVersionImages(
@@ -55,30 +67,32 @@ async function copyDocument(c: Ctx, doc: M.DocumentRow): Promise<string> {
       ver.images ?? [],
     );
     const { baseId, folderId, title, mimeType, sizeBytes, contentKind, status, disabledReason } = doc;
-    await K.copyDocumentSnapshot(c.db, {
-      newDocumentId: newDocId,
-      newVersionId: newVerId,
-      sourceDocumentId: doc.id,
-      baseId,
-      folderId,
-      title,
-      mimeType,
-      sizeBytes,
-      contentKind,
-      status: status === 'disabled' ? 'disabled' : chunks.length ? 'ready' : 'pending',
-      disabledReason: status === 'disabled' ? disabledReason : null,
-      markdownSha256: C.sha256Hex(Buffer.from(md, 'utf8')),
-      sourceVersion: ver,
-      chunks: chunks.map(
-        ({ id: _i, baseId: _b, documentId: _d, versionId: _v, createdAt: _c, searchVector: _s, ...r }) => r,
-      ),
-      tags: (await K.getDocumentTagNames(c.db, [doc.id])).get(doc.id) ?? [],
-      audit: { actor: actorOf(c), requestId: c.requestId },
+    await c.db.transaction(async (tx) => {
+      await M.lockBaseForQuotaTx(tx, baseId);
+      await repo.governance.assertKnowledgeDocumentQuota(tx, baseId);
+      const tags = (await K.getDocumentTagNames(tx, [doc.id])).get(doc.id) ?? [];
+      await K.copyDocumentSnapshot(tx, {
+        newDocumentId: newDocId,
+        newVersionId: newVerId,
+        sourceDocumentId: doc.id,
+        baseId,
+        folderId,
+        title,
+        mimeType,
+        sizeBytes,
+        contentKind,
+        status: status === 'disabled' ? 'disabled' : chunks.length ? 'ready' : 'pending',
+        disabledReason: status === 'disabled' ? disabledReason : null,
+        markdownSha256: C.sha256Hex(Buffer.from(md, 'utf8')),
+        sourceVersion: ver,
+        chunks: chunks.map(
+          ({ id: _i, baseId: _b, documentId: _d, versionId: _v, createdAt: _c, searchVector: _s, ...r }) => r,
+        ),
+        tags,
+        audit: { actor: actorOf(c), requestId: c.requestId },
+      });
     });
-  } catch (err) {
-    await rm(C.knowledgeDocumentDir(dir, newDocId), { recursive: true, force: true }).catch(() => undefined);
-    throw err;
-  }
+  });
   await repo.governance
     .notifyKnowledgeDocumentQuota(c.db, doc.baseId)
     .catch((err: unknown) => c.log.warn({ err, documentId: newDocId }, 'knowledge copy quota notification failed'));
@@ -303,9 +317,9 @@ export const documentManualHandlers = {
     M.assertBodyBytes(body.content, MANUAL_BODY_LIMIT);
     const editableId = (await pendingDraft(c, doc))?.id ?? doc.currentVersionId;
     if (!editableId || body.expectedVersionId !== editableId) M.stale('正文已被修改，请刷新后重试');
-    const sha = await M.storeBlob(c.config.KNOWLEDGE_DIR, Buffer.from(body.content, 'utf8'));
     const filename =
       typeof doc.metadata.originalFilename === 'string' ? doc.metadata.originalFilename : `${doc.title}.md`;
+    const sha = await M.storeBlob(c.config.KNOWLEDGE_DIR, Buffer.from(body.content, 'utf8'));
     const job = await c.db.transaction(async (tx) => {
       const input = {
         blobSha256: sha,

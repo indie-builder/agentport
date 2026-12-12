@@ -198,7 +198,7 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
       if (C.isAppError(err) && err.code === 'BUDGET_EXCEEDED') return K.toolError('BUDGET_EXCEEDED', err.message);
       throw err;
     }
-    const [t0, actor] = [Date.now(), await repo.runs.getRunInitiator(db, runId).catch(() => null)];
+    const [t0, actor] = [Date.now(), await repo.runs.getRunInitiator(db, runId)];
     const st = {
       attempted: false,
       sql: initialSql,
@@ -356,11 +356,7 @@ export function buildDataDomainServer(inp: DataDomainServerInput): Mcp.McpHttpHa
       dryPlanSchema,
       (a, c) =>
         withWren(c.mcpReq.signal, 'DRY_PLAN_FAILED', 'SQL 校验', async ({ sig, online }) => {
-          const rlac = await resolveRlac(
-            online.mdlManifest,
-            await repo.runs.getRunInitiator(db, runId).catch(() => null),
-            sig,
-          );
+          const rlac = await resolveRlac(online.mdlManifest, await repo.runs.getRunInitiator(db, runId), sig);
           if (!rlac.ok) return rlac.error;
           const r = await wren('dryPlan', online, sig, { sql: a.sql, properties: rlac.properties });
           return r.ok ? K.jsonContent({ dialectSql: r.data.dialectSql }) : r.err;

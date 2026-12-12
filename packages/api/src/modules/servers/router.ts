@@ -428,21 +428,23 @@ export const serversRouter = os.router({
         },
       ),
     ),
-    batchSetEnabled: os.tools.batchSetEnabled.handler(({ input: i, context: c }) =>
-      mut(
-        c,
-        'tools.batch-enabled',
-        i.params.id,
-        async () => {
-          await authGen(c, i.params.id, 'servers.tools.manage', 'mg');
-          let updated = 0;
-          for (const tid of i.body.toolIds)
-            if (await sr.updateApiTool(c.db, i.params.id, tid, { enabled: i.body.enabled })) updated += 1;
-          return { updated };
-        },
-        { input: (r: { updated: number }) => ({ updated: r.updated, enabled: i.body.enabled }) },
-      ),
-    ),
+    batchSetEnabled: os.tools.batchSetEnabled.handler(async ({ input: i, context: c }) => {
+      await authGen(c, i.params.id, 'servers.tools.manage', 'mg');
+      return c.db.transaction(async (tx) => {
+        let updated = 0;
+        for (const tid of i.body.toolIds)
+          if (await sr.updateApiTool(tx, i.params.id, tid, { enabled: i.body.enabled })) updated += 1;
+        await dbRepo.audit.writeAuditInTx(tx, {
+          actor: actorOf(c),
+          action: 'server.tools.batch-enabled',
+          target: i.params.id,
+          input: { updated, enabled: i.body.enabled },
+          status: 'ok',
+          requestId: c.requestId,
+        });
+        return { updated };
+      });
+    }),
     testInvoke: os.tools.testInvoke.handler(({ input: i, context: c }) =>
       runToolTestInvoke(c, i.params.id, i.params.toolId, i.body.args),
     ),
@@ -453,21 +455,36 @@ export const serversRouter = os.router({
         ...i.body,
         ...('outputSchema' in i.body ? { outputSchema: i.body.outputSchema ?? null } : {}),
       };
-      const before = await sr.getApiTool(c.db, toolId);
-      const row = await sr
-        .updateApiTool(c.db, id, toolId, patch)
-        .catch((err) => rethrowConflict(err, '该工具名已被同一连接器下的其他工具占用，请换一个'));
-      if (!row) return notFound('tool');
-      const tool = toApiTool(row);
-      await audit(c, 'server.tool.updated', { target: id, input: { toolId, name: tool.name, ...patch } });
-      if (i.body.approvalMode !== undefined && before?.serverId === id && before.approvalMode !== tool.approvalMode) {
-        await audit(c, 'server.tool.approval_mode.changed', {
+      const updated = await c.db.transaction(async (tx) => {
+        const before = await sr.getApiTool(tx, toolId);
+        const row = await sr
+          .updateApiTool(tx, id, toolId, patch)
+          .catch((err) => rethrowConflict(err, '该工具名已被同一连接器下的其他工具占用，请换一个'));
+        if (!row) return null;
+        const tool = toApiTool(row);
+        const actor = actorOf(c);
+        await dbRepo.audit.writeAuditInTx(tx, {
+          actor,
+          action: 'server.tool.updated',
           target: id,
-          input: { toolId, toolName: tool.name },
-          detail: { toolId, toolName: tool.name, from: before.approvalMode, to: tool.approvalMode },
+          input: { toolId, name: tool.name, ...patch },
+          status: 'ok',
+          requestId: c.requestId,
         });
-      }
-      return tool;
+        if (i.body.approvalMode !== undefined && before?.serverId === id && before.approvalMode !== tool.approvalMode) {
+          await dbRepo.audit.writeAuditInTx(tx, {
+            actor,
+            action: 'server.tool.approval_mode.changed',
+            target: id,
+            input: { toolId, toolName: tool.name },
+            detail: { toolId, toolName: tool.name, from: before.approvalMode, to: tool.approvalMode },
+            status: 'ok',
+            requestId: c.requestId,
+          });
+        }
+        return tool;
+      });
+      return updated ?? notFound('tool');
     }),
     delete: os.tools.delete.handler(async ({ input: i, context: c }) => {
       const { id, toolId } = i.params;

@@ -288,7 +288,12 @@ export const jobHandlers = {
     }
     if (row.status !== 'failed' && row.status !== 'cancelled') M.conf('只有失败或已取消的任务可以重试');
     const payload = S.knowledgeJobPayloadSchema.parse(row.payload);
-    if (payload.type === 'sync') return { jobId: (await M.enqueueSourceSync(c, payload.sourceId)).job.id };
+    const retryAudit = (extra?: Record<string, unknown>) =>
+      M.auditEntry(c, 'knowledge.job.retried', row.id, { baseId: row.baseId, type: row.type, ...extra });
+    if (payload.type === 'sync')
+      return {
+        jobId: (await M.enqueueSourceSync(c, payload.sourceId, retryAudit({ sourceId: payload.sourceId }))).job.id,
+      };
 
     let faqDraftBinding: { versionId: string; jobKey: 'indexingJobId' | 'faqImportJobId' } | null = null;
     if (payload.type === 'ingest' && payload.publish === 'draft' && payload.versionId !== undefined) {
@@ -310,47 +315,76 @@ export const jobHandlers = {
     if (faqDraftBinding || ((payload.type === 'ingest' || payload.type === 'reindex') && documentId !== null)) {
       if (documentId === null) M.notFound('文档');
       const job =
-        (await K.createDocumentRetryJob(c.db, {
-          baseId,
-          documentId,
-          sourceId,
-          payload,
-          ...(faqDraftBinding && { faqDraftBinding }),
-        })) ?? M.notFound('文档');
+        (await K.createDocumentRetryJob(
+          c.db,
+          {
+            baseId,
+            documentId,
+            sourceId,
+            payload,
+            ...(faqDraftBinding && { faqDraftBinding }),
+          },
+          retryAudit({ documentId }),
+        )) ?? M.notFound('文档');
       await M.enqueueAfterCommit(c.log, job);
       return { jobId: job.id };
     }
-    return { jobId: (await M.enqueue(c, payload, baseId, documentId, sourceId)).id };
+    const job = await c.db.transaction(async (tx) => {
+      const created = await M.createJob(tx, payload, baseId, documentId, sourceId);
+      await M.writeAuditTx(tx, c, 'knowledge.job.retried', row.id, { baseId, type: row.type, documentId, sourceId });
+      return created;
+    });
+    await M.enqueueAfterCommit(c.log, job);
+    return { jobId: job.id };
   }),
   cancel: H.jobs.cancel.handler(async ({ input: { params }, context: c }) => {
     const row = await M.authJob(c, params.jobId, 'knowledge.execute');
     let target: JobRow | null = row;
     if (row.status === 'queued') {
-      const fin = await K.finishJob(c.db, row.id, { fromStatus: 'queued', status: 'cancelled', error: 'cancelled' });
-      if (fin) {
-        if (fin.type === 'summary' && fin.documentId !== null) {
-          const p = S.knowledgeJobPayloadSchema.safeParse(fin.payload);
+      const fin = await c.db.transaction(async (tx) => {
+        const cancelled = await K.finishJob(tx, row.id, {
+          fromStatus: 'queued',
+          status: 'cancelled',
+          error: 'cancelled',
+        });
+        if (!cancelled) return null;
+        if (cancelled.type === 'summary' && cancelled.documentId !== null) {
+          const p = S.knowledgeJobPayloadSchema.safeParse(cancelled.payload);
           await K.failDocumentSummary(
-            c.db,
-            fin.documentId,
+            tx,
+            cancelled.documentId,
             S.SUMMARY_CANCELLED_MESSAGE,
             p.success && p.data.type === 'summary' ? p.data.versionId : undefined,
           );
         }
-        return toJob(fin);
-      }
+        await M.writeAuditTx(tx, c, 'knowledge.job.cancelled', cancelled.id, {
+          baseId: cancelled.baseId,
+          type: cancelled.type,
+          mode: 'immediate',
+        });
+        return cancelled;
+      });
+      if (fin) return toJob(fin);
       target = await K.getJob(c.db, row.id);
     }
     if (target?.status !== 'running') M.conf('任务已结束，无法取消');
     await publishKnowledgeCancel(target.id);
+    await c.db.transaction((tx) =>
+      M.writeAuditTx(tx, c, 'knowledge.job.cancelled', target.id, {
+        baseId: target.baseId,
+        type: target.type,
+        mode: 'signal',
+      }),
+    );
     return toJob(target);
   }),
 };
 
 export const modelProfileHandlers = {
   remove: H.modelProfiles.remove.handler(async ({ input: { params }, context: c }) => {
+    const audit = M.auditEntry(c, 'knowledge.model_profile.deleted', params.profileId);
     try {
-      if (!(await K.deleteModelProfile(c.db, params.profileId))) M.notFound('模型 profile');
+      if (!(await K.deleteModelProfile(c.db, params.profileId, audit))) M.notFound('模型 profile');
     } catch (err) {
       if (isPgCode(err, '23001') || isPgCode(err, '23503')) M.conf('该 profile 仍被知识库使用，请先切换或删除知识库');
       throw err;
@@ -374,8 +408,9 @@ export const modelProfileHandlers = {
     await assertUrl(c, b.endpointUrl);
     const secretsEncrypted = (await encryptKey(c, b.apiKey)) ?? null;
     const dimensions = b.kind === 'embedding' ? S.KNOWLEDGE_EMBEDDING_DIMENSIONS : null;
+    const audit = M.auditEntry(c, 'knowledge.model_profile.created', undefined, { kind: b.kind, name: b.name });
     return toProfile(
-      await K.createModelProfile(c.db, { ...b, dimensions, secretsEncrypted }).catch((e) =>
+      await K.createModelProfile(c.db, { ...b, dimensions, secretsEncrypted }, audit).catch((e) =>
         rethrowConflict(e, '同类型下已有同名 profile'),
       ),
     );
@@ -413,11 +448,23 @@ export const modelProfileHandlers = {
           M.conf('该 profile 已被知识库引用，不能原地更换模型、协议或图片能力；请新建 profile 后切换并重建');
       }
       const secretsEncrypted = await encryptKey(c, apiKey);
+      const fields = [
+        ...(['name', 'endpointUrl', 'model', 'embeddingProtocol', 'imageInputEnabled', 'enabled'] as const).filter(
+          (k) => rest[k] !== undefined && rest[k] !== cur[k],
+        ),
+        ...(secretsEncrypted !== undefined ? ['apiKey'] : []),
+      ];
+      const audit = M.auditEntry(c, 'knowledge.model_profile.updated', cur.id, { fields });
       return toProfile(
-        (await K.updateModelProfile(c.db, params.profileId, {
-          ...rest,
-          ...(secretsEncrypted !== undefined && { secretsEncrypted }),
-        })) ?? M.notFound('模型 profile'),
+        (await K.updateModelProfile(
+          c.db,
+          params.profileId,
+          {
+            ...rest,
+            ...(secretsEncrypted !== undefined && { secretsEncrypted }),
+          },
+          audit,
+        )) ?? M.notFound('模型 profile'),
       );
     },
   ),

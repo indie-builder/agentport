@@ -6,7 +6,7 @@ import type { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 
-import { requireUser } from '../../http/access.js';
+import { requirePermission, requireUser } from '../../http/access.js';
 import { bearerToken } from '../../http/bearer.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
 import * as H from '../../http/context.js';
@@ -144,6 +144,7 @@ export function registerIntegrationsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHtt
     } else {
       try {
         await ctx.authenticate(ctx);
+        await requirePermission(ctx, 'runs.read');
         await ctx.limitGlobal();
       } catch (err) {
         await ctx.limitGlobal();

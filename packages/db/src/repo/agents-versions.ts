@@ -44,7 +44,7 @@ export async function retryOnVersionConflict<T>(run: () => Promise<T>): Promise<
       return await run();
     } catch (e) {
       if (!C.isPgConstraint(e, ['23505'], 'agent_versions_agent_version_idx')) throw e;
-      if (attempt >= 1) fail('CONFLICT', 'agent version conflict, retry later', { retryable: true });
+      if (attempt >= 4) fail('CONFLICT', 'agent version conflict, retry later', { retryable: true });
     }
   }
 }

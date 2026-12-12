@@ -287,16 +287,38 @@ export const setAgentMember = (
 
 // ── Business identities ───────────────────────────────────────────────────────
 
-const uSql = (nn: boolean, ...cols: AnyColumn[]) =>
-  cols.map((c) => sql`select ${c} from ${c.table}${nn ? sql` where ${c} is not null` : sql``}`);
+export const BUSINESS_ID_COLUMNS: readonly AnyColumn[] = [
+  ur.businessId,
+  ag.createdBy,
+  ag.ownerBusinessId,
+  am.businessId,
+  up.businessId,
+  S.agentSchedules.createdBy,
+  S.agentSchedules.executeAsBusinessId,
+  S.evalCases.createdBy,
+  S.evalRuns.createdBy,
+  S.memoryReviews.businessId,
+  S.memoryChanges.businessId,
+  S.conversations.createdBy,
+  S.messages.senderBusinessId,
+  S.agentRuns.initiatedBy,
+  rg.businessId,
+  S.departmentMembers.businessId,
+  S.channels.createdBy,
+  S.channelMembers.businessId,
+  S.channelMessages.authorBusinessId,
+  tok.ownerBusinessId,
+  we.ownerBusinessId,
+  S.notifications.businessId,
+  ...Object.values(C.resourceTables).map((t) => t.ownerBusinessId),
+];
+
 const identityIds = sql.join(
   [
     sql`select ${au.businessId} as business_id from ${au}`,
-    ...uSql(false, ur.businessId, ag.createdBy, ag.ownerBusinessId, am.businessId, up.businessId),
-    ...uSql(false, S.agentSchedules.createdBy, S.agentSchedules.executeAsBusinessId, S.evalCases.createdBy),
-    ...uSql(false, S.evalRuns.createdBy, S.memoryReviews.businessId, S.memoryChanges.businessId),
-    ...uSql(true, S.conversations.createdBy, S.messages.senderBusinessId, S.agentRuns.initiatedBy, rg.businessId),
-    ...uSql(true, S.departmentMembers.businessId, ...Object.values(C.resourceTables).map((t) => t.ownerBusinessId)),
+    ...BUSINESS_ID_COLUMNS.map(
+      (col) => sql`select ${col} from ${col.table}${col.notNull ? sql`` : sql` where ${col} is not null`}`,
+    ),
   ],
   sql` union `,
 );
@@ -317,29 +339,6 @@ const queryIds = async (db: DbHandle, conds: (SQL | undefined)[], tail: SQL) =>
     sql`select ${idColsSql} ${idFromSql} ${sqlWhere(conds)} ${tail}`,
   )) as IdentitySummary[];
 
-const nonUserIdCols: ReadonlyArray<{ col: AnyColumn; nullable: boolean }> = [
-  ...[ur.businessId, ag.ownerBusinessId, ag.createdBy, am.businessId, up.businessId].map((col) => ({
-    col,
-    nullable: false,
-  })),
-  ...[S.departmentMembers.businessId, rg.businessId, S.conversations.createdBy, S.agentRuns.initiatedBy].map((col) => ({
-    col,
-    nullable: true,
-  })),
-  ...[S.messages.senderBusinessId, ...Object.values(C.resourceTables).map((t) => t.ownerBusinessId)].map((col) => ({
-    col,
-    nullable: true,
-  })),
-  ...[
-    S.memoryReviews.businessId,
-    S.memoryChanges.businessId,
-    S.agentSchedules.createdBy,
-    S.agentSchedules.executeAsBusinessId,
-    S.evalCases.createdBy,
-    S.evalRuns.createdBy,
-  ].map((col) => ({ col, nullable: false })),
-];
-
 async function findMissingOutsideUsers(db: DbHandle, ids: string[]) {
   const first = ids[0];
   if (first === undefined) return [];
@@ -351,9 +350,9 @@ async function findMissingOutsideUsers(db: DbHandle, ids: string[]) {
           sql`, `,
         );
   const unionFound = sql.join(
-    nonUserIdCols.map(({ col, nullable }) => {
+    BUSINESS_ID_COLUMNS.map((col) => {
       const match = list === undefined ? sql`${col} = ${first}` : sql`${col} in (${list})`;
-      return sql`(select ${col} as id from ${col.table} where ${match}${nullable ? sql` and ${col} is not null` : sql``} group by ${col})`;
+      return sql`(select ${col} as id from ${col.table} where ${match}${col.notNull ? sql`` : sql` and ${col} is not null`} group by ${col})`;
     }),
     sql` union all `,
   );

@@ -49,12 +49,12 @@ function validatePolicy(p: Pick<SH.ContentPolicyCreate, 'direction' | 'action' |
   }
 }
 
-export function createContentPolicy(db: Database, input: SH.ContentPolicyCreate, createdBy: string) {
+export function createContentPolicy(db: DbHandle, input: SH.ContentPolicyCreate, createdBy: string) {
   validatePolicy(input);
   return cpC.insert(db, { id: newId('contentPolicy'), ...input, createdBy });
 }
 
-export const updateContentPolicy = (db: Database, id: string, patch: SH.ContentPolicyUpdate) =>
+export const updateContentPolicy = (db: DbHandle, id: string, patch: SH.ContentPolicyUpdate) =>
   db.transaction(async (tx) => {
     const cur = await cpC.lock(tx, id);
     if (!cur) return null;
@@ -201,9 +201,9 @@ export async function createViolationCase(
 
 export const listToolApprovalPolicies = (db: Database) =>
   tapC.list(db, { orderBy: C.orderPair(tap.createdAt, tap.id, 'asc') });
-export const createToolApprovalPolicy = (db: Database, input: SH.ToolApprovalPolicyCreate, actor: string) =>
+export const createToolApprovalPolicy = (db: DbHandle, input: SH.ToolApprovalPolicyCreate, actor: string) =>
   tapC.insert(db, { id: newId('toolApprovalPolicy'), ...input, createdBy: actor, updatedBy: actor });
-export const deleteToolApprovalPolicy = (db: Database, id: string) => C.deleteOne(db, tap, eq(tap.id, id));
+export const deleteToolApprovalPolicy = (db: DbHandle, id: string) => C.deleteOne(db, tap, eq(tap.id, id));
 export const toolApprovalPolicies = { create: createToolApprovalPolicy, delete: deleteToolApprovalPolicy };
 
 const listEnabledTap = (db: DbHandle, serverId: string, agentId: string | null, extra: (SQL | undefined)[]) =>
@@ -224,7 +224,7 @@ export const listEnabledToolPoliciesForServer = (db: DbHandle, i: { serverId: st
   listEnabledTap(db, i.serverId, i.agentId, [isNull(tap.toolId), isNull(tap.httpMethod), isNull(tap.pathTemplate)]);
 
 export const updateToolApprovalPolicy = (
-  db: Database,
+  db: DbHandle,
   id: string,
   patch: SH.ToolApprovalPolicyUpdate,
   actor: string,

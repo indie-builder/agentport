@@ -217,7 +217,7 @@ type CopyDocInput = Pick<
 
 const COPY_VER_DEF = { version: 1, sourceRevision: null, origin: 'manual' as const, parentVersionId: null };
 
-export const copyDocumentSnapshot = (db: Database, i: CopyDocInput) =>
+export const copyDocumentSnapshot = (db: DbHandle, i: CopyDocInput) =>
   db.transaction(async (tx) => {
     const { baseId, folderId, title, mimeType, sizeBytes, status, contentKind, disabledReason } = i;
     const { newDocumentId: id, newVersionId: vid, sourceVersion: sv } = i;

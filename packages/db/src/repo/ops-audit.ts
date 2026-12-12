@@ -52,15 +52,26 @@ function digest(input: unknown): string | null {
   }
 }
 
-function detailValue(value: unknown): Record<string, string | null> | null {
+export function detailValue(value: unknown): Record<string, string | null> | null {
   if (value == null) return null;
-  const parsed: unknown = JSON.parse(JSON.stringify(value) ?? 'null');
-  return isRecord(parsed) && Object.values(parsed).every((v) => typeof v === 'string' || v === null)
-    ? (parsed as Record<string, string | null>)
-    : null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(JSON.stringify(value) ?? 'null');
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+  const out: Record<string, string | null> = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (v === null || typeof v === 'string') out[k] = v;
+    else if (typeof v === 'boolean') out[k] = String(v);
+    else if (typeof v === 'number') out[k] = Number.isFinite(v) ? String(v) : null;
+    else out[k] = canonicalJson(v);
+  }
+  return out;
 }
 
-function chainHash(r: Omit<typeof al.$inferSelect, 'chainSeq' | 'hash' | 'detail'> & { detail?: unknown }) {
+export function chainHash(r: Omit<typeof al.$inferSelect, 'chainSeq' | 'hash' | 'detail'> & { detail?: unknown }) {
   const base = [
     r.prevHash,
     r.id,

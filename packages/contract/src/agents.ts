@@ -16,13 +16,15 @@ const agMem = scope('/agents/{id}/memory/{name}', {
   p: obj({ id: agIdS, name: S.memoryFileNameSchema }),
   perm: 'agents.memory',
 });
-const agRule = scopeA('/agents/{id}/rules/{slug}', 'agents.rules.write', { p: slugP, e: C });
+const agRule = scopeA('/agents/{id}/rules/{slug}', 'agents.rules.write', { p: slugP, e: CS });
 const agSty = scopeA('/agents/{id}/output-styles/{slug}', 'agents.styles.write', { p: slugP, e: C });
 const agMb = scopeA('/agents/{id}/members/{businessId}', 'agents.members.manage', {
   p: obj({ id: agIdS, businessId: S.businessIdSchema }),
 });
+const beforeField = { before: str.nullable().optional() };
 const ruleB = B.pick(S.ruleInputSchema, 'content globs').extend({
   content: S.ruleInputSchema.shape.content.unwrap(),
+  ...beforeField,
 });
 const agentPatch = z.strictObject({
   ...B.stripDefaults(S.agentInputSchema).partial().shape,
@@ -93,11 +95,11 @@ export const agentsContract = {
   }),
   memory: agId('GET /memory', 'memory.read', S.memoryFileListSchema),
   memoryFile: agMem('GET', 'read', memC),
-  writeMemory: agMem('PUT', 'write', memC, { b: obj({ content: str }), e: C }),
-  deleteMemory: agMem('DELETE', 'write', voidOut, { e: C }),
+  writeMemory: agMem('PUT', 'write', memC, { b: obj({ content: str, ...beforeField }), e: CS }),
+  deleteMemory: agMem('DELETE', 'write', voidOut, { b: obj(beforeField).optional(), e: CS }),
   rules: agId('GET /rules', 'rules.read', arr(S.ruleSchema)),
   writeRule: agRule('PUT', S.ruleSchema, { b: ruleB }),
-  deleteRule: agRule('DELETE', voidOut),
+  deleteRule: agRule('DELETE', voidOut, { b: obj(beforeField).optional() }),
   outputStyles: agId('GET /output-styles', 'styles.read', arr(S.outputStyleSchema)),
   writeOutputStyle: agSty('PUT', S.outputStyleSchema, {
     b: B.pick(S.outputStyleInputSchema, 'description keepCodingInstructions body'),

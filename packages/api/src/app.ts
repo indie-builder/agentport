@@ -23,6 +23,21 @@ import type { AppRuntime } from './types.js';
 
 const { version }: { version: string } = await Bun.file(new URL('../../../package.json', import.meta.url)).json();
 
+export function extractClientIp(req: Pick<Request, 'headers'>, trustProxy: boolean, directIp = 'unknown'): string {
+  if (!trustProxy) return directIp;
+  const forwarded = req.headers.get('x-forwarded-for');
+  if (!forwarded) return directIp;
+  const last = forwarded
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .at(-1);
+  return last ?? directIp;
+}
+
+export const shouldLogRequest = (path: string): boolean =>
+  path.startsWith('/api/') || path === '/mcp' || path.startsWith('/mcp/') || path.startsWith('/tool-approvals/');
+
 export async function buildApp(
   config: Config,
   options: {
@@ -70,7 +85,7 @@ export async function buildApp(
   app.use('*', async (c, next) => {
     const id = c.get('requestId');
     const fallback = c.env?.remoteAddress ?? 'unknown';
-    const remoteAddress = trustProxy ? (c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? fallback) : fallback;
+    const remoteAddress = extractClientIp(c.req.raw, trustProxy, fallback);
     const req: RequestContext = {
       ...context,
       log: requestScopedLogger(log, id),
@@ -96,7 +111,7 @@ export async function buildApp(
       if (k !== 'set-cookie') c.header(k, v);
     });
     for (const cookie of req.responseHeaders.getSetCookie()) c.header('set-cookie', cookie, { append: true });
-    if (c.req.path.startsWith('/api/') && c.get('requestFailed') !== true) {
+    if (shouldLogRequest(c.req.path) && c.get('requestFailed') !== true) {
       const responseTime = Math.round(performance.now() - req.startedAt);
       const details = {
         route:

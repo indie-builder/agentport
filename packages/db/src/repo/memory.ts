@@ -80,7 +80,7 @@ const reviewDetailCols = {
 };
 
 export async function createReviewWithRun(
-  db: Database,
+  db: DbHandle,
   input: Omit<typeof mr.$inferInsert, 'runId' | 'proposal' | 'decision' | 'appliedChangeId' | 'createdAt'> & {
     instruction: string;
     agentVersion: number | null;
