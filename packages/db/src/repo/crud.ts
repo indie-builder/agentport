@@ -620,11 +620,11 @@ export function logTailFields(options: {
 export const AGENT_BINDINGS_LOCK_KEY = 'agentport.subagent-bindings';
 
 const lockXact = async (tx: Transaction, key: string) => {
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`);
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
 };
 
 export const lockXactShared = async (tx: Transaction, key: string) => {
-  await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtext(${key}))`);
+  await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended(${key}, 0))`);
 };
 
 export const lockAgentBindings = (tx: Transaction) => lockXact(tx, AGENT_BINDINGS_LOCK_KEY);
@@ -654,7 +654,7 @@ export async function lockAgentTree(tx: Transaction, agentId: string, subAgentId
     await lockXactShared(tx, keys[0]);
   } else if (keys.length > 1) {
     await tx.execute(
-      sql`select pg_advisory_xact_lock_shared(hashtext(k)) from jsonb_array_elements_text(${JSON.stringify(keys)}::text::jsonb) as k`,
+      sql`select pg_advisory_xact_lock_shared(hashtextextended(k, 0)) from jsonb_array_elements_text(${JSON.stringify(keys)}::text::jsonb) as k`,
     );
   }
 }

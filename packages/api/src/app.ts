@@ -9,14 +9,15 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { type Config, resolveRuntimeFlags } from './config.js';
 import type { AppContext, HttpEnv, RequestContext } from './http/context.js';
 import { AppError, errorProblem } from './http/errors.js';
-import { closeHealth, registerHealthHttp } from './http/health.js';
-import { closeIdempotency } from './http/idempotency.js';
+import { registerHealthHttp } from './http/health.js';
 import { createSecurity } from './http/security.js';
 import { createAuth } from './modules/auth/better-auth.js';
 import { ensureBootstrap, ensureDefaultAssistant } from './modules/auth/bootstrap.js';
 import { authenticate } from './modules/auth/session.js';
+import { closeJobWaiters } from './queue/job-wait.js';
 import { configureQueueProducer } from './queue/producer.js';
 import { closeScheduleQueue, configureScheduleLogger } from './queue/schedule.js';
+import { closeSharedRedis } from './redis/client.js';
 import { registerRoutes } from './routes/index.js';
 import type { AppRuntime } from './types.js';
 
@@ -57,9 +58,8 @@ export async function buildApp(
     app,
     close: () => {
       closing ??= (async () => {
-        closeHealth();
-        closeIdempotency();
-        await Promise.allSettled([security.close(), closeScheduleQueue()]);
+        closeSharedRedis();
+        await Promise.allSettled([security.close(), closeScheduleQueue(), closeJobWaiters()]);
         await client.close();
       })();
       return closing;

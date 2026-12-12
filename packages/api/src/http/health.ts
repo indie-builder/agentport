@@ -5,13 +5,13 @@ import { sql } from 'drizzle-orm';
 import type { Hono } from 'hono';
 
 import { jobCounts } from '../queue/metrics.js';
-import { createLazyRedis, getKnowledgeQueue, getQueue } from '../queue/producer.js';
+import { getKnowledgeQueue, getQueue } from '../queue/producer.js';
+import { dropSharedRedis, getSharedRedis } from '../redis/client.js';
 import { type AppContext, type HttpEnv, requestContext } from './context.js';
 import { access } from './middleware.js';
 
 const CHECK_TIMEOUT_MS = 1_500;
 const WAITING_TIMEOUT_MS = 1_000;
-const healthRedis = createLazyRedis({ connectionTimeout: CHECK_TIMEOUT_MS });
 
 async function withTimeout<T>(fn: () => Promise<T>, msg: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -34,13 +34,13 @@ const attempt = <T>(log: Logger, name: string, fn: () => Promise<T>): Promise<T 
   });
 
 async function pingRedis(deps: AppContext): Promise<number> {
-  const client = await healthRedis.get(deps.config.REDIS_URL);
+  const client = await withTimeout(() => getSharedRedis(deps.config.REDIS_URL), 'redis connect timeout');
   const started = Date.now();
   try {
     await withTimeout(() => client.ping(), 'redis ping timeout');
     return Date.now() - started;
   } catch (err) {
-    healthRedis.drop(deps.config.REDIS_URL, client);
+    dropSharedRedis(deps.config.REDIS_URL, client);
     throw err;
   }
 }
@@ -70,8 +70,6 @@ async function collectMetrics(deps: AppContext): Promise<HealthMetrics> {
     redis,
   };
 }
-
-export const closeHealth = () => healthRedis.close();
 
 export function registerHealthHttp(app: Hono<HttpEnv>): void {
   app.get('/health/metrics', access({ kind: 'permission', permissionId: 'operations.read' }), async (c) =>

@@ -7,24 +7,19 @@ import {
 } from '@agentport/shared';
 import type { RedisClient } from 'bun';
 
-import { createLazyRedis } from '../queue/producer.js';
+import { defineLuaScript, evalLua, getSharedRedis, type LuaScript } from '../redis/client.js';
 import type { RequestContext } from './context.js';
 import { SERVICE_UNAVAILABLE_MESSAGE } from './errors.js';
 
 const IN_PROGRESS_TTL_SECONDS = 60;
 const COMPLETED_TTL_SECONDS = 86_400;
-type LuaScript = { source: string; sha: string };
-const luaScript = (source: string): LuaScript => ({
-  source,
-  sha: new Bun.CryptoHasher('sha1').update(source).digest('hex'),
-});
-const RELEASE_LOCK_LUA = luaScript(
+const RELEASE_LOCK_LUA = defineLuaScript(
   "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
 );
-const COMMIT_DONE_LUA = luaScript(
+const COMMIT_DONE_LUA = defineLuaScript(
   "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]); return 1 else return 0 end",
 );
-const RENEW_LOCK_LUA = luaScript(
+const RENEW_LOCK_LUA = defineLuaScript(
   "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('EXPIRE', KEYS[1], ARGV[2]) else return 0 end",
 );
 
@@ -45,21 +40,11 @@ export interface IdempotencyControl<R = never> {
   checkpoint: (recovery: R) => Promise<void>;
 }
 
-const redisPool = createLazyRedis({ connectionTimeout: 3_000, idleTimeout: 3_000 });
 const unavailable = (cause: unknown) =>
   new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { cause, retryable: true });
 
-export const closeIdempotency = () => redisPool.close();
-async function evalRedis(url: string, script: LuaScript, key: string, ...args: string[]) {
-  const client = await redisPool.get(url);
-  const evalArgs = ['1', key, ...args];
-  try {
-    return await client.send('EVALSHA', [script.sha, ...evalArgs]);
-  } catch (err) {
-    if (!(err instanceof Error) || !err.message.includes('NOSCRIPT')) throw err;
-    return client.send('EVAL', [script.source, ...evalArgs]);
-  }
-}
+const evalRedis = async (url: string, script: LuaScript, key: string, ...args: string[]) =>
+  evalLua(await getSharedRedis(url), script, [key], args);
 const logCommitFailure = (ctx: RequestContext, scope: string, err: unknown, msg: string) =>
   (typeof ctx.log.error === 'function' ? ctx.log.error.bind(ctx.log) : ctx.log.warn.bind(ctx.log))({ err, scope }, msg);
 
@@ -101,7 +86,7 @@ export async function withIdempotency<T, R = never>(
   let redis: RedisClient;
   let acquired: boolean;
   try {
-    redis = await redisPool.get(redisUrl);
+    redis = await getSharedRedis(redisUrl);
     acquired = (await redis.send('SET', [redisKey, inProgress, 'EX', String(lockTtl), 'NX'])) !== null;
   } catch (err) {
     if (err instanceof AppError) throw err;
