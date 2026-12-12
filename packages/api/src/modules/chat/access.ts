@@ -49,6 +49,28 @@ export async function listConvOutputs(
   const ex = { ...(q.cursor && { before: q.cursor }), ...(q.runId && { runId: q.runId }) };
   return O.listWorkspaceOutputs(c, { slug, conversationId: conv.id, limit: q.limit, ...ex });
 }
+export async function statConvOutput(
+  c: Pick<Ctx, 'db' | 'config'>,
+  conv: ConvRef,
+  runId: string,
+  path: string,
+  errMode?: 'selection' | 'channel',
+) {
+  const slug = await repo.agents.findAgentSlug(c.db, conv.agentId);
+  if (slug === null) fail('NOT_FOUND', O.OUTPUT_MISSING_MESSAGE);
+  try {
+    return await O.statWorkspaceOutput(c, { slug, conversationId: conv.id, runId, path });
+  } catch (err) {
+    if (errMode === 'selection') {
+      const p = outputSelectionProblem(err);
+      if (p) fail(p.code, p.message);
+    } else if (errMode === 'channel' && isAppError(err)) {
+      if (err.code === 'NOT_FOUND') fail('NOT_FOUND', O.OUTPUT_MISSING_MESSAGE);
+      if (err.code === 'INVALID_INPUT') fail('INVALID_INPUT', OUTPUT_PATH_INVALID_MESSAGE);
+    }
+    throw err;
+  }
+}
 export async function readConvOutput(
   c: Pick<Ctx, 'db' | 'config'>,
   conv: ConvRef,
@@ -71,12 +93,14 @@ export async function readConvOutput(
     throw err;
   }
 }
-export const sendOutputDownload = (out: { file: { path: string; mediaType: string }; data: Buffer }) =>
-  attachmentResponse(new Uint8Array(out.data), out.file.path, O.safeMediaType(out.file.mediaType));
-export async function sendAttachmentFile(read: () => Promise<{ data: Buffer; filename: string; mimeType: string }>) {
+export const sendOutputDownload = (out: { file: { path: string; mediaType: string }; fullPath: string }) =>
+  attachmentResponse(Bun.file(out.fullPath), out.file.path, O.safeMediaType(out.file.mediaType));
+export async function sendAttachmentFile(
+  stat: () => Promise<{ fullPath: string; filename: string; mimeType: string }>,
+) {
   try {
-    const f = await read();
-    return attachmentResponse(new Uint8Array(f.data), f.filename, f.mimeType);
+    const f = await stat();
+    return attachmentResponse(Bun.file(f.fullPath), f.filename, f.mimeType);
   } catch (err) {
     if (isAppError(err) && err.code === 'NOT_FOUND') fail('NOT_FOUND', ATTACHMENT_MISSING_MESSAGE);
     throw err;

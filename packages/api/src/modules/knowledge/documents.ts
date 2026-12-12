@@ -227,6 +227,27 @@ export async function reprocessDocument(c: Ctx, documentId: string, confirmOverw
   return { jobId: job.id };
 }
 
+const b64Sextet = (code: number): number => {
+  if (code >= 65 && code <= 90) return code - 65; // A-Z
+  if (code >= 97 && code <= 122) return code - 71; // a-z
+  if (code >= 48 && code <= 57) return code + 4; // 0-9
+  if (code === 43) return 62; // +
+  if (code === 47) return 63; // /
+  return -1;
+};
+
+function isCanonicalBase64(input: string): number {
+  let end = input.length;
+  while (end > 0 && input.charCodeAt(end - 1) === 61) end -= 1;
+  const pad = input.length - end;
+  const rem = end & 3;
+  if (end === 0 || rem === 1 || (pad > 0 && (pad > 2 || (end + pad) % 4 !== 0))) return -1;
+  for (let i = 0; i < end; i += 1) if (b64Sextet(input.charCodeAt(i)) < 0) return -1;
+  if (rem === 2 && (b64Sextet(input.charCodeAt(end - 1)) & 0x0f) !== 0) return -1;
+  if (rem === 3 && (b64Sextet(input.charCodeAt(end - 1)) & 0x03) !== 0) return -1;
+  return (end >> 2) * 3 + (rem === 0 ? 0 : rem - 1);
+}
+
 export const baseDocHandlers = {
   documents: H.bases.documents.handler(async ({ input: { params, query }, context: c }) => {
     await M.authBase(c, params.id);
@@ -253,10 +274,10 @@ export const baseDocHandlers = {
   upload: H.bases.upload.handler(async ({ input: { params, body: b }, context: c }) => {
     const base = await M.authBase(c, params.id, 'knowledge.content.manage');
     M.assertBodyBytes(b.dataBase64, KNOWLEDGE_UPLOAD_BODY_LIMIT);
+    const decodedBytes = isCanonicalBase64(b.dataBase64);
+    if (decodedBytes <= 0) M.bad('dataBase64 不是合法的 base64');
+    if (decodedBytes > S.KNOWLEDGE_DOCUMENT_MAX_BYTES) C.fail('PAYLOAD_TOO_LARGE', '文件解码后超过 32MiB 上限');
     const data = Buffer.from(b.dataBase64, 'base64');
-    if (!data.length || data.toString('base64').replace(/=+$/, '') !== b.dataBase64.replace(/=+$/, ''))
-      M.bad('dataBase64 不是合法的 base64');
-    if (data.length > S.KNOWLEDGE_DOCUMENT_MAX_BYTES) C.fail('PAYLOAD_TOO_LARGE', '文件解码后超过 32MiB 上限');
 
     const payload = {
       baseId: base.id,

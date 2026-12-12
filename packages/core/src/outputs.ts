@@ -459,7 +459,9 @@ export async function listOutputFiles(
   };
 }
 
-export async function readOutputFile(i: DraftId & { path: string }): Promise<{ file: S.OutputFile; data: Buffer }> {
+export async function statOutputFile(
+  i: DraftId & { path: string },
+): Promise<{ file: S.OutputFile; fullPath: string; size: number }> {
   const [convRoot, runId, path] = [
     await outPath(i, convSegs(i), 'conversationId'),
     ownerId(i.runId, 'runId'),
@@ -469,10 +471,15 @@ export async function readOutputFile(i: DraftId & { path: string }): Promise<{ f
   if (!manifest) fail('NOT_FOUND', '产出快照不存在', { path: `/${runId}` });
   const entry = manifest.files.find((f) => f.path === path);
   if (!entry) fail('NOT_FOUND', '产出文件不存在', { path: `/${path}` });
-  return {
-    file: fileOf(manifest, entry),
-    data: await readRegular(i, join(convRoot, 'runs', runId, 'files', ...path.split('/')), path),
-  };
+  const fullPath = join(convRoot, 'runs', runId, 'files', ...path.split('/'));
+  await outPath(i, relative(resolve(i.root), fullPath).split(sep), path);
+  const info = await fs.assertRegularFile(fullPath, 'output', path);
+  return { file: fileOf(manifest, entry), fullPath, size: info.size };
+}
+
+export async function readOutputFile(i: DraftId & { path: string }): Promise<{ file: S.OutputFile; data: Buffer }> {
+  const { file, fullPath } = await statOutputFile(i);
+  return { file, data: await readRegular(i, fullPath, file.path) };
 }
 
 export async function copyConversationOutputs(

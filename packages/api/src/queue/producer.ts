@@ -23,7 +23,13 @@ export {
   publishRunWake,
   requestRunCancel,
 } from './queues.js';
-export { type RunSubscription, subscribeChannel, subscribeRun, subscribeWebhookLive } from './streams.js';
+export {
+  expireRunStream,
+  type RunSubscription,
+  subscribeChannel,
+  subscribeRun,
+  subscribeWebhookLive,
+} from './streams.js';
 
 export async function closeProducer(): Promise<void> {
   stopStreamHub();

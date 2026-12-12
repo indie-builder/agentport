@@ -10,7 +10,7 @@ import type { SQL } from 'bun';
 
 import { authorize, authorizeObject } from '../../http/access.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
-import { readWorkspaceOutput } from '../../lib/outputs.js';
+import { statWorkspaceOutput } from '../../lib/outputs.js';
 import { closeSessionSandboxes } from '../../queue/session-cleanup.js';
 import { checkPromptPolicy } from '../runs/access.js';
 import { requireRunQueueCapacity } from '../runs/capacity.js';
@@ -90,7 +90,7 @@ async function checkOutSel(c: Pick<Ctx, 'db' | 'config'>, cid: string | undefine
   const slug = conv ? await repo.agents.findAgentSlug(c.db, conv.agentId) : null;
   if (!conv || slug === null) notFound('conversation', CONVERSATION_MISSING);
   try {
-    await readWorkspaceOutput(c, { slug, conversationId: conv.id, runId: out.runId, path: out.path });
+    await statWorkspaceOutput(c, { slug, conversationId: conv.id, runId: out.runId, path: out.path });
   } catch (err) {
     const p = outputSelectionProblem(err);
     if (p) fail(p.code, p.message);

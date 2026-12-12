@@ -1,6 +1,6 @@
 import { DOCUMENT_VERSION_STALE_MESSAGE, fail, KNOWLEDGE_DOCUMENT_NOT_FOUND_MESSAGE } from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
-import { asc, eq, getTableColumns, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, type SQL, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
@@ -75,14 +75,39 @@ export const replaceChunks = (db: Database, i: InsertChunksInput & { jobId: stri
     conflict(isAborted(), '草稿索引任务已取消');
   });
 
+const READ_VERSION_TEXT_BATCH = 32;
+
 export async function readVersionText(db: Database, verId: string, maxChars: number) {
-  const where = [eq(kc.versionId, verId), eq(kc.enabled, true)];
-  const parts = await C.pluck(db, kc, kc.content, { where, orderBy: [asc(kc.ordinal), asc(kc.id)] });
-  return parts
-    .map((c) => c.trim())
-    .filter(Boolean)
-    .join('\n\n')
-    .slice(0, maxChars);
+  if (maxChars <= 0) return '';
+  const parts: string[] = [];
+  let total = 0;
+  let lastOrdinal: number | null = null;
+  let lastId: string | null = null;
+  while (total < maxChars) {
+    const cursorCond: SQL | undefined =
+      lastOrdinal === null || lastId === null
+        ? undefined
+        : sql`(${kc.ordinal}, ${kc.id}) > (${lastOrdinal}, ${lastId})`;
+    const rows = await db
+      .select({ id: kc.id, ordinal: kc.ordinal, content: kc.content })
+      .from(kc)
+      .where(and(eq(kc.versionId, verId), eq(kc.enabled, true), cursorCond))
+      .orderBy(asc(kc.ordinal), asc(kc.id))
+      .limit(READ_VERSION_TEXT_BATCH);
+    if (!rows.length) break;
+    for (const row of rows) {
+      const trimmed = row.content.trim();
+      if (trimmed) {
+        total += (parts.length ? 2 : 0) + trimmed.length;
+        parts.push(trimmed);
+        if (total >= maxChars) break;
+      }
+      lastOrdinal = row.ordinal;
+      lastId = row.id;
+    }
+    if (rows.length < READ_VERSION_TEXT_BATCH) break;
+  }
+  return parts.join('\n\n').slice(0, maxChars);
 }
 
 export const listChunks = (db: Database, verId: string, o?: KB.PageOptions) =>
@@ -90,7 +115,6 @@ export const listChunks = (db: Database, verId: string, o?: KB.PageOptions) =>
 
 const CHUNK_OMIT = ['baseId', 'folderId', 'searchVector', 'createdAt', 'updatedAt'] as const;
 const CHUNK_SUMMARY_COLS = omit(getTableColumns(kc), [...CHUNK_OMIT, 'searchText', 'embedding'] as const);
-const CHUNK_SEED_OMIT = [...CHUNK_OMIT, 'id', 'documentId', 'versionId'] as const;
 const chunkAsc = C.orderPair(kc.ordinal, kc.id, 'asc');
 
 export const listChunkSummaries = (db: Database, verId: string, o?: KB.PageOptions) =>
@@ -203,42 +227,37 @@ type ChunkMutation =
 const MANUAL_CHUNK = { pageFrom: null, pageTo: null, locator: null, editedByUser: true } as const;
 const ADD_CHUNK_DEF = { ...MANUAL_CHUNK, indexRole: 'leaf' as const, parentOrdinal: null };
 
-function mutateChunkSeeds(existing: ChunkRow[], m: ChunkMutation) {
-  const target =
-    m.type === 'add'
-      ? null
-      : (existing.find((c) => c.id === m.chunkId) ?? fail('NOT_FOUND', '分块不存在或不属于当前版本'));
-  const kept = m.type === 'delete' ? existing.filter((c) => c !== target) : existing;
-  const ordMap = new Map(kept.map((c, idx) => [c.ordinal, idx]));
-  const newChunks: NewChunk[] = kept.map((c, ordinal) => {
-    const pOrd = c.parentOrdinal === null ? null : (ordMap.get(c.parentOrdinal) ?? null);
-    const base: NewChunk = { ...omit(c, CHUNK_SEED_OMIT), ordinal, parentOrdinal: pOrd };
-    if (m.type !== 'update' || c !== target) return base;
-    const p = m.patch;
-    const content = p.content !== undefined && p.content !== c.content ? p.content : undefined;
-    const changed = content !== undefined || (p.heading !== undefined && p.heading !== c.heading);
-    const { image: _, imageRole: __, ...meta } = c.metadata;
-    const textPatch =
-      content === undefined
-        ? {}
-        : {
-            content,
-            searchText: p.searchText ?? content,
-            embedding: p.embedding ?? null,
-            tokenCount: Math.ceil(content.length / 2),
-          };
-    const editPatch = changed ? { ...MANUAL_CHUNK, metadata: { ...meta, originalChunkId: c.id } } : {};
-    return { ...base, ...C.patchFields({ heading: p.heading, enabled: p.enabled }), ...textPatch, ...editPatch };
-  });
-  if (m.type === 'add') {
-    const { metadata = {}, enabled = true } = m.chunk;
-    newChunks.push({ ...ADD_CHUNK_DEF, ...m.chunk, ordinal: newChunks.length, metadata, enabled });
+type ChunkOrderSeed = { id: string; ordinal: number; parentOrdinal: number | null };
+type ChunkCloneMapping = { old_id: string; new_id: string; new_ordinal: number; new_parent_ordinal: number | null };
+
+async function cloneChunksInSql(
+  tx: Transaction,
+  scope: { baseId: string; documentId: string; versionId: string; folderId: string | null },
+  sourceVersionId: string,
+  mappings: ChunkCloneMapping[],
+) {
+  if (!mappings.length) return;
+  for (let off = 0; off < mappings.length; off += 500) {
+    const batch = mappings.slice(off, off + 500);
+    await tx.execute(sql`
+      insert into knowledge_chunks (
+        id, base_id, document_id, version_id, folder_id,
+        ordinal, parent_ordinal, index_role, kind, heading,
+        content, search_text, embedding, enabled, edited_by_user,
+        page_from, page_to, locator, token_count, metadata
+      )
+      select
+        m.new_id, ${scope.baseId}, ${scope.documentId}, ${scope.versionId}, ${scope.folderId},
+        m.new_ordinal, m.new_parent_ordinal, c.index_role, c.kind, c.heading,
+        c.content, c.search_text, c.embedding, c.enabled, c.edited_by_user,
+        c.page_from, c.page_to, c.locator, c.token_count, c.metadata
+      from knowledge_chunks c
+      join jsonb_to_recordset(${JSON.stringify(batch)}::text::jsonb)
+        as m(old_id text, new_id text, new_ordinal int, new_parent_ordinal int)
+        on c.id = m.old_id
+      where c.version_id = ${sourceVersionId}
+    `);
   }
-  const editedOrd =
-    m.type === 'add' ? newChunks.length - 1 : m.type === 'update' && target ? kept.indexOf(target) : null;
-  const textEdit = m.type === 'update' && (m.patch.content !== undefined || m.patch.heading !== undefined);
-  const change = m.type === 'delete' ? 'deleted' : m.type === 'add' ? 'added' : textEdit ? 'edited' : 'enabled';
-  return { newChunks, editedOrd, change };
 }
 
 export const editDocumentChunks = (
@@ -256,13 +275,131 @@ export const editDocumentChunks = (
     const doc = (await docs.lock(tx, id)) ?? fail('NOT_FOUND', KNOWLEDGE_DOCUMENT_NOT_FOUND_MESSAGE);
     stale(!doc.currentVersionId || doc.currentVersionId !== expId, DOCUMENT_VERSION_STALE_MESSAGE);
     const parentMeta = await C.val(tx, kdv, kdv.metadata, eq(kdv.id, expId));
-    const { newChunks, editedOrd, change } = mutateChunkSeeds(await chunks.listByParent(tx, expId), mutation);
+    const existing: ChunkOrderSeed[] = await tx
+      .select({ id: kc.id, ordinal: kc.ordinal, parentOrdinal: kc.parentOrdinal })
+      .from(kc)
+      .where(eq(kc.versionId, expId))
+      .orderBy(asc(kc.ordinal), asc(kc.id));
+    const targetSeed =
+      mutation.type === 'add'
+        ? null
+        : (existing.find((c) => c.id === mutation.chunkId) ?? fail('NOT_FOUND', '分块不存在或不属于当前版本'));
+    const kept = mutation.type === 'delete' ? existing.filter((c) => c !== targetSeed) : existing;
+    const ordMap = new Map(kept.map((c, idx) => [c.ordinal, idx]));
+    const cloneMappings: ChunkCloneMapping[] = [];
+    let targetNewOrdinal: number | null = null;
+    let targetNewParentOrdinal: number | null = null;
+    for (const [ordinal, c] of kept.entries()) {
+      const pOrd = c.parentOrdinal === null ? null : (ordMap.get(c.parentOrdinal) ?? null);
+      if (mutation.type === 'update' && c === targetSeed) {
+        targetNewOrdinal = ordinal;
+        targetNewParentOrdinal = pOrd;
+      } else {
+        cloneMappings.push({
+          old_id: c.id,
+          new_id: newId('knowledgeChunk'),
+          new_ordinal: ordinal,
+          new_parent_ordinal: pOrd,
+        });
+      }
+    }
+    const targetRow =
+      mutation.type === 'update' && targetSeed
+        ? ((
+            await tx
+              .select({
+                id: kc.id,
+                indexRole: kc.indexRole,
+                kind: kc.kind,
+                heading: kc.heading,
+                content: kc.content,
+                enabled: kc.enabled,
+                editedByUser: kc.editedByUser,
+                pageFrom: kc.pageFrom,
+                pageTo: kc.pageTo,
+                locator: kc.locator,
+                metadata: kc.metadata,
+              })
+              .from(kc)
+              .where(eq(kc.id, targetSeed.id))
+              .limit(1)
+          )[0] ?? fail('NOT_FOUND', '分块不存在或不属于当前版本'))
+        : null;
+
+    const textEdit =
+      mutation.type === 'update' && (mutation.patch.content !== undefined || mutation.patch.heading !== undefined);
+    const change =
+      mutation.type === 'delete' ? 'deleted' : mutation.type === 'add' ? 'added' : textEdit ? 'edited' : 'enabled';
+    const editedOrd = mutation.type === 'add' ? kept.length : mutation.type === 'update' ? targetNewOrdinal : null;
+
     const audio = parentMeta?.audio ?? pv.metadata?.audio;
     const prevMc = isRecord(pv.metadata?.manualChanges) ? pv.metadata.manualChanges : {};
     const manualChanges = { ...prevMc, [mutation.type === 'add' ? 'added' : mutation.chunkId]: change };
     const metadata = { ...pv.metadata, ...(isRecord(audio) && { audio: { ...audio, segments: [] } }), manualChanges };
     const ver = await createVersion(tx, { ...pv, documentId: id, origin: 'manual', parentVersionId: expId, metadata });
-    await insertDocChunks(tx, doc, doc.id, ver.id, newChunks);
+    const scope = { baseId: doc.baseId, documentId: doc.id, versionId: ver.id, folderId: doc.folderId };
+
+    await cloneChunksInSql(tx, scope, expId, cloneMappings);
+
+    if (mutation.type === 'add') {
+      const { metadata: addMeta = {}, enabled = true } = mutation.chunk;
+      await insertDocChunks(tx, doc, doc.id, ver.id, [
+        { ...ADD_CHUNK_DEF, ...mutation.chunk, ordinal: kept.length, metadata: addMeta, enabled },
+      ]);
+    } else if (mutation.type === 'update' && targetRow && targetNewOrdinal !== null) {
+      const p = mutation.patch;
+      const content = p.content !== undefined && p.content !== targetRow.content ? p.content : undefined;
+      const changed = content !== undefined || (p.heading !== undefined && p.heading !== targetRow.heading);
+      const { image: _, imageRole: __, ...meta } = targetRow.metadata;
+      const nextMeta = changed ? { ...meta, originalChunkId: targetRow.id } : targetRow.metadata;
+      const nextHeading = p.heading !== undefined ? p.heading : targetRow.heading;
+      const nextEnabled = p.enabled !== undefined ? p.enabled : targetRow.enabled;
+      const nextEdited = changed ? true : targetRow.editedByUser;
+      const nextPageFrom = changed ? null : targetRow.pageFrom;
+      const nextPageTo = changed ? null : targetRow.pageTo;
+      const nextLocator = changed ? null : targetRow.locator;
+      if (content !== undefined) {
+        await insertDocChunks(tx, doc, doc.id, ver.id, [
+          {
+            ordinal: targetNewOrdinal,
+            parentOrdinal: targetNewParentOrdinal,
+            indexRole: targetRow.indexRole,
+            kind: targetRow.kind,
+            heading: nextHeading,
+            content,
+            searchText: p.searchText ?? content,
+            embedding: p.embedding ?? null,
+            enabled: nextEnabled,
+            editedByUser: nextEdited,
+            pageFrom: nextPageFrom,
+            pageTo: nextPageTo,
+            locator: nextLocator,
+            tokenCount: Math.ceil(content.length / 2),
+            metadata: nextMeta,
+          },
+        ]);
+      } else {
+        // 未改正文时在 SQL 侧直接复制原 embedding，避免 1024 维向量进入 JS 堆。
+        const newTargetId = newId('knowledgeChunk');
+        await tx.execute(sql`
+          insert into knowledge_chunks (
+            id, base_id, document_id, version_id, folder_id,
+            ordinal, parent_ordinal, index_role, kind, heading,
+            content, search_text, embedding, enabled, edited_by_user,
+            page_from, page_to, locator, token_count, metadata
+          )
+          select
+            ${newTargetId}, ${scope.baseId}, ${scope.documentId}, ${scope.versionId}, ${scope.folderId},
+            ${targetNewOrdinal}, ${targetNewParentOrdinal}, c.index_role, c.kind, ${nextHeading},
+            c.content, c.search_text, c.embedding, ${nextEnabled}, ${nextEdited},
+            ${nextPageFrom}, ${nextPageTo}, ${nextLocator === null ? sql`null` : sql`${JSON.stringify(nextLocator)}::text::jsonb`}, c.token_count,
+            ${JSON.stringify(nextMeta)}::text::jsonb
+          from knowledge_chunks c
+          where c.id = ${targetRow.id} and c.version_id = ${expId}
+        `);
+      }
+    }
+
     const document = requireDoc(await docs.update(tx, doc.id, { currentVersionId: ver.id, updatedAt: new Date() }));
     const chunk =
       editedOrd === null ? null : await C.getOne(tx, kc, eq(kc.versionId, ver.id), eq(kc.ordinal, editedOrd));

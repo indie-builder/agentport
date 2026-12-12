@@ -127,24 +127,30 @@ async function writeSet(root: string, segs: readonly string[], label: string, li
   );
   return list.map(({ id, filename, mimeType, size, sha256 }) => ({ id, filename, mimeType, size, sha256 }));
 }
-async function readAt(root: string, segs: readonly string[], attachment: S.MessageAttachment) {
+async function statAt(root: string, segs: readonly string[], attachment: S.MessageAttachment) {
   const parsed = S.messageAttachmentSchema.safeParse(attachment);
   if (!parsed.success) invalidInput('附件元数据非法', '/attachment');
   const { id, filename, mimeType } = parsed.data;
-  const full = await fs.trustedPath(
+  const fullPath = await fs.trustedPath(
     root,
     [...segs, `${id}${S.attachmentExtension(mimeType)}`],
     'attachment',
     'attachmentId',
   );
-  await fs.assertRegularFile(full, 'attachment', 'attachmentId');
-  return { data: Buffer.from(await Bun.file(full).arrayBuffer()), filename, mimeType };
+  await fs.assertRegularFile(fullPath, 'attachment', 'attachmentId');
+  return { fullPath, filename, mimeType };
+}
+async function readAt(root: string, segs: readonly string[], attachment: S.MessageAttachment) {
+  const { fullPath, filename, mimeType } = await statAt(root, segs, attachment);
+  return { data: Buffer.from(await Bun.file(fullPath).arrayBuffer()), filename, mimeType };
 }
 
 export const writeConversationAttachments = (
   i: fs.ConvId & ({ inputs: readonly S.ChatAttachmentInput[] } | { attachments: readonly DecodedAttachment[] }),
 ): Promise<S.MessageAttachment[]> =>
   writeSet(i.root, convSegs(i), 'conversationId', 'inputs' in i ? i.inputs.map(decodeAttachmentInput) : i.attachments);
+export const statConversationAttachment = (i: fs.ConvId & { attachment: S.MessageAttachment }) =>
+  statAt(i.root, convSegs(i), i.attachment);
 export const readConversationAttachment = (i: fs.ConvId & { attachment: S.MessageAttachment }) =>
   readAt(i.root, convSegs(i), i.attachment);
 export async function copyConversationInputs(
@@ -192,6 +198,8 @@ export async function removeConversationInputs(i: fs.ConvId): Promise<void> {
 }
 export const writeChannelAttachments = (i: ChannelId & { inputs: readonly S.ChatAttachmentInput[] }) =>
   writeSet(i.root, chanSegs(i), 'messageId', i.inputs.map(decodeAttachmentInput));
+export const statChannelAttachment = (i: ChannelId & { attachment: S.MessageAttachment }) =>
+  statAt(i.root, chanSegs(i), i.attachment);
 export const readChannelAttachment = (i: ChannelId & { attachment: S.MessageAttachment }) =>
   readAt(i.root, chanSegs(i), i.attachment);
 export async function copyChannelAttachmentsToConversation(

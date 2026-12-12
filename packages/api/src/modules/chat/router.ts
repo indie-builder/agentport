@@ -163,7 +163,7 @@ const chatMainRouter = {
   ),
   output: os.output.handler(async ({ input: i, context: c }) => {
     const conv = await A.loadReadableConversation(c, i.params.id);
-    const { file } = await A.readConvOutput(c, conv, i.params.runId, i.query.path, 'selection');
+    const { file } = await A.statConvOutput(c, conv, i.params.runId, i.query.path, 'selection');
     return { file };
   }),
 };

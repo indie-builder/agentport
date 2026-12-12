@@ -86,7 +86,7 @@ export function registerIntegrationsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHtt
     const run = await authorizeExternalRun(ctx, tok, runId, 'runs.read');
     const slug = (await repo.agents.findAgentSlug(ctx.db, run.agentId)) ?? fail('NOT_FOUND', O.OUTPUT_MISSING_MESSAGE);
     return sendOutputDownload(
-      await O.readWorkspaceOutput(ctx, { slug, conversationId: run.conversationId, runId, path }),
+      await O.statWorkspaceOutput(ctx, { slug, conversationId: run.conversationId, runId, path }),
     );
   });
 

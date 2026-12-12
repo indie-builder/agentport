@@ -1,4 +1,4 @@
-import { fail, readConversationAttachment } from '@agentport/core';
+import { fail, statConversationAttachment } from '@agentport/core';
 import { repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { Hono } from 'hono';
@@ -24,6 +24,10 @@ const attachReq = z.object({ params: z.object({ id: idStr, attachmentId: idStr }
 async function readOut(c: H.HttpContext) {
   const [ctx, { params: p, query: q }] = [H.requestContext(c), H.parseRequest(c, outputReq)];
   return A.readConvOutput(ctx, await A.loadReadableConversation(ctx, p.id), p.runId, q.path);
+}
+async function statOut(c: H.HttpContext) {
+  const [ctx, { params: p, query: q }] = [H.requestContext(c), H.parseRequest(c, outputReq)];
+  return A.statConvOutput(ctx, await A.loadReadableConversation(ctx, p.id), p.runId, q.path);
 }
 
 export function registerChatHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDependencies): void {
@@ -64,7 +68,7 @@ export function registerChatHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDepende
     return c.json(S.outputContentSchema.parse({ file, content: prev.content }));
   });
   app.get('/api/conversations/:id/outputs/:runId/download', readConv, async (c) =>
-    A.sendOutputDownload(await readOut(c)),
+    A.sendOutputDownload(await statOut(c)),
   );
   app.get('/api/conversations/:id/attachments/:attachmentId/download', readConv, async (c) => {
     const [ctx, { id, attachmentId }] = [H.requestContext(c), H.parseRequest(c, attachReq).params];
@@ -73,6 +77,6 @@ export function registerChatHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDepende
     const slug = attachment ? await repo.agents.findAgentSlug(ctx.db, conv.agentId) : null;
     if (!attachment || slug === null) fail('NOT_FOUND', A.ATTACHMENT_MISSING_MESSAGE);
     const opt = { root: ctx.config.WORKSPACES_DIR, slug, conversationId: conv.id, attachment };
-    return A.sendAttachmentFile(() => readConversationAttachment(opt));
+    return A.sendAttachmentFile(() => statConversationAttachment(opt));
   });
 }

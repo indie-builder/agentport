@@ -9,7 +9,7 @@ import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
 import { RUN_NOT_FOUND_MESSAGE } from '../../http/errors.js';
 import { routerFor } from '../../http/orpc.js';
 import { requireCursorPage } from '../../http/pagination.js';
-import { readWorkspaceOutput } from '../../lib/outputs.js';
+import { statWorkspaceOutput } from '../../lib/outputs.js';
 import { publishApprovalWake } from '../../queue/producer.js';
 import { toApi as toApiSkill } from '../skills/api.js';
 import { answerRunQuestion, authorizeRun, authorizeRunFeedback, RUN_MISSING, runListOpts } from './access.js';
@@ -61,7 +61,7 @@ export const runsRouter = os.router({
       if (slug === null) fail('INVALID_INPUT', badMsg);
       try {
         outputSha256 = (
-          await readWorkspaceOutput(c, { slug, conversationId: run.conversationId, runId: run.id, path: outputPath })
+          await statWorkspaceOutput(c, { slug, conversationId: run.conversationId, runId: run.id, path: outputPath })
         ).file.sha256;
       } catch (e) {
         if (isAppError(e) && (e.code === 'NOT_FOUND' || e.code === 'INVALID_INPUT')) fail('INVALID_INPUT', badMsg);
