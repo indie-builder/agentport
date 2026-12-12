@@ -48,15 +48,23 @@ const quiet = (p?: Promise<unknown>) => p?.catch(() => undefined);
 const ROOT_MODEL_RE = /^\s*\{\s*"model"\s*:\s*("(?:[^"\\]|\\.)*")/;
 const BASE64_DATA_RE = /^[A-Za-z0-9+/=\r\n]+$/;
 
-function modelOf(body: Buffer): string | undefined {
+function modelOf(body: Buffer, allowFastPrefix = false): string | undefined {
   if (!body.length) return undefined;
-  if (body.length > 65_536) {
-    const m = ROOT_MODEL_RE.exec(body.subarray(0, 1024).toString('utf8'));
+  if (allowFastPrefix && body.length > 65_536) {
+    const head = body.subarray(0, 1024).toString('utf8');
+    const m = ROOT_MODEL_RE.exec(head);
     if (m?.[1]) {
-      try {
-        const parsed: unknown = JSON.parse(m[1]);
-        if (typeof parsed === 'string') return parsed;
-      } catch {}
+      const after = Buffer.byteLength(head.slice(0, m.index + m[0].length));
+      if (
+        body.indexOf('"model"', after) === -1 &&
+        body.indexOf('\\u006d', after) === -1 &&
+        body.indexOf('\\u006D', after) === -1
+      ) {
+        try {
+          const parsed: unknown = JSON.parse(m[1]);
+          if (typeof parsed === 'string') return parsed;
+        } catch {}
+      }
     }
   }
   try {
@@ -97,7 +105,8 @@ function maskMediaBase64(text: string): { scanText: string; restore: (out: strin
         .toString(16)
         .replace(/[0-9a-f]/g, (c) => String.fromCharCode(97 + Number.parseInt(c, 16)));
       const token = `apb${nonce}${idx}z`;
-      replacements.push([token, node.source.data]);
+      // 保存 JSON 转义后的字符串内容，确保含 \r/\n 的 MIME base64 回填后仍为合法 JSON。
+      replacements.push([token, JSON.stringify(node.source.data).slice(1, -1)]);
       node.source.data = token;
       return;
     }
@@ -208,6 +217,7 @@ type ProxyCache = {
   providers: core.LRUCache<string, EnabledProviders>;
   monthlyCost: core.LRUCache<string, number>;
   credentials: core.LRUCache<string, string>;
+  evictRouteLock: (runId: string, convId?: string) => void;
   evictRun: (runId: string) => void;
   clear: () => void;
 };
@@ -219,11 +229,18 @@ function createProxyCache(): ProxyCache {
   const providers = new core.LRUCache<string, EnabledProviders>({ max: 256, ttl: 15_000 });
   const monthlyCost = new core.LRUCache<string, number>({ max: 512, ttl: 15_000 });
   const credentials = new core.LRUCache<string, string>({ max: 256, ttl: 30_000 });
+  const evictRouteLock = (runId: string, convId?: string) => {
+    const runPrefix = `${runId}\0`;
+    const convSuffix = convId === undefined ? null : `\0${convId}`;
+    for (const k of routeLock.keys())
+      if (k.startsWith(runPrefix) || (convSuffix !== null && k.endsWith(convSuffix))) routeLock.delete(k);
+  };
   const evictRun = (runId: string) => {
     const prefix = `${runId}\0`;
     for (const [k, v] of tokens.entries()) if (v.runId === runId) tokens.delete(k);
+    const convId = runConvIds.get(runId);
     runConvIds.delete(runId);
-    for (const k of routeLock.keys()) if (k.startsWith(prefix)) routeLock.delete(k);
+    evictRouteLock(runId, convId);
     for (const k of policies.keys()) if (k.startsWith(prefix)) policies.delete(k);
     providers.delete(runId);
   };
@@ -235,6 +252,7 @@ function createProxyCache(): ProxyCache {
     providers,
     monthlyCost,
     credentials,
+    evictRouteLock,
     evictRun,
     clear: () => {
       tokens.clear();
@@ -265,6 +283,7 @@ export async function resolveProviderUpstreams(
   if (convId === null) return BLOCKED;
   const rk = `${runId}\0${convId}`;
   let lock = cache?.routeLock.get(rk);
+  const fromCache = lock !== undefined;
   if (!lock) {
     const [approval, conv, history] = await Promise.all([
       SEC.getApprovedPolicyApprovalForRun(db, runId),
@@ -272,12 +291,13 @@ export async function resolveProviderUpstreams(
       PL.listHistoricalProviderDestinations(db, convId, runId),
     ]);
     lock = { approval, conv, history };
-    cache?.routeLock.set(rk, lock);
   }
   const { approval, conv, history } = lock;
   const dest = (conv ?? approval ?? history[0])?.destination;
   if (dest === null || (approval && approval.destination !== dest) || history.some((r) => r.destination !== dest))
     return BLOCKED;
+  // 仅缓存已锁定的有效目标；未锁定态（dest === undefined）不缓存，避免首请求落库后 5s 窗口内跨目标 failover。
+  if (!fromCache && dest !== undefined) cache?.routeLock.set(rk, lock);
   const envDest = core.providerRouteDestination(core.envProviderDestination(envBaseUrl));
   if (dest === 'env' || dest === envDest) return { routed: false };
   let allProviders = cache?.providers.get(runId);
@@ -346,6 +366,7 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
     attempts: Attempt[],
     startedAt: number,
     ctx: ReqCtx,
+    conversationId?: string,
   ): Promise<Response> {
     const abort = new AbortController();
     const { signal } = abort;
@@ -387,9 +408,9 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
             failoverFromProviderId: failoverFrom ?? null,
             ...r,
           };
-          await PL.recordProviderRequest(db, row).catch((err: unknown) =>
-            logger.warn({ err, ...ctx }, 'model proxy provider record failed'),
-          );
+          await PL.recordProviderRequest(db, row)
+            .then(() => cache.evictRouteLock(runId, conversationId ?? cache.runConvIds.get(runId)))
+            .catch((err: unknown) => logger.warn({ err, ...ctx }, 'model proxy provider record failed'));
         };
         const fail = async (r: RecPatch, resBody?: ReadableStream<Uint8Array> | null) => {
           if (r.statusCode != null) lastStatus = r.statusCode;
@@ -463,10 +484,12 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
         const resHeaders = { 'content-type': ct, ...(reqId && { 'request-id': reqId }) };
         const served =
           generates && providerId && res.ok
-            ? PL.markRunServedProvider(db, runId, providerId).catch((err: unknown) => {
-                logger.warn({ err, ...ctx, providerId }, 'model proxy served provider record failed');
-                throw err;
-              })
+            ? PL.markRunServedProvider(db, runId, providerId)
+                .then(() => cache.evictRouteLock(runId, conversationId ?? cache.runConvIds.get(runId)))
+                .catch((err: unknown) => {
+                  logger.warn({ err, ...ctx, providerId }, 'model proxy served provider record failed');
+                  throw err;
+                })
             : undefined;
         const finalize = async () => {
           await quiet(served);
@@ -557,7 +580,7 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
       return errRes(413, 'payload_too_large', 'body too large');
     }
 
-    ctx.model = isMsg ? modelOf(body) : undefined;
+    ctx.model = isMsg ? modelOf(body, true) : undefined;
     if (isMsg) {
       if (ctx.model === undefined) return errRes(400, 'invalid_request_error', 'missing or invalid model');
       const agentId = run.agentId ?? (await C.getRun(db, runId))?.agentId;
@@ -604,7 +627,7 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
       logger.warn({ runId, model: ctx.model, status: 502, blocked }, 'model proxy has no upstream provider');
       return errRes(502, 'proxy_error', blocked ? BLOCKED_MSG : 'no provider');
     }
-    return forwardAttempts(req, url, body, runId, attempts, startedAt, ctx);
+    return forwardAttempts(req, url, body, runId, attempts, startedAt, ctx, run.conversationId);
   }
 
   const server = Bun.serve({
