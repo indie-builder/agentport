@@ -20,9 +20,7 @@ export const channelRoleSchema = E('owner,admin,member,viewer');
 export type ChannelRole = Inf<typeof channelRoleSchema>;
 export const CHANNEL_MAX_WAKE_AGENTS = 5;
 export const channelMessageKindSchema = E('human,agent,system');
-export type ChannelMessageKind = Inf<typeof channelMessageKindSchema>;
 export const channelAgentStatusSchema = E('active,disconnected');
-export type ChannelAgentStatus = Inf<typeof channelAgentStatusSchema>;
 const cursorSchema = z.coerce.number().int().nonnegative().safe().default(0);
 
 export const channelSchema = T('id,createdAt,updatedAt,name,createdBy,description:sn,archivedAt:sn');
@@ -34,12 +32,9 @@ export type ChannelMember = Inf<typeof channelMemberSchema>;
 export const channelAgentBindingSchema = T(
   'channelId,agentId,addedBy,createdAt,conversationId:sn,autoWakeOnAll:b,status:e:active|disconnected',
 );
-export type ChannelAgentBinding = Inf<typeof channelAgentBindingSchema>;
 export const channelMessageSchema = T(
   'id,channelId,body,createdAt,authorBusinessId:sn,agentId:sn,runId:sn,clientMessageId:sn,sourceMessageId:sn,seq:sf,kind:e:human|agent|system',
-  {
-    attachments: arr(messageAttachmentSchema),
-  },
+  { attachments: arr(messageAttachmentSchema) },
 );
 export type ChannelMessage = Inf<typeof channelMessageSchema>;
 export const channelListItemSchema = channelSchema.extend({
@@ -59,9 +54,7 @@ export const channelUpdateSchema = TS('name:tneo:128,description:sno:2000').refi
   (v) => v.name !== undefined || v.description !== undefined,
   { message: '至少提供一项修改' },
 );
-export const channelMemberInputSchema = TS('role:e=member:owner|admin|member|viewer', {
-  businessId: businessIdSchema,
-});
+export const channelMemberInputSchema = TS('role:e=member:owner|admin|member|viewer', { businessId: businessIdSchema });
 export const channelAgentInputSchema = TS('agentId:ne,autoWakeOnAll:b0');
 export const channelAgentWakeInputSchema = TS('autoWakeOnAll:b');
 export const channelMessageInputSchema = TS('clientMessageId:neo:160,mentions:neao:5,mentionAll:bo', {
@@ -78,9 +71,7 @@ export const channelHandoffInputSchema = TS('sourceRunId:ne,targetAgentId:ne,not
 export const channelMessagesQuerySchema = T('limit:ci:1..200=50', {
   after: cursorSchema,
   before: z.coerce.number().int().positive().safe().optional(),
-}).refine((v) => v.before === undefined || v.after === 0, {
-  message: 'before 与 after 不能同时使用',
-});
+}).refine((v) => v.before === undefined || v.after === 0, { message: 'before 与 after 不能同时使用' });
 export const channelEventsQuerySchema = obj({ after: cursorSchema });
 export const channelReadInputSchema = TS('seq:sf');
 export const channelReadStateSchema = T('lastReadSeq:sf');
@@ -104,10 +95,7 @@ export const channelRunFinishedEvent = (input: {
   runId: string;
   agentId: string;
   status: TerminalRunStatus;
-}): ChannelEvent => ({
-  type: 'run.finished',
-  ...input,
-});
+}): ChannelEvent => ({ type: 'run.finished', ...input });
 export const channelStreamKey = (channelId: string): string => `channel:${channelId}:events`;
 export const channelEventsConnectionName = (channelId: string): string => `channel-events:${channelId}`;
 
@@ -139,11 +127,9 @@ export const apiTokenCreateInputSchema = TS('name:tne:100,expiresAt:isoo', {
     .optional(),
   maxConcurrentRuns: i.min(1).max(100).nullable().optional(),
 });
-export type ApiTokenCreateInput = Inf<typeof apiTokenCreateInputSchema>;
 export const apiTokenCreateResultSchema = apiTokenSchema.extend({ token: s });
 export type ApiTokenCreateResult = Inf<typeof apiTokenCreateResultSchema>;
 export const apiTokenRotateInputSchema = TS('', { gracePeriodHours: gracePeriodHoursSchema });
-export type ApiTokenRotateInput = Inf<typeof apiTokenRotateInputSchema>;
 export const webhookEventTypeSchema = E(
   'run.completed,run.failed,run.cancelled,run.timeout,approval.requested,budget.alert,webhook.test',
 );
@@ -152,9 +138,7 @@ export const webhookDirectionSchema = E('inbound,outbound');
 export type WebhookDirection = Inf<typeof webhookDirectionSchema>;
 export const webhookEndpointSchema = T(
   'id,createdAt,updatedAt,name,agentId:sn,agentName:sn,url:sn,enabled:b,direction:e:inbound|outbound,previousSecretExpiresAt:sn,consecutiveFailures:ni,disabledReason:sn',
-  {
-    events: arr(webhookEventTypeSchema),
-  },
+  { events: arr(webhookEventTypeSchema) },
 );
 export type WebhookEndpoint = Inf<typeof webhookEndpointSchema>;
 const webhookUrlSchema = tr.overwrite((v) => v.replace(/[\t\n\r]/g, ''));
@@ -180,7 +164,6 @@ export const webhookEndpointCreateInputSchema = TS('name:tne:100,direction:e:inb
   if (!input.events?.length) issue('events', '至少订阅一个事件');
   if (input.agentId !== undefined) issue('agentId', '出站端点不能绑定专家');
 });
-export type WebhookEndpointCreateInput = Inf<typeof webhookEndpointCreateInputSchema>;
 export const webhookEndpointUpdateInputSchema = TS('name:tneo:100,enabled:bo', {
   url: webhookUrlSchema.optional(),
   events: arr(webhookEventTypeSchema).min(1, '至少订阅一个事件').optional(),
@@ -201,21 +184,13 @@ export type WebhookEndpointUpdateInput = Inf<typeof webhookEndpointUpdateInputSc
 export const webhookEndpointCreateResultSchema = webhookEndpointSchema.extend({ secret: s });
 export type WebhookEndpointCreateResult = Inf<typeof webhookEndpointCreateResultSchema>;
 export const webhookRotateSecretInputSchema = TS('', { gracePeriodHours: gracePeriodHoursSchema });
-export type WebhookRotateSecretInput = Inf<typeof webhookRotateSecretInputSchema>;
 export const webhookRotateSecretResultSchema = webhookEndpointSchema.extend({ secret: s });
-export type WebhookRotateSecretResult = Inf<typeof webhookRotateSecretResultSchema>;
-export const webhookDeliveryStatusSchema = E('pending,delivering,succeeded,failed');
+const webhookDeliveryStatusSchema = E('pending,delivering,succeeded,failed');
 export type WebhookDeliveryStatus = Inf<typeof webhookDeliveryStatusSchema>;
 export const webhookDeliverySchema = T(
-  'id,endpointId,eventId,sourceId,attempts:ni,nextAttemptAt,lastError:sn,responseBody:sn,createdAt,updatedAt,deliveredAt:sn',
-  {
-    eventType: webhookEventTypeSchema,
-    status: webhookDeliveryStatusSchema,
-    httpStatus: i.nullable(),
-    latencyMs: i.nullable(),
-  },
+  'id,endpointId,eventId,sourceId,attempts:ni,nextAttemptAt,lastError:sn,responseBody:sn,createdAt,updatedAt,deliveredAt:sn,httpStatus:in,latencyMs:in',
+  { eventType: webhookEventTypeSchema, status: webhookDeliveryStatusSchema },
 );
-export type WebhookDelivery = Inf<typeof webhookDeliverySchema>;
 export const webhookDeliveryListQuerySchema = pageQuerySchema.extend({
   status: webhookDeliveryStatusSchema.optional(),
 });
@@ -234,11 +209,7 @@ export const externalRunAcceptedSchema = T('runId,conversationId', {
   status: runStatusSchema,
   metadata: metadataSchema.default({}),
 });
-export const externalRunOutputFileSchema = T('path,mediaType,size:ni,sha256');
-export type ExternalRunOutputFile = Inf<typeof externalRunOutputFileSchema>;
-export const externalRunMessageSchema = T('id,role,text:sn,createdAt');
-export type ExternalRunMessage = Inf<typeof externalRunMessageSchema>;
-export const runPendingActionSchema = T('type:e:tool_approval|question,count:pi');
+const runPendingActionSchema = T('type:e:tool_approval|question,count:pi');
 export type RunPendingAction = Inf<typeof runPendingActionSchema>;
 export const externalRunStatusSchema = T(
   'id,agentId,conversationId,createdAt,startedAt:sn,endedAt:sn,error:sn,outputText:sn,costUsd:nn,turns:nn,inputTokens:nn,outputTokens:nn',
@@ -248,8 +219,8 @@ export const externalRunStatusSchema = T(
     errorKind: runErrorKindSchema.nullable(),
     pendingAction: runPendingActionSchema.nullable(),
     metadata: metadataSchema,
-    outputs: arr(externalRunOutputFileSchema).optional(),
-    messages: arr(externalRunMessageSchema).optional(),
+    outputs: arr(T('path,mediaType,size:ni,sha256')).optional(),
+    messages: arr(T('id,role,text:sn,createdAt')).optional(),
   },
 );
 export type ExternalRunStatus = Inf<typeof externalRunStatusSchema>;
@@ -259,18 +230,10 @@ export const externalRunListQuerySchema = pageQuerySchema.extend({
   status: runStatusSchema.optional(),
 });
 export type ExternalRunListQuery = Inf<typeof externalRunListQuerySchema>;
-export const externalRunGetQuerySchema = obj({
-  expand: z.union([s, sa]).optional(),
-});
-export type ExternalRunGetQuery = Inf<typeof externalRunGetQuerySchema>;
-export const externalRunCancelResultSchema = T('id,cancelled:b', {
-  status: runStatusSchema,
-});
+export const externalRunGetQuerySchema = obj({ expand: z.union([s, sa]).optional() });
+export const externalRunCancelResultSchema = T('id,cancelled:b', { status: runStatusSchema });
 export type ExternalRunCancelResult = Inf<typeof externalRunCancelResultSchema>;
-export const externalRunInstructionInputSchema = TS('', {
-  content: extMsgSchema,
-});
-export type ExternalRunInstructionInput = Inf<typeof externalRunInstructionInputSchema>;
+export const externalRunInstructionInputSchema = TS('', { content: extMsgSchema });
 export const externalRunInstructionResultSchema = T('id,runId,createdAt');
 export type ExternalRunInstructionResult = Inf<typeof externalRunInstructionResultSchema>;
 export const inboundWebhookPayloadSchema = TS('conversationId:neo', {

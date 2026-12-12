@@ -10,12 +10,7 @@ import { access } from '../../http/middleware.js';
 import { requireTrustedOrigin } from '../../http/origin.js';
 import { forwardSetCookie, normalizeSession } from './session.js';
 
-type AuthAud = {
-  actor: string;
-  actorKind?: 'anonymous' | 'user';
-  status: 'ok' | 'denied';
-  input?: unknown;
-};
+type AuthAud = { actor: string; actorKind?: 'anonymous' | 'user'; status: 'ok' | 'denied'; input?: unknown };
 const audAuth = (c: Ctx, action: string, o: AuthAud) =>
   repo.audit.writeAudit(c.db, c.log, { ...o, action, requestId: c.requestId });
 async function sessFromRes(c: Ctx, h: Headers) {
@@ -25,13 +20,16 @@ async function sessFromRes(c: Ctx, h: Headers) {
     .filter(Boolean)
     .join('; ');
   if (!cookie) return null;
-  const req = { headers: new Headers({ cookie }), query: { disableRefresh: true } };
-  return normalizeSession(await c.auth.api.getSession(req));
+  return normalizeSession(
+    await c.auth.api.getSession({ headers: new Headers({ cookie }), query: { disableRefresh: true } }),
+  );
 }
 
 export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<void>): void {
-  const loginA = authNativeContract.login['~orpc'].meta.access;
-  const logoutA = authNativeContract.logout['~orpc'].meta.access;
+  const [loginA, logoutA] = [
+    authNativeContract.login['~orpc'].meta.access,
+    authNativeContract.logout['~orpc'].meta.access,
+  ];
   if (!loginA || !logoutA) throw new Error('native auth contract is missing access metadata');
 
   app.post('/api/auth/login', requestBodyLimit(1_048_576), access(loginA), async (c) => {
@@ -42,15 +40,12 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
     const ct = ctx.request.headers.get('content-type')?.split(';')[0]?.trim() ?? '';
     if (!/^application\/(?:[\w.+-]+\+)?json$/i.test(ct))
       fail('UNSUPPORTED_MEDIA_TYPE', '不支持的 Content-Type，请使用 application/json');
-    const onBad = (cause: unknown) => fail('INVALID_INPUT', '请求体不是合法 JSON', { cause });
-    const { username, password } = loginBodySchema.parse(await c.req.json().catch(onBad));
+    const { username, password } = loginBodySchema.parse(
+      await c.req.json().catch((cause) => fail('INVALID_INPUT', '请求体不是合法 JSON', { cause })),
+    );
     await bootstrap();
-    const req = {
-      body: { username, password },
-      headers: ctx.request.headers,
-      asResponse: true as const,
-    };
-    const signIn = () => ctx.auth.api.signInUsername(req);
+    const signIn = () =>
+      ctx.auth.api.signInUsername({ body: { username, password }, headers: ctx.request.headers, asResponse: true });
     let res = await signIn();
     let sess = res.ok ? await sessFromRes(ctx, res.headers) : null;
     const h = { usernameHash: sha256Hex(username) };
@@ -59,12 +54,7 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
       res = await signIn();
       if (res.ok) sess = await sessFromRes(ctx, res.headers);
     }
-    const denied: AuthAud = {
-      actor: 'anonymous',
-      actorKind: 'anonymous',
-      status: 'denied',
-      input: { username },
-    };
+    const denied: AuthAud = { actor: 'anonymous', actorKind: 'anonymous', status: 'denied', input: { username } };
     if (!res.ok) {
       ctx.log.warn(h, 'login failed');
       await audAuth(ctx, 'auth.login.failed', denied);
@@ -91,9 +81,11 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
     if (!res.ok) fail('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { retryable: true });
     if (await ctx.auth.api.getSession({ headers })) fail('INTERNAL_ERROR', 'better-auth session revocation failed');
     forwardSetCookie(res.headers, ctx);
-    const actor = sess?.user.businessId ?? 'anonymous';
-    const actorKind = sess ? 'user' : 'anonymous';
-    await audAuth(ctx, 'auth.logout', { actor, actorKind, status: 'ok' });
+    await audAuth(ctx, 'auth.logout', {
+      actor: sess?.user.businessId ?? 'anonymous',
+      actorKind: sess ? 'user' : 'anonymous',
+      status: 'ok',
+    });
     return c.json({ ok: true });
   });
 }

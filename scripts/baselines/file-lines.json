@@ -1,16 +1,7 @@
 {
-  "packages/db/src/repo/agents.ts": 1572,
-  "packages/db/src/repo/channels.ts": 930,
-  "packages/db/src/repo/chat.ts": 1464,
-  "packages/db/src/repo/knowledge-docs.ts": 1551,
-  "packages/db/src/repo/ops.ts": 1024,
-  "packages/db/src/repo/runs.ts": 1006,
-  "packages/web/src/openui/components/forms.tsx": 859,
-  "packages/web/src/pages/accounts.tsx": 1196,
-  "packages/web/src/pages/agents/agent-editor.tsx": 1160,
-  "packages/web/src/pages/agents/agents-page.tsx": 928,
-  "packages/web/src/pages/integrations.tsx": 1354,
-  "packages/web/src/pages/roles.tsx": 919,
-  "packages/web/src/pages/skills.tsx": 928,
-  "scripts/e2e-channel.ts": 1299
+  "packages/db/src/repo/agents.ts": 972,
+  "packages/db/src/repo/chat.ts": 896,
+  "packages/db/src/repo/knowledge-docs.ts": 917,
+  "packages/web/src/pages/accounts.tsx": 908,
+  "packages/web/src/pages/roles.tsx": 886
 }

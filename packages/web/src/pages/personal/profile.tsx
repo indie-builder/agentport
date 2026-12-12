@@ -23,14 +23,11 @@ import { toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
 
 export function PersonalProfilePage() {
-  const me = useQuery(Q.meQuery);
-  const user = authenticated(me.data);
+  const user = authenticated(useQuery(Q.meQuery).data);
   const update = Q.useUpdatePersonalProfile();
   const sessions = Q.usePersonalSessions();
   const [formError, setFormError] = useState<string | null>(null);
-  const form = useZodForm(updatePersonalProfileInputSchema, {
-    defaultValues: { name: user?.user.name ?? '' },
-  });
+  const form = useZodForm(updatePersonalProfileInputSchema, { defaultValues: { name: user?.user.name ?? '' } });
   const dirty = form.formState.isDirty;
   const blocker = useFormBlocker(dirty, update.isPending);
   if (!user) return null;
@@ -46,11 +43,6 @@ export function PersonalProfilePage() {
     } catch (e) {
       setFormError(errorMessage(e));
     }
-  });
-  const linkCls = buttonVariants({
-    variant: 'link',
-    size: 'sm',
-    className: 'self-start px-0 underline',
   });
 
   return (
@@ -140,7 +132,10 @@ export function PersonalProfilePage() {
                     className="py-4"
                   />
                 )}
-                <Link to="/personal/security" className={linkCls}>
+                <Link
+                  to="/personal/security"
+                  className={buttonVariants({ variant: 'link', size: 'sm', className: 'self-start px-0 underline' })}
+                >
                   前往账号安全
                   <ArrowRight data-icon="inline-end" aria-hidden="true" />
                 </Link>

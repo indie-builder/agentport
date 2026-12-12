@@ -1,13 +1,18 @@
 import * as S from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
-import { createMenuController } from '@ui-sdk/react/menu';
 import * as I from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 
-import { CrudCollection } from '../../components/crud-collection.js';
-import type { DataColumn } from '../../components/data-table.js';
+import {
+  col,
+  CrudCollection,
+  mkChip,
+  RowActionsMenu,
+  RowActionTrigger,
+  useRowActionsMenu,
+} from '../../components/crud-collection.js';
 import { useInspector } from '../../components/detail-inspector.js';
 import { DialogShell } from '../../components/dialog-shell.js';
 import { FormDialog, FormField } from '../../components/form-dialog.js';
@@ -21,7 +26,7 @@ import * as FI from '../../components/ui/file-input.js';
 import * as T from '../../components/ui/tabs.js';
 import type { ListView } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
-import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
+import { focusOf, guardedOpenChange, useDialogClose, useTriggerFocus } from '../../lib/dialog-guard.js';
 import { formatDate } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { matchesQuery } from '../../lib/search.js';
@@ -43,24 +48,8 @@ const capsOf = ({ capabilities: c }: Plugin) =>
     .filter(Boolean)
     .join(' · ') || '—';
 
-const pluginRows = (p: Plugin, full = false) => [
-  ...(full
-    ? [
-        { label: '标识', value: p.slug, mono: true },
-        { label: '运行时名', value: p.runtimeName, mono: true },
-      ]
-    : []),
-  { label: '来源', value: srcOf(p) },
-  ...(!full ? [{ label: '版本', value: p.version || '—', mono: true }] : []),
-  { label: '能力', value: capsOf(p) },
-  { label: full ? '关联专家' : '专家', value: `${p.agentCount} 个专家` },
-  ...(full ? [{ label: '更新于', value: formatDate(p.updatedAt) }] : []),
-];
-
 const editSchema = S.pluginInputSchema.pick({ slug: true, name: true, description: true });
-const installSchema = S.nativePluginInstallInputSchema.extend({
-  slug: S.slugSchema.or(z.literal('')),
-});
+const installSchema = S.nativePluginInstallInputSchema.extend({ slug: S.slugSchema.or(z.literal('')) });
 const INSTALL_FIELDS = [
   ['marketplace', '市场来源', 'owner/repo 或 https://…', true],
   ['plugin', '插件名', 'plugin-name', true],
@@ -68,14 +57,6 @@ const INSTALL_FIELDS = [
 ] as const;
 const LINK_CLS =
   'block min-w-0 truncate rounded-sm font-medium text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
-
-const col = (
-  id: string,
-  header: string,
-  width: string,
-  cell: NonNullable<DataColumn<Plugin>['cell']>,
-  extra?: Pick<DataColumn<Plugin>, 'locked' | 'numeric' | 'align'>,
-): DataColumn<Plugin> => ({ id, header, width, cell, ...extra });
 
 export function PluginsPage() {
   const me = useQuery(Q.meQuery);
@@ -98,14 +79,10 @@ export function PluginsPage() {
   const [modal, setModal] = useState<Modal>(null);
   const installBtnRef = useRef<HTMLButtonElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
-  const triggerRef = useRef<HTMLElement | null>(null);
+  const trigger = useTriggerFocus(installBtnRef);
+  const focusBack = () => trigger.finalFocus() ?? focusOf(moreRef)();
   const [importCtrl] = useState(FI.createFileInputController);
-  const [rowMenu] = useState(() => createMenuController<Plugin>());
-  const mark = (e: { currentTarget: HTMLElement }) => {
-    triggerRef.current = e.currentTarget;
-  };
-  const focusBack = () =>
-    triggerRef.current?.isConnected ? triggerRef.current : (installBtnRef.current ?? moreRef.current);
+  const rowMenu = useRowActionsMenu<Plugin>();
 
   const all = useMemo(() => plugins.data ?? [], [plugins.data]);
   const visible = useMemo(() => {
@@ -134,56 +111,45 @@ export function PluginsPage() {
     }
   };
 
-  const openInstall = (e: { currentTarget: HTMLElement }) => {
-    mark(e);
-    setModal({ k: 'install' });
-  };
   const nameLink = (p: Plugin, cls: string) => (
     <Link to="/plugins/$pluginId" params={{ pluginId: p.id }} title={p.name} className={cls}>
       {p.name}
     </Link>
   );
-  const rowTrigger = (p: Plugin) => (
-    <DM.DropdownMenuTrigger
-      controller={rowMenu}
-      payload={p}
-      render={
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`操作 ${p.name}`}
-          onFocus={mark}
-          onPointerDown={mark}
-          onClick={mark}
-        >
-          <I.EllipsisVertical />
-        </Button>
-      }
-    />
-  );
 
   const columns = [
-    col(
+    col<Plugin>(
       'name',
       '名称',
-      'minmax(180px,1.6fr)',
       (p) => (
         <div className="flex min-w-0 flex-col">
           {nameLink(p, `${LINK_CLS} text-base`)}
           {p.description && <p className="truncate text-sm text-muted-foreground">{p.description}</p>}
         </div>
       ),
-      { locked: true },
+      { width: 'minmax(180px,1.6fr)', locked: true },
     ),
-    col('source', '来源', '128px', srcOf),
-    col('version', '版本', '80px', (p) => <span className="font-mono">{p.version || '—'}</span>),
-    col('caps', '能力', '176px', capsOf),
-    col('agents', '专家', '96px', (p) => `${p.agentCount} 个专家`, { numeric: true }),
-    col('actions', '操作', '36px', rowTrigger, { align: 'end' }),
+    col<Plugin>('source', '来源', srcOf, { width: '128px' }),
+    col<Plugin>('version', '版本', (p) => <span className="font-mono">{p.version || '—'}</span>, { width: '80px' }),
+    col<Plugin>('caps', '能力', capsOf, { width: '176px' }),
+    col<Plugin>('agents', '专家', (p) => `${p.agentCount} 个专家`, { width: '96px', numeric: true }),
+    col<Plugin>(
+      'actions',
+      '操作',
+      (p) => <RowActionTrigger menu={rowMenu} row={p} label={`操作 ${p.name}`} onTrigger={trigger.capture} />,
+      { width: '36px', align: 'end' },
+    ),
   ];
 
   const installBtn = (ref?: typeof installBtnRef) => (
-    <Button ref={ref} aria-haspopup="dialog" onClick={openInstall}>
+    <Button
+      ref={ref}
+      aria-haspopup="dialog"
+      onClick={(e) => {
+        trigger.track(e);
+        setModal({ k: 'install' });
+      }}
+    >
       <I.PackagePlus data-icon="inline-start" /> 安装插件
     </Button>
   );
@@ -192,118 +158,7 @@ export function PluginsPage() {
       <I.Upload data-icon="inline-start" /> 导入 ZIP
     </FI.FileInputTrigger>
   );
-  const headerActions = (
-    <>
-      <FI.FileInput
-        controller={importCtrl}
-        aria-label="导入插件 ZIP"
-        accept=".zip,application/zip"
-        disabled={importPlugin.isPending}
-        className="contents"
-        onValueChange={(fs, d) => {
-          d.cancel();
-          if (fs[0]) void importZip(fs[0]);
-        }}
-      />
-      {canInstall && installBtn(installBtnRef)}
-      {canImport && (
-        <DM.DropdownMenu>
-          <DM.DropdownMenuTrigger
-            render={
-              <Button
-                ref={moreRef}
-                variant="ghost"
-                size="icon"
-                aria-label="更多操作"
-                disabled={importPlugin.isPending}
-                aria-busy={importPlugin.isPending}
-              >
-                <I.EllipsisVertical />
-              </Button>
-            }
-          />
-          <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
-            <DM.DropdownMenuGroup>
-              <DM.DropdownMenuItem
-                disabled={importPlugin.isPending}
-                aria-busy={importPlugin.isPending}
-                onSelect={() => importCtrl.open()}
-              >
-                <I.Upload /> {importPlugin.isPending ? '导入中…' : '导入插件 ZIP'}
-              </DM.DropdownMenuItem>
-            </DM.DropdownMenuGroup>
-          </DM.DropdownMenuContent>
-        </DM.DropdownMenu>
-      )}
-    </>
-  );
-
   const delTarget = modal?.k === 'del' ? modal.p : null;
-  const extra = (
-    <>
-      {modal?.k === 'edit' && (
-        <FormDialog
-          key={modal.p.id}
-          title="编辑插件"
-          schema={editSchema}
-          finalFocus={focusBack}
-          draft="插件名称与描述的修改会丢失。"
-          defaultValues={{
-            slug: modal.p.slug,
-            name: modal.p.name,
-            description: modal.p.description,
-          }}
-          onClose={() => setModal(null)}
-          onSubmit={async (v) => {
-            await update.mutateAsync({
-              id: modal.p.id,
-              input: { name: v.name, description: v.description },
-              expectedUpdatedAt: modal.p.updatedAt,
-            });
-            toastSuccess('插件已保存');
-          }}
-        >
-          {(f, { pending }) => (
-            <>
-              <FormField control={f.control} name="slug" label="标识" mono disabled />
-              <FormField control={f.control} name="name" label="名称" disabled={pending} />
-              <FormField control={f.control} name="description" label="描述" disabled={pending} />
-            </>
-          )}
-        </FormDialog>
-      )}
-      {modal?.k === 'install' && (
-        <InstallPluginDialog canImport={canImport} finalFocus={focusBack} onClose={() => setModal(null)} />
-      )}
-      <DM.DropdownMenu controller={rowMenu}>
-        <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
-          {(s) => {
-            const p = s.payload as Plugin | undefined;
-            if (!p) return null;
-            return (
-              <DM.DropdownMenuGroup>
-                {allow('plugins.update') && (
-                  <DM.DropdownMenuItem onSelect={() => setModal({ k: 'edit', p })}>
-                    <I.Pencil /> 编辑
-                  </DM.DropdownMenuItem>
-                )}
-                {allow('plugins.export') && (
-                  <DM.DropdownMenuItem render={<a href={`/api/plugins/${p.id}/export`} />}>
-                    <I.Download /> 导出 ZIP
-                  </DM.DropdownMenuItem>
-                )}
-                {allow('plugins.delete') && (
-                  <DM.DropdownMenuItem variant="destructive" onSelect={() => setModal({ k: 'del', p })}>
-                    <I.Trash2 /> 删除
-                  </DM.DropdownMenuItem>
-                )}
-              </DM.DropdownMenuGroup>
-            );
-          }}
-        </DM.DropdownMenuContent>
-      </DM.DropdownMenu>
-    </>
-  );
 
   return (
     <CrudCollection
@@ -320,31 +175,57 @@ export function PluginsPage() {
       tableLabel="插件列表"
       columns={columns}
       onRowClick={inspector.open}
-      card={{
-        title: (p) => nameLink(p, `${LINK_CLS} text-sm`),
-        subtitle: (p) => p.description || undefined,
-        actions: rowTrigger,
-        rows: pluginRows,
-      }}
+      card={{ title: (p) => nameLink(p, `${LINK_CLS} text-sm`), subtitle: (p) => p.description || undefined }}
       status={plugins.status}
       error={plugins.error}
       onRetry={() => void plugins.refetch()}
       count={visible.length}
       countPartial={plugins.hasNextPage}
-      filterChips={
-        query.trim()
-          ? [
-              {
-                key: 'q',
-                label: '关键词',
-                value: query.trim(),
-                onRemove: () => setSearch({ q: undefined }, true),
-              },
-            ]
-          : []
-      }
+      filterChips={mkChip('q', '关键词', query.trim(), () => setSearch({ q: undefined }, true))}
       onClearFilters={() => setSearch({ q: undefined })}
-      headerActions={headerActions}
+      headerActions={
+        <>
+          <FI.FileInput
+            controller={importCtrl}
+            aria-label="导入插件 ZIP"
+            accept=".zip,application/zip"
+            disabled={importPlugin.isPending}
+            className="contents"
+            onValueChange={(fs, d) => {
+              d.cancel();
+              if (fs[0]) void importZip(fs[0]);
+            }}
+          />
+          {canInstall && installBtn(installBtnRef)}
+          {canImport && (
+            <DM.DropdownMenu>
+              <DM.DropdownMenuTrigger
+                render={
+                  <Button
+                    ref={moreRef}
+                    variant="ghost"
+                    size="icon"
+                    aria-label="更多操作"
+                    disabled={importPlugin.isPending}
+                    aria-busy={importPlugin.isPending}
+                  >
+                    <I.EllipsisVertical />
+                  </Button>
+                }
+              />
+              <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
+                <DM.DropdownMenuItem
+                  disabled={importPlugin.isPending}
+                  aria-busy={importPlugin.isPending}
+                  onSelect={() => importCtrl.open()}
+                >
+                  <I.Upload /> {importPlugin.isPending ? '导入中…' : '导入插件 ZIP'}
+                </DM.DropdownMenuItem>
+              </DM.DropdownMenuContent>
+            </DM.DropdownMenu>
+          )}
+        </>
+      }
       empty={{
         variant: 'stage',
         scale: 'page',
@@ -382,7 +263,14 @@ export function PluginsPage() {
             打开详情
           </Button>
         ),
-        rows: (p) => pluginRows(p, true),
+        rows: (p) => [
+          { label: '标识', value: p.slug, mono: true },
+          { label: '运行时名', value: p.runtimeName, mono: true },
+          { label: '来源', value: srcOf(p) },
+          { label: '能力', value: capsOf(p) },
+          { label: '关联专家', value: `${p.agentCount} 个专家` },
+          { label: '更新于', value: formatDate(p.updatedAt) },
+        ],
       }}
       confirm={
         delTarget
@@ -390,14 +278,60 @@ export function PluginsPage() {
               open: true,
               title: '删除插件',
               confirmLabel: '删除',
-              triggerRef,
+              triggerRef: trigger.ref,
               description: `「${delTarget.name}」及其所有文件将被删除，绑定的 ${delTarget.agentCount} 个专家会失去它。`,
               onClose: () => setModal(null),
               onConfirm: () => remove.mutateAsync(delTarget.id).then(() => toastSuccess('插件已删除')),
             }
           : null
       }
-      extra={extra}
+      extra={
+        <>
+          {modal?.k === 'edit' && (
+            <FormDialog
+              key={modal.p.id}
+              title="编辑插件"
+              schema={editSchema}
+              finalFocus={focusBack}
+              draft="插件名称与描述的修改会丢失。"
+              defaultValues={{ slug: modal.p.slug, name: modal.p.name, description: modal.p.description }}
+              onClose={() => setModal(null)}
+              onSubmit={async (v) => {
+                await update.mutateAsync({
+                  id: modal.p.id,
+                  input: { name: v.name, description: v.description },
+                  expectedUpdatedAt: modal.p.updatedAt,
+                });
+                toastSuccess('插件已保存');
+              }}
+            >
+              {(f, { pending }) => (
+                <>
+                  <FormField control={f.control} name="slug" label="标识" mono disabled />
+                  <FormField control={f.control} name="name" label="名称" disabled={pending} />
+                  <FormField control={f.control} name="description" label="描述" disabled={pending} />
+                </>
+              )}
+            </FormDialog>
+          )}
+          {modal?.k === 'install' && (
+            <InstallPluginDialog canImport={canImport} finalFocus={focusBack} onClose={() => setModal(null)} />
+          )}
+          <RowActionsMenu
+            menu={rowMenu}
+            items={(p) => [
+              allow('plugins.update') && { label: '编辑', icon: I.Pencil, onSelect: () => setModal({ k: 'edit', p }) },
+              allow('plugins.export') && { label: '导出 ZIP', icon: I.Download, href: `/api/plugins/${p.id}/export` },
+              allow('plugins.delete') && {
+                label: '删除',
+                icon: I.Trash2,
+                danger: true,
+                onSelect: () => setModal({ k: 'del', p }),
+              },
+            ]}
+          />
+        </>
+      }
     />
   );
 }
@@ -410,9 +344,8 @@ function InstallPluginDialog(p: { onClose: () => void; finalFocus: () => HTMLEle
   const [results, setResults] = useState<Array<{ id: string; name: string }>>([]);
   const native = Q.useNativePlugins(tab === 'installed');
   const pending = install.isPending || importNative.isPending;
-  const form = useZodForm(installSchema, {
-    defaultValues: { marketplace: '', plugin: '', slug: '' },
-  });
+  const form = useZodForm(installSchema, { defaultValues: { marketplace: '', plugin: '', slug: '' } });
+
   const onDone = (res: { plugin: { id: string; name: string }; warnings: string[]; reused: boolean }, msg: string) => {
     toastSuccess(res.reused ? '已在插件库' : msg);
     for (const w of res.warnings) toast.warning(w);
@@ -425,17 +358,6 @@ function InstallPluginDialog(p: { onClose: () => void; finalFocus: () => HTMLEle
         { onSuccess: (r) => onDone(r, '已安装'), onError: toastError },
       );
   });
-  const footer =
-    tab === 'market' ? (
-      <div className="flex justify-end gap-2">
-        <Button type="button" variant="outline" onClick={dialog.close} disabled={pending}>
-          取消
-        </Button>
-        <Button type="submit" form="plugin-install-form" disabled={pending} aria-busy={pending}>
-          {pending ? '安装中…' : '安装'}
-        </Button>
-      </div>
-    ) : null;
 
   return (
     <Dialog
@@ -443,7 +365,23 @@ function InstallPluginDialog(p: { onClose: () => void; finalFocus: () => HTMLEle
       onOpenChangeComplete={dialog.onOpenChangeComplete}
       onOpenChange={guardedOpenChange(pending, dialog.close)}
     >
-      <DialogShell title="安装插件" closeDisabled={pending} finalFocus={p.finalFocus} footer={footer}>
+      <DialogShell
+        title="安装插件"
+        closeDisabled={pending}
+        finalFocus={p.finalFocus}
+        footer={
+          tab === 'market' ? (
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={dialog.close} disabled={pending}>
+                取消
+              </Button>
+              <Button type="submit" form="plugin-install-form" disabled={pending} aria-busy={pending}>
+                {pending ? '安装中…' : '安装'}
+              </Button>
+            </div>
+          ) : null
+        }
+      >
         {results.length > 0 && (
           <div role="status" className="flex flex-col gap-1 border-y py-2 text-sm">
             <span className="text-xs text-muted-foreground">已加入插件库，可继续打开详情：</span>
@@ -543,10 +481,7 @@ function InstallPluginDialog(p: { onClose: () => void; finalFocus: () => HTMLEle
                                 !pending &&
                                 importNative.mutate(
                                   { pluginId: item.pluginId },
-                                  {
-                                    onSuccess: (r) => onDone(r, '已加入插件库'),
-                                    onError: toastError,
-                                  },
+                                  { onSuccess: (r) => onDone(r, '已加入插件库'), onError: toastError },
                                 )
                               }
                             >

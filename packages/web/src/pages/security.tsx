@@ -18,32 +18,7 @@ import { can } from '../lib/access.js';
 import { formatDateTime as dt } from '../lib/format.js';
 import * as Q from '../lib/queries.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
-import {
-  ACT,
-  actCol,
-  ApprovalsSection,
-  bdg,
-  codeSec,
-  cp,
-  DIR,
-  MATCH,
-  opts,
-  pol,
-  rec,
-  rel,
-  rLink,
-  runCol,
-  type SecCtx,
-  SecList,
-  type SecSearch,
-  SRC,
-  sub,
-  t1,
-  t2,
-  txt,
-  useLive,
-  ViolationsSection,
-} from './security/queues.js';
+import * as Sq from './security/queues.js';
 
 const TABS = [
   ['policies', '策略'],
@@ -51,7 +26,7 @@ const TABS = [
   ['events', '事件'],
   ['violations', '违规处置'],
 ] as const;
-const ACT_O = opts(ACT);
+const ACT_O = Sq.opts(Sq.ACT);
 
 const policySchema = S.contentPolicyCreateSchema
   .pick({ name: true, direction: true, action: true, matchType: true, pattern: true })
@@ -83,13 +58,7 @@ function PolicyFields({ form, pending }: { form: UseFormReturn<PolicyVals>; pend
               value={Number.isFinite(fld.value) ? fld.value : null}
               step={1}
               disabled={pending}
-              onValueChange={(n, d) => {
-                if (d?.reason === 'input-commit') {
-                  d.cancel();
-                  return;
-                }
-                fld.onChange(n ?? Number.NaN);
-              }}
+              onValueChange={(n, d) => (d?.reason === 'input-commit' ? d.cancel() : fld.onChange(n ?? Number.NaN))}
             >
               <Num.NumberInputGroup>
                 <Num.NumberInputDecrement />
@@ -109,9 +78,9 @@ function PolicyFields({ form, pending }: { form: UseFormReturn<PolicyVals>; pend
       </div>
       <FD.TextareaField {...f} name="description" label="描述" rows={2} />
       <div className="grid gap-4 sm:grid-cols-3">
-        <FD.SelectField {...f} name="direction" label="方向" options={opts(DIR)} />
+        <FD.SelectField {...f} name="direction" label="方向" options={Sq.opts(Sq.DIR)} />
         <FD.SelectField {...f} name="action" label="动作" options={actOpts} />
-        <FD.SelectField {...f} name="matchType" label="匹配类型" options={opts(MATCH)} />
+        <FD.SelectField {...f} name="matchType" label="匹配类型" options={Sq.opts(Sq.MATCH)} />
       </div>
       <FD.FormField
         {...f}
@@ -151,7 +120,7 @@ function PoliciesSection({
   const update = Q.useUpdateSecurityPolicy();
   const remove = Q.useDeleteSecurityPolicy();
   const rows = q.data ?? [];
-  const insp = useLive(rows);
+  const insp = Sq.useLive(rows);
   const [editing, setEditing] = useState<S.ContentPolicy | null>(null);
   const [deleting, setDeleting] = useState<S.ContentPolicy | null>(null);
   const [toggling, setToggling] = useState(false);
@@ -170,41 +139,41 @@ function PoliciesSection({
   };
 
   const m = editing ?? (creating ? undefined : null);
-  const stageBtn = canManage ? (
-    <Button variant="outline" size="sm" onClick={() => onCreating(true)}>
-      新建策略
-    </Button>
-  ) : null;
-
   return (
     <>
-      <SecList
+      <Sq.SecList
         q={q}
         rows={rows}
         rowLabel={(p) => p.name}
         onRow={insp.open}
-        stageAction={stageBtn}
+        stageAction={
+          canManage ? (
+            <Button variant="outline" size="sm" onClick={() => onCreating(true)}>
+              新建策略
+            </Button>
+          ) : null
+        }
         meta={['内容策略', 'pace.security.policies-columns', '条策略', '内容策略没有加载出来']}
         empty={['建立内容安全策略', '定义入站与出站检测规则，支持拦截、脱敏或转交人工审批。']}
         cols={[
-          ['name', '名称', (p) => t1(p.name), '180/1.5', 'L', 'name'],
-          ['direction', '方向', (p) => DIR[p.direction], '72'],
-          ['action', '动作', (p) => bdg(ACT[p.action]), '96'],
-          ['matchType', '匹配类型', (p) => MATCH[p.matchType], '88'],
-          ['enabled', '状态', (p) => bdg(p.enabled), '76'],
-          ['pattern', '匹配规则', (p) => t2(p.pattern), '160/1.2', 'H'],
-          ['agentId', '专家范围', (p) => t2(p.agentId, '全部专家'), '120/1', 'H'],
+          ['name', '名称', (p) => Sq.t1(p.name), '180/1.5', 'L', 'name'],
+          ['direction', '方向', (p) => Sq.DIR[p.direction], '72'],
+          ['action', '动作', (p) => Sq.bdg(Sq.ACT[p.action]), '96'],
+          ['matchType', '匹配类型', (p) => Sq.MATCH[p.matchType], '88'],
+          ['enabled', '状态', (p) => Sq.bdg(p.enabled), '76'],
+          ['pattern', '匹配规则', (p) => Sq.t2(p.pattern), '160/1.2', 'H'],
+          ['agentId', '专家范围', (p) => Sq.t2(p.agentId, '全部专家'), '120/1', 'H'],
           ['priority', '优先级', (p) => p.priority, '76', 'HN', 'priority'],
           ['version', '版本', (p) => `v${p.version}`, '64', 'HN', 'version'],
-          ['updatedAt', '更新时间', (p) => rel(p.updatedAt, 1), '112', 'H', 'updatedAt'],
-          actCol((p) => `查看策略 ${p.name} 详情`, insp.open, '详情'),
+          ['updatedAt', '更新时间', (p) => Sq.rel(p.updatedAt, 1), '112', 'H', 'updatedAt'],
+          Sq.actCol((p) => `查看策略 ${p.name} 详情`, insp.open, '详情'),
         ]}
       />
       <DetailInspector
         {...insp.base}
         closeDisabled={toggling}
         title={(p) => p.name}
-        eyebrow={(p) => bdg(p.enabled)}
+        eyebrow={(p) => Sq.bdg(p.enabled)}
         description={(p) => `v${p.version} · 更新于 ${dt(p.updatedAt)}`}
         footer={(p) =>
           canManage ? (
@@ -232,19 +201,19 @@ function PoliciesSection({
         sections={(p) => [
           {
             title: '基础信息',
-            rows: rec([
-              ['方向', DIR[p.direction]],
-              ['动作', bdg(ACT[p.action])],
-              ['匹配类型', MATCH[p.matchType]],
+            rows: Sq.rec([
+              ['方向', Sq.DIR[p.direction]],
+              ['动作', Sq.bdg(Sq.ACT[p.action])],
+              ['匹配类型', Sq.MATCH[p.matchType]],
               ['优先级', p.priority, true],
               ['区分大小写', p.caseSensitive ? '是' : '否'],
-              ['专家范围', p.agentId ? cp(p.agentId, '复制专家 ID') : '全部专家'],
-              ['策略 ID', cp(p.id, '复制策略 ID')],
+              ['专家范围', p.agentId ? Sq.cp(p.agentId, '复制专家 ID') : '全部专家'],
+              ['策略 ID', Sq.cp(p.id, '复制策略 ID')],
               ['创建时间', dt(p.createdAt), true],
               ['更新时间', dt(p.updatedAt), true],
             ]),
           },
-          codeSec('匹配规则', p.pattern, '复制规则'),
+          Sq.codeSec('匹配规则', p.pattern, '复制规则'),
           ...(p.description
             ? [
                 {
@@ -279,13 +248,9 @@ function PoliciesSection({
           onClose={() => (m ? setEditing(null) : onCreating(false))}
           onSubmit={async (v) => {
             const input = { ...v, agentId: v.agentId.trim() || null };
-            if (m) {
-              await update.mutateAsync({ id: m.id, input });
-              toastSuccess('策略已更新');
-            } else {
-              await create.mutateAsync(input);
-              toastSuccess('策略已创建');
-            }
+            if (m) await update.mutateAsync({ id: m.id, input });
+            else await create.mutateAsync(input);
+            toastSuccess(m ? '策略已更新' : '策略已创建');
           }}
         >
           {(form, { pending }) => <PolicyFields form={form} pending={pending} />}
@@ -298,7 +263,7 @@ function PoliciesSection({
           description={`删除「${deleting.name}」后，新请求不再按此策略检查；已有事件记录保留。`}
           onClose={() => setDeleting(null)}
           onConfirm={async () => {
-            const id = deleting.id;
+            const { id } = deleting;
             await remove.mutateAsync(id);
             toastSuccess('策略已删除');
             if (insp.item?.id === id) insp.close();
@@ -309,13 +274,13 @@ function PoliciesSection({
   );
 }
 
-function EventsSection({ ctx }: { ctx: SecCtx }) {
+function EventsSection({ ctx }: { ctx: Sq.SecCtx }) {
   const q = Q.useSecurityEvents(defined({ action: ctx.s.eventAction, sourceKind: ctx.s.eventSource }));
   const rows = q.data?.pages.flatMap((p) => p.items) ?? [];
-  const insp = useLive(rows);
+  const insp = Sq.useLive(rows);
   return (
     <>
-      <SecList
+      <Sq.SecList
         ctx={ctx}
         q={q}
         rows={rows}
@@ -324,26 +289,26 @@ function EventsSection({ ctx }: { ctx: SecCtx }) {
         meta={['策略事件', 'pace.security.events-columns', '条事件', '策略事件没有加载出来']}
         empty={['还没有触发策略事件', '命中策略的请求会记录脱敏摘要。', '没有匹配的策略事件']}
         filters={[
-          ['eventAction', 'all', '按动作筛选', '动作', opts(ACT, '全部动作'), 'w-32'],
-          ['eventSource', 'all', '按来源筛选', '来源', opts(SRC, '全部来源'), 'w-32'],
+          ['eventAction', 'all', '按动作筛选', '动作', Sq.opts(Sq.ACT, '全部动作'), 'w-32'],
+          ['eventSource', 'all', '按来源筛选', '来源', Sq.opts(Sq.SRC, '全部来源'), 'w-32'],
         ]}
         cols={[
-          ['createdAt', '时间', (e) => rel(e.createdAt), '112', 'L', 'createdAt'],
-          ['policy', '策略', (e) => pol(e.policyName, e.policyVersion), '140/1.2', '', 'policyName'],
-          ['action', '动作', (e) => bdg(ACT[e.action]), '92'],
-          ['source', '来源', (e) => SRC[e.sourceKind], '96'],
-          ['snippet', '摘要', (e) => txt(e.snippet), '160/1.5'],
-          ['direction', '方向', (e) => DIR[e.direction], '68', 'H'],
-          ['actor', '操作者', (e) => t2(e.actor), '110/1', 'H'],
-          runCol(),
-          ['destination', '目标', (e) => txt(e.destination), '110/1', 'H'],
-          actCol((e) => `查看事件 ${e.policyName} · ${dt(e.createdAt)}`, insp.open),
+          ['createdAt', '时间', (e) => Sq.rel(e.createdAt), '112', 'L', 'createdAt'],
+          ['policy', '策略', (e) => Sq.pol(e.policyName, e.policyVersion), '140/1.2', '', 'policyName'],
+          ['action', '动作', (e) => Sq.bdg(Sq.ACT[e.action]), '92'],
+          ['source', '来源', (e) => Sq.SRC[e.sourceKind], '96'],
+          ['snippet', '摘要', (e) => Sq.txt(e.snippet), '160/1.5'],
+          ['direction', '方向', (e) => Sq.DIR[e.direction], '68', 'H'],
+          ['actor', '操作者', (e) => Sq.t2(e.actor), '110/1', 'H'],
+          Sq.runCol(),
+          ['destination', '目标', (e) => Sq.txt(e.destination), '110/1', 'H'],
+          Sq.actCol((e) => `查看事件 ${e.policyName} · ${dt(e.createdAt)}`, insp.open),
         ]}
       />
       <DetailInspector
         {...insp.base}
         title={(e) => e.policyName}
-        eyebrow={(e) => bdg(ACT[e.action])}
+        eyebrow={(e) => Sq.bdg(Sq.ACT[e.action])}
         description={(e) => `v${e.policyVersion} · ${dt(e.createdAt)}`}
         footer={(e) =>
           e.runId ? (
@@ -362,20 +327,20 @@ function EventsSection({ ctx }: { ctx: SecCtx }) {
         sections={(e) => [
           {
             title: '事件信息',
-            rows: rec([
-              ['命中策略', sub(e.policyName, `v${e.policyVersion}`)],
-              ['动作', bdg(ACT[e.action])],
-              ['方向', DIR[e.direction]],
-              ['来源', sub(SRC[e.sourceKind], e.sourceId)],
+            rows: Sq.rec([
+              ['命中策略', Sq.sub(e.policyName, `v${e.policyVersion}`)],
+              ['动作', Sq.bdg(Sq.ACT[e.action])],
+              ['方向', Sq.DIR[e.direction]],
+              ['来源', Sq.sub(Sq.SRC[e.sourceKind], e.sourceId)],
               ['操作者', e.actor ?? '—', Boolean(e.actor)],
               ['目标', e.destination ?? '—'],
               ['触发时间', dt(e.createdAt), true],
-              ['事件 ID', cp(e.id, '复制事件 ID')],
-              ['关联运行', rLink(e.runId, ctx.backTo)],
+              ['事件 ID', Sq.cp(e.id, '复制事件 ID')],
+              ['关联运行', Sq.rLink(e.runId, ctx.backTo)],
               e.channelId ? ['关联频道', e.channelId, true] : false,
             ]),
           },
-          codeSec('脱敏内容摘要', e.snippet, '复制摘要'),
+          Sq.codeSec('脱敏内容摘要', e.snippet, '复制摘要'),
         ]}
       />
     </>
@@ -406,8 +371,8 @@ export function SecurityPage() {
   const canManage = can(me.data, 'security.manage');
   const tab = s.tab ?? 'policies';
   const [creating, setCreating] = useState(false);
-  const go = (p: Partial<SecSearch>) => void nav({ to: '/security', search: { ...s, ...p }, replace: true });
-  const ctx: SecCtx = { s, go, backTo: `${loc.pathname}${loc.searchStr}` };
+  const go = (p: Partial<Sq.SecSearch>) => void nav({ to: '/security', search: { ...s, ...p }, replace: true });
+  const ctx: Sq.SecCtx = { s, go, backTo: `${loc.pathname}${loc.searchStr}` };
 
   return (
     <Page>
@@ -449,9 +414,9 @@ export function SecurityPage() {
             {tab === 'policies' && (
               <PoliciesSection canManage={canManage} creating={creating} onCreating={setCreating} />
             )}
-            {tab === 'approvals' && <ApprovalsSection canManage={canManage} ctx={ctx} />}
+            {tab === 'approvals' && <Sq.ApprovalsSection canManage={canManage} ctx={ctx} />}
             {tab === 'events' && <EventsSection ctx={ctx} />}
-            {tab === 'violations' && <ViolationsSection canManage={canManage} ctx={ctx} />}
+            {tab === 'violations' && <Sq.ViolationsSection canManage={canManage} ctx={ctx} />}
           </TabsContent>
         </PageBody>
       </Tabs>

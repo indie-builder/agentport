@@ -22,18 +22,22 @@ const ACCEPT = 'txt,md,csv,tsv,json,jsonl,png,jpg,jpeg,gif,webp,pdf'
   .map((ext) => `.${ext}`)
   .join(',');
 
-function limitFor(filename: string) {
-  const mime = attachmentMimeForFilename(filename);
-  if (!mime) return null;
-  if (mime === 'application/pdf') return ATTACHMENT_LIMITS.pdfBytes;
-  return mime.startsWith('image/') ? ATTACHMENT_LIMITS.imageBytes : ATTACHMENT_LIMITS.textBytes;
-}
+const limitFor = (name: string) => {
+  const mime = attachmentMimeForFilename(name);
+  return !mime
+    ? null
+    : mime === 'application/pdf'
+      ? ATTACHMENT_LIMITS.pdfBytes
+      : mime.startsWith('image/')
+        ? ATTACHMENT_LIMITS.imageBytes
+        : ATTACHMENT_LIMITS.textBytes;
+};
 
 type ComposerProps = {
-  agent: AgentSummary | null;
+  agent?: AgentSummary | null;
   send: ReturnType<typeof useChatStream>['send'];
   textareaRef: RefObject<HTMLTextAreaElement | null>;
-  welcome: boolean;
+  welcome?: boolean;
   historyReady?: boolean;
   cancelling?: boolean;
   onCancel?: () => void;
@@ -66,7 +70,7 @@ export const Composer = memo(function Composer(p: ComposerProps) {
   const ready = p.historyReady ?? true;
   const canAttach = p.canAttach ?? true;
   const input = p.value ?? s.input;
-  const enabled = p.enabled ?? p.agent !== null;
+  const enabled = p.enabled ?? (p.agent ?? null) !== null;
   const runId = isActivePhase(s.phase) ? s.phase.runId : null;
   const locked = p.locked ?? s.phase.kind !== 'idle';
   const attachments = canAttach ? s.files : [];
@@ -76,10 +80,9 @@ export const Composer = memo(function Composer(p: ComposerProps) {
   };
 
   const pickFiles = (selected: File[]) => {
-    if (selected.length === 0) return;
-    if (s.files.length + selected.length > ATTACHMENT_LIMITS.count) {
+    if (!selected.length) return;
+    if (s.files.length + selected.length > ATTACHMENT_LIMITS.count)
       return setErr(`最多添加 ${ATTACHMENT_LIMITS.count} 个资料`);
-    }
     let total = s.files.reduce((sum, f) => sum + f.size, 0);
     for (const f of selected) {
       const limit = limitFor(f.name);
@@ -87,9 +90,8 @@ export const Composer = memo(function Composer(p: ComposerProps) {
       if (f.size > limit) return setErr(`「${f.name}」超过 ${formatBytes(limit)}`);
       total += f.size;
     }
-    if (total > ATTACHMENT_LIMITS.totalBytes) {
+    if (total > ATTACHMENT_LIMITS.totalBytes)
       return setErr(`资料合计不能超过 ${formatBytes(ATTACHMENT_LIMITS.totalBytes)}`);
-    }
     s.setFiles([...s.files, ...selected]);
     setErr(null);
   };
@@ -126,11 +128,7 @@ export const Composer = memo(function Composer(p: ComposerProps) {
                 state="idle"
                 removeDisabled={locked}
                 onRemove={(idx) => s.setFiles(s.files.filter((_, i) => i !== idx))}
-                items={attachments.map((f) => ({
-                  name: f.name,
-                  size: f.size,
-                  isImage: f.type.startsWith('image/'),
-                }))}
+                items={attachments.map((f) => ({ name: f.name, size: f.size, isImage: f.type.startsWith('image/') }))}
               />
             </div>
           )}

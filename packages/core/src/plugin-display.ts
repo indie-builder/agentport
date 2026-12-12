@@ -3,38 +3,27 @@ import { isAlias, isMap, parseDocument, visit } from 'yaml';
 
 import { invalidInput } from './errors.js';
 
-export const stripBom = (text: string): string => text.replace(/^\uFEFF/, '');
-
-const utf8Encoder = new TextEncoder();
+export const stripBom = (text: string) => text.replace(/^\uFEFF/, '');
 
 export function splitHeading(body: string): { body: string; displayName?: string } {
   const lines = body.split('\n');
   const first = lines.findIndex((line) => line.trim() !== '');
-  const heading = first === -1 ? null : /^#[ \t]+(.+?)[ \t]*\r?$/.exec(lines[first] ?? '');
-  if (!heading?.[1]?.trim()) return { body };
+  const title = first === -1 ? '' : (/^#[ \t]+(.+?)[ \t]*\r?$/.exec(lines[first] ?? '')?.[1]?.trim() ?? '');
+  if (!title) return { body };
   lines.splice(first, 1);
-  return { body: lines.join('\n'), displayName: heading[1].trim() };
+  return { body: lines.join('\n'), displayName: title };
 }
-
-function splitFrontmatter(text: string) {
-  const openingEnd = text.indexOf('\n');
-  const opening = (openingEnd === -1 ? text : text.slice(0, openingEnd)).replace(/\r$/, '');
-  if (!/^---[ \t]*$/.test(opening)) return { kind: 'missingOpen' as const };
-  let start = openingEnd + 1;
-  while (start <= text.length) {
-    const end = text.indexOf('\n', start);
-    const lineEnd = end === -1 ? text.length : end;
-    if (/^---[ \t]*$/.test(text.slice(start, lineEnd).replace(/\r$/, ''))) {
-      return {
-        kind: 'ok' as const,
-        frontmatter: text.slice(openingEnd + 1, start),
-        body: end === -1 ? '' : text.slice(end + 1),
-      };
-    }
-    if (end === -1) break;
-    start = end + 1;
-  }
-  return { kind: 'missingClose' as const };
+export function splitFrontmatter(text: string) {
+  const open = /^---[ \t]*\r?\n/.exec(text);
+  if (!open) return { kind: 'missingOpen' as const };
+  const rest = text.slice(open[0].length);
+  const close = /(?:^|\n)---[ \t]*\r?(?:\n|$)/.exec(rest);
+  if (!close) return { kind: 'missingClose' as const };
+  return {
+    kind: 'ok' as const,
+    frontmatter: rest.slice(0, close.index + (close[0].startsWith('\n') ? 1 : 0)),
+    body: rest.slice(close.index + close[0].length),
+  };
 }
 
 type FrontmatterResult =
@@ -43,30 +32,39 @@ type FrontmatterResult =
   | { kind: 'invalidYaml'; text: string; message: string }
   | { kind: 'toJsError'; text: string; error: unknown };
 
-function parseYamlFrontmatter(content: string, options?: { rejectAnchors?: boolean }): FrontmatterResult {
+function parseYamlFrontmatter(content: string, rejectAnchors = false): FrontmatterResult {
   const text = stripBom(content);
   const scanned = splitFrontmatter(text);
   if (scanned.kind !== 'ok') return { kind: scanned.kind, text };
   const doc = parseDocument(scanned.frontmatter, { schema: 'core', uniqueKeys: true });
-  const yamlError = doc.errors[0];
-  if (yamlError) return { kind: 'invalidYaml', text, message: yamlError.message };
+  if (doc.errors[0]) return { kind: 'invalidYaml', text, message: doc.errors[0].message };
   if (!isMap(doc.contents)) return { kind: 'notMap', text };
-  if (options?.rejectAnchors) {
+  if (rejectAnchors) {
     let hasAnchor = false;
-    visit(doc, {
-      Node: (_k, node) => {
-        if (isAlias(node) || node.anchor) hasAnchor = true;
-      },
-    });
+    visit(doc, { Node: (_k, node) => void (hasAnchor ||= isAlias(node) || Boolean(node.anchor)) });
     if (hasAnchor) return { kind: 'hasAnchor', text };
   }
   try {
-    const jsOpts = options?.rejectAnchors ? { mapAsMap: true, maxAliasCount: 0 } : { mapAsMap: true };
-    return { kind: 'ok', fields: doc.toJS(jsOpts) as Map<unknown, unknown>, body: scanned.body };
+    const fields = doc.toJS({ mapAsMap: true, ...(rejectAnchors && { maxAliasCount: 0 }) }) as Map<unknown, unknown>;
+    return { kind: 'ok', fields, body: scanned.body };
   } catch (error) {
     return { kind: 'toJsError', text, error };
   }
 }
+
+const FM_STATIC_ISSUES = {
+  missingClose: 'frontmatter 缺少闭合的 ---',
+  notMap: 'frontmatter 必须是 YAML 映射',
+  hasAnchor: 'frontmatter 不支持 YAML 锚点或别名',
+} as const;
+const fmIssueText = (p: Exclude<FrontmatterResult, { kind: 'ok' }>): string | undefined =>
+  p.kind === 'missingOpen'
+    ? undefined
+    : p.kind === 'toJsError'
+      ? `frontmatter 无法读取：${errorText(p.error)}`
+      : p.kind === 'invalidYaml'
+        ? `frontmatter 不是合法 YAML：${p.message}`
+        : FM_STATIC_ISSUES[p.kind];
 
 export function parseMarkdownFrontmatter(
   content: string,
@@ -76,24 +74,16 @@ export function parseMarkdownFrontmatter(
 ): { fields: Map<string, unknown>; body: string } {
   const maxBytes = options?.maxBytes ?? MARKDOWN_FILE_MAX_BYTES;
   const text = stripBom(content);
-  if (utf8Encoder.encode(text).byteLength > maxBytes) {
-    invalidInput(`${label} 超过 ${maxBytes} 字节上限`, path);
-  }
-  const parsed = parseYamlFrontmatter(text, { rejectAnchors: true });
+  if (new TextEncoder().encode(text).byteLength > maxBytes) invalidInput(`${label} 超过 ${maxBytes} 字节上限`, path);
+  const parsed = parseYamlFrontmatter(text, true);
   if (parsed.kind === 'toJsError') throw parsed.error;
   if (parsed.kind !== 'ok') {
-    const msgs = {
-      missingOpen: `${label} 必须以 --- 开头`,
-      missingClose: `${label} 的 frontmatter 缺少闭合的 ---`,
-      invalidYaml: `${label} 的 frontmatter 不是合法 YAML：${parsed.kind === 'invalidYaml' ? parsed.message : ''}`,
-      notMap: `${label} 的 frontmatter 必须是 YAML 映射`,
-      hasAnchor: `${label} 不支持 YAML 锚点或别名`,
-    };
-    invalidInput(msgs[parsed.kind], path);
+    if (parsed.kind === 'missingOpen') invalidInput(`${label} 必须以 --- 开头`, path);
+    if (parsed.kind === 'hasAnchor') invalidInput(`${label} 不支持 YAML 锚点或别名`, path);
+    invalidInput(`${label} 的 ${fmIssueText(parsed) ?? ''}`, path);
   }
-  for (const key of parsed.fields.keys()) {
+  for (const key of parsed.fields.keys())
     if (typeof key !== 'string') invalidInput(`${label} 的 frontmatter 键必须是字符串`, path);
-  }
   return { fields: parsed.fields as Map<string, unknown>, body: parsed.body };
 }
 
@@ -110,22 +100,6 @@ export function readPluginMarkdown(
       body: parsed.body,
     };
   }
-  const issue =
-    parsed.kind === 'toJsError'
-      ? `frontmatter 无法读取：${errorText(parsed.error)}`
-      : parsed.kind === 'invalidYaml'
-        ? `frontmatter 不是合法 YAML：${parsed.message}`
-        : parsed.kind === 'missingClose'
-          ? 'frontmatter 缺少闭合的 ---'
-          : parsed.kind === 'notMap'
-            ? 'frontmatter 必须是 YAML 映射'
-            : parsed.kind === 'hasAnchor'
-              ? 'frontmatter 不支持 YAML 锚点或别名'
-              : undefined;
-  return {
-    name: fallbackName,
-    description: '',
-    body: parsed.text,
-    ...(issue === undefined ? {} : { issue }),
-  };
+  const issue = fmIssueText(parsed);
+  return { name: fallbackName, description: '', body: parsed.text, ...(issue !== undefined && { issue }) };
 }

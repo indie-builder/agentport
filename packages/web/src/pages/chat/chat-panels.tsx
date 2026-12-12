@@ -1,12 +1,6 @@
-import {
-  type AgentSummary,
-  conversationRenameSchema,
-  openUiStateEnvelopeSchema,
-  type OutputFile,
-} from '@agentport/shared';
+import { type AgentSummary, openUiStateEnvelopeSchema, type OutputFile } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { createMenuController } from '@ui-sdk/react/menu';
 import {
   EllipsisVertical,
   GitBranch,
@@ -20,12 +14,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { memo, type RefObject, useRef, useState } from 'react';
+import { type RefObject, useRef } from 'react';
 
 import { AgentPicker } from '../../components/agent/agent-picker.js';
-import { IconBtn, listRowCls } from '../../components/chat/chat-thread/parts.js';
-import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { FormDialog, FormField } from '../../components/form-dialog.js';
+import { IconBtn, listRowCls, SpinIcon } from '../../components/chat/chat-thread/parts.js';
+import { RowActionsMenu, useRowActionsMenu } from '../../components/row-actions-menu.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
 import * as DM from '../../components/ui/dropdown-menu.js';
@@ -33,10 +26,9 @@ import { defined } from '../../components/ui/part-class.js';
 import { can } from '../../lib/access.js';
 import { api } from '../../lib/api.js';
 import { type RunMetrics, useChatStore } from '../../lib/chat-store.js';
-import type { useFormBlocker } from '../../lib/form.js';
+import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import { formatRelative } from '../../lib/format.js';
-import { meQuery, type useConversation } from '../../lib/queries.js';
-import { toastSuccess } from '../../lib/toast.js';
+import * as Q from '../../lib/queries.js';
 import type { OpenUiStateSaveInput } from '../../openui/renderer.js';
 
 export type HistoryEntry = { id: string; title: string; updatedAt: string };
@@ -78,7 +70,7 @@ export async function saveOpenUiBlockState(input: OpenUiStateSaveInput) {
   return res;
 }
 
-export function buildHistoryMetrics(data: ReturnType<typeof useConversation>['data']) {
+export function buildHistoryMetrics(data: ReturnType<typeof Q.useConversation>['data']) {
   const map = new Map<string, RunMetrics>();
   for (const r of data?.runMetrics ?? []) {
     if (r.status === 'queued' || r.status === 'running') continue;
@@ -101,18 +93,12 @@ export function buildHistoryMetrics(data: ReturnType<typeof useConversation>['da
 export function buildOutputMaps(items: OutputFile[] | undefined) {
   const byRun = new Map<string, OutputFile[]>();
   const byAnchor = new Map<string, OutputFile[]>();
-  const add = (m: Map<string, OutputFile[]>, k: string, f: OutputFile) => {
-    const list = m.get(k);
-    if (list) list.push(f);
-    else m.set(k, [f]);
-  };
+  const add = (m: Map<string, OutputFile[]>, k: string, f: OutputFile) => m.set(k, [...(m.get(k) ?? []), f]);
   for (const f of items ?? []) {
     add(byRun, f.runId, f);
     for (const a of new Set([f.userMessageId, f.afterMessageId])) add(byAnchor, a, f);
   }
-  for (const l of [...byRun.values(), ...byAnchor.values()]) {
-    l.sort((a, b) => a.path.localeCompare(b.path));
-  }
+  for (const l of [...byRun.values(), ...byAnchor.values()]) l.sort((a, b) => a.path.localeCompare(b.path));
   return { byRun, byAnchor };
 }
 
@@ -129,113 +115,27 @@ const AgentSelect = ({ ctx }: { ctx: AgentSelectCtx }) => (
   />
 );
 
-export function ChatRenameDialog({
-  entry,
-  trigger,
-  pending,
-  onClose,
-  onRename,
-}: {
-  entry: HistoryEntry;
-  trigger: HTMLElement;
-  pending: boolean;
-  onClose: () => void;
-  onRename: (id: string, title: string) => Promise<unknown>;
-}) {
-  return (
-    <FormDialog
-      onClose={onClose}
-      title="重命名会话"
-      schema={conversationRenameSchema}
-      defaultValues={{ title: entry.title }}
-      draft="这次修改的标题会丢失。"
-      pending={pending}
-      finalFocus={() => (trigger.isConnected ? trigger : null)}
-      onSubmit={async ({ title }) => {
-        await onRename(entry.id, title);
-      }}
-    >
-      {(form, { pending: busy }) => (
-        <FormField control={form.control} name="title" label="标题" required disabled={busy} />
-      )}
-    </FormDialog>
-  );
-}
-
-export function ChatDeleteDialogs({
-  target,
-  conversationId,
-  pending,
-  blocker,
-  composerRef,
-  onClose,
-  onDelete,
-  onDeletedCurrent,
-}: {
-  target: { id: string; title: string; trigger: HTMLElement } | null;
-  conversationId: string | null;
-  pending: boolean;
-  blocker: ReturnType<typeof useFormBlocker>;
-  composerRef: RefObject<HTMLTextAreaElement | null>;
-  onClose: () => void;
-  onDelete: (id: string) => Promise<unknown>;
-  onDeletedCurrent: (id: string) => void;
-}) {
-  return (
-    <>
-      {target && (
-        <ConfirmDialog
-          open
-          onClose={onClose}
-          title="删除会话？"
-          description={`「${target.title}」及其消息、运行记录会被永久删除，无法恢复。`}
-          confirmLabel="删除会话"
-          onConfirm={async () => {
-            await onDelete(target.id);
-            if (target.id === conversationId) onDeletedCurrent(target.id);
-            toastSuccess('会话已删除');
-          }}
-          finalFocus={() =>
-            target.trigger.isConnected && !target.trigger.matches(':disabled') ? target.trigger : composerRef.current
-          }
-        />
-      )}
-      <ConfirmDialog
-        open={blocker.status === 'blocked'}
-        onClose={() => blocker.reset?.()}
-        title="会话正在删除"
-        description="正在删除会话，请等待请求完成。"
-        confirmLabel="放弃并离开"
-        confirmDisabled={pending}
-        onConfirm={async () => blocker.proceed()}
-      />
-    </>
-  );
-}
-
-export const HistorySidebar = memo(function HistorySidebar(p: {
+export function HistorySidebar(p: {
   agentCtx: AgentSelectCtx;
-  history: HistoryEntry[];
+  conversations: ReturnType<typeof Q.useConversations>;
   pending: boolean;
-  error: unknown;
-  onRetry: () => void;
   conversationId: string | null;
   branching: string | null;
   onOpen: (id: string) => void;
   onBranch: (id: string) => void;
   onOpenSearch: (trigger: HTMLElement) => void;
   onRename: (entry: HistoryEntry, trigger: HTMLElement) => void;
-  hasNextPage: boolean;
-  loadingMore: boolean;
-  onLoadMore: () => void;
   onNew: () => void;
   onClose?: () => void;
 }) {
-  const triggerRef = useRef<HTMLElement | null>(null);
-  const [menu] = useState(() => createMenuController<HistoryEntry>());
-  const mark = (el: HTMLElement) => {
-    triggerRef.current = el;
-  };
+  const trigger = useTriggerFocus();
+  const menu = useRowActionsMenu<HistoryEntry>();
+  const q = p.conversations;
+  const history = (q.data ?? []).map((c) => ({
+    id: c.id,
+    title: c.title || '未命名会话',
+    updatedAt: c.updatedAt || c.createdAt,
+  }));
   return (
     <>
       <div className="flex h-14 shrink-0 items-center gap-1 px-3 [&>:last-child[data-variant=ghost][data-size=icon]]:-mr-2">
@@ -257,8 +157,8 @@ export const HistorySidebar = memo(function HistorySidebar(p: {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {p.pending && <LoadingState rows={4} />}
-        {p.error ? <ErrorState error={p.error} onRetry={p.onRetry} /> : null}
-        {p.history.length === 0 && !p.pending && !p.error && (
+        {q.isError && <ErrorState error={q.error} onRetry={() => void q.refetch()} />}
+        {history.length === 0 && !p.pending && !q.isError && (
           <EmptyState
             variant="idle"
             scale="panel"
@@ -268,7 +168,7 @@ export const HistorySidebar = memo(function HistorySidebar(p: {
           />
         )}
         <ul className="flex flex-col gap-0.5">
-          {p.history.map((c) => (
+          {history.map((c) => (
             <li key={c.id} className="group relative">
               <ButtonPrimitive
                 type="button"
@@ -289,15 +189,15 @@ export const HistorySidebar = memo(function HistorySidebar(p: {
                       size="icon-sm"
                       aria-label={`操作「${c.title}」`}
                       disabled={p.branching !== null}
-                      onFocus={(e) => mark(e.currentTarget)}
-                      onPointerDown={(e) => mark(e.currentTarget)}
-                      onClick={(e) => mark(e.currentTarget)}
+                      onFocus={trigger.track}
+                      onPointerDown={trigger.track}
+                      onClick={trigger.track}
                     >
-                      {p.branching === c.id ? (
-                        <LoaderCircle className="size-3.5 animate-spin" />
-                      ) : (
-                        <EllipsisVertical className="size-3.5" />
-                      )}
+                      <SpinIcon
+                        busy={p.branching === c.id}
+                        cls="size-3.5"
+                        icon={<EllipsisVertical className="size-3.5" />}
+                      />
                     </Button>
                   }
                 />
@@ -305,44 +205,37 @@ export const HistorySidebar = memo(function HistorySidebar(p: {
             </li>
           ))}
         </ul>
-        {p.hasNextPage && (
+        {q.hasNextPage && (
           <div className="flex justify-center px-2 pt-2">
             <Button
               variant="outline"
               size="sm"
-              disabled={p.loadingMore}
-              aria-busy={p.loadingMore}
-              onClick={p.onLoadMore}
+              disabled={q.isFetchingNextPage}
+              aria-busy={q.isFetchingNextPage}
+              onClick={() => void q.fetchNextPage()}
             >
-              {p.loadingMore ? '加载中…' : '加载更多'}
+              {q.isFetchingNextPage ? '加载中…' : '加载更多'}
             </Button>
           </div>
         )}
       </div>
-      <DM.DropdownMenu controller={menu}>
-        <DM.DropdownMenuContent align="end" sideOffset={4} className="w-40">
-          {(state) => {
-            const c = state.payload as HistoryEntry | undefined;
-            if (!c) return null;
-            return (
-              <DM.DropdownMenuGroup>
-                <DM.DropdownMenuItem onSelect={() => triggerRef.current && p.onRename(c, triggerRef.current)}>
-                  <Pencil /> 重命名
-                </DM.DropdownMenuItem>
-                <DM.DropdownMenuItem disabled={p.branching !== null} onSelect={() => p.onBranch(c.id)}>
-                  {p.branching === c.id ? <LoaderCircle className="animate-spin" /> : <GitBranch />}
-                  分支
-                </DM.DropdownMenuItem>
-              </DM.DropdownMenuGroup>
-            );
-          }}
-        </DM.DropdownMenuContent>
-      </DM.DropdownMenu>
+      <RowActionsMenu
+        menu={menu}
+        items={(c) => [
+          { label: '重命名', icon: Pencil, onSelect: () => trigger.ref.current && p.onRename(c, trigger.ref.current) },
+          {
+            label: '分支',
+            icon: p.branching === c.id ? LoaderCircle : GitBranch,
+            disabled: p.branching !== null,
+            onSelect: () => p.onBranch(c.id),
+          },
+        ]}
+      />
     </>
   );
-});
+}
 
-export const ChatTopBar = memo(function ChatTopBar(p: {
+export function ChatTopBar(p: {
   agentCtx: AgentSelectCtx;
   title: string;
   conversationId: string | null;
@@ -359,7 +252,23 @@ export const ChatTopBar = memo(function ChatTopBar(p: {
   onDelete: (trigger: HTMLElement) => void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const me = useQuery(meQuery);
+  const me = useQuery(Q.meQuery);
+  const items = [
+    can(me.data, 'conversations.update') && [
+      '重命名',
+      Pencil,
+      false,
+      () => triggerRef.current && p.onRename(triggerRef.current),
+    ],
+    can(me.data, 'conversations.create') && ['分支会话', GitBranch, false, p.onFork],
+    can(me.data, 'conversations.delete') && [
+      '删除会话',
+      Trash2,
+      true,
+      () => triggerRef.current && p.onDelete(triggerRef.current),
+    ],
+  ].filter((x): x is [string, typeof Pencil, boolean, () => void] => Boolean(x));
+
   return (
     <div className="flex h-14 shrink-0 items-center gap-2 px-6">
       <IconBtn
@@ -405,28 +314,16 @@ export const ChatTopBar = memo(function ChatTopBar(p: {
           />
           <DM.DropdownMenuContent align="start" sideOffset={4} className="w-40">
             <DM.DropdownMenuGroup>
-              {can(me.data, 'conversations.update') && (
+              {items.map(([label, Icon, danger, onSelect]) => (
                 <DM.DropdownMenuItem
+                  key={label}
+                  {...defined({ variant: danger ? ('destructive' as const) : undefined })}
                   disabled={p.deleting}
-                  onSelect={() => triggerRef.current && p.onRename(triggerRef.current)}
+                  onSelect={onSelect}
                 >
-                  <Pencil /> 重命名
+                  <Icon /> {label}
                 </DM.DropdownMenuItem>
-              )}
-              {can(me.data, 'conversations.create') && (
-                <DM.DropdownMenuItem disabled={p.deleting} onSelect={p.onFork}>
-                  <GitBranch /> 分支会话
-                </DM.DropdownMenuItem>
-              )}
-              {can(me.data, 'conversations.delete') && (
-                <DM.DropdownMenuItem
-                  variant="destructive"
-                  disabled={p.deleting}
-                  onSelect={() => triggerRef.current && p.onDelete(triggerRef.current)}
-                >
-                  <Trash2 /> 删除会话
-                </DM.DropdownMenuItem>
-              )}
+              ))}
             </DM.DropdownMenuGroup>
           </DM.DropdownMenuContent>
         </DM.DropdownMenu>
@@ -449,4 +346,4 @@ export const ChatTopBar = memo(function ChatTopBar(p: {
       </Button>
     </div>
   );
-});
+}

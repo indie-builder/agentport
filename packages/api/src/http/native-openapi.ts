@@ -17,10 +17,8 @@ import {
   problemSchema,
   runDetailSchema,
   runListItemSchema,
-  WEBHOOK_API_VERSION,
   WEBHOOK_SIGNATURE_HEADER,
   webhookEventEnvelopeSchema,
-  type WebhookEventType,
   webhookEventTypeSchema,
 } from '@agentport/shared';
 import { isObjectSchema, type OpenAPI, toOpenAPIParameters, toOpenAPISchema } from '@orpc/openapi';
@@ -60,12 +58,8 @@ const resp = (
   content: Record<string, OpenAPI.MediaTypeObject>,
   headers?: Record<string, OpenAPI.HeaderObject>,
 ): OpenAPI.ResponseObject => ({ description, ...(headers ? { headers } : {}), content });
-const jResp = (n: string, s: z.ZodType, att = true, example?: unknown) =>
-  resp(
-    'JSON',
-    { 'application/json': { schema: ref(n, s), ...(example === undefined ? {} : { example }) } },
-    att ? attach : undefined,
-  );
+const jResp = (n: string, s: z.ZodType, att = true) =>
+  resp('JSON', { 'application/json': { schema: ref(n, s) } }, att ? attach : undefined);
 const jRaw = (schema: OpenAPI.SchemaObject) => resp('JSON', { 'application/json': { schema } });
 const sse = (k: string) =>
   resp(
@@ -81,84 +75,49 @@ const qOf = (shape: Record<string, z.ZodType>) => {
   if (!isObjectSchema(s)) throw new Error('OpenAPI query schema must be an object');
   return toOpenAPIParameters(s, 'query');
 };
-const hp = (name: string, required = false, example?: string): OpenAPI.ParameterObject => ({
+const hp = (name: string, required = false): OpenAPI.ParameterObject => ({
   name,
   in: 'header',
   required,
   schema: strS,
-  ...(example === undefined ? {} : { example }),
 });
-const qp = (name: string, def: string, example: string): OpenAPI.ParameterObject => ({
+const qp = (name: string, def: string): OpenAPI.ParameterObject => ({
   name,
   in: 'query',
-  schema: { type: 'string', default: def, example },
+  schema: { type: 'string', default: def },
 });
-const zipReq: OpenAPI.RequestBodyObject = {
+const zipReq: OpenAPI.RequestBodyObject = { required: true, content: { 'application/zip': { schema: bin } } };
+const jReq = (n: string, s: z.ZodType): OpenAPI.RequestBodyObject => ({
   required: true,
-  content: { 'application/zip': { schema: bin } },
-};
-const jReq = (n: string, s: z.ZodType, example?: unknown): OpenAPI.RequestBodyObject => ({
-  required: true,
-  content: { 'application/json': { schema: ref(n, s), ...(example === undefined ? {} : { example }) } },
+  content: { 'application/json': { schema: ref(n, s) } },
 });
 
 const auditItem = auditItemSchema.extend({ detail: z.unknown().nullable() });
-const strs = z.array(z.string());
-const expAt = z.iso.datetime();
-const int = z.number().int();
+const [strs, expAt, int, num, s] = [z.array(z.string()), z.iso.datetime(), z.number().int(), z.number(), z.string()];
 const cnt = int.nonnegative();
-const num = z.number();
-const s = z.string();
-const accEx = {
-  runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
-  conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
-  status: 'queued',
-  metadata: { orderId: 'ORD-20260601-8842' },
-};
-const inboundWebhookEx = {
-  eventId: 'evt_20260601_0001',
-  message: '订单 ORD-20260601-8842 支付回调超时，请核查对账状态',
-  metadata: { orderId: 'ORD-20260601-8842' },
-};
-const accWh = resp(
-  'Accepted',
-  { 'application/json': { schema: ref('ExternalRunAccepted', externalRunAcceptedSchema), example: accEx } },
-  {
-    'X-Request-Id': hdr(),
-    'Idempotency-Key': hdr(),
-    'Idempotency-Replayed': hdr({ type: 'string', enum: ['true'] }),
-  },
-);
 const qCounts = z
-  .object({
-    waiting: int,
-    active: int,
-    completed: int,
-    failed: int,
-    delayed: int,
-    oldestWaitingMs: int.nullable(),
-  })
+  .object({ waiting: int, active: int, completed: int, failed: int, delayed: int, oldestWaitingMs: int.nullable() })
   .nullable();
 const readyS = oas(
-  z.object({
-    status: z.enum(['ok', 'degraded']),
-    db: z.enum(['ok', 'error']),
-    redis: z.enum(['ok', 'error']),
-  }),
+  z.object({ status: z.enum(['ok', 'degraded']), db: z.enum(['ok', 'error']), redis: z.enum(['ok', 'error']) }),
 );
 const archive = resp('ZIP', { 'application/zip': { schema: bin } }, attach);
-const dl = resp('File', { '*/*': { schema: bin } }, attach);
-const md = resp('Markdown', { 'text/markdown': { schema: strS } }, attach);
-const sseChat = sse('ChatEvent');
-const sseChan = sse('ChannelEvent');
 
 const RES: Record<string, OpenAPI.ResponseObject> = {
-  dl,
-  md,
+  dl: resp('File', { '*/*': { schema: bin } }, attach),
+  md: resp('Markdown', { 'text/markdown': { schema: strS } }, attach),
   zip: archive,
-  sseChat,
-  sseChan,
-  accWh,
+  sseChat: sse('ChatEvent'),
+  sseChan: sse('ChannelEvent'),
+  accWh: resp(
+    'Accepted',
+    { 'application/json': { schema: ref('ExternalRunAccepted', externalRunAcceptedSchema) } },
+    {
+      'X-Request-Id': hdr(),
+      'Idempotency-Key': hdr(),
+      'Idempotency-Replayed': hdr({ type: 'string', enum: ['true'] }),
+    },
+  ),
   live: jRaw(oas(z.object({ status: z.literal('ok') }))),
   ready: jRaw(readyS),
   metrics: jRaw(
@@ -167,11 +126,7 @@ const RES: Record<string, OpenAPI.ResponseObject> = {
         process: z.object({ uptimeSeconds: num, memoryRssBytes: num, bunVersion: s }),
         queue: qCounts,
         knowledgeQueue: qCounts,
-        db: z.object({
-          connected: z.boolean(),
-          pingMs: num.nullable(),
-          maxConnections: int.nullable(),
-        }),
+        db: z.object({ connected: z.boolean(), pingMs: num.nullable(), maxConnections: int.nullable() }),
         redis: z.object({ pingMs: num }).nullable(),
       }),
     ),
@@ -182,11 +137,7 @@ const RES: Record<string, OpenAPI.ResponseObject> = {
       'application/json': {
         schema: ref(
           'AuditExport',
-          z.object({
-            format: z.literal('agentport/audit@1'),
-            exportedAt: expAt,
-            items: z.array(auditItem),
-          }),
+          z.object({ format: z.literal('agentport/audit@1'), exportedAt: expAt, items: z.array(auditItem) }),
         ),
       },
       'application/x-ndjson': {
@@ -206,23 +157,14 @@ const RES: Record<string, OpenAPI.ResponseObject> = {
     z.object({
       baseId: s,
       serverId: s,
-      counts: z.object({
-        folders: cnt,
-        tags: cnt,
-        documents: cnt,
-        versions: cnt,
-        chunks: cnt,
-        wikiPages: cnt,
-      }),
+      counts: z.object({ folders: cnt, tags: cnt, documents: cnt, versions: cnt, chunks: cnt, wikiPages: cnt }),
     }),
     false,
   ),
   faq: resp(
     'FAQ',
     {
-      'application/json': {
-        schema: ref('KnowledgeFaqTransfer', knowledgeFaqTransferDocumentSchema),
-      },
+      'application/json': { schema: ref('KnowledgeFaqTransfer', knowledgeFaqTransferDocumentSchema) },
       'text/csv': { schema: strS },
     },
     attach,
@@ -232,11 +174,7 @@ const RES: Record<string, OpenAPI.ResponseObject> = {
   evalRun: jResp('EvalRunExport', evalRunExportSchema),
   runs: jResp(
     'RunExport',
-    z.object({
-      format: z.literal('agentport/runs@1'),
-      exportedAt: expAt,
-      items: z.array(runListItemSchema),
-    }),
+    z.object({ format: z.literal('agentport/runs@1'), exportedAt: expAt, items: z.array(runListItemSchema) }),
   ),
   traj: jResp(
     'RunTrajectory',
@@ -279,8 +217,9 @@ type Extra = {
 };
 
 const c409 = { ex: errs([409]) };
-const sseHdr = { params: [hp('Last-Event-ID', false)] };
+const sseHdr = { params: [hp('Last-Event-ID')] };
 const zipEx = { body: zipReq, code: 201, ex: errs([409, 413, 415]) };
+const apiTok = [{ apiToken: [] }];
 const EXTRA: Record<string, Extra> = {
   healthLive: { root: true, ec: [] },
   healthReady: { root: true, ec: [], ex: { 503: jRaw(readyS) } },
@@ -295,10 +234,7 @@ const EXTRA: Record<string, Extra> = {
     ex: errs([413]),
   },
   importKnowledgePackage: zipEx,
-  exportKnowledgeFaqs: {
-    params: [qp('format', 'json', 'csv'), qp('version', 'published', 'draft')],
-    ex: errs([409, 413]),
-  },
+  exportKnowledgeFaqs: { params: [qp('format', 'json'), qp('version', 'published')], ex: errs([409, 413]) },
   conversationOutputContent: { ex: errs([413, 415]) },
   chatRunEvents: sseHdr,
   downloadPublicOutputShare: { sec: [{ shareToken: [] }], ec: [404, 429, 500] },
@@ -311,26 +247,12 @@ const EXTRA: Record<string, Extra> = {
   importAgentZip: zipEx,
   exportAgentZip: c409,
   downloadAgentMemory: c409,
-  streamExternalRunEvents: {
-    sec: [{ apiToken: [] }],
-    params: [hp('Last-Event-ID', false)],
-    ec: [400, 401, 403, 404, 429, 500, 503],
-  },
-  downloadExternalRunOutput: {
-    sec: [{ apiToken: [] }],
-    ec: [400, 401, 403, 404, 429, 500, 503],
-  },
+  streamExternalRunEvents: { sec: apiTok, ...sseHdr, ec: [400, 401, 403, 404, 429, 500, 503] },
+  downloadExternalRunOutput: { sec: apiTok, ec: [400, 401, 403, 404, 429, 500, 503] },
   receiveInboundWebhook: {
     sec: [],
-    params: [
-      hp(
-        WEBHOOK_SIGNATURE_HEADER,
-        true,
-        't=1780300800,v1=3b8f9c2a1d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a',
-      ),
-      hp('Idempotency-Key', false, 'evt_20260601_0001'),
-    ],
-    body: jReq('InboundWebhookPayload', inboundWebhookPayloadSchema, inboundWebhookEx),
+    params: [hp(WEBHOOK_SIGNATURE_HEADER, true), hp('Idempotency-Key')],
+    body: jReq('InboundWebhookPayload', inboundWebhookPayloadSchema),
     code: 202,
     ec: [400, 401, 403, 404, 409, 413, 422, 429, 500, 503],
   },
@@ -397,75 +319,13 @@ export const nativeOpenAPIPaths: OpenAPI.PathsObject = Object.fromEntries(
       ...(o.sec !== undefined ? { security: o.sec } : o.root ? {} : { security: [{ sessionCookie: [] }] }),
       ...(parameters.length ? { parameters } : {}),
       ...(o.body ? { requestBody: o.body } : {}),
-      responses: {
-        ...(o.ec === undefined ? defErrs : errs(o.ec)),
-        ...(ok ? { [o.code ?? 200]: ok } : {}),
-        ...o.ex,
-      },
+      responses: { ...(o.ec === undefined ? defErrs : errs(o.ec)), ...(ok ? { [o.code ?? 200]: ok } : {}), ...o.ex },
     };
     return [p, { ...(o.root ? { servers: [{ url: '/' }] } : {}), [m]: op }];
   }),
 );
 
 const webhookEventRef = ref('WebhookEvent', webhookEventEnvelopeSchema);
-const webhookExamples: Record<WebhookEventType, Record<string, unknown>> = {
-  'run.completed': {
-    runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
-    agentId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
-    conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
-    status: 'succeeded',
-    error: null,
-    metadata: { orderId: 'ORD-20260601-8842' },
-  },
-  'run.failed': {
-    runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
-    agentId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
-    conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
-    status: 'failed',
-    error: '上游模型请求失败',
-    metadata: {},
-  },
-  'run.cancelled': {
-    runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
-    agentId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
-    conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
-    status: 'cancelled',
-    error: null,
-    metadata: {},
-  },
-  'run.timeout': {
-    runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
-    agentId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
-    conversationId: 'conv_01h2xcejqtf2nbrexx3vqjhp41',
-    status: 'timeout',
-    error: '运行超时',
-    metadata: {},
-  },
-  'approval.requested': {
-    runId: 'run_01h2xcejqtf2nbrexx3vqjhp41',
-    approvalId: 'apr_01h2xcejqtf2nbrexx3vqjhp41',
-    serverId: 'srv_01h2xcejqtf2nbrexx3vqjhp41',
-    serverName: 'ERP Connector',
-    toolName: 'refund_order',
-    channelId: null,
-    matchedRuleIds: ['tap_01h2xcejqtf2nbrexx3vqjhp41'],
-    expiresAt: '2026-06-01T08:15:00.000Z',
-  },
-  'budget.alert': {
-    kind: 'agent',
-    scopeId: 'agt_01h2xcejqtf2nbrexx3vqjhp41',
-    name: '客服巡检专家',
-    used: 85.5,
-    limit: 100,
-    metric: 'cost_usd_month',
-    tier: 'alert',
-  },
-  'webhook.test': {
-    endpointId: 'whe_01h2xcejqtf2nbrexx3vqjhp41',
-    message: 'Agentport webhook test event',
-  },
-};
-
 export const externalWebhookOpenAPI: Record<string, OpenAPI.PathItemObject> = Object.fromEntries(
   webhookEventTypeSchema.options.map((eventType) => [
     eventType,
@@ -474,33 +334,12 @@ export const externalWebhookOpenAPI: Record<string, OpenAPI.PathItemObject> = Ob
         operationId: `webhook.${eventType}`,
         summary: `Outbound webhook: ${eventType}`,
         parameters: [
-          hp(
-            WEBHOOK_SIGNATURE_HEADER,
-            true,
-            't=1780300800,v1=3b8f9c2a1d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a',
-          ),
-          hp('X-Agentport-Event', true, eventType),
-          hp('X-Agentport-Delivery', true, 'whd_01h2xcejqtf2nbrexx3vqjhp41'),
+          hp(WEBHOOK_SIGNATURE_HEADER, true),
+          hp('X-Agentport-Event', true),
+          hp('X-Agentport-Delivery', true),
         ],
-        requestBody: {
-          required: true,
-          content: {
-            'application/json': {
-              schema: webhookEventRef,
-              example: {
-                id: 'evt_01h2xcejqtf2nbrexx3vqjhp41',
-                object: 'event',
-                type: eventType,
-                apiVersion: WEBHOOK_API_VERSION,
-                createdAt: '2026-06-01T08:00:08.000Z',
-                data: webhookExamples[eventType],
-              },
-            },
-          },
-        },
-        responses: {
-          200: { description: '接收方确认成功接收（任意 2xx 状态码均视为投递成功）' },
-        },
+        requestBody: { required: true, content: { 'application/json': { schema: webhookEventRef } } },
+        responses: { 200: { description: '接收方确认成功接收（任意 2xx 状态码均视为投递成功）' } },
       },
     } satisfies OpenAPI.PathItemObject,
   ]),

@@ -5,8 +5,7 @@ import { utcWindowStart } from '@agentport/shared';
 import { requireUser } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
-import { cursorOption, isoPage, mapPage, requireCursorPage } from '../../http/pagination.js';
-import { isoDates } from '../../lib/iso.js';
+import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 import { toOutputShare } from '../output-shares/shared.js';
 import { collectPersonalOutputs } from '../search/outputs.js';
 
@@ -17,33 +16,26 @@ const noStore = <T>(c: RequestContext, value: T): T => {
 };
 
 type RunFilter = Parameters<typeof repo.runs.listPersonalRunsForExport>[1];
-function runQuery(
+const runQuery = (
   c: RequestContext,
-  q: {
-    days: number;
-    agentId?: string | undefined;
-    status?: RunFilter['status'];
-    trigger?: RunFilter['trigger'];
-  },
+  q: { days: number; agentId?: string | undefined; status?: RunFilter['status']; trigger?: RunFilter['trigger'] },
   now: Date,
-): RunFilter {
-  return {
-    businessId: requireUser(c).businessId,
-    since: utcWindowStart(q.days, now),
-    until: now,
-    ...(q.agentId !== undefined && { agentId: q.agentId }),
-    ...(q.status !== undefined && { status: q.status }),
-    ...(q.trigger !== undefined && { trigger: q.trigger }),
-  };
-}
+): RunFilter => ({
+  businessId: requireUser(c).businessId,
+  since: utcWindowStart(q.days, now),
+  until: now,
+  ...(q.agentId !== undefined && { agentId: q.agentId }),
+  ...(q.status !== undefined && { status: q.status }),
+  ...(q.trigger !== undefined && { trigger: q.trigger }),
+});
 
 export const personalRouter = os.router({
   outputShares: os.outputShares.handler(async ({ input: { query: q }, context: c }) => {
     const page = requireCursorPage(
       await repo.chat.listActiveOutputSharesOwnedBy(c.db, {
         businessId: requireUser(c).businessId,
-        ...cursorOption(q.cursor),
         limit: q.limit,
+        ...cursorOption(q.cursor),
       }),
     );
     return noStore(c, {
@@ -72,17 +64,17 @@ export const personalRouter = os.router({
         since,
         until: now,
       });
-      return noStore(c, { days, since: since.toISOString(), until: now.toISOString(), ...summary });
+      return noStore(c, { days, since, until: now, ...summary });
     },
   ),
   runs: os.runs.handler(async ({ input: { query: q }, context: c }) =>
     noStore(
       c,
-      isoPage(
+      requireCursorPage(
         await repo.runs.listPersonalRuns(c.db, {
           ...runQuery(c, q, new Date()),
-          ...cursorOption(q.cursor),
           limit: q.limit,
+          ...cursorOption(q.cursor),
         }),
       ),
     ),
@@ -90,12 +82,7 @@ export const personalRouter = os.router({
   exportRuns: os.exportRuns.handler(async ({ input: { query: q }, context: c }) => {
     const now = new Date();
     const { items, truncated } = await repo.runs.listPersonalRunsForExport(c.db, runQuery(c, q, now));
-    return noStore(c, {
-      format: 'agentport/personal-usage@1',
-      exportedAt: now.toISOString(),
-      items: items.map((r) => isoDates(r)),
-      truncated,
-    });
+    return noStore(c, { format: 'agentport/personal-usage@1', exportedAt: now, items, truncated });
   }),
   outputs: os.outputs.handler(
     async ({
@@ -108,14 +95,13 @@ export const personalRouter = os.router({
   conversations: os.conversations.handler(async ({ input: { query: q }, context: c }) =>
     noStore(
       c,
-      mapPage(
+      requireCursorPage(
         await repo.chat.listConversations(c.db, {
           ...(q.agentId !== undefined && { agentId: q.agentId }),
-          ...cursorOption(q.cursor),
           limit: q.limit,
+          ...cursorOption(q.cursor),
           access: { businessId: requireUser(c).businessId, scopes: ['own_data'] },
         }),
-        (r) => isoDates(r, { lastMessage: r.lastMessage ? isoDates(r.lastMessage) : null }),
       ),
     ),
   ),

@@ -1,39 +1,35 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import * as S from '@agentport/shared';
-import {
-  type CanUseTool,
-  forkSession,
-  type PermissionResult,
-  query,
-  type SDKMessage,
-  type SDKResultMessage,
-  type SDKUserMessage,
-} from '@anthropic-ai/claude-agent-sdk';
+import * as SDK from '@anthropic-ai/claude-agent-sdk';
 
-import * as H from './hooks.js';
-import { isEntry, openStdinLines } from './ndjson.js';
+import { buildSandboxHooks } from './hooks.js';
+import { isEntry, pumpNdjson, writeJson } from './ndjson.js';
 
 const log = (msg: string) => void process.stderr.write(`[runner] ${msg}\n`);
 const scope = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, '_');
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const inTokens = (u: {
   input_tokens: number;
   cache_read_input_tokens?: number | null;
   cache_creation_input_tokens?: number | null;
 }) => u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+const userMsg = (content: string, uuid: string, priority?: 'now'): SDK.SDKUserMessage => ({
+  type: 'user',
+  message: { role: 'user', content },
+  parent_tool_use_id: null,
+  uuid: uuid as NonNullable<SDK.SDKUserMessage['uuid']>,
+  client_composed: true,
+  ...(priority ? { priority } : {}),
+});
 
 const cap = (value: string, max: number) => {
   const bytes = Buffer.byteLength(value);
   if (bytes <= max) return { text: value, truncated: false };
   log(`truncated a ${bytes} byte field to ${max} bytes`);
-  return {
-    text: Buffer.from(value)
-      .subarray(0, max)
-      .toString('utf8')
-      .replace(/\uFFFD$/, ''),
-    truncated: true,
-  };
+  const buf = Buffer.from(value).subarray(0, max);
+  return { text: buf.toString('utf8').replace(/\uFFFD$/, ''), truncated: true };
 };
 const capMarked = (v: string, max: number) => {
   const r = cap(v, max);
@@ -44,69 +40,48 @@ function tokenUsage(usage: Record<string, { inputTokens?: number; outputTokens?:
   if (!usage) return {};
   let [inputTokens, outputTokens, seen] = [0, 0, false];
   for (const u of Object.values(usage)) {
-    if (typeof u.inputTokens === 'number') {
-      inputTokens += u.inputTokens;
-      seen = true;
-    }
-    if (typeof u.outputTokens === 'number') {
-      outputTokens += u.outputTokens;
-      seen = true;
-    }
+    if (typeof u.inputTokens === 'number') [inputTokens, seen] = [inputTokens + u.inputTokens, true];
+    if (typeof u.outputTokens === 'number') [outputTokens, seen] = [outputTokens + u.outputTokens, true];
   }
   return seen ? { inputTokens, outputTokens } : {};
 }
 
-const toolResultText = (c: unknown): string => {
-  if (typeof c === 'string') return c;
-  if (!Array.isArray(c)) return '';
-  const isText = (b: unknown): b is { type: 'text'; text: string } =>
-    typeof b === 'object' &&
-    b !== null &&
-    'type' in b &&
-    b.type === 'text' &&
-    'text' in b &&
-    typeof b.text === 'string';
-  return c
-    .filter(isText)
-    .map((b) => b.text)
-    .filter(Boolean)
-    .join('\n');
-};
+const toolResultText = (c: unknown): string =>
+  typeof c === 'string'
+    ? c
+    : Array.isArray(c)
+      ? c
+          .flatMap((b) => (isRec(b) && b.type === 'text' && typeof b.text === 'string' && b.text ? [b.text] : []))
+          .join('\n')
+      : '';
 
 type CostBaseline = { costUsd: number; inputTokens: number; outputTokens: number };
 const ZERO_BASELINE: CostBaseline = { costUsd: 0, inputTokens: 0, outputTokens: 0 };
 
-async function findTranscriptPath(projectsDir: string, sessionId: string): Promise<string | null> {
-  const dirs = await readdir(projectsDir).catch(() => []);
-  const hits = await Promise.all(
-    dirs.map(async (d) => {
-      const file = join(projectsDir, d, `${sessionId}.jsonl`);
-      const st = await stat(file).catch(() => null);
-      return st?.isFile() ? file : null;
-    }),
-  );
-  return hits.find((p): p is string => p !== null) ?? null;
+async function findTranscript(projectsDir: string, sessionId: string) {
+  for (const d of await readdir(projectsDir).catch(() => [])) {
+    const file = join(projectsDir, d, `${sessionId}.jsonl`);
+    if ((await stat(file).catch(() => null))?.isFile()) return file;
+  }
+  return null;
 }
 
-async function readTranscriptCostBaseline(transcriptPath: string, sessionId: string): Promise<CostBaseline> {
-  const text = await readFile(transcriptPath, 'utf8').catch(() => '');
+async function readCostBaseline(transcriptPath: string, sessionId: string): Promise<CostBaseline> {
   let baseline = ZERO_BASELINE;
+  const text = await Bun.file(transcriptPath)
+    .text()
+    .catch(() => '');
   for (const line of text.split('\n')) {
     if (!line.includes('"cost-state"')) continue;
     try {
-      const row = JSON.parse(line) as {
-        type?: unknown;
-        sessionId?: unknown;
-        totalCostUSD?: unknown;
-        modelUsage?: Record<string, { inputTokens?: number; outputTokens?: number }>;
-      };
-      if (row.type !== 'cost-state' || row.sessionId !== sessionId) continue;
-      const tok = tokenUsage(row.modelUsage);
+      const r = JSON.parse(line) as Record<string, unknown>;
+      if (r.type !== 'cost-state' || r.sessionId !== sessionId) continue;
+      const tok = tokenUsage(
+        r.modelUsage as Record<string, { inputTokens?: number; outputTokens?: number }> | undefined,
+      );
+      const c = r.totalCostUSD;
       baseline = {
-        costUsd:
-          typeof row.totalCostUSD === 'number' && Number.isFinite(row.totalCostUSD) && row.totalCostUSD >= 0
-            ? row.totalCostUSD
-            : 0,
+        costUsd: typeof c === 'number' && Number.isFinite(c) && c >= 0 ? c : 0,
         inputTokens: tok.inputTokens ?? 0,
         outputTokens: tok.outputTokens ?? 0,
       };
@@ -119,19 +94,14 @@ async function resolveSession(task: S.SandboxTask) {
   const sid = task.resumeSessionId;
   if (!sid) return {};
   const projectsDir = join(process.env.CLAUDE_CONFIG_DIR ?? S.CONFIG_CONTAINER_DIR, 'projects');
-  const transcriptPath = await findTranscriptPath(projectsDir, sid);
+  const transcriptPath = await findTranscript(projectsDir, sid);
   if (!transcriptPath) return { error: `SDK session ${sid} is missing from the mounted transcript directory` };
-  if (!task.forkFromMessageUuid) {
-    return { resume: sid, baseline: await readTranscriptCostBaseline(transcriptPath, sid) };
-  }
+  if (!task.forkFromMessageUuid) return { resume: sid, baseline: await readCostBaseline(transcriptPath, sid) };
   try {
-    const f = await forkSession(sid, {
-      upToMessageId: task.forkFromMessageUuid,
-      dir: S.WORKSPACE_CONTAINER_DIR,
-    });
+    const f = await SDK.forkSession(sid, { upToMessageId: task.forkFromMessageUuid, dir: S.WORKSPACE_CONTAINER_DIR });
     log(`forked ${sid} -> ${f.sessionId}`);
-    const forkedPath = await findTranscriptPath(projectsDir, f.sessionId);
-    const baseline = forkedPath ? await readTranscriptCostBaseline(forkedPath, f.sessionId) : ZERO_BASELINE;
+    const forkedPath = await findTranscript(projectsDir, f.sessionId);
+    const baseline = forkedPath ? await readCostBaseline(forkedPath, f.sessionId) : ZERO_BASELINE;
     return { resume: f.sessionId, fork: { sessionId: f.sessionId }, baseline };
   } catch (err) {
     return { error: `session fork failed: ${S.errorText(err)}` };
@@ -139,8 +109,22 @@ async function resolveSession(task: S.SandboxTask) {
 }
 
 export async function runRunner(): Promise<void> {
-  const stdin = openStdinLines();
-  const first = await stdin.next();
+  process.stdin.unref?.();
+  let onCmd: ((line: string) => void) | undefined;
+  let gotFirst = false;
+  const early: string[] = [];
+  const firstP = Promise.withResolvers<string | null>();
+  const stdin = pumpNdjson(Bun.stdin.stream(), {
+    onLine: (line) => {
+      if (!gotFirst) {
+        gotFirst = true;
+        firstP.resolve(line);
+      } else if (onCmd) onCmd(line);
+      else early.push(line);
+    },
+  });
+  void stdin.done.then(() => firstP.resolve(null));
+  const first = await firstP.promise;
   if (first === null) throw new Error('stdin closed before task JSON arrived');
   const task = S.sandboxTaskSchema.parse(JSON.parse(first));
 
@@ -154,8 +138,7 @@ export async function runRunner(): Promise<void> {
   );
   const pluginSkills = task.plugins.flatMap((p) => p.skills.map((s) => `${p.runtimeName}:${s}`));
   const allowAgents = task.allowSubAgents || task.plugins.some((p) => p.hasAgents);
-  const R = (p: string) => `Read(/${p}/**)`;
-  const E = (p: string) => `Edit(/${p}/**)`;
+  const [R, E] = [(p: string) => `Read(/${p}/**)`, (p: string) => `Edit(/${p}/**)`];
   const allowedTools = [
     'Bash',
     R(M),
@@ -171,64 +154,62 @@ export async function runRunner(): Promise<void> {
     ...(allowAgents ? ['Agent'] : []),
     ...(task.hasWorkflows ? ['Workflow'] : []),
   ];
-  const disallowedTools = [
-    ...new Set([
-      ...S.disallowedToolsFor({
-        allowedTools: task.extraAllowedTools,
-        allowSubAgents: allowAgents,
-        keepFileTools: true,
-      }),
-      ...task.extraDisallowedTools,
-    ]),
-  ];
+  const baseDisallow = S.disallowedToolsFor({
+    allowedTools: task.extraAllowedTools,
+    allowSubAgents: allowAgents,
+    keepFileTools: true,
+  });
+  const disallowedTools = [...new Set([...baseDisallow, ...task.extraDisallowedTools])];
 
   const ac = new AbortController();
   const onSigterm = () => ac.abort();
   process.once('SIGTERM', onSigterm);
   const persistent = task.persistentKey !== undefined;
-  let idleWaiting = false;
-  let hasNextTurn = false;
-  let emittedTerminal = false;
+  let [idleWaiting, hasNextTurn, emittedTerminal] = [false, false, false];
+  let [qClosed, stopped, finalCancelled] = [false, false, false];
+  let [processStartCostUsd, prevTotalCostUsd, prevModelInputTokens, prevModelOutputTokens] = [0, 0, 0, 0];
   let initSessionId: string | undefined;
-  let processStartCostUsd = 0;
-  let [prevTotalCostUsd, prevModelInputTokens, prevModelOutputTokens] = [0, 0, 0];
+  let qWake: (() => void) | undefined;
+  let activeQuery: ReturnType<typeof SDK.query> | undefined;
+  let finalResult: SDK.SDKResultMessage | undefined;
   const assistantUsage = new Map<string, { inputTokens: number; outputTokens: number }>();
+  const openBlocks = new Map<string, { index: number; kind: string }>();
+  const todoIds = new Set<string>();
+  const queue: SDK.SDKUserMessage[] = [userMsg(task.prompt, task.userMessageUuid)];
+
   const emit = (event: S.ChatEvent) => {
     if (event.type === 'run_finished') emittedTerminal = true;
-    process.stdout.write(`${JSON.stringify(event)}\n`);
+    writeJson(event);
+  };
+  const warn = (logMsg: string, message: string) => {
+    log(logMsg);
+    emit({ type: 'run_warning', message });
   };
   const failRun = (kind: S.WireFailureKind, error: string) => {
     if (emittedTerminal) return;
     log(`run failed (${kind}): ${error}`);
-    const status = kind === 'cancelled' ? 'cancelled' : 'failed';
-    const tok = channelRun ? tokenUsage(Object.fromEntries(assistantUsage)) : {};
-    const sid = initSessionId ? { sessionId: initSessionId } : {};
-    emit({ type: 'run_finished', status, error, failureKind: kind, ...sid, ...tok });
+    emit({
+      type: 'run_finished',
+      status: kind === 'cancelled' ? 'cancelled' : 'failed',
+      error,
+      failureKind: kind,
+      ...(initSessionId ? { sessionId: initSessionId } : {}),
+      ...(channelRun ? tokenUsage(Object.fromEntries(assistantUsage)) : {}),
+    });
   };
+  const wakeQueue = () => (qWake?.(), (qWake = undefined));
+  const closeQueue = () => !qClosed && ((qClosed = true), wakeQueue());
 
-  const queue: SDKUserMessage[] = [];
-  let [qClosed, stopped] = [false, false];
-  let qWake: (() => void) | undefined;
-  const wakeQueue = () => {
-    const w = qWake;
-    qWake = undefined;
-    w?.();
-  };
-  const closeQueue = () => {
-    if (qClosed) return;
-    qClosed = true;
-    wakeQueue();
-  };
   type Pending = {
     raw: unknown;
     questions: S.NativeQuestion[];
-    resolve: (r: PermissionResult) => void;
+    resolve: (r: SDK.PermissionResult) => void;
     signal: AbortSignal;
     onAbort: () => void;
   };
   const pending = new Map<string, Pending>();
-  const denyRes = (message: string): PermissionResult => ({ behavior: 'deny', message });
-  const settleQ = (id: string, result: PermissionResult, closed: boolean) => {
+  const denyRes = (message: string): SDK.PermissionResult => ({ behavior: 'deny', message });
+  const settleQ = (id: string, result: SDK.PermissionResult, closed: boolean) => {
     const e = pending.get(id);
     if (!e) return;
     pending.delete(id);
@@ -241,47 +222,30 @@ export async function runRunner(): Promise<void> {
     stopped = true;
     for (const id of pending.keys()) settleQ(id, denyRes('运行已结束，问题已关闭。'), true);
   };
-  ac.signal.addEventListener('abort', () => {
-    closeQ();
-    closeQueue();
-  });
+  ac.signal.addEventListener('abort', () => (closeQ(), closeQueue()));
 
-  let activeQuery: ReturnType<typeof query> | undefined;
-  let finalResult: SDKResultMessage | undefined;
-  let finalCancelled = false;
-  const openBlocks = new Map<string, { index: number; kind: string }>();
-  const todoIds = new Set<string>();
   const pTag = (id: string | null) => (id ? { parentToolUseId: id } : {});
-  const emitTurnFinished = (result: SDKResultMessage, cancelled: boolean) => {
+  const emitTurnFinished = (result: SDK.SDKResultMessage, cancelled: boolean) => {
     if (emittedTerminal) return;
-    const rawModel = tokenUsage(result.modelUsage);
+    const { inputTokens: mi, outputTokens: mo } = tokenUsage(result.modelUsage);
     const snap = channelRun ? tokenUsage(Object.fromEntries(assistantUsage)) : undefined;
     const usage = snap
       ? {
           inputTokens: Math.max(inTokens(result.usage), snap.inputTokens ?? 0),
           outputTokens: Math.max(result.usage.output_tokens, snap.outputTokens ?? 0),
         }
-      : rawModel.inputTokens !== undefined || rawModel.outputTokens !== undefined
-        ? {
-            ...(rawModel.inputTokens !== undefined
-              ? { inputTokens: Math.max(0, rawModel.inputTokens - prevModelInputTokens) }
-              : {}),
-            ...(rawModel.outputTokens !== undefined
-              ? { outputTokens: Math.max(0, rawModel.outputTokens - prevModelOutputTokens) }
-              : {}),
-          }
-        : {};
+      : {
+          ...(mi !== undefined ? { inputTokens: Math.max(0, mi - prevModelInputTokens) } : {}),
+          ...(mo !== undefined ? { outputTokens: Math.max(0, mo - prevModelOutputTokens) } : {}),
+        };
     const costUsd = Math.max(0, result.total_cost_usd - prevTotalCostUsd);
     prevTotalCostUsd = result.total_cost_usd;
-    if (rawModel.inputTokens !== undefined) prevModelInputTokens = rawModel.inputTokens;
-    if (rawModel.outputTokens !== undefined) prevModelOutputTokens = rawModel.outputTokens;
+    if (mi !== undefined) prevModelInputTokens = mi;
+    if (mo !== undefined) prevModelOutputTokens = mo;
     const ok = !cancelled && result.subtype === 'success' && !result.is_error;
-    const errMsg = result.subtype === 'success' ? result.result : `${result.subtype}: ${result.errors.join('; ')}`;
-    const errInfo = cancelled
-      ? { failureKind: 'cancelled' as const }
-      : ok
-        ? {}
-        : { error: errMsg, failureKind: 'agent' as const };
+    const error = result.subtype === 'success' ? result.result : `${result.subtype}: ${result.errors.join('; ')}`;
+    const fail = { error, failureKind: 'agent' as const };
+    const tail = cancelled ? { failureKind: 'cancelled' as const } : ok ? {} : fail;
     emit({
       type: 'run_finished',
       status: cancelled ? 'cancelled' : ok ? 'succeeded' : 'failed',
@@ -289,48 +253,25 @@ export async function runRunner(): Promise<void> {
       turns: result.num_turns,
       sessionId: result.session_id,
       ...usage,
-      ...errInfo,
+      ...tail,
     });
   };
 
   const handleInputLine = (line: string) => {
-    let cmd: S.RunnerCommand;
-    try {
-      cmd = S.runnerCommandSchema.parse(JSON.parse(line));
-    } catch {
-      return log('ignored a malformed stdin command');
-    }
+    const cmd = S.parseJsonAs(line, S.runnerCommandSchema);
+    if (!cmd) return log('ignored a malformed stdin command');
     if (cmd.type === 'next_turn') {
       if (!persistent || !idleWaiting || qClosed) return log('ignored unexpected next_turn command');
-      idleWaiting = false;
-      hasNextTurn = true;
-      emittedTerminal = false;
-      finalResult = undefined;
-      finalCancelled = false;
+      [idleWaiting, hasNextTurn, emittedTerminal, finalResult, finalCancelled] = [false, true, false, undefined, false];
       assistantUsage.clear();
       openBlocks.clear();
       todoIds.clear();
-      const uuid = cmd.userMessageUuid as NonNullable<SDKUserMessage['uuid']>;
-      queue.push({
-        type: 'user',
-        message: { role: 'user', content: cmd.prompt },
-        parent_tool_use_id: null,
-        uuid,
-        client_composed: true,
-      });
+      queue.push(userMsg(cmd.prompt, cmd.userMessageUuid));
       return wakeQueue();
     }
     if (cmd.type === 'user_message') {
       if (qClosed || idleWaiting) return log('dropped an instruction: input stream is closed');
-      const uuid = cmd.uuid as NonNullable<SDKUserMessage['uuid']>;
-      queue.push({
-        type: 'user',
-        message: { role: 'user', content: cmd.text },
-        parent_tool_use_id: null,
-        uuid,
-        client_composed: true,
-        priority: 'now',
-      });
+      queue.push(userMsg(cmd.text, cmd.uuid, 'now'));
       return wakeQueue();
     }
     const entry = pending.get(cmd.requestId);
@@ -345,23 +286,12 @@ export async function runRunner(): Promise<void> {
     const updatedInput = { questions: entry.raw, answers: cmd.response.answers };
     settleQ(cmd.requestId, { behavior: 'allow', updatedInput }, false);
   };
-  void (async () => {
-    for (;;) {
-      const line = await stdin.next().catch((err) => {
-        log(`stdin command read failed: ${S.errorText(err)}`);
-        return null;
-      });
-      if (line === null) {
-        closeQueue();
-        return closeQ();
-      }
-      if (stopped) return;
-      handleInputLine(line);
-    }
-  })();
+  onCmd = (line) => !stopped && handleInputLine(line);
+  for (const line of early.splice(0)) onCmd(line);
+  void stdin.done.then(() => (closeQueue(), closeQ()));
 
   const denyP = (msg: string) => Promise.resolve(denyRes(msg));
-  const canUseTool: CanUseTool = (toolName, toolInput, opts) => {
+  const canUseTool: SDK.CanUseTool = (toolName, toolInput, opts) => {
     if (toolName !== 'AskUserQuestion')
       return denyP('本次运行只允许通过原生提问向用户澄清；其他工具调用必须先获得授权。');
     if (opts.agentID !== undefined) return denyP('子智能体不能向用户提问。');
@@ -369,7 +299,7 @@ export async function runRunner(): Promise<void> {
     const parsed = S.nativeQuestionInputSchema.safeParse(toolInput);
     if (!parsed.success) return denyP(`无法向用户展示这个问题：${parsed.error.issues[0]?.message ?? '提问参数不合法'}`);
     if (pending.has(opts.requestId)) return denyP('重复的提问请求。');
-    return new Promise<PermissionResult>((resolve) => {
+    return new Promise<SDK.PermissionResult>((resolve) => {
       const onAbort = () => settleQ(opts.requestId, denyRes('运行已取消，问题已关闭。'), true);
       pending.set(opts.requestId, {
         raw: (toolInput as { questions: unknown }).questions,
@@ -385,25 +315,22 @@ export async function runRunner(): Promise<void> {
     });
   };
 
-  const handleMsg = (msg: SDKMessage): boolean => {
+  const handleMsg = (msg: SDK.SDKMessage): boolean => {
     if (emittedTerminal) return true;
     if (msg.type === 'system' && msg.subtype === 'init') {
       initSessionId = msg.session_id;
       const failed = msg.mcp_servers?.filter((s) => s.status !== 'connected') ?? [];
-      if (failed.length) {
-        log(`mcp not connected: ${failed.map((s) => `${s.name}=${s.status}`).join(', ')}`);
-        const names = failed.map((s) => s.name).join('、');
-        emit({
-          type: 'run_warning',
-          message: `这些 MCP Server 没有连上，本次运行缺少它们的工具：${names}`,
-        });
-      }
+      if (failed.length)
+        warn(
+          `mcp not connected: ${failed.map((s) => `${s.name}=${s.status}`).join(', ')}`,
+          `这些 MCP Server 没有连上，本次运行缺少它们的工具：${failed.map((s) => s.name).join('、')}`,
+        );
       const pErrs = msg.plugin_errors ?? [];
-      if (pErrs.length) {
-        log(`plugin errors: ${pErrs.map((e) => `${e.plugin}:${e.type}`).join(', ')}`);
-        const list = pErrs.map((e) => `${e.plugin}（${e.message}）`).join('、');
-        emit({ type: 'run_warning', message: `这些插件没有完全加载：${list}` });
-      }
+      if (pErrs.length)
+        warn(
+          `plugin errors: ${pErrs.map((e) => `${e.plugin}:${e.type}`).join(', ')}`,
+          `这些插件没有完全加载：${pErrs.map((e) => `${e.plugin}（${e.message}）`).join('、')}`,
+        );
       if (task.plugins.length && !task.plugins.some((p) => msg.plugins.some((l) => l.path === p.path))) {
         failRun('infra', '本次运行绑定了插件，但没有任何插件被加载；请检查插件目录挂载');
         return false;
@@ -412,10 +339,11 @@ export async function runRunner(): Promise<void> {
       const u = msg.message.usage;
       if (channelRun && msg.error === undefined && u) {
         const prev = assistantUsage.get(msg.message.id);
-        assistantUsage.set(msg.message.id, {
-          inputTokens: Math.max(prev?.inputTokens ?? 0, inTokens(u)),
-          outputTokens: Math.max(prev?.outputTokens ?? 0, u.output_tokens),
-        });
+        const [i, o] = [
+          Math.max(prev?.inputTokens ?? 0, inTokens(u)),
+          Math.max(prev?.outputTokens ?? 0, u.output_tokens),
+        ];
+        assistantUsage.set(msg.message.id, { inputTokens: i, outputTokens: o });
       }
       const p = pTag(msg.parent_tool_use_id);
       const open = openBlocks.get(msg.parent_tool_use_id ?? '');
@@ -423,60 +351,41 @@ export async function runRunner(): Promise<void> {
         if (b.type === 'text' && b.text) {
           const { text, truncated } = cap(b.text, maxBytes);
           const idx = open?.kind === 'text' ? { blockIndex: open.index } : {};
-          const tr = truncated ? { truncated } : {};
-          emit({ type: 'assistant_text', text, ...idx, sdkUuid: msg.uuid, ...tr, ...p });
+          emit({ type: 'assistant_text', text, ...idx, sdkUuid: msg.uuid, ...(truncated ? { truncated } : {}), ...p });
         } else if (b.type === 'tool_use') {
           if (b.name === 'TodoWrite' && msg.parent_tool_use_id === null) todoIds.add(b.id);
           emit({ type: 'tool_start', toolUseId: b.id, name: b.name, sdkUuid: msg.uuid, ...p });
-          const json = capMarked(JSON.stringify(b.input), maxBytes);
-          emit({ type: 'tool_input', toolUseId: b.id, json, ...p });
+          emit({ type: 'tool_input', toolUseId: b.id, json: capMarked(JSON.stringify(b.input), maxBytes), ...p });
         }
       }
     } else if (msg.type === 'user' && Array.isArray(msg.message.content)) {
-      const p = pTag(msg.parent_tool_use_id);
-      const uid = msg.uuid ? { sdkUuid: msg.uuid } : {};
+      const [p, uid] = [pTag(msg.parent_tool_use_id), msg.uuid ? { sdkUuid: msg.uuid } : {}];
       for (const b of msg.message.content) {
         if (b.type !== 'tool_result') continue;
+        const parsed =
+          msg.parent_tool_use_id === null && !b.is_error && todoIds.has(b.tool_use_id) && isRec(msg.tool_use_result)
+            ? S.progressTodoSchema.array().safeParse(msg.tool_use_result.newTodos)
+            : null;
         let todos: S.ProgressTodo[] | undefined;
-        const canTodo =
-          msg.parent_tool_use_id === null &&
-          !b.is_error &&
-          todoIds.has(b.tool_use_id) &&
-          typeof msg.tool_use_result === 'object' &&
-          msg.tool_use_result !== null;
-        if (canTodo) {
-          const raw = (msg.tool_use_result as { newTodos?: unknown }).newTodos;
-          const parsed = S.progressTodoSchema.array().safeParse(raw);
-          if (parsed.success) {
-            const bytes = Buffer.byteLength(JSON.stringify(parsed.data));
-            if (bytes > maxBytes) log(`omitted a ${bytes} byte todo snapshot over the ${maxBytes} byte limit`);
-            else todos = parsed.data;
-          }
+        if (parsed?.success) {
+          const bytes = Buffer.byteLength(JSON.stringify(parsed.data));
+          if (bytes > maxBytes) log(`omitted a ${bytes} byte todo snapshot over the ${maxBytes} byte limit`);
+          else todos = parsed.data;
         }
         const content = capMarked(toolResultText(b.content), maxBytes);
-        const td = todos ? { todos } : {};
-        emit({ type: 'tool_result', toolUseId: b.tool_use_id, content, ...uid, ...p, ...td });
+        emit({ type: 'tool_result', toolUseId: b.tool_use_id, content, ...uid, ...p, ...(todos ? { todos } : {}) });
       }
     } else if (msg.type === 'stream_event') {
-      const ev = msg.event;
-      const p = pTag(msg.parent_tool_use_id);
-      const key = msg.parent_tool_use_id ?? '';
+      const [ev, p, key] = [msg.event, pTag(msg.parent_tool_use_id), msg.parent_tool_use_id ?? ''];
       if (ev.type === 'message_start' || ev.type === 'message_stop') openBlocks.delete(key);
       else if (ev.type === 'content_block_start') {
         const kind = ev.content_block.type;
         if (kind === 'text' || kind === 'tool_use') {
           openBlocks.set(key, { index: ev.index, kind });
-          emit({
-            type: 'assistant_block_start',
-            blockIndex: ev.index,
-            kind,
-            sdkUuid: msg.uuid,
-            ...p,
-          });
+          emit({ type: 'assistant_block_start', blockIndex: ev.index, kind, sdkUuid: msg.uuid, ...p });
         }
       } else if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') {
-        const text = ev.delta.text;
-        emit({ type: 'text_delta', text, blockIndex: ev.index, sdkUuid: msg.uuid, ...p });
+        emit({ type: 'text_delta', text: ev.delta.text, blockIndex: ev.index, sdkUuid: msg.uuid, ...p });
       } else if (ev.type === 'content_block_stop') {
         if (openBlocks.get(key)?.index === ev.index) openBlocks.delete(key);
         emit({ type: 'assistant_block_stop', blockIndex: ev.index });
@@ -485,31 +394,28 @@ export async function runRunner(): Promise<void> {
       if (msg.session_id) initSessionId = msg.session_id;
       const cancelled = ac.signal.aborted;
       if (!cancelled && queue.length > 0) {
-        finalResult = msg;
-        finalCancelled = false;
+        [finalResult, finalCancelled] = [msg, false];
         return true;
       }
       const ok = !cancelled && msg.subtype === 'success' && !msg.is_error;
       // maxBudgetUsd counts only spend since this query() started (excludes restored transcript cost).
       // Recycle when cumulative process spend reaches 80% or remaining headroom cannot cover another turn of the same cost.
-      const processSpendUsd = Math.max(0, msg.total_cost_usd - processStartCostUsd);
-      const turnCostUsd = Math.max(0, msg.total_cost_usd - prevTotalCostUsd);
-      const stayWarm =
+      const spend = Math.max(0, msg.total_cost_usd - processStartCostUsd);
+      const turnCost = Math.max(0, msg.total_cost_usd - prevTotalCostUsd);
+      if (
         persistent &&
         ok &&
         !stopped &&
         !qClosed &&
-        processSpendUsd < task.maxBudgetUsd * 0.8 &&
-        task.maxBudgetUsd - processSpendUsd > turnCostUsd;
-      if (stayWarm) {
+        spend < task.maxBudgetUsd * 0.8 &&
+        task.maxBudgetUsd - spend > turnCost
+      ) {
         emitTurnFinished(msg, false);
-        finalResult = undefined;
-        idleWaiting = true;
-        process.stdout.write(`${JSON.stringify({ type: 'turn_idle', sessionId: msg.session_id })}\n`);
+        [finalResult, idleWaiting] = [undefined, true];
+        writeJson({ type: 'turn_idle', sessionId: msg.session_id });
         return true;
       }
-      finalResult = msg;
-      finalCancelled = cancelled;
+      [finalResult, finalCancelled] = [msg, cancelled];
       closeQueue();
     }
     return true;
@@ -519,61 +425,25 @@ export async function runRunner(): Promise<void> {
     const session = await resolveSession(task);
     if (session.error) return failRun('infra', session.error);
     if (session.baseline) {
-      processStartCostUsd = session.baseline.costUsd;
-      prevTotalCostUsd = session.baseline.costUsd;
-      prevModelInputTokens = session.baseline.inputTokens;
-      prevModelOutputTokens = session.baseline.outputTokens;
+      processStartCostUsd = prevTotalCostUsd = session.baseline.costUsd;
+      [prevModelInputTokens, prevModelOutputTokens] = [session.baseline.inputTokens, session.baseline.outputTokens];
     }
     if (session.fork) emit({ type: 'session_forked', sessionId: session.fork.sessionId });
     log(`starting query (model=${task.model})`);
-    async function* userPrompt(): AsyncGenerator<SDKUserMessage> {
-      const uuid = task.userMessageUuid as NonNullable<SDKUserMessage['uuid']>;
-      yield {
-        type: 'user',
-        message: { role: 'user', content: task.prompt },
-        parent_tool_use_id: null,
-        uuid,
-        client_composed: true,
-      };
-      for (;;) {
-        while (!queue.length) {
-          if (qClosed) return;
+    async function* userPrompt(): AsyncGenerator<SDK.SDKUserMessage> {
+      while (queue.length || !qClosed) {
+        if (!queue.length)
           await new Promise<void>((r) => {
             qWake = r;
           });
-        }
         const next = queue.shift();
         if (next) yield next;
       }
     }
-
-    const subAgents = new Map(
-      task.subAgents.map((s) => [s.slug, { servers: new Set(s.servers), skills: new Set(s.skills) }]),
-    );
-    const fileHook = H.createFileBoundaryHook({
-      memoryDir: M,
-      subAgentSlugs: new Set(task.subAgents.map((s) => s.slug)),
-      memoryWritable: memWrite,
-    });
-    const subHook = H.createSubAgentBoundaryHook({
-      servers: new Set([...task.mcpServers, ...pluginServers]),
-      skills: new Set(task.skills),
-      ...(task.plugins.length ? { pluginSkills: new Set(pluginSkills) } : {}),
-      subAgents,
-    });
-    const approvalRule = {
-      matcher: 'mcp__.*',
-      timeout: S.MCP_APPROVAL_HOOK_TIMEOUT_SECONDS,
-      onFailure: 'block' as const,
-      hooks: [H.createApprovalHook(task, W, ac.signal)],
-    };
-    const userPromptHook = task.memoryPolicy.injectPersonalMemory
-      ? { UserPromptSubmit: [{ hooks: [H.createPersonalMemoryHook(H.PERSONAL_MEMORY_FILE, log)] }] }
-      : {};
     const pluginsOpt = task.plugins.length
       ? { plugins: task.plugins.map((p) => ({ type: 'local' as const, path: p.path })) }
       : {};
-    activeQuery = query({
+    activeQuery = SDK.query({
       prompt: userPrompt(),
       options: {
         cwd: W,
@@ -589,7 +459,7 @@ export async function runRunner(): Promise<void> {
         ...(permissionMode === 'dontAsk' ? {} : { canUseTool }),
         allowedTools,
         disallowedTools,
-        hooks: { PreToolUse: [{ hooks: [fileHook, subHook] }, approvalRule], ...userPromptHook },
+        hooks: buildSandboxHooks(task, pluginServers, pluginSkills, memWrite, ac.signal, log),
         skills: [...task.skills, ...pluginSkills],
         ...pluginsOpt,
         includePartialMessages: true,
@@ -615,7 +485,7 @@ export async function runRunner(): Promise<void> {
   } finally {
     closeQueue();
     closeQ();
-    stdin.close();
+    stdin.stop();
     activeQuery?.close();
     process.off('SIGTERM', onSigterm);
   }

@@ -1,64 +1,133 @@
-import type { Agent, AgentInput } from '@agentport/shared';
+import { type Agent, agentDuplicateInputSchema, type AgentInput } from '@agentport/shared';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { ChevronRight } from 'lucide-react';
-import { type ComponentProps, type Ref, useRef, useState } from 'react';
+import { ChevronRight, EllipsisVertical, type LucideIcon } from 'lucide-react';
+import { type ComponentProps, type ReactElement, type Ref, useEffect, useRef, useState } from 'react';
+import { type UseFormReturn, useWatch } from 'react-hook-form';
 
 import digitalTwinPortrait from '../../assets/agents/digital-twin.png';
 import { DialogShell } from '../../components/dialog-shell.js';
 import { FormDialog, FormField, SelectField, TextareaField } from '../../components/form-dialog.js';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/motion-collapsible.js';
-import {
-  Autocomplete,
-  AutocompleteContent,
-  AutocompleteEmpty,
-  AutocompleteInput,
-  AutocompleteItem,
-  AutocompleteItemText,
-  AutocompleteList,
-} from '../../components/ui/autocomplete.js';
+import * as Ac from '../../components/ui/autocomplete.js';
 import { Button } from '../../components/ui/button.js';
 import { Dialog } from '../../components/ui/dialog.js';
+import * as Dm from '../../components/ui/dropdown-menu.js';
 import { Field, FieldLabel } from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../components/ui/select.js';
+import { defined } from '../../components/ui/part-class.js';
+import * as Sel from '../../components/ui/select.js';
 import { Textarea } from '../../components/ui/textarea.js';
 import { ApiError } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
+import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
 import { useCreateAgent, useDuplicateAgent, useTrialAgent } from '../../lib/queries.js';
 import { slugFromName } from '../../lib/slug.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
-import {
-  agentCreateFormSchema,
-  draftFromInput,
-  duplicateFormSchema,
-  emptyInput,
-  inputFromDraft,
-  models,
-  roleOptions,
-} from './shared.js';
+import * as Sh from './shared.js';
 
-const VISIBILITY_OPTS = [
-  { value: 'private', label: '私有' },
-  { value: 'organization', label: '组织可见' },
-];
+export type ActionMenuItem = {
+  label: string;
+  icon?: LucideIcon | undefined;
+  danger?: boolean | undefined;
+  disabled?: boolean | undefined;
+  inset?: boolean | undefined;
+  title?: string | undefined;
+  confirm?: string | undefined;
+  render?: ReactElement | undefined;
+  onSelect?: (() => void | Promise<void>) | undefined;
+};
 
-export function ModelAutocomplete({
-  id,
-  value,
-  onChange,
-  onBlur,
-  inputRef,
-  disabled,
-  invalid,
-  className,
-}: {
+export function ActionMenu(p: {
+  items: readonly (ActionMenuItem | null | false | undefined)[];
+  ariaLabel?: string;
+  title?: string;
+  disabled?: boolean;
+  busy?: boolean;
+  triggerRef?: Ref<HTMLButtonElement>;
+  contentClassName?: string;
+}) {
+  const shown = p.items.filter((x): x is ActionMenuItem => Boolean(x));
+  if (!shown.length) return null;
+  return (
+    <Dm.DropdownMenu>
+      <Dm.DropdownMenuTrigger
+        render={
+          <Button
+            ref={p.triggerRef}
+            variant="ghost"
+            size="icon"
+            aria-label={p.ariaLabel ?? '更多操作'}
+            {...defined({ title: p.title, disabled: p.disabled, 'aria-busy': p.busy })}
+          >
+            <EllipsisVertical aria-hidden="true" />
+          </Button>
+        }
+      />
+      <Dm.DropdownMenuContent align="end" sideOffset={4} {...defined({ className: p.contentClassName })}>
+        <Dm.DropdownMenuGroup>
+          {shown.map(({ icon: Icon, danger, onSelect, confirm, ...it }) => (
+            <Dm.DropdownMenuItem
+              key={it.label}
+              {...defined({
+                variant: danger ? ('destructive' as const) : undefined,
+                disabled: it.disabled,
+                inset: it.inset,
+                title: it.title,
+                render: it.render,
+                onSelect: onSelect ? () => void onSelect() : undefined,
+                'data-agent-confirm': confirm,
+              })}
+            >
+              {Icon && <Icon className="size-4" aria-hidden="true" />}
+              {it.label}
+            </Dm.DropdownMenuItem>
+          ))}
+        </Dm.DropdownMenuGroup>
+      </Dm.DropdownMenuContent>
+    </Dm.DropdownMenu>
+  );
+}
+
+type Opt = { value: string; label: string };
+export function CompactSelect(p: {
+  id?: string | undefined;
+  value: string | null;
+  options?: readonly Opt[] | undefined;
+  groups?: readonly { label: string; options: readonly Opt[] }[] | undefined;
+  onValueChange: (next: string, details: { cancel: () => void }) => void;
+  disabled?: boolean | undefined;
+  ariaLabel?: string | undefined;
+  placeholder?: string | undefined;
+  className?: string | undefined;
+}) {
+  const flat = p.options ?? p.groups?.flatMap((g) => g.options) ?? [];
+  return (
+    <Sel.Select
+      value={p.value}
+      disabled={Boolean(p.disabled)}
+      items={[...flat]}
+      onValueChange={(next, d) => (next === null ? d.cancel() : p.onValueChange(next, d))}
+    >
+      <Sel.SelectTrigger {...defined({ id: p.id, className: p.className, 'aria-label': p.ariaLabel })}>
+        <Sel.SelectValue className="truncate" {...defined({ placeholder: p.placeholder })} />
+      </Sel.SelectTrigger>
+      <Sel.SelectContent>
+        {(p.groups ?? [{ label: '', options: flat }]).map((g) => (
+          <Sel.SelectGroup key={g.label}>
+            {g.label && <Sel.SelectGroupLabel>{g.label}</Sel.SelectGroupLabel>}
+            {g.options.map((o) => (
+              <Sel.SelectItem key={o.value} value={o.value}>
+                {o.label}
+              </Sel.SelectItem>
+            ))}
+          </Sel.SelectGroup>
+        ))}
+      </Sel.SelectContent>
+    </Sel.Select>
+  );
+}
+
+export const ModelAutocomplete = (p: {
   id: string;
   value: string;
   onChange: (next: string) => void;
@@ -67,213 +136,193 @@ export function ModelAutocomplete({
   disabled?: boolean;
   invalid?: boolean;
   className?: string;
+}) => (
+  <Ac.Autocomplete
+    disabled={Boolean(p.disabled)}
+    value={p.value}
+    onValueChange={p.onChange}
+    openOnFocus
+    filter={(item, q) =>
+      !q.trim() || Sh.models.includes(q) || item.label.toLowerCase().includes(q.trim().toLowerCase())
+    }
+  >
+    <Ac.AutocompleteInput
+      ref={p.inputRef}
+      id={p.id}
+      onBlur={p.onBlur}
+      aria-invalid={p.invalid}
+      mono
+      className={p.className}
+    />
+    <Ac.AutocompleteContent>
+      <Ac.AutocompleteEmpty>无匹配预设，可直接保留输入</Ac.AutocompleteEmpty>
+      <Ac.AutocompleteList>
+        {Sh.models.map((m) => (
+          <Ac.AutocompleteItem key={m} value={m}>
+            <Ac.AutocompleteItemText mono />
+          </Ac.AutocompleteItem>
+        ))}
+      </Ac.AutocompleteList>
+    </Ac.AutocompleteContent>
+  </Ac.Autocomplete>
+);
+
+function CreateAgentFields(p: {
+  form: UseFormReturn<Sh.AgentDraft, unknown, Sh.AgentDraft>;
+  pending: boolean;
+  onTwinChange: (twin: boolean) => void;
 }) {
+  const { form, pending, onTwinChange } = p;
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const role = useWatch({ control: form.control, name: 'role' });
+  const isTwin = role === '数字分身';
+  const prevRole = useRef(role);
+  useEffect(() => {
+    onTwinChange(isTwin);
+    if (prevRole.current !== role && isTwin && !form.getValues('name'))
+      form.setValue('name', '我的分身', { shouldDirty: true });
+    prevRole.current = role;
+  }, [role, isTwin, form, onTwinChange]);
+
+  const showAdvanced = advancedOpen || Boolean(form.formState.errors.model || form.formState.errors.slug);
   return (
-    <Autocomplete
-      disabled={Boolean(disabled)}
-      value={value}
-      onValueChange={onChange}
-      openOnFocus
-      filter={(item, query) => {
-        const needle = query.trim().toLowerCase();
-        return !needle || models.includes(query) || item.label.toLowerCase().includes(needle);
-      }}
-    >
-      <AutocompleteInput ref={inputRef} id={id} onBlur={onBlur} aria-invalid={invalid} mono className={className} />
-      <AutocompleteContent>
-        <AutocompleteEmpty>无匹配预设，可直接保留输入</AutocompleteEmpty>
-        <AutocompleteList>
-          {models.map((m) => (
-            <AutocompleteItem key={m} value={m}>
-              <AutocompleteItemText mono />
-            </AutocompleteItem>
-          ))}
-        </AutocompleteList>
-      </AutocompleteContent>
-    </Autocomplete>
+    <>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <FormField
+          control={form.control}
+          name="name"
+          label="名称"
+          required
+          disabled={pending}
+          className={cn(isTwin && 'grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 sm:col-span-2')}
+        >
+          {(field, { id, invalid, describedBy }) => (
+            <>
+              {isTwin && (
+                <img src={digitalTwinPortrait} alt="" className="row-span-3 size-16 rounded-full object-cover" />
+              )}
+              <Input
+                {...field}
+                id={id}
+                disabled={pending}
+                placeholder="客服助手"
+                aria-required="true"
+                aria-invalid={invalid}
+                aria-describedby={describedBy}
+              />
+            </>
+          )}
+        </FormField>
+        <SelectField control={form.control} name="role" label="角色" options={Sh.roleOptions} disabled={pending} />
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <SelectField
+          control={form.control}
+          name="visibility"
+          label="可见范围"
+          description="组织可见需发布后对其他成员开放。"
+          options={Sh.VISIBILITY_OPTS}
+          disabled={pending}
+        />
+        <FormField
+          control={form.control}
+          name="tags"
+          label="标签"
+          placeholder="客服、写作"
+          description="用逗号分隔，最多 10 个。"
+          disabled={pending}
+        />
+      </div>
+      <TextareaField
+        control={form.control}
+        name="systemPrompt"
+        label={isTwin ? '工作背景与表达方式' : '职责与工作方式'}
+        rows={6}
+        placeholder="描述这位专家的职责范围、回答风格与注意事项…"
+        disabled={pending}
+      />
+      <Collapsible open={showAdvanced} onOpenChange={setAdvancedOpen} className="rounded-item border">
+        <CollapsibleTrigger
+          type="button"
+          className="flex w-full cursor-pointer items-center gap-1.5 rounded-item px-3 py-2.5 text-sm text-muted-foreground transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ChevronRight
+            className={cn('size-3.5 shrink-0 transition-transform', showAdvanced && 'rotate-90')}
+            aria-hidden="true"
+          />
+          高级设置
+        </CollapsibleTrigger>
+        <CollapsibleContent keepMounted animated>
+          <div className="flex flex-col gap-3 border-t p-3">
+            <FormField control={form.control} name="model" label="模型" disabled={pending}>
+              {(field, { id, invalid }) => (
+                <ModelAutocomplete
+                  id={id}
+                  value={field.value}
+                  onChange={field.onChange}
+                  onBlur={field.onBlur}
+                  inputRef={field.ref}
+                  disabled={pending}
+                  invalid={invalid}
+                />
+              )}
+            </FormField>
+            <FormField
+              control={form.control}
+              name="slug"
+              label="标识（可选）"
+              placeholder="support-bot"
+              description="留空时由名称自动生成；仅支持小写字母、数字、- 和 _，创建后不可修改。"
+              mono
+              disabled={pending}
+            />
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </>
   );
 }
 
-export function CreateAgentDialog({
-  onClose,
-  onCreated,
-  finalFocus,
-  initialRole = '通用助手',
-}: {
+export function CreateAgentDialog(p: {
   onClose: () => void;
   onCreated: (agent: Agent) => void;
   finalFocus: ComponentProps<typeof DialogShell>['finalFocus'];
   initialRole?: AgentInput['role'];
 }) {
+  const initialRole = p.initialRole ?? '通用助手';
   const create = useCreateAgent();
   const [isTwin, setIsTwin] = useState(initialRole === '数字分身');
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const createdRef = useRef<Agent | null>(null);
   const [defaults] = useState(() =>
-    draftFromInput({
-      ...emptyInput,
-      role: initialRole,
-      name: initialRole === '数字分身' ? '我的分身' : '',
-    }),
+    Sh.draftFromInput({ ...Sh.emptyInput, role: initialRole, name: initialRole === '数字分身' ? '我的分身' : '' }),
   );
-
   return (
     <FormDialog
       title={isTwin ? '创建数字分身' : '新建专家'}
       description="连接器与运行限制可在创建后配置。"
-      finalFocus={finalFocus}
-      schema={agentCreateFormSchema}
+      finalFocus={p.finalFocus}
+      schema={Sh.agentCreateFormSchema}
       defaultValues={defaults}
       submitLabel="创建"
       pendingLabel="创建中…"
       draft="关闭后新专家的配置会丢失。"
-      onClose={() => (createdRef.current ? onCreated(createdRef.current) : onClose())}
+      onClose={() => (createdRef.current ? p.onCreated(createdRef.current) : p.onClose())}
       onSubmit={async (draft) => {
-        const input = inputFromDraft({
-          ...draft,
-          slug: draft.slug || slugFromName(draft.name) || `agent-${crypto.randomUUID().slice(0, 8)}`,
-        });
-        createdRef.current = await create.mutateAsync(input);
+        createdRef.current = await create.mutateAsync(
+          Sh.inputFromDraft({
+            ...draft,
+            slug: draft.slug || slugFromName(draft.name) || `agent-${crypto.randomUUID().slice(0, 8)}`,
+          }),
+        );
         toastSuccess('专家已创建');
       }}
     >
-      {(form, { pending }) => {
-        const showAdvanced = advancedOpen || Boolean(form.formState.errors.model || form.formState.errors.slug);
-        return (
-          <>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <FormField
-                control={form.control}
-                name="name"
-                label="名称"
-                required
-                disabled={pending}
-                className={cn(isTwin && 'grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 sm:col-span-2')}
-              >
-                {(field, { id, invalid, describedBy }) => (
-                  <>
-                    {isTwin && (
-                      <img src={digitalTwinPortrait} alt="" className="row-span-3 size-16 rounded-full object-cover" />
-                    )}
-                    <Input
-                      {...field}
-                      id={id}
-                      disabled={pending}
-                      placeholder="客服助手"
-                      aria-required="true"
-                      aria-invalid={invalid}
-                      aria-describedby={describedBy}
-                    />
-                  </>
-                )}
-              </FormField>
-              <FormField control={form.control} name="role" label="角色" disabled={pending}>
-                {(field, { id, invalid }) => (
-                  <Select
-                    disabled={pending}
-                    value={field.value}
-                    items={roleOptions}
-                    onValueChange={(role) => {
-                      if (role === null) return;
-                      field.onChange(role);
-                      setIsTwin(role === '数字分身');
-                      if (role === '数字分身' && !form.getValues('name')) {
-                        form.setValue('name', '我的分身', { shouldDirty: true });
-                      }
-                    }}
-                  >
-                    <SelectTrigger id={id} className="w-full min-w-0" aria-invalid={invalid}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {roleOptions.map((o) => (
-                          <SelectItem key={o.value} value={o.value}>
-                            {o.label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                )}
-              </FormField>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <SelectField
-                control={form.control}
-                name="visibility"
-                label="可见范围"
-                description="组织可见需发布后对其他成员开放。"
-                options={VISIBILITY_OPTS}
-                disabled={pending}
-              />
-              <FormField
-                control={form.control}
-                name="tags"
-                label="标签"
-                placeholder="客服、写作"
-                description="用逗号分隔，最多 10 个。"
-                disabled={pending}
-              />
-            </div>
-            <TextareaField
-              control={form.control}
-              name="systemPrompt"
-              label={isTwin ? '工作背景与表达方式' : '职责与工作方式'}
-              rows={6}
-              placeholder="描述这位专家的职责范围、回答风格与注意事项…"
-              disabled={pending}
-            />
-            <Collapsible open={showAdvanced} onOpenChange={setAdvancedOpen} className="rounded-item border">
-              <CollapsibleTrigger
-                type="button"
-                className="flex w-full cursor-pointer items-center gap-1.5 rounded-item px-3 py-2.5 text-sm text-muted-foreground transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <ChevronRight
-                  className={cn('size-3.5 shrink-0 transition-transform', showAdvanced && 'rotate-90')}
-                  aria-hidden="true"
-                />
-                高级设置
-              </CollapsibleTrigger>
-              <CollapsibleContent keepMounted animated>
-                <div className="flex flex-col gap-3 border-t p-3">
-                  <FormField control={form.control} name="model" label="模型" disabled={pending}>
-                    {(field, { id, invalid }) => (
-                      <ModelAutocomplete
-                        id={id}
-                        value={field.value}
-                        onChange={field.onChange}
-                        onBlur={field.onBlur}
-                        inputRef={field.ref}
-                        disabled={pending}
-                        invalid={invalid}
-                      />
-                    )}
-                  </FormField>
-                  <FormField
-                    control={form.control}
-                    name="slug"
-                    label="标识（可选）"
-                    placeholder="support-bot"
-                    description="留空时由名称自动生成；仅支持小写字母、数字、- 和 _，创建后不可修改。"
-                    mono
-                    disabled={pending}
-                  />
-                </div>
-              </CollapsibleContent>
-            </Collapsible>
-          </>
-        );
-      }}
+      {(form, { pending }) => <CreateAgentFields form={form} pending={pending} onTwinChange={setIsTwin} />}
     </FormDialog>
   );
 }
 
-export function DuplicateAgentDialog({
-  agent,
-  onClose,
-  getReturnFocus,
-}: {
+export function DuplicateAgentDialog(p: {
   agent: Agent;
   onClose: () => void;
   getReturnFocus: () => HTMLElement | null;
@@ -282,29 +331,26 @@ export function DuplicateAgentDialog({
   const duplicate = useDuplicateAgent();
   const createdRef = useRef<Agent | null>(null);
   const [defaults] = useState(() => ({
-    name: `${agent.name} 副本`.slice(0, 128),
-    slug: `${agent.slug}-copy`.slice(0, 64),
+    name: `${p.agent.name} 副本`.slice(0, 128),
+    slug: `${p.agent.slug}-copy`.slice(0, 64),
   }));
-
   return (
     <FormDialog
       title="克隆专家"
       description="不包含子专家、记忆与历史记录。"
-      finalFocus={getReturnFocus}
-      schema={duplicateFormSchema}
+      finalFocus={p.getReturnFocus}
+      schema={agentDuplicateInputSchema}
       defaultValues={defaults}
       submitLabel="克隆"
       pendingLabel="克隆中…"
       draft="关闭后克隆信息会丢失。"
       onClose={() => {
-        onClose();
-        if (createdRef.current) {
-          void navigate({ to: '/agents/$agentId', params: { agentId: createdRef.current.id } });
-        }
+        p.onClose();
+        if (createdRef.current) void navigate({ to: '/agents/$agentId', params: { agentId: createdRef.current.id } });
       }}
       onSubmit={async (values, form) => {
         try {
-          createdRef.current = await duplicate.mutateAsync({ id: agent.id, ...values });
+          createdRef.current = await duplicate.mutateAsync({ id: p.agent.id, ...values });
           toastSuccess('已克隆专家');
         } catch (err) {
           if (err instanceof ApiError && err.status === 409 && err.code === 'CONFLICT' && !err.retryable) {
@@ -324,30 +370,24 @@ export function DuplicateAgentDialog({
   );
 }
 
-export function TrialAgentDialog({
-  agentId,
-  disabled,
-  onClose,
-}: {
-  agentId: string;
-  disabled: boolean;
-  onClose: () => void;
-}) {
+export function TrialAgentDialog(p: { agentId: string; disabled: boolean; onClose: () => void }) {
+  const dialog = useDialogClose(p.onClose);
   const trial = useTrialAgent();
   const [prompt, setPrompt] = useState('');
   const [result, setResult] = useState<{ runId: string; conversationId: string } | null>(null);
-  const close = () => {
-    if (!trial.isPending) onClose();
-  };
   return (
-    <Dialog open onOpenChange={(open) => !open && close()}>
+    <Dialog
+      open={dialog.open}
+      onOpenChangeComplete={dialog.onOpenChangeComplete}
+      onOpenChange={guardedOpenChange(trial.isPending, dialog.close)}
+    >
       <DialogShell
         title="试跑当前草稿"
         description="试跑使用当前草稿（不含未保存的表单修改），不影响线上；记忆改动只以提案记录。"
         closeDisabled={trial.isPending}
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="outline" disabled={trial.isPending} onClick={close}>
+            <Button variant="outline" disabled={trial.isPending} onClick={dialog.close}>
               关闭
             </Button>
             <Button
@@ -370,7 +410,7 @@ export function TrialAgentDialog({
             const text = prompt.trim();
             if (!text || trial.isPending) return;
             trial.mutate(
-              { id: agentId, prompt: text },
+              { id: p.agentId, prompt: text },
               {
                 onSuccess: (r) => {
                   setResult(r);
@@ -381,14 +421,14 @@ export function TrialAgentDialog({
             );
           }}
         >
-          <Field className="gap-1.5" data-disabled={disabled || trial.isPending}>
+          <Field className="gap-1.5" data-disabled={p.disabled || trial.isPending}>
             <FieldLabel htmlFor="agent-trial-prompt">输入</FieldLabel>
             <Textarea
               id="agent-trial-prompt"
               rows={5}
               value={prompt}
               maxLength={20_000}
-              disabled={disabled || trial.isPending}
+              disabled={p.disabled || trial.isPending}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder="例如：用一段话介绍你能帮团队完成什么"
             />

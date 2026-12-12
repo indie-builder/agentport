@@ -1,69 +1,327 @@
 import { renderWorkspace, type WorkspaceFiles } from '@agentport/core/workspace';
 import {
-  type AgentInput,
+  type AgentHookFile,
+  agentHookFilePathSchema,
+  type AgentWorkflow,
   knowledgeMcpEntry,
   type McpJsonArtifactEntry,
   type PermissionId,
   type Server,
 } from '@agentport/shared';
+import { useQuery } from '@tanstack/react-query';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { ChevronRight, FileCode, FileText } from 'lucide-react';
-import { type ComponentType, Fragment, type ReactNode, useState } from 'react';
+import { ChevronRight, FileCode, FileText, ShieldAlert } from 'lucide-react';
+import { type ComponentType, Fragment, type ReactNode, useEffect, useState } from 'react';
 import { type Control, useWatch } from 'react-hook-form';
+import { z } from 'zod';
 
-import { HooksPanel } from '../../components/agent/hooks-panel.js';
-import { WorkflowsPanel } from '../../components/agent/workflow-panel.js';
 import { CodeBlock } from '../../components/code-block.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
+import { FormField, SwitchField } from '../../components/form-dialog.js';
+import { MarkdownFileCrudPanel, type MarkdownFileItem } from '../../components/markdown-file-crud-panel.js';
 import { OutputStylesPanel, RulesPanel } from '../../components/memory/memory-panel.js';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/motion-collapsible.js';
-import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectGroupLabel,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../components/ui/select.js';
+import { SourceEditor } from '../../components/source-editor.js';
+import * as St from '../../components/states.js';
+import { Button } from '../../components/ui/button.js';
+import * as F from '../../components/ui/field.js';
+import { Switch } from '../../components/ui/switch.js';
 import { Tabs, TabsList, TabsTrigger } from '../../components/ui/tabs.js';
 import { hasAnyGrant } from '../../lib/access.js';
+import { errorMessage } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
 import type { AgentInstruction } from '../../lib/detail-tabs.js';
-import { useAgentFiles } from '../../lib/queries.js';
+import * as Q from '../../lib/queries.js';
+import { toastSuccess } from '../../lib/toast.js';
 import { useEditStateNotify } from '../../lib/use-edit-state-notify.js';
 import { useOptimisticValue } from '../../lib/use-optimistic-value.js';
-import { type AgentDraft, availableInstructions, baseFileEntries, listWorkspaceFiles, toolLines } from './shared.js';
+import { CompactSelect } from './create-agent-dialog.js';
+import * as Sh from './shared.js';
 
-const WRITE_PERMS: Record<AgentInstruction, PermissionId> = {
-  rules: 'agents.rules.write',
-  styles: 'agents.styles.write',
-  workflows: 'agents.workflows.write',
-  hooks: 'agents.hooks.write',
-};
 type PanelProps = {
   agentId: string;
   canWrite: boolean;
   onDirtyChange: (dirty: boolean) => void;
   onPendingChange: (pending: boolean) => void;
 };
-const PANELS: Record<AgentInstruction, ComponentType<PanelProps>> = {
-  rules: RulesPanel,
-  styles: OutputStylesPanel,
-  workflows: WorkflowsPanel,
-  hooks: HooksPanel,
+
+const scriptEmpty = (title: string, description: string, canWrite: boolean, noun: string) => ({
+  variant: 'stage' as const,
+  scale: 'section' as const,
+  icon: <FileCode className="size-5" aria-hidden="true" />,
+  title,
+  description,
+  footer: !canWrite ? `当前账户只有只读权限，无法新建或编辑${noun}。` : undefined,
+});
+
+type WorkflowItem = MarkdownFileItem & { workflow: AgentWorkflow };
+const workflowSchema = z.object({ slug: z.string().trim().min(1), content: z.string().min(1) });
+const toWorkflowItem = (w: AgentWorkflow): WorkflowItem => ({
+  id: w.id,
+  key: w.id,
+  label: w.name,
+  badge: `${w.slug}.js`,
+  workflow: w,
+});
+
+function WorkflowsPanel(p: PanelProps) {
+  const workflows = useQuery(Q.agentWorkflowsQuery(p.agentId));
+  const create = Q.useCreateAgentWorkflow();
+  const update = Q.useUpdateAgentWorkflow();
+  const remove = Q.useDeleteAgentWorkflow();
+  return (
+    <MarkdownFileCrudPanel
+      items={workflows.data?.map(toWorkflowItem)}
+      isPending={workflows.isPending}
+      isError={workflows.isError}
+      error={workflows.error}
+      onRetry={() => void workflows.refetch()}
+      canWrite={p.canWrite}
+      onDirtyChange={p.onDirtyChange}
+      onPendingChange={p.onPendingChange}
+      entityLabel="工作流"
+      createLabel="新建工作流"
+      saveLabel="保存工作流"
+      contentLabel="脚本内容（JavaScript）"
+      contentField="content"
+      schema={workflowSchema}
+      emptyValues={{ slug: '', content: '' }}
+      toFormValues={(it) => ({ slug: it.workflow.slug, content: it.workflow.content })}
+      onSave={async (v, { creating, current }) =>
+        toWorkflowItem(
+          creating || !current
+            ? await create.mutateAsync({ agentId: p.agentId, slug: v.slug, content: v.content })
+            : await update.mutateAsync({
+                agentId: p.agentId,
+                workflowId: current.workflow.id,
+                content: v.content,
+                expectedUpdatedAt: current.workflow.updatedAt,
+              }),
+        )
+      }
+      onDelete={(it) => remove.mutateAsync({ agentId: p.agentId, workflowId: it.workflow.id })}
+      deleteConfirm={(it) => ({
+        title: '删除工作流？',
+        description: `将删除「${it.workflow.name}」，此操作不可撤销。`,
+      })}
+      renderFields={(form, { creating, disabled, current }) => (
+        <>
+          {!creating && current?.workflow.description && (
+            <p className="text-sm text-muted-foreground">{current.workflow.description}</p>
+          )}
+          <FormField
+            control={form.control}
+            name="slug"
+            label="文件名 slug"
+            placeholder="release-notes"
+            mono
+            disabled={!creating || disabled}
+            description={creating ? undefined : '创建后不可修改'}
+          />
+          <p className="text-xs text-muted-foreground">
+            首条语句须为 <code className="font-mono">export const meta = {'{ name, description, ... }'}</code>
+            ；name/description 必填，可加 phases 等字面量字段。
+          </p>
+        </>
+      )}
+      emptyState={scriptEmpty(
+        '编写工作流脚本',
+        '工作流把脚本保存为 .claude/workflows/<slug>.js，专家可在运行时按需触发。',
+        p.canWrite,
+        '工作流',
+      )}
+    />
+  );
+}
+
+type HookItem = MarkdownFileItem & { file: AgentHookFile };
+const hookFileSchema = z.object({ path: agentHookFilePathSchema, content: z.string(), executable: z.boolean() });
+const fmtCfg = (c: Record<string, unknown> | null) => (c === null ? '' : `${JSON.stringify(c, null, 2)}\n`);
+const toHookItem = (file: AgentHookFile): HookItem => ({
+  key: file.path,
+  label: `hooks/${file.path}`,
+  badge: file.executable ? '可执行' : '不可执行',
+  file,
+});
+
+function parseHookCfg(text: string): { config: Record<string, unknown> | null } | { error: string } {
+  const s = text.trim();
+  if (!s) return { config: null };
+  try {
+    const v: unknown = JSON.parse(s);
+    return typeof v === 'object' && v !== null && !Array.isArray(v)
+      ? { config: v as Record<string, unknown> }
+      : { error: 'hooks 配置必须是 JSON 对象' };
+  } catch {
+    return { error: 'hooks 配置不是合法 JSON' };
+  }
+}
+
+function HooksPanel(p: PanelProps) {
+  const hooks = useQuery(Q.agentHooksQuery(p.agentId));
+  const saveSettings = Q.useWriteAgentHooksSettings();
+  const saveFile = Q.useWriteAgentHookFile();
+  const removeFile = Q.useDeleteAgentHookFile();
+  const [draft, setDraft] = useState({ enabled: false, config: '' });
+  const [baseline, setBaseline] = useState<{ enabled: boolean; config: string } | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [fileDirty, setFileDirty] = useState(false);
+  const [filePending, setFilePending] = useState(false);
+
+  const syncSettings = (d: { enabled: boolean; config: Record<string, unknown> | null }) => {
+    const next = { enabled: d.enabled, config: fmtCfg(d.config) };
+    setDraft(next);
+    setBaseline(next);
+  };
+  useEffect(() => {
+    if (hooks.data && baseline === null) syncSettings(hooks.data);
+  }, [hooks.data, baseline]);
+
+  const settingsDirty = baseline !== null && (draft.enabled !== baseline.enabled || draft.config !== baseline.config);
+  const pending = saveSettings.isPending || filePending;
+  const locked = pending || !p.canWrite;
+  useEditStateNotify(settingsDirty || fileDirty, pending, p.onDirtyChange, p.onPendingChange);
+
+  const submitSettings = () => {
+    if (locked || !baseline) return;
+    const parsed = parseHookCfg(draft.config);
+    if ('error' in parsed) return setSettingsError(parsed.error);
+    saveSettings.mutate(
+      { agentId: p.agentId, enabled: draft.enabled, config: parsed.config },
+      {
+        onSuccess: (d) => {
+          syncSettings(d);
+          setSettingsError(null);
+          toastSuccess('Hooks 设置已保存');
+        },
+        onError: (e) => setSettingsError(errorMessage(e)),
+      },
+    );
+  };
+
+  if (hooks.isPending) return <St.LoadingState rows={2} />;
+  if (!hooks.data) return <St.ErrorState error={hooks.error} onRetry={() => void hooks.refetch()} />;
+
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <div
+        role="note"
+        className="flex items-start gap-2 rounded-item border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-fg"
+      >
+        <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+        <p>Hooks 会在沙箱内自动执行 shell 命令。只启用并配置你信任的脚本；关闭开关后不渲染、不执行。</p>
+      </div>
+      <F.FieldGroup>
+        <F.Field className="gap-1.5" data-disabled={locked}>
+          <div className="flex items-center gap-2">
+            <Switch
+              id="hooks-enabled"
+              checked={draft.enabled}
+              disabled={locked}
+              onCheckedChange={(enabled) => setDraft((x) => ({ ...x, enabled }))}
+            />
+            <F.FieldLabel htmlFor="hooks-enabled">启用文件型 hooks</F.FieldLabel>
+          </div>
+          <F.FieldDescription>
+            启用后把 `.claude/settings.json` 的 `hooks` 与 `.claude/hooks/**` 渲染进工作区。
+          </F.FieldDescription>
+        </F.Field>
+        <F.Field className="gap-1.5" data-disabled={locked}>
+          <F.FieldLabel htmlFor="hooks-config">hooks 配置（JSON）</F.FieldLabel>
+          <SourceEditor
+            id="hooks-config"
+            value={draft.config}
+            language="json"
+            aria-label="hooks 配置"
+            disabled={locked}
+            onChange={(config) => {
+              setDraft((x) => ({ ...x, config }));
+              setSettingsError(null);
+            }}
+            className="min-h-40"
+          />
+          <F.FieldDescription>
+            写入 `.claude/settings.json` 的 `hooks` 字段，结构与官方 settings 一致；留空表示不配置。
+          </F.FieldDescription>
+          {settingsError && (
+            <p role="alert" className="text-sm text-danger">
+              {settingsError}
+            </p>
+          )}
+          <div>
+            <Button onClick={submitSettings} disabled={locked || !settingsDirty} aria-busy={saveSettings.isPending}>
+              {saveSettings.isPending ? '保存中…' : '保存 hooks 设置'}
+            </Button>
+          </div>
+        </F.Field>
+      </F.FieldGroup>
+      <div className="border-t border-border pt-4">
+        <MarkdownFileCrudPanel
+          items={hooks.data.files.map(toHookItem)}
+          isPending={false}
+          isError={hooks.isError}
+          error={hooks.error}
+          onRetry={() => void hooks.refetch()}
+          canWrite={p.canWrite}
+          onDirtyChange={setFileDirty}
+          onPendingChange={setFilePending}
+          extraPending={saveSettings.isPending}
+          entityLabel="Hooks 脚本"
+          createLabel="新建脚本"
+          saveLabel="保存脚本"
+          contentLabel="脚本内容"
+          contentField="content"
+          schema={hookFileSchema}
+          emptyValues={{ path: '', content: '', executable: true }}
+          toFormValues={({ file: f }) => ({ path: f.path, content: f.content, executable: f.executable })}
+          onSave={async (v) => toHookItem(await saveFile.mutateAsync({ agentId: p.agentId, ...v }))}
+          onDelete={(it) => removeFile.mutateAsync({ agentId: p.agentId, path: it.file.path })}
+          deleteConfirm={(it) => ({
+            title: '删除 hook 脚本？',
+            description: `将删除「hooks/${it.file.path}」，此操作不可撤销。`,
+          })}
+          renderFields={(form, { creating, disabled }) => (
+            <>
+              {creating && (
+                <FormField
+                  control={form.control}
+                  name="path"
+                  label="脚本路径"
+                  placeholder="guard.sh"
+                  mono
+                  disabled={disabled}
+                  description="相对 `.claude/hooks/` 的安全相对路径，不能包含绝对路径或 `..`。"
+                />
+              )}
+              <SwitchField
+                control={form.control}
+                name="executable"
+                label="保留可执行位"
+                description="直接执行 .claude/hooks/<path> 的配置需要可执行位；用 bash 调用时可关闭。"
+                disabled={disabled}
+              />
+            </>
+          )}
+          emptyState={scriptEmpty(
+            '添加 Hook 脚本',
+            '脚本保存到 .claude/hooks/<path>，由上面的 hooks 配置按路径引用。',
+            p.canWrite,
+            '脚本',
+          )}
+        />
+      </div>
+    </div>
+  );
+}
+
+const INST_META: Record<AgentInstruction, { perm: PermissionId; Panel: ComponentType<PanelProps> }> = {
+  rules: { perm: 'agents.rules.write', Panel: RulesPanel },
+  styles: { perm: 'agents.styles.write', Panel: OutputStylesPanel },
+  workflows: { perm: 'agents.workflows.write', Panel: WorkflowsPanel },
+  hooks: { perm: 'agents.hooks.write', Panel: HooksPanel },
 };
 
-export function AgentInstructions({
-  agentId,
-  permissions,
-  instruction,
-  isSubAgent = false,
-  onInstructionChange,
-  onDirtyChange,
-  onPendingChange,
-}: {
+export function AgentInstructions(p: {
   agentId: string;
   permissions: readonly PermissionId[];
   instruction: AgentInstruction;
@@ -72,23 +330,23 @@ export function AgentInstructions({
   onDirtyChange: (dirty: boolean) => void;
   onPendingChange: (pending: boolean) => void;
 }) {
-  const options = availableInstructions(permissions, isSubAgent);
-  const Panel = PANELS[instruction];
+  const options = Sh.availableInstructions(p.permissions, Boolean(p.isSubAgent));
+  const { Panel, perm } = INST_META[p.instruction];
   const [dirty, setDirty] = useState(false);
   const [pending, setPending] = useState(false);
   const [nextInst, setNextInst] = useState<AgentInstruction | null>(null);
-  useEditStateNotify(dirty, pending, onDirtyChange, onPendingChange);
+  useEditStateNotify(dirty, pending, p.onDirtyChange, p.onPendingChange);
 
   const switchTo = (next: AgentInstruction) => {
-    if (next === instruction || pending) return;
+    if (next === p.instruction || pending) return;
     if (dirty) setNextInst(next);
-    else onInstructionChange(next);
+    else p.onInstructionChange(next);
   };
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {options.length > 1 && (
-        <Tabs value={instruction} onValueChange={(next) => switchTo(next as AgentInstruction)}>
+        <Tabs value={p.instruction} onValueChange={(next) => switchTo(next as AgentInstruction)}>
           <TabsList aria-label="指令类型">
             {options.map((i) => (
               <TabsTrigger
@@ -106,8 +364,8 @@ export function AgentInstructions({
       )}
       <div className="min-w-0 cds-card-surface rounded-card bg-surface px-6 py-5">
         <Panel
-          agentId={agentId}
-          canWrite={hasAnyGrant(permissions, WRITE_PERMS[instruction])}
+          agentId={p.agentId}
+          canWrite={hasAnyGrant(p.permissions, perm)}
           onDirtyChange={setDirty}
           onPendingChange={setPending}
         />
@@ -121,7 +379,7 @@ export function AgentInstructions({
         confirmDisabled={pending}
         onConfirm={async () => {
           if (nextInst) {
-            onInstructionChange(nextInst);
+            p.onInstructionChange(nextInst);
             setNextInst(null);
           }
         }}
@@ -130,14 +388,7 @@ export function AgentInstructions({
   );
 }
 
-export function WorkspaceFilesBrowser({
-  agentId,
-  activeFile,
-  onFileChange,
-  dirty = false,
-  headerAction,
-  id,
-}: {
+export function WorkspaceFilesBrowser(p: {
   agentId: string;
   activeFile?: string | undefined;
   onFileChange: (file: string) => void;
@@ -145,106 +396,95 @@ export function WorkspaceFilesBrowser({
   headerAction?: ReactNode;
   id?: string;
 }) {
-  const files = useAgentFiles(agentId, true);
-  const entries = files.data ? listWorkspaceFiles(files.data) : baseFileEntries;
-  const entry = entries.find((e) => e.id === (activeFile ?? '.mcp.json')) ?? entries[0];
+  const files = Q.useAgentFiles(p.agentId, true);
+  const entries = files.data ? Sh.listWorkspaceFiles(files.data) : Sh.baseFileEntries;
+  const entry = entries.find((e) => e.id === (p.activeFile ?? '.mcp.json')) ?? entries[0];
   const resolvedId = entry?.id;
   const [optimisticId, commitId] = useOptimisticValue(resolvedId ?? null);
-  const selectFile = (next: string) => commitId(next, () => onFileChange(next));
-  const groups = [...new Set(entries.map((e) => e.group))];
-  const disabled = files.isPending || files.isError || !files.data;
+  const selectFile = (next: string) => commitId(next, () => p.onFileChange(next));
+  const groups = [...new Set(entries.map((e) => e.group))].map((label) => ({
+    label,
+    entries: entries.filter((e) => e.group === label),
+  }));
+  const notes = [
+    entry?.id === '.mcp.json' && '密钥在运行时注入，此处显示为占位符。',
+    p.dirty && '显示上次保存的文件；未保存内容见配置草稿。',
+  ].filter((x): x is string => Boolean(x));
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-[70ch] text-sm text-muted-foreground">这里展示只读投影，编辑请到配置、专家记忆或指令。</p>
-        {headerAction}
+        {p.headerAction}
       </div>
       <div className="grid items-start gap-5 md:grid-cols-[220px_minmax(0,1fr)]">
         <nav aria-label="工作区文件" className="-mx-2 hidden min-w-0 md:block">
           <ul className="flex flex-col gap-0.5">
-            {groups.map((group) => (
-              <Fragment key={group}>
+            {groups.map((g) => (
+              <Fragment key={g.label}>
                 <li className="min-w-0">
-                  <p className="px-2 pt-1 pb-0.5 text-xs text-muted-foreground">{group}</p>
+                  <p className="px-2 pt-1 pb-0.5 text-xs text-muted-foreground">{g.label}</p>
                 </li>
-                {entries
-                  .filter((e) => e.group === group)
-                  .map((e) => (
-                    <li key={e.id} className="min-w-0">
-                      <ButtonPrimitive
-                        aria-current={resolvedId === e.id ? 'true' : undefined}
-                        onClick={() => selectFile(e.id)}
-                        className={cn(
-                          'flex w-full items-center rounded-icon px-2 py-1.5 text-sm transition-colors duration-150 ease-out-soft md:text-left',
-                          resolvedId === e.id
-                            ? 'bg-selected font-medium text-selected-foreground'
-                            : 'text-muted-foreground hover:bg-hover',
-                        )}
-                      >
-                        <span className="inline-flex min-w-0 items-center gap-1.5">
-                          {e.id === '.mcp.json' ? <FileCode aria-hidden="true" /> : <FileText aria-hidden="true" />}
-                          <span className="truncate" title={e.path}>
-                            {e.path}
-                            {e.group === '输出风格' &&
-                            files.data?.selectedOutputStyle &&
-                            e.id === `.claude/output-styles/${files.data.selectedOutputStyle}.md`
-                              ? ' · 已启用'
-                              : ''}
-                          </span>
+                {g.entries.map((e) => (
+                  <li key={e.id} className="min-w-0">
+                    <ButtonPrimitive
+                      aria-current={resolvedId === e.id ? 'true' : undefined}
+                      onClick={() => selectFile(e.id)}
+                      className={cn(
+                        'flex w-full items-center rounded-icon px-2 py-1.5 text-sm transition-colors duration-150 ease-out-soft md:text-left',
+                        resolvedId === e.id
+                          ? 'bg-selected font-medium text-selected-foreground'
+                          : 'text-muted-foreground hover:bg-hover',
+                      )}
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        {e.id === '.mcp.json' ? <FileCode aria-hidden="true" /> : <FileText aria-hidden="true" />}
+                        <span className="truncate" title={e.path}>
+                          {e.path}
+                          {e.group === '输出风格' &&
+                          files.data?.selectedOutputStyle &&
+                          e.id === `.claude/output-styles/${files.data.selectedOutputStyle}.md`
+                            ? ' · 已启用'
+                            : ''}
                         </span>
-                      </ButtonPrimitive>
-                    </li>
-                  ))}
+                      </span>
+                    </ButtonPrimitive>
+                  </li>
+                ))}
               </Fragment>
             ))}
           </ul>
         </nav>
         <div className="flex min-w-0 flex-col gap-3 md:hidden">
-          <Select
+          <CompactSelect
             value={optimisticId}
-            items={entries.map((e) => ({ value: e.id, label: e.path }))}
-            onValueChange={(next, details) => (next === null ? details.cancel() : selectFile(next))}
-          >
-            <SelectTrigger className="w-full min-w-0" aria-label="当前文件">
-              <SelectValue className="truncate" placeholder="选择文件" />
-            </SelectTrigger>
-            <SelectContent>
-              {groups.map((group) => (
-                <SelectGroup key={group}>
-                  <SelectGroupLabel>{group}</SelectGroupLabel>
-                  {entries
-                    .filter((e) => e.group === group)
-                    .map((e) => (
-                      <SelectItem key={e.id} value={e.id}>
-                        {e.path}
-                      </SelectItem>
-                    ))}
-                </SelectGroup>
-              ))}
-            </SelectContent>
-          </Select>
+            ariaLabel="当前文件"
+            placeholder="选择文件"
+            className="w-full min-w-0"
+            groups={groups.map((g) => ({
+              label: g.label,
+              options: g.entries.map((e) => ({ value: e.id, label: e.path })),
+            }))}
+            onValueChange={(next) => selectFile(next)}
+          />
         </div>
-        <div id={id} className="min-w-0 scroll-mt-4 cds-card-surface rounded-card bg-surface px-6 py-5">
+        <div id={p.id} className="min-w-0 scroll-mt-4 cds-card-surface rounded-card bg-surface px-6 py-5">
           <div className="flex flex-col gap-3">
-            {entry?.id === '.mcp.json' && (
-              <p className="rounded-item bg-chip px-3 py-2 text-sm text-muted-foreground">
-                密钥在运行时注入，此处显示为占位符。
+            {notes.map((n) => (
+              <p key={n} className="rounded-item bg-chip px-3 py-2 text-sm text-muted-foreground">
+                {n}
               </p>
-            )}
-            {dirty && (
-              <p className="rounded-item bg-chip px-3 py-2 text-sm text-muted-foreground">
-                显示上次保存的文件；未保存内容见配置草稿。
-              </p>
-            )}
-            {files.isPending && <LoadingState rows={6} />}
-            {files.isError && <ErrorState error={files.error} onRetry={() => void files.refetch()} />}
-            {!disabled &&
+            ))}
+            {files.isPending && <St.LoadingState rows={6} />}
+            {files.isError && <St.ErrorState error={files.error} onRetry={() => void files.refetch()} />}
+            {!files.isPending &&
+              !files.isError &&
+              files.data &&
               entry &&
               (entry.content ? (
                 <CodeBlock key={entry.id} code={entry.content} lineNumbers maxHeight="calc(100vh - 22rem)" />
               ) : (
-                <EmptyState
+                <St.EmptyState
                   variant="idle"
                   scale="inline"
                   icon={<FileText className="size-4" aria-hidden="true" />}
@@ -261,22 +501,8 @@ export function WorkspaceFilesBrowser({
   );
 }
 
-export type PreviewSkill = { slug: string; name: string; description: string; body: string };
-export type PreviewSubAgent = {
-  slug: string;
-  name: string;
-  description: string;
-  model: string;
-  systemPrompt: string;
-  maxTurns: number;
-  timeoutMs: number;
-  permissionMode: AgentInput['permissionMode'];
-  effort?: AgentInput['effort'] | null;
-  allowedTools: string[];
-  disallowedTools: string[];
-  skills?: PreviewSkill[];
-};
-
+type RenderInput = Parameters<typeof renderWorkspace>[0];
+export type PreviewServerEntry = RenderInput['servers'][number];
 const PREVIEW_FIELDS = [
   'slug',
   'name',
@@ -290,30 +516,20 @@ const PREVIEW_FIELDS = [
   'disallowedTools',
 ] as const;
 
-function previewEntry(s: Server): McpJsonArtifactEntry {
-  if (s.kind === 'knowledge' || s.kind === 'data_domain') {
-    return knowledgeMcpEntry({
-      apiUrl: '<平台>',
-      serverId: s.id,
-      runId: '<run-id>',
-      runToken: '<run-token>',
-    });
-  }
-  if (s.kind === 'stdio') {
-    return {
-      command: s.command,
-      args: s.args,
-      env: Object.fromEntries(Object.keys(s.env).map((k) => [k, '<已配置>'])),
-    };
-  }
-  if (s.kind === 'http') {
-    return {
-      type: 'http',
-      url: s.url,
-      headers: Object.fromEntries(Object.keys(s.headers).map((k) => [k, '<已配置>'])),
-    };
-  }
-  return { type: 'http', url: `<平台 /mcp/${s.id}>`, headers: { Authorization: '<运行时注入>' } };
+const maskRec = (obj: Record<string, unknown>) => Object.fromEntries(Object.keys(obj).map((k) => [k, '<已配置>']));
+export const previewVirtualServer = (name: string, serverId: string): PreviewServerEntry => ({
+  name,
+  entry: knowledgeMcpEntry({ apiUrl: '<平台>', serverId, runId: '<run-id>', runToken: '<run-token>' }),
+});
+export function previewServerEntry(s: Server): PreviewServerEntry {
+  if (s.kind === 'knowledge' || s.kind === 'data_domain') return previewVirtualServer(s.name, s.id);
+  const entry: McpJsonArtifactEntry =
+    s.kind === 'stdio'
+      ? { command: s.command, args: s.args, env: maskRec(s.env) }
+      : s.kind === 'http'
+        ? { type: 'http', url: s.url, headers: maskRec(s.headers) }
+        : { type: 'http', url: `<平台 /mcp/${s.id}>`, headers: { Authorization: '<运行时注入>' } };
+  return { name: s.name, entry };
 }
 
 const formatFiles = (draft: WorkspaceFiles, slug: string) =>
@@ -330,10 +546,10 @@ const formatFiles = (draft: WorkspaceFiles, slug: string) =>
 export function DraftPreview(p: {
   title: string;
   view: 'claude' | 'files';
-  control: Control<AgentDraft, unknown, AgentDraft>;
-  servers: Server[];
-  skills: PreviewSkill[];
-  subAgents: PreviewSubAgent[];
+  control: Control<Sh.AgentDraft, unknown, Sh.AgentDraft>;
+  servers: PreviewServerEntry[];
+  skills: NonNullable<RenderInput['skills']>;
+  subAgents: NonNullable<RenderInput['subAgents']>;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -357,22 +573,16 @@ export function DraftPreview(p: {
   );
 }
 
-function DraftPreviewBody({
-  view,
-  control,
-  servers,
-  skills,
-  subAgents,
-}: {
+function DraftPreviewBody(p: {
   view: 'claude' | 'files';
-  control: Control<AgentDraft, unknown, AgentDraft>;
-  servers: Server[];
-  skills: PreviewSkill[];
-  subAgents: PreviewSubAgent[];
+  control: Control<Sh.AgentDraft, unknown, Sh.AgentDraft>;
+  servers: PreviewServerEntry[];
+  skills: NonNullable<RenderInput['skills']>;
+  subAgents: NonNullable<RenderInput['subAgents']>;
 }) {
   const [slug, name, description, model, systemPrompt, maxTurns, permissionMode, effort, allowedRaw, disallowedTools] =
-    useWatch({ control, name: PREVIEW_FIELDS });
-  const allowedTools = toolLines(allowedRaw);
+    useWatch({ control: p.control, name: PREVIEW_FIELDS });
+  const allowedTools = Sh.toolLines(allowedRaw);
   const draft = renderWorkspace({
     agent: {
       slug,
@@ -386,11 +596,11 @@ function DraftPreviewBody({
       allowedTools,
       disallowedTools,
     },
-    servers: servers.map((s) => ({ name: s.name, entry: previewEntry(s) })),
-    skills,
-    subAgents,
+    servers: p.servers,
+    skills: p.skills,
+    subAgents: p.subAgents,
     ...(allowedTools.length > 0 ? { toolsAllow: allowedTools } : {}),
     ...(disallowedTools.length > 0 ? { toolsDeny: disallowedTools } : {}),
   });
-  return <CodeBlock code={view === 'claude' ? draft.claudeMd : formatFiles(draft, slug)} maxHeight="22rem" />;
+  return <CodeBlock code={p.view === 'claude' ? draft.claudeMd : formatFiles(draft, slug)} maxHeight="22rem" />;
 }

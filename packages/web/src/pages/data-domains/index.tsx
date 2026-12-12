@@ -1,9 +1,16 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
-import { Plus, Trash2 } from 'lucide-react';
+import { ExternalLink, Plus, Trash2 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 
-import { CrudCollection } from '../../components/crud-collection.js';
+import {
+  col,
+  CrudCollection,
+  mkChip,
+  RowActionsMenu,
+  RowActionTrigger,
+  useRowActionsMenu,
+} from '../../components/crud-collection.js';
 import { useInspector } from '../../components/detail-inspector.js';
 import { ErrorState } from '../../components/states.js';
 import { Badge } from '../../components/ui/badge.js';
@@ -11,21 +18,28 @@ import { Button, buttonVariants } from '../../components/ui/button.js';
 import type { ListView } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
 import type { DataDomain } from '../../lib/api.js';
-import { formatRelative as fRel, shortId as sId } from '../../lib/format.js';
+import { useTriggerFocus } from '../../lib/dialog-guard.js';
+import { formatRelative, shortId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { DataDomainFormDialog } from './data-domain-dialogs.js';
-import { col, mono, muted, onlineBadge, pickTrigger, SmBtn } from './data-domain-shared.js';
+import { mono, muted, onlineBadge, SmBtn } from './data-domain-shared.js';
 
 const domainRows = (d: DataDomain, full?: boolean) => [
   { label: '标识', value: d.slug, mono: true, title: d.slug },
   { label: '数据源', value: d.datasource, mono: Boolean(full) },
   full
     ? { label: '查询审批', value: d.queryApprovalMode === 'all' ? '每次查询需审批' : '关闭' }
-    : { label: '线上版本', value: d.onlineVersionId ? `在线 ${sId(d.onlineVersionId)}` : '未发布' },
-  { label: '更新时间', value: fRel(d.updatedAt) },
+    : { label: '线上版本', value: d.onlineVersionId ? `在线 ${shortId(d.onlineVersionId)}` : '未发布' },
+  { label: '更新时间', value: formatRelative(d.updatedAt) },
   ...(full && d.description ? [{ label: '描述', value: d.description }] : []),
 ];
+
+const verCell = (d: DataDomain) =>
+  d.onlineVersionId ? <Badge variant="secondary">在线 {shortId(d.onlineVersionId)}</Badge> : muted('未发布');
+
+const NAME_LINK_CLS =
+  'block min-w-0 truncate rounded-sm font-medium text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 export function DataDomainsPage() {
   const domains = Q.useDataDomains();
@@ -33,18 +47,16 @@ export function DataDomainsPage() {
   const navigate = useNavigate({ from: '/data-domains/' });
   const location = useLocation();
   const search = useSearch({ from: '/_shell/data-domains/' });
-  const me = useQuery(Q.meQuery);
+  const me = useQuery(Q.meQuery).data;
   const remove = Q.useDeleteDataDomain();
   const inspector = useInspector<DataDomain>();
+  const rowMenu = useRowActionsMenu<DataDomain>();
+  const delFocus = useTriggerFocus();
+  const createRef = useRef<HTMLButtonElement>(null);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<DataDomain | null>(null);
-  const createRef = useRef<HTMLButtonElement>(null);
-  const deleteRef = useRef<HTMLElement | null>(null);
-  const canCreate = can(me.data, 'data_domains.create');
-  const canDelete = can(me.data, 'data_domains.delete');
-  const query = search.q ?? '';
-  const view: ListView = search.view ?? 'cards';
-  const fullyLoaded = domains.data !== undefined && !domains.hasNextPage;
+  const [canCreate, canDelete] = [can(me, 'data_domains.create'), can(me, 'data_domains.delete')];
+  const [query, view] = [search.q ?? '', (search.view ?? 'cards') as ListView];
 
   const shown = useMemo(() => {
     const q = query.trim().toLocaleLowerCase();
@@ -56,46 +68,30 @@ export function DataDomainsPage() {
   const setSearch = (patch: { q?: string | undefined; view?: ListView }) =>
     void navigate({ to: '/data-domains', search: (c) => ({ ...c, ...patch }), replace: true });
   const setQuery = (q: string) => setSearch({ q: q || undefined });
-
-  const renderActions = (d: DataDomain) => (
-    <div className="flex w-full justify-end gap-2">
-      <Link
-        to="/data-domains/$dataDomainId"
-        params={{ dataDomainId: d.id }}
-        search={{ backTo: location.href }}
-        aria-label={`进入详情：${d.name}`}
-        className={buttonVariants({ variant: 'outline', size: 'sm' })}
-      >
-        进入详情
-      </Link>
-      {canDelete && (
-        <SmBtn variant="destructive" onClick={pickTrigger(deleteRef, setDeleting, d)}>
-          <Trash2 data-icon="inline-start" /> 删除
-        </SmBtn>
-      )}
-    </div>
-  );
-
-  const nameCell = (d: DataDomain) => (
-    <span className="block truncate font-medium text-fg" title={d.name}>
+  const detailTo = (d: DataDomain) => ({
+    to: '/data-domains/$dataDomainId' as const,
+    params: { dataDomainId: d.id },
+    search: { backTo: location.href },
+  });
+  const nameLink = (d: DataDomain) => (
+    <Link {...detailTo(d)} title={d.name} className={NAME_LINK_CLS}>
       {d.name}
-    </span>
+    </Link>
   );
-  const verCell = (d: DataDomain) =>
-    d.onlineVersionId ? <Badge variant="secondary">在线 {sId(d.onlineVersionId)}</Badge> : muted('未发布');
+  const actCell = (d: DataDomain) => (
+    <RowActionTrigger menu={rowMenu} row={d} label={`更多操作：${d.name}`} onTrigger={delFocus.capture} />
+  );
 
   const columns = [
-    col<DataDomain>('name', '名称', 'minmax(160px,1.4fr)', nameCell, {
-      locked: true,
-      sortValue: (d) => d.name,
-    }),
-    col<DataDomain>('slug', '标识', 'minmax(120px,1fr)', (d) => mono(d.slug)),
-    col<DataDomain>('datasource', '数据源', 'minmax(100px,0.8fr)', (d) => muted(d.datasource)),
-    col<DataDomain>('onlineVersion', '线上版本', 'minmax(110px,0.9fr)', verCell),
-    col<DataDomain>('updatedAt', '更新时间', '120px', (d) => muted(fRel(d.updatedAt)), {
+    col<DataDomain>('name', '名称', nameLink, { width: 'minmax(160px,1.4fr)', locked: true, sortValue: (d) => d.name }),
+    col<DataDomain>('slug', '标识', (d) => mono(d.slug), { width: 'minmax(120px,1fr)' }),
+    col<DataDomain>('datasource', '数据源', (d) => muted(d.datasource), { width: 'minmax(100px,0.8fr)' }),
+    col<DataDomain>('onlineVersion', '线上版本', verCell, { width: 'minmax(110px,0.9fr)' }),
+    col<DataDomain>('updatedAt', '更新时间', (d) => muted(formatRelative(d.updatedAt)), {
+      width: '120px',
       sortValue: (d) => d.updatedAt,
     }),
-    col<DataDomain>('actions', '操作', '170px', renderActions, { locked: true, align: 'end' }),
+    col<DataDomain>('actions', '操作', actCell, { width: '56px', locked: true, align: 'end' }),
   ];
 
   const createBtn = canCreate ? (
@@ -104,9 +100,6 @@ export function DataDomainsPage() {
     </Button>
   ) : undefined;
   const status = domains.isPending ? 'pending' : domains.isError && !domains.isFetchNextPageError ? 'error' : 'success';
-  const chips = query.trim()
-    ? [{ key: 'q', label: '关键词', value: query.trim(), onRemove: () => setQuery('') }]
-    : undefined;
 
   return (
     <CrudCollection
@@ -122,12 +115,12 @@ export function DataDomainsPage() {
       onRowClick={inspector.open}
       search={query}
       onSearchChange={setQuery}
-      count={fullyLoaded ? domains.data?.length : undefined}
+      count={domains.data !== undefined && !domains.hasNextPage ? domains.data.length : undefined}
       status={status}
       error={domains.error}
       onRetry={() => void domains.refetch()}
       headerActions={domains.data?.length === 0 ? undefined : createBtn}
-      filterChips={chips}
+      filterChips={mkChip('q', '关键词', query.trim(), () => setQuery(''))}
       onClearFilters={() => setQuery('')}
       beforeContent={
         domains.isFetchNextPageError ? (
@@ -149,7 +142,7 @@ export function DataDomainsPage() {
         title: '没有匹配的数据域',
         action: <SmBtn onClick={() => setQuery('')}>清除全部筛选</SmBtn>,
       }}
-      card={{ title: (d) => d.name, rows: domainRows, footer: renderActions }}
+      card={{ title: nameLink, rows: domainRows }}
       inspector={{
         item: inspector.item,
         onClose: inspector.close,
@@ -158,7 +151,28 @@ export function DataDomainsPage() {
         eyebrow: (d) => onlineBadge(d.onlineVersionId),
         description: (d) => `${d.slug} · ${d.datasource}`,
         rows: (d) => domainRows(d, true),
-        footer: renderActions,
+        footer: (d) => (
+          <div className="flex w-full justify-end gap-2">
+            <Link
+              {...detailTo(d)}
+              aria-label={`进入详情：${d.name}`}
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            >
+              进入详情
+            </Link>
+            {canDelete && (
+              <SmBtn
+                variant="destructive"
+                onClick={(e) => {
+                  delFocus.track(e);
+                  setDeleting(d);
+                }}
+              >
+                <Trash2 data-icon="inline-start" aria-hidden="true" /> 删除
+              </SmBtn>
+            )}
+          </div>
+        ),
       }}
       confirm={
         deleting
@@ -167,7 +181,7 @@ export function DataDomainsPage() {
               title: '删除数据域',
               description: `删除「${deleting.name}」及其全部构建版本记录，此操作不可撤销。`,
               onClose: () => setDeleting(null),
-              triggerRef: deleteRef,
+              triggerRef: delFocus.ref,
               onConfirm: async () => {
                 await remove.mutateAsync(deleting.id);
                 if (inspector.item?.id === deleting.id) inspector.close();
@@ -177,9 +191,24 @@ export function DataDomainsPage() {
           : null
       }
       extra={
-        creating && (
-          <DataDomainFormDialog domain={null} canTest triggerRef={createRef} onClose={() => setCreating(false)} />
-        )
+        <>
+          <RowActionsMenu
+            menu={rowMenu}
+            items={(d) => [
+              { label: '进入详情', icon: ExternalLink, onSelect: () => void navigate(detailTo(d)) },
+              canDelete && {
+                label: '删除',
+                icon: Trash2,
+                danger: true,
+                separatorBefore: true,
+                onSelect: () => setDeleting(d),
+              },
+            ]}
+          />
+          {creating && (
+            <DataDomainFormDialog domain={null} canTest triggerRef={createRef} onClose={() => setCreating(false)} />
+          )}
+        </>
       }
     />
   );

@@ -1,5 +1,5 @@
 import { notFound } from '@agentport/core';
-import { repo } from '@agentport/db';
+import { repo, type Transaction } from '@agentport/db';
 import { grantDependencies, type PermissionId } from '@agentport/shared';
 
 import { authorize } from '../../http/access.js';
@@ -27,3 +27,12 @@ export async function authorizedAgent(
   await authorizeAgent(context, row, permissionIds);
   return row;
 }
+
+export const draftTx = <T>(ctx: RequestContext, agentId: string, fn: (tx: Transaction) => Promise<T>): Promise<T> =>
+  repo.agents.retryOnVersionConflict(() =>
+    ctx.db.transaction(async (tx) => {
+      const res = await fn(tx);
+      if (res) await repo.agents.recordDraftVersionTx(tx, agentId, null);
+      return res;
+    }),
+  );

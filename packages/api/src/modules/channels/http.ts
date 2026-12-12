@@ -6,16 +6,14 @@ import { type SSEStreamingApi, streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 
 import { requireUser } from '../../http/access.js';
-import { attachmentResponse } from '../../http/attachment.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
 import * as H from '../../http/context.js';
 import * as E from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
 import { beginSse } from '../../http/sse.js';
-import { safeMediaType } from '../../lib/outputs.js';
 import { subscribeChannel } from '../../queue/producer.js';
-import { ATTACHMENT_MISSING_MESSAGE, sendAttachmentFile } from '../chat/access.js';
-import { openSse, relayRunEvents } from '../runs/stream.js';
+import { ATTACHMENT_MISSING_MESSAGE, sendAttachmentFile, sendOutputDownload } from '../chat/access.js';
+import { openSse, sseUnavail, streamRunSse } from '../runs/stream.js';
 import { auditChRead, readChOutput, sub } from './helpers.js';
 
 const ch = repo.channels;
@@ -26,9 +24,7 @@ const p2 = z.object({ id: idStr, runId: idStr });
 const eventsReq = z.object({ params: S.idParams, query: S.channelEventsQuerySchema });
 const runReq = z.object({ params: p2 });
 const outputReq = z.object({ params: p2, query: z.object({ path: S.outputPathSchema }) });
-const attachReq = z.object({
-  params: z.object({ id: idStr, messageId: idStr, attachmentId: idStr }),
-});
+const attachReq = z.object({ params: z.object({ id: idStr, messageId: idStr, attachmentId: idStr }) });
 const writeEv = (s: SSEStreamingApi, ev: S.ChannelEvent, id?: string) =>
   s.writeSSE({ ...(id !== undefined && { id }), data: JSON.stringify(ev) });
 const parseCur = (raw: string | undefined) => {
@@ -49,19 +45,14 @@ async function streamChannelEvents(
   const s = await openSse(stream, signal);
   let [pollMs, polling, tail] = [FALLBACK_MS, false, Promise.resolve()];
   const canRead = () => ch.getChannelReadAccess(db, subj, id);
-  const die = (msg: string, err: unknown) => {
-    log.error({ err, channelId: id }, msg);
-    s.finish();
-  };
-  const lost = () => {
-    const message = '当前账户已无权读取该频道，已停止接收。';
-    return writeEv(stream, { type: 'error', code: 'FORBIDDEN', message }).finally(s.finish);
-  };
+  const die = (msg: string, err: unknown) => (log.error({ err, channelId: id }, msg), s.finish());
+  const lost = () =>
+    writeEv(stream, { type: 'error', code: 'FORBIDDEN', message: '当前账户已无权读取该频道，已停止接收。' }).finally(
+      s.finish,
+    );
   const send = async (rows: repo.channels.ChannelMessageRow[]) => {
     if (s.closed || rows.length === 0) return;
-    const ok = await canRead();
-    if (s.closed) return;
-    if (!ok) return lost();
+    if (!(await canRead())) return s.closed ? undefined : lost();
     for (const row of rows) {
       if (s.closed) return;
       const m = ch.toChannelMessage(row);
@@ -72,10 +63,7 @@ async function streamChannelEvents(
   const catchUp = async () => {
     for (;;) {
       if (s.closed) return;
-      const onErr = (err: unknown) => {
-        log.warn({ err, channelId: id }, 'channel sse catch-up failed');
-        return null;
-      };
+      const onErr = (err: unknown) => (log.warn({ err, channelId: id }, 'channel sse catch-up failed'), null);
       const p = await ch.listMessages(db, subj, id, { after: cur, limit: BATCH }).catch(onErr);
       if (!p || s.closed) return;
       if (p.kind === 'not_found') return lost();
@@ -88,10 +76,7 @@ async function streamChannelEvents(
       if (p.items.length < BATCH) return;
     }
   };
-  const enq = () => {
-    tail = tail.then(catchUp, catchUp);
-    return tail;
-  };
+  const enq = () => (tail = tail.then(catchUp, catchUp));
   try {
     await send(items);
     if (items.length === BATCH) await catchUp();
@@ -102,20 +87,12 @@ async function streamChannelEvents(
   const sched = () => {
     if (s.closed) return;
     polling = true;
-    const step = () => {
-      s.timer = undefined;
-      void enq().finally(sched);
-    };
-    s.timer = setTimeout(step, pollMs);
+    s.timer = setTimeout(() => ((s.timer = undefined), void enq().finally(sched)), pollMs);
   };
   const poll = (ms: number) => {
     if (s.closed || (s.timer && pollMs === ms)) return;
     pollMs = ms;
-    if (s.timer) {
-      clearTimeout(s.timer);
-      s.timer = undefined;
-      return sched();
-    }
+    if (s.timer) return (clearTimeout(s.timer), (s.timer = undefined), sched());
     if (!polling) sched();
   };
   const onEv = async (ev: S.ChannelEvent) => {
@@ -134,8 +111,7 @@ async function streamChannelEvents(
     s.sub = await subscribeChannel(id, onEv, s.subAbort.signal, streamCursor);
   } catch (err) {
     log.warn({ err, channelId: id }, 'channel sse subscribe failed; DB polling continues');
-    poll(POLL_MS);
-    return s.ended;
+    return (poll(POLL_MS), s.ended);
   }
   if (s.closed) s.sub.close();
   else {
@@ -150,50 +126,46 @@ export function registerChannelsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDep
   app.get('/api/channels/:id/events', authOnly, async (c) => {
     const [ctx, { params: p, query: q }] = [H.requestContext(c), H.parseRequest(c, eventsReq)];
     const subj = sub(ctx);
-    const acc = await ch.getChannelReadAccess(ctx.db, subj, p.id);
-    if (!acc) fail('NOT_FOUND', E.CHANNEL_NOT_FOUND_MESSAGE);
+    const acc = (await ch.getChannelReadAccess(ctx.db, subj, p.id)) ?? fail('NOT_FOUND', E.CHANNEL_NOT_FOUND_MESSAGE);
     if (q.after > acc.maxSeq) fail('INVALID_INPUT', '事件游标超过频道当前消息序号');
-    const rawLastEventId = c.req.header('Last-Event-ID');
-    const lastId = parseCur(rawLastEventId);
+    const rawLast = c.req.header('Last-Event-ID');
+    const lastId = parseCur(rawLast);
     const cur = lastId === undefined ? q.after : Math.min(Math.max(q.after, lastId), acc.maxSeq);
-    const streamCursor = rawLastEventId !== undefined && S.isRedisStreamId(rawLastEventId) ? rawLastEventId : '$';
+    const streamCursor = rawLast !== undefined && S.isRedisStreamId(rawLast) ? rawLast : '$';
     const init = await ch.listMessages(ctx.db, subj, p.id, { after: cur, limit: BATCH });
     if (init.kind === 'not_found') fail('NOT_FOUND', E.CHANNEL_NOT_FOUND_MESSAGE);
     await auditChRead(ctx, { id: p.id, createdBy: init.createdBy });
     beginSse(c, deps.timeout);
-    const sig = c.req.raw.signal;
-    return streamSSE(c, (s) => streamChannelEvents(s, sig, ctx, p.id, subj, cur, init.items, streamCursor));
+    return streamSSE(c, (s) =>
+      streamChannelEvents(s, c.req.raw.signal, ctx, p.id, subj, cur, init.items, streamCursor),
+    );
   });
   app.get('/api/channels/:id/runs/:runId/events', authOnly, async (c) => {
     const [ctx, { id, runId }] = [H.requestContext(c), H.parseRequest(c, runReq).params];
-    const uid = requireUser(ctx).businessId;
-    const load = () => ch.getChannelRunForMember(ctx.db, uid, id, runId);
-    const found = await load();
-    if (!found) fail('NOT_FOUND', E.RUN_NOT_IN_CHANNEL_MESSAGE);
-    beginSse(c, deps.timeout);
-    const loadRes = async () => {
-      const r = await load();
-      return r ? { kind: 'run' as const, run: r.run } : { kind: 'unavailable' as const, reason: 'missing' as const };
-    };
-    const okG = (r: unknown) => (r ? ('ok' as const) : ('forbidden' as const));
-    const guard = () => load().then(okG, () => 'error' as const);
-    const unavailableMsg = () => '运行记录已不存在，或当前账户已无权读取该频道运行，已停止接收。';
-    const domain = { load: loadRes, guard, unavailableMsg, prefix: 'channel run sse' };
-    const lastEventId = c.req.header('last-event-id');
-    const o = { signal: c.req.raw.signal, runId, initialRun: found.run, log: ctx.log, domain, lastEventId };
-    return streamSSE(c, (stream) => relayRunEvents({ ...o, stream }));
+    const load = () => ch.getChannelRunForMember(ctx.db, requireUser(ctx).businessId, id, runId);
+    const found = (await load()) ?? fail('NOT_FOUND', E.RUN_NOT_IN_CHANNEL_MESSAGE);
+    return streamRunSse(c, deps, runId, found.run, {
+      load: async () => {
+        const r = await load();
+        return r ? { kind: 'run' as const, run: r.run } : sseUnavail('missing');
+      },
+      guard: () =>
+        load().then(
+          (r) => (r ? ('ok' as const) : ('forbidden' as const)),
+          () => 'error' as const,
+        ),
+      unavailableMsg: () => '运行记录已不存在，或当前账户已无权读取该频道运行，已停止接收。',
+      prefix: 'channel run sse',
+    });
   });
   app.get('/api/channels/:id/runs/:runId/outputs/download', authOnly, async (c) => {
     const { params: p, query: q } = H.parseRequest(c, outputReq);
-    const { file, data } = await readChOutput(H.requestContext(c), p, q.path);
-    return attachmentResponse(new Uint8Array(data), file.path, safeMediaType(file.mediaType));
+    return sendOutputDownload(await readChOutput(H.requestContext(c), p, q.path));
   });
-  const attPath = '/api/channels/:id/messages/:messageId/attachments/:attachmentId/download';
-  app.get(attPath, authOnly, async (c) => {
+  app.get('/api/channels/:id/messages/:messageId/attachments/:attachmentId/download', authOnly, async (c) => {
     const ctx = H.requestContext(c);
     const { id: channelId, messageId, attachmentId } = H.parseRequest(c, attachReq).params;
-    const uid = requireUser(ctx).businessId;
-    const msg = await ch.getMessageForMember(ctx.db, uid, channelId, messageId);
+    const msg = await ch.getMessageForMember(ctx.db, requireUser(ctx).businessId, channelId, messageId);
     const attachment = msg?.attachments?.find((a) => a.id === attachmentId);
     if (!attachment) fail('NOT_FOUND', ATTACHMENT_MISSING_MESSAGE);
     const opt = { root: ctx.config.WORKSPACES_DIR, channelId, messageId, attachment };

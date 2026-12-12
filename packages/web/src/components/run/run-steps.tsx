@@ -11,7 +11,10 @@ import { EmptyState } from '../states.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.js';
 import { RunQuestionCard } from './run-question.js';
 
-const stepIcons = { user: User, assistant: Bot, tool: Wrench } as const;
+const ICONS = { user: User, assistant: Bot, tool: Wrench } as const;
+const TAG = 'rounded-tag bg-chip px-1.5 py-0.5 text-2xs text-muted-foreground';
+const MONO = 'font-mono text-2xs tabular-nums text-muted-foreground';
+
 export const stepName = (s: RunStep) =>
   s.kind === 'tool' ? (s.name ?? '未知工具') : s.kind === 'user' ? '用户消息' : '助手回复';
 
@@ -22,35 +25,29 @@ export function questionForStep(s: RunStep, byId: ReadonlyMap<string, PublicRunQ
   return live ? (cur ?? snap) : (snap ?? cur);
 }
 
-export const StepRowContent = ({
-  num,
-  step,
-  meta,
-  metaTitle,
-  dimNonTool,
-}: {
+export function StepRowContent(p: {
   num: number;
   step: RunStep;
   meta: string;
   metaTitle?: string;
   dimNonTool?: boolean;
-}) => {
-  const Icon = stepIcons[step.kind];
+}) {
+  const Icon = ICONS[p.step.kind];
   return (
     <>
-      <span className={`w-5 shrink-0 text-end ${MONO_CLS}`}>{num}</span>
+      <span className={`w-5 shrink-0 text-end ${MONO}`}>{p.num}</span>
       <Icon aria-hidden="true" className="shrink-0 text-muted-foreground" />
       <span
-        className={`min-w-0 flex-1 truncate font-mono text-xs ${dimNonTool && step.kind !== 'tool' ? 'text-muted-foreground' : 'text-fg'}`}
+        className={`min-w-0 flex-1 truncate font-mono text-xs ${p.dimNonTool && p.step.kind !== 'tool' ? 'text-muted-foreground' : 'text-fg'}`}
       >
-        {stepName(step)}
+        {stepName(p.step)}
       </span>
-      <span className={`shrink-0 ${MONO_CLS}`} title={metaTitle}>
-        {meta}
+      <span className={`shrink-0 ${MONO}`} title={p.metaTitle}>
+        {p.meta}
       </span>
     </>
   );
-};
+}
 
 export const RunErrorAlert = ({ status, error }: { status: RunStatus; error: string }) => (
   <div role="alert" className="flex items-start gap-2.5 rounded-item border border-line bg-danger-soft px-3.5 py-3">
@@ -89,9 +86,6 @@ function ToolStepTabs({ input, output }: { input: unknown; output: unknown }) {
   );
 }
 
-const TAG_CLS = 'rounded-tag bg-chip px-1.5 py-0.5 text-2xs text-muted-foreground';
-const MONO_CLS = 'font-mono text-2xs tabular-nums text-muted-foreground';
-
 export function StepInspector(p: {
   step: RunStep | undefined;
   index: number;
@@ -112,12 +106,12 @@ export function StepInspector(p: {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-line pb-3">
-        <span className={MONO_CLS}>#{p.index + 1}</span>
+        <span className={MONO}>#{p.index + 1}</span>
         <span className="min-w-0 break-all font-mono text-xs text-fg">{stepName(s)}</span>
-        <span className={MONO_CLS}>事件时间 {formatDateTime(s.at)}</span>
-        {isTool && s.parentToolUseId !== null && <span className={TAG_CLS}>子智能体内部调用</span>}
+        <span className={MONO}>事件时间 {formatDateTime(s.at)}</span>
+        {isTool && s.parentToolUseId !== null && <span className={TAG}>子智能体内部调用</span>}
         {isTool && s.toolUseId && (
-          <span className={`${TAG_CLS} font-mono`} title={s.toolUseId}>
+          <span className={`${TAG} font-mono`} title={s.toolUseId}>
             {shortId(s.toolUseId)}
           </span>
         )}

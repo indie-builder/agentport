@@ -34,39 +34,37 @@ export const hasErrorCode = (error: unknown, code: string): boolean =>
   error instanceof Error && 'code' in error && error.code === code;
 export const HTTP_URL_ONLY_MESSAGE = '仅支持 http/https 地址';
 export const URL_CREDENTIALS_MESSAGE = 'URL不能包含账号密码，请通过加密headers配置凭证';
-export const IDEMPOTENCY_KEY_MAX_LENGTH = 200;
+const IDEMPOTENCY_KEY_MAX_LENGTH = 200;
 export const IDEMPOTENCY_KEY_INVALID_MESSAGE = 'Idempotency-Key 长度须在 1 到 200 个字符之间且不能包含控制字符';
 export const IDEMPOTENCY_CONFLICT_MESSAGE = '同一幂等键已用于不同的请求';
 export const IDEMPOTENCY_IN_PROGRESS_MESSAGE = '同一幂等键的请求仍在处理中，请稍后重试';
-export function isValidIdempotencyKey(value: string): boolean {
-  if (value.length < 1 || value.length > IDEMPOTENCY_KEY_MAX_LENGTH) return false;
-  for (const ch of value) {
-    const code = ch.codePointAt(0) ?? 0;
-    if (code < 0x20 || code === 0x7f) return false;
-  }
-  return true;
-}
+export const isValidIdempotencyKey = (value: string): boolean =>
+  value.length >= 1 &&
+  value.length <= IDEMPOTENCY_KEY_MAX_LENGTH &&
+  Array.from(value).every((ch) => {
+    const c = ch.codePointAt(0) ?? 0;
+    return c >= 0x20 && c !== 0x7f;
+  });
 export const idempotencyKeySchema = s
   .min(1, IDEMPOTENCY_KEY_INVALID_MESSAGE)
   .max(IDEMPOTENCY_KEY_MAX_LENGTH, IDEMPOTENCY_KEY_INVALID_MESSAGE)
   .refine(isValidIdempotencyKey, IDEMPOTENCY_KEY_INVALID_MESSAGE);
 
-export const METADATA_MAX_KEYS = 20;
-const metadataKeySchema = s
-  .min(1)
-  .max(40)
-  .regex(/^[a-zA-Z0-9_.-]+$/, 'metadata 键名仅支持字母、数字、_、. 和 -');
+const METADATA_MAX_KEYS = 20;
 export const metadataSchema = z
-  .record(metadataKeySchema, s.max(500))
+  .record(
+    s
+      .min(1)
+      .max(40)
+      .regex(/^[a-zA-Z0-9_.-]+$/, 'metadata 键名仅支持字母、数字、_、. 和 -'),
+    s.max(500),
+  )
   .refine((v) => Object.keys(v).length <= METADATA_MAX_KEYS, `metadata 最多支持 ${METADATA_MAX_KEYS} 个键`);
 export type Metadata = Inf<typeof metadataSchema>;
 
 export const problemSchema = T(
   'message,requestId,status:i,retryable:b,path:so,resource:so,resourceId:so,hint:so,docUrl:so',
-  {
-    code: Z.errorCodeSchema,
-    errors: arr(T('path,message')).optional(),
-  },
+  { code: Z.errorCodeSchema, errors: arr(T('path,message')).optional() },
 );
 export type Problem = Inf<typeof problemSchema>;
 
@@ -99,10 +97,10 @@ export const encodeCursor = (parts: readonly string[]): string => toBase64Url(JS
 export function decodeCursor(cursor: string, expectedParts: number): string[] | null {
   try {
     const b64 = cursor.replace(/-/g, '+').replace(/_/g, '/');
-    const binary = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
-    const text = new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
-    if (toBase64Url(text) !== cursor) return null;
-    const parsed: unknown = JSON.parse(text);
+    const text = new TextDecoder().decode(
+      Uint8Array.from(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0)),
+    );
+    const parsed: unknown = toBase64Url(text) === cursor ? JSON.parse(text) : null;
     return Array.isArray(parsed) && parsed.length === expectedParts && parsed.every((p) => typeof p === 'string')
       ? (parsed as string[])
       : null;
@@ -116,9 +114,7 @@ export const DEFAULT_SANDBOX_MAX_FIELD_BYTES = 1024 * 1024;
 export const SUPERVISOR_INPUT_MAX_BYTES = 8 * 1024 * 1024;
 export const commonEnvSchema = T(
   'NODE_ENV:e=development:development|test|production,LOG_LEVEL:e=info:fatal|error|warn|info|debug|trace',
-  {
-    REDIS_URL: ne.default('redis://localhost:6379'),
-  },
+  { REDIS_URL: ne.default('redis://localhost:6379') },
 );
 export const serviceEnvShape = {
   DATABASE_URL: ne,
@@ -177,8 +173,6 @@ const RUN_TERMINAL_WEBHOOK_EVENTS = {
   timeout: 'run.timeout',
 } as const satisfies Record<TerminalRunStatus, string>;
 
-export const runTerminalWebhookEventType = (status: TerminalRunStatus) => RUN_TERMINAL_WEBHOOK_EVENTS[status];
-
 export const buildWebhookEventEnvelope = (input: {
   id: string;
   type: string;
@@ -198,7 +192,7 @@ export const buildRunWebhookEvent = (
   input: { status: TerminalRunStatus; error?: string | null | undefined; eventId: string; createdAt?: string },
   row: { id: string; agentId: string; conversationId: string; metadata?: Record<string, string> | null | undefined },
 ) => {
-  const eventType = runTerminalWebhookEventType(input.status);
+  const eventType = RUN_TERMINAL_WEBHOOK_EVENTS[input.status];
   return {
     eventId: input.eventId,
     eventType,
@@ -221,23 +215,15 @@ export const buildRunWebhookEvent = (
   } as const;
 };
 
-export interface NdjsonReader {
-  push(chunk: string): void;
-  flush(): void;
-}
 export function createNdjsonReader(options: {
   maxBytes?: number;
   onLine: (line: string) => void;
   onOversize?: (maxBytes: number) => void;
-}): NdjsonReader {
+}): { push(chunk: string): void; flush(): void } {
   const maxBytes = options.maxBytes ?? SUPERVISOR_INPUT_MAX_BYTES;
   let pending = '',
     pendingBytes = 0,
     discarding = false;
-  const reset = () => {
-    pending = '';
-    pendingBytes = 0;
-  };
   const emit = (line: string) => {
     const t = line.trim();
     if (t) options.onLine(t);
@@ -246,45 +232,38 @@ export function createNdjsonReader(options: {
     push(chunk: string) {
       for (let start = 0; start < chunk.length;) {
         const nl = chunk.indexOf('\n', start);
+        const piece = nl === -1 ? chunk.slice(start) : chunk.slice(start, nl);
+        start = nl === -1 ? chunk.length : nl + 1;
+        if (discarding) {
+          if (nl !== -1) discarding = false;
+          continue;
+        }
+        const total = pendingBytes + Z.utf8Bytes(piece);
         if (nl === -1) {
-          if (!discarding) {
-            const piece = chunk.slice(start),
-              next = pendingBytes + Z.utf8Bytes(piece);
-            if (next > maxBytes) {
-              discarding = true;
-              reset();
-              options.onOversize?.(maxBytes);
-            } else {
-              pending += piece;
-              pendingBytes = next;
-            }
+          if (total > maxBytes) {
+            discarding = true;
+            pending = '';
+            pendingBytes = 0;
+            options.onOversize?.(maxBytes);
+          } else {
+            pending += piece;
+            pendingBytes = total;
           }
           return;
         }
-        const piece = chunk.slice(start, nl);
-        start = nl + 1;
-        if (discarding) {
-          discarding = false;
-          reset();
-          continue;
-        }
-        const total = pendingBytes + Z.utf8Bytes(piece),
-          line = pending + piece;
-        reset();
+        const line = pending + piece;
+        pending = '';
+        pendingBytes = 0;
         if (total > maxBytes) options.onOversize?.(maxBytes);
         else emit(line);
       }
     },
     flush() {
-      if (discarding) {
-        discarding = false;
-        reset();
-        return;
-      }
-      if (!pending) return;
-      const line = pending;
-      reset();
-      emit(line);
+      const line = discarding ? '' : pending;
+      discarding = false;
+      pending = '';
+      pendingBytes = 0;
+      if (line) emit(line);
     },
   };
 }
@@ -299,9 +278,11 @@ const PROVIDER_RES = [
 ] as const;
 export const SECRET_PATTERNS = { bearer: BEARER_RE, providerKeys: PROVIDER_RES } as const;
 const ASSIGN_RE = /\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|KEY)[A-Za-z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s,;&]+)/gi;
-export function redactSecrets(text: string): string {
-  const s1 = text.replace(BEARER_RE, (_, p: string, tok: string) => `${p}${mask(tok)}`);
-  return PROVIDER_RES.reduce((acc, re) => acc.replace(re, mask), s1)
+export const redactSecrets = (text: string): string =>
+  PROVIDER_RES.reduce(
+    (acc, re) => acc.replace(re, mask),
+    text.replace(BEARER_RE, (_, p: string, tok: string) => `${p}${mask(tok)}`),
+  )
     .replace(ASSIGN_RE, (_, key: string, value: string) => {
       const q = value[0] === '"' || value[0] === "'" ? value[0] : '';
       return `${key}=${q}${mask(q ? value.slice(1, -1) : value)}${q}`;
@@ -309,7 +290,6 @@ export function redactSecrets(text: string): string {
     .replace(/[A-Za-z0-9_-]+/g, (m) =>
       m.length >= 32 && /[a-z]/.test(m) && /[A-Z]/.test(m) && /\d/.test(m) ? mask(m) : m,
     );
-}
 const redactVal = (v: unknown): unknown =>
   typeof v === 'string'
     ? redactSecrets(v)

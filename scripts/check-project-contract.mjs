@@ -1,34 +1,47 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { parse } from '@babel/parser';
-import traverse from '@babel/traverse';
+import { parseSync, Visitor } from 'oxc-parser';
+
+const DIRECT = new Set(['report', 'flag', 'checkEnv']);
+const TABLES = new Set(['importRules', 'regexRules']);
+const propOf = (n) =>
+  n?.type === 'MemberExpression' && !n.computed && n.property.type === 'Identifier' ? n.property.name : undefined;
 
 if (process.argv[2] === '--rule-ids') {
   const ids = new Set();
   const dir = join(dirname(import.meta.path), 'contract');
-  const files = [import.meta.path];
-  for (const f of existsSync(dir) ? readdirSync(dir) : []) {
-    if (/^rules-.*\.ts$/.test(f)) files.push(join(dir, f));
-  }
-  for (const file of files) {
-    const opts = { sourceType: 'module', plugins: ['typescript'] };
-    traverse(parse(readFileSync(file, 'utf8'), opts), {
-      'CallExpression|OptionalCallExpression'(p) {
-        const {
-          callee: c,
-          arguments: [id],
-          loc,
-        } = p.node;
-        const line = loc?.start.line ?? 0;
-        if (c.name === 'report' || c.property?.name === 'report') {
-          if (id?.type !== 'StringLiteral') throw new Error(`report 缺少静态规则 ID（第 ${line} 行）`);
-          ids.add(id.value);
-        } else if (c.object?.name === 'problems' && c.property?.name === 'push') {
-          throw new Error(`请通过 report 添加诊断（第 ${line} 行）`);
-        }
+  const files = existsSync(dir)
+    ? readdirSync(dir).flatMap((f) => (/^rules-.*\.ts$/.test(f) ? [join(dir, f)] : []))
+    : [];
+  for (const file of [import.meta.path, ...files]) {
+    const src = readFileSync(file, 'utf8');
+    const fail = (msg, off) => {
+      throw new Error(`${msg}（第 ${src.slice(0, off).split('\n').length} 行）`);
+    };
+    const addId = (node, label, off) => {
+      if (node?.type !== 'Literal' || typeof node.value !== 'string') fail(`${label} 缺少静态规则 ID`, off);
+      ids.add(node.value);
+    };
+    new Visitor({
+      CallExpression(n) {
+        const [c, prop] = [n.callee, propOf(n.callee)];
+        const name = c.type === 'Identifier' ? c.name : prop;
+        if (name && DIRECT.has(name)) addId(n.arguments[0], name, n.start);
+        else if (name && TABLES.has(name)) {
+          const arr = n.arguments[0];
+          if (arr?.type !== 'ArrayExpression') fail(`${name} 缺少静态规则表`, n.start);
+          for (const el of arr.elements) {
+            if (el?.type !== 'ArrayExpression') fail(`${name} 规则项须为静态元组`, n.start);
+            addId(el.elements[0], name, el.start);
+          }
+        } else if (
+          prop === 'push' &&
+          ((c.object?.type === 'Identifier' && c.object.name === 'problems') || propOf(c.object) === 'problems')
+        )
+          fail('请通过 report 添加诊断', n.start);
       },
-    });
+    }).visit(parseSync(file, src, { sourceType: 'module', lang: file.endsWith('.ts') ? 'ts' : 'js' }).program);
   }
   console.log(JSON.stringify([...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))));
   process.exit(0);

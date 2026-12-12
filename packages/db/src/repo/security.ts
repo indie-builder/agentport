@@ -1,44 +1,44 @@
 import { fail } from '@agentport/core';
-import {
-  type ContentPolicyAction,
-  type ContentPolicyCreate,
-  type ContentPolicyUpdate,
-  type PolicyApprovalStatus,
-  type PolicySourceKind,
-  type ToolApprovalMethod,
-  type ToolApprovalPolicyCreate,
-  type ToolApprovalPolicyUpdate,
-  type ViolationCaseStatus,
-  type ViolationCaseUpdate,
-} from '@agentport/shared';
-import { and, asc, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import type * as SH from '@agentport/shared';
+import { and, asc, desc, eq, gt, isNotNull, isNull, lte, or, type SQL, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
 import * as C from './crud.js';
-import { createNotification, listAlertRecipientBusinessIds, lockPolicyApproval } from './crud.js';
 
-const {
-  agentRuns: ar,
-  contentPolicies: cp,
-  conversations: cv,
-  policyApprovals: pa,
-  policyEvents: pe,
-  toolApprovalPolicies: tap,
-  violationCases: vc,
-} = S;
+const { agentRuns: ar, contentPolicies: cp, conversations: cv, policyApprovals: pa, policyEvents: pe } = S;
+const { toolApprovalPolicies: tap, violationCases: vc } = S;
+const [cpC, peC, paC] = [C.entityCrud(cp), C.entityCrud(pe), C.entityCrud(pa)];
+const [vcC, tapC] = [C.entityCrud(vc), C.entityCrud(tap)];
 
 export type ContentPolicyRow = typeof cp.$inferSelect;
 export type PolicyEventRow = typeof pe.$inferSelect;
-export type PolicyApprovalRow = typeof pa.$inferSelect;
-export type ViolationCaseRow = typeof vc.$inferSelect;
 export type ToolApprovalPolicyRow = typeof tap.$inferSelect;
 export const POLICY_APPROVAL_STALE_MESSAGE = '审批已失效，请重新发起';
 
-export const listContentPolicies = (db: DbHandle) => C.listRows(db, cp, { orderBy: [cp.priority, cp.id] });
+const approvalWhere = (s: SH.PolicyApprovalStatus) =>
+  s === 'expired'
+    ? or(eq(pa.status, 'expired'), and(eq(pa.status, 'pending'), lte(pa.expiresAt, sql`now()`)))
+    : and(eq(pa.status, s), s === 'pending' ? gt(pa.expiresAt, sql`now()`) : undefined);
+const paValid = (s: 'approved' | 'pending') => [eq(pa.status, s), gt(pa.expiresAt, new Date())] as const;
+const MATCH_COLS = ['requestedBy', 'payloadHash', 'destination', 'policyId', 'policyVersion'] as const;
 
-function validatePolicy(p: Pick<ContentPolicyCreate, 'direction' | 'action' | 'matchType' | 'pattern'>) {
+export const listContentPolicies = (db: DbHandle) => cpC.list(db, { orderBy: [cp.priority, cp.id] });
+export const deleteContentPolicy = cpC.del;
+export const getPolicyApproval = paC.get;
+export const countViolationCasesByStatus = (db: DbHandle, s: SH.ViolationCaseStatus) =>
+  C.countWhere(db, vc, eq(vc.status, s));
+export const countPolicyApprovalsByStatus = (db: DbHandle, s: SH.PolicyApprovalStatus) =>
+  C.countWhere(db, pa, approvalWhere(s));
+export const updateViolationCase = (db: Database, id: string, patch: SH.ViolationCaseUpdate) =>
+  vcC.update(db, id, C.patchFields(patch, { updatedAt: new Date() }));
+export const listViolationCases = (
+  db: Database,
+  i: { status?: SH.ViolationCaseStatus; limit: number; cursor?: string },
+) => vcC.page(db, { cursor: i.cursor, limit: i.limit, where: [C.optEq(vc.status, i.status)] });
+
+function validatePolicy(p: Pick<SH.ContentPolicyCreate, 'direction' | 'action' | 'matchType' | 'pattern'>) {
   if (p.direction === 'outbound' && p.action === 'require_approval')
     fail('INVALID_INPUT', '出站策略只支持拦截或脱敏', { path: '/body/action' });
   if (p.matchType !== 'regex') return;
@@ -49,127 +49,87 @@ function validatePolicy(p: Pick<ContentPolicyCreate, 'direction' | 'action' | 'm
   }
 }
 
-export function createContentPolicy(db: Database, input: ContentPolicyCreate, createdBy: string) {
+export function createContentPolicy(db: Database, input: SH.ContentPolicyCreate, createdBy: string) {
   validatePolicy(input);
-  return C.insertOne(db, cp, { id: newId('contentPolicy'), ...input, createdBy });
+  return cpC.insert(db, { id: newId('contentPolicy'), ...input, createdBy });
 }
 
-export const updateContentPolicy = (db: Database, id: string, patch: ContentPolicyUpdate) =>
+export const updateContentPolicy = (db: Database, id: string, patch: SH.ContentPolicyUpdate) =>
   db.transaction(async (tx) => {
-    const cur = await C.forUpd(tx, cp, eq(cp.id, id));
+    const cur = await cpC.lock(tx, id);
     if (!cur) return null;
-    validatePolicy({
-      direction: patch.direction ?? cur.direction,
-      action: patch.action ?? cur.action,
-      matchType: patch.matchType ?? cur.matchType,
-      pattern: patch.pattern ?? cur.pattern,
-    });
-    return C.updateById(tx, cp, id, {
-      ...patch,
-      version: sql`${cp.version} + 1`,
-      updatedAt: new Date(),
-    });
+    validatePolicy({ ...C.pickCols(cur, 'direction', 'action', 'matchType', 'pattern'), ...C.patchFields(patch) });
+    return cpC.update(tx, id, { ...patch, version: sql`${cp.version} + 1`, updatedAt: new Date() });
   });
 
-export const deleteContentPolicy = (db: Database, id: string) => C.deleteById(db, cp, id);
-
 export const listEnabledContentPolicies = (db: DbHandle, agentId: string | null) =>
-  C.listRows(db, cp, {
+  cpC.list(db, {
     where: [eq(cp.enabled, true), C.nullOrEq(cp.agentId, agentId)],
     orderBy: [desc(cp.direction), cp.priority, cp.id],
   });
-
 export const createPolicyEvent = (db: DbHandle, input: Omit<typeof pe.$inferInsert, 'id' | 'createdAt'>) =>
-  C.insertOne(db, pe, { id: newId('policyEvent'), ...input });
-
+  peC.insert(db, { id: newId('policyEvent'), ...input });
 export const linkPolicyEventToRun = async (db: DbHandle, id: string, runId: string) => {
   await db.update(pe).set({ runId }).where(eq(pe.id, id));
 };
-
 export const listPolicyEvents = (
   db: Database,
-  i: {
-    limit: number;
-    cursor?: string;
-    sourceKind?: PolicySourceKind;
-    action?: ContentPolicyAction;
-  },
+  i: { limit: number; cursor?: string; sourceKind?: SH.PolicySourceKind; action?: SH.ContentPolicyAction },
 ) =>
-  C.listKeyset(db, pe, {
+  peC.page(db, {
     cursor: i.cursor,
     limit: i.limit,
     where: [C.optEq(pe.sourceKind, i.sourceKind), C.optEq(pe.action, i.action)],
   });
 
-const approvalStatusWhere = (s: PolicyApprovalStatus) =>
-  s === 'expired'
-    ? or(eq(pa.status, 'expired'), and(eq(pa.status, 'pending'), lte(pa.expiresAt, sql`now()`)))
-    : and(eq(pa.status, s), s === 'pending' ? gt(pa.expiresAt, sql`now()`) : undefined);
-
 export async function listPolicyApprovals(
   db: Database,
-  i: { status: PolicyApprovalStatus; limit: number; cursor?: string },
+  i: { status: SH.PolicyApprovalStatus; limit: number; cursor?: string },
 ) {
-  const page = await C.listKeyset(db, pa, {
+  const page = await paC.page(db, {
     cursor: i.cursor,
     limit: i.limit,
     column: pa.requestedAt,
-    where: [approvalStatusWhere(i.status)],
+    where: [approvalWhere(i.status)],
   });
   return page && i.status === 'expired'
-    ? {
-        items: page.items.map((r) => ({ ...r, status: 'expired' as const })),
-        nextCursor: page.nextCursor,
-      }
+    ? { items: page.items.map((r) => ({ ...r, status: 'expired' as const })), nextCursor: page.nextCursor }
     : page;
 }
 
-export const getPolicyApproval = (db: DbHandle, id: string) => C.getById(db, pa, id);
-
 export async function linkPolicyApprovalToRun(tx: Transaction, approvalId: string, runId: string) {
-  const [run] = await tx.select({ conversationId: ar.conversationId }).from(ar).where(eq(ar.id, runId));
-  const prev = run && (await getApprovedPolicyApprovalForConversation(tx, run.conversationId));
-  const [appr] = await tx
-    .update(pa)
-    .set({ runId })
-    .where(eq(pa.id, approvalId))
-    .returning({ destination: pa.destination });
-  if (!run || !appr?.destination) return;
-  if (prev?.destination != null && prev.destination !== appr.destination)
-    fail('CONTENT_APPROVAL_REQUIRED', '审批目标与当前会话不一致，请重新发起');
-  const ok = await C.updateExists(
-    tx,
-    cv,
-    { providerDestination: appr.destination },
-    eq(cv.id, run.conversationId),
-    or(isNull(cv.providerDestination), eq(cv.providerDestination, appr.destination)),
-  );
+  const convId = await C.val(tx, ar, ar.conversationId, eq(ar.id, runId));
+  const prev = convId ? await getApprovedPolicyApprovalForConversation(tx, convId) : null;
+  const dest = (await paC.update(tx, approvalId, { runId }))?.destination;
+  if (!convId || !dest) return;
+  const mismatch = prev?.destination != null && prev.destination !== dest;
+  const ok =
+    !mismatch &&
+    (await C.updateExists(
+      tx,
+      cv,
+      { providerDestination: dest },
+      eq(cv.id, convId),
+      or(isNull(cv.providerDestination), eq(cv.providerDestination, dest)),
+    ));
   if (!ok) fail('CONTENT_APPROVAL_REQUIRED', '审批目标与当前会话不一致，请重新发起');
 }
 
-export const getApprovedPolicyApprovalForRun = async (db: DbHandle, runId: string) =>
-  C.first(
-    await C.listRows(db, pa, {
-      where: [eq(pa.runId, runId), eq(pa.status, 'approved'), isNotNull(pa.consumedAt)],
-      orderBy: [desc(pa.consumedAt), desc(pa.id)],
-      limit: 1,
-    }),
-  );
+export const getApprovedPolicyApprovalForRun = async (db: DbHandle, runId: string) => {
+  const where = [eq(pa.runId, runId), eq(pa.status, 'approved'), isNotNull(pa.consumedAt)];
+  return C.first(await paC.list(db, { where, orderBy: C.orderPair(pa.consumedAt, pa.id), limit: 1 }));
+};
 
-export async function getApprovedPolicyApprovalForConversation(db: DbHandle, conversationId: string) {
-  const [c] = await db
-    .select({ destination: cv.providerDestination })
-    .from(cv)
-    .where(eq(cv.id, conversationId))
-    .limit(1);
-  if (c?.destination != null) return c;
+export async function getApprovedPolicyApprovalForConversation(db: DbHandle, convId: string) {
+  const destination = await C.val(db, cv, cv.providerDestination, eq(cv.id, convId));
+  if (destination != null) return { destination };
   return C.first(
     await db
       .select({ destination: pa.destination })
       .from(pa)
       .innerJoin(ar, eq(ar.id, pa.runId))
-      .where(and(eq(ar.conversationId, conversationId), eq(pa.status, 'approved'), isNotNull(pa.consumedAt)))
-      .orderBy(desc(pa.consumedAt), desc(pa.id))
+      .where(and(eq(ar.conversationId, convId), eq(pa.status, 'approved'), isNotNull(pa.consumedAt)))
+      .orderBy(...C.orderPair(pa.consumedAt, pa.id))
       .limit(1),
   );
 }
@@ -179,152 +139,102 @@ export async function findOrCreatePolicyApproval(
   i: Omit<
     typeof pa.$inferInsert,
     'id' | 'status' | 'requestedAt' | 'decidedBy' | 'decidedAt' | 'note' | 'consumedAt'
-  > & {
-    policyId: string;
-    destination: string;
-  },
+  > & { policyId: string; destination: string },
 ) {
-  await lockPolicyApproval(tx, i.requestedBy, i.payloadHash, i.destination);
-  const [row] = await C.listRows(tx, pa, {
+  await C.lockPolicyApproval(tx, i.requestedBy, i.payloadHash, i.destination);
+  const [row] = await paC.list(tx, {
     where: [
       or(eq(pa.status, 'approved'), eq(pa.status, 'pending')),
       isNull(pa.consumedAt),
       gt(pa.expiresAt, new Date()),
-      eq(pa.requestedBy, i.requestedBy),
-      eq(pa.payloadHash, i.payloadHash),
-      eq(pa.destination, i.destination),
-      eq(pa.policyId, i.policyId),
-      eq(pa.policyVersion, i.policyVersion),
+      ...MATCH_COLS.map((k) => eq(pa[k], i[k])),
     ],
     orderBy: [sql`${pa.decidedAt} desc nulls last`, desc(pa.requestedAt)],
     limit: 1,
   });
   return row
     ? { approval: row, created: false }
-    : { approval: await C.insertOne(tx, pa, { id: newId('policyApproval'), ...i }), created: true };
+    : { approval: await paC.insert(tx, { id: newId('policyApproval'), ...i }), created: true };
 }
 
 export const consumePolicyApproval = (db: DbHandle, id: string, dest?: string) =>
-  C.updateById(
+  paC.update(
     db,
-    pa,
     id,
     { consumedAt: new Date() },
-    eq(pa.status, 'approved'),
+    ...paValid('approved'),
     isNull(pa.consumedAt),
-    gt(pa.expiresAt, new Date()),
     C.optEq(pa.destination, dest),
   );
-
 export const decidePolicyApproval = (
   db: DbHandle,
   i: { id: string; decision: 'approve' | 'reject'; decidedBy: string; note?: string },
-) =>
-  C.updateById(
-    db,
-    pa,
-    i.id,
-    {
-      status: i.decision === 'approve' ? 'approved' : 'rejected',
-      decidedBy: i.decidedBy,
-      decidedAt: new Date(),
-      note: i.note ?? null,
-    },
-    eq(pa.status, 'pending'),
-    gt(pa.expiresAt, new Date()),
-  );
+) => {
+  const set = {
+    status: i.decision === 'approve' ? ('approved' as const) : ('rejected' as const),
+    decidedBy: i.decidedBy,
+    decidedAt: new Date(),
+    note: i.note ?? null,
+  };
+  return paC.update(db, i.id, set, ...paValid('pending'));
+};
 
 export async function createViolationCase(
   db: DbHandle,
   input: Omit<typeof vc.$inferInsert, 'id' | 'status' | 'createdAt' | 'updatedAt'>,
 ) {
-  const row = await C.insertOne(db, vc, { id: newId('violationCase'), ...input });
-  const recipients = await listAlertRecipientBusinessIds(db);
+  const row = await vcC.insert(db, { id: newId('violationCase'), ...input });
+  const notif = {
+    kind: 'policy_violation' as const,
+    title: '内容策略违规',
+    body: `策略「${row.policyName}」已生成违规工单，请在安全运营中处理`,
+    link: '/security?tab=violations',
+    sourceId: `policy-violation:${row.id}`,
+  };
   await Promise.all(
-    recipients.map((businessId) =>
-      createNotification(db, {
-        businessId,
-        kind: 'policy_violation',
-        title: '内容策略违规',
-        body: `策略「${row.policyName}」已生成违规工单，请在安全运营中处理`,
-        link: '/security?tab=violations',
-        sourceId: `policy-violation:${row.id}`,
-      }),
-    ),
+    (await C.listAlertRecipientBusinessIds(db)).map((businessId) => C.createNotification(db, { businessId, ...notif })),
   );
   return row;
 }
 
-export const listViolationCases = (db: Database, i: { status?: ViolationCaseStatus; limit: number; cursor?: string }) =>
-  C.listKeyset(db, vc, { cursor: i.cursor, limit: i.limit, where: [C.optEq(vc.status, i.status)] });
-
-export const countViolationCasesByStatus = (db: DbHandle, s: ViolationCaseStatus) =>
-  C.countWhere(db, vc, eq(vc.status, s));
-export const countPolicyApprovalsByStatus = (db: DbHandle, s: PolicyApprovalStatus) =>
-  C.countWhere(db, pa, approvalStatusWhere(s));
-export const updateViolationCase = (db: Database, id: string, patch: ViolationCaseUpdate) =>
-  C.updateById(db, vc, id, C.patchFields(patch, { updatedAt: new Date() }));
-
 // ── Tool approval policies ────────────────────────────────────────────────────
 
 export const listToolApprovalPolicies = (db: Database) =>
-  C.listRows(db, tap, { orderBy: [asc(tap.createdAt), asc(tap.id)] });
+  tapC.list(db, { orderBy: C.orderPair(tap.createdAt, tap.id, 'asc') });
+export const createToolApprovalPolicy = (db: Database, input: SH.ToolApprovalPolicyCreate, actor: string) =>
+  tapC.insert(db, { id: newId('toolApprovalPolicy'), ...input, createdBy: actor, updatedBy: actor });
+export const deleteToolApprovalPolicy = (db: Database, id: string) => C.deleteOne(db, tap, eq(tap.id, id));
+export const toolApprovalPolicies = { create: createToolApprovalPolicy, delete: deleteToolApprovalPolicy };
 
+const listEnabledTap = (db: DbHandle, serverId: string, agentId: string | null, extra: (SQL | undefined)[]) =>
+  tapC.list(db, {
+    where: [eq(tap.enabled, true), C.nullOrEq(tap.serverId, serverId), C.nullOrEq(tap.agentId, agentId), ...extra],
+    orderBy: [asc(tap.id)],
+  });
 export const listEnabledToolPoliciesForTool = (
   db: DbHandle,
-  i: {
-    serverId: string;
-    agentId: string | null;
-    toolId: string;
-    method: ToolApprovalMethod;
-    pathTemplate: string;
-  },
+  i: { serverId: string; agentId: string | null; toolId: string; method: SH.ToolApprovalMethod; pathTemplate: string },
 ) =>
-  C.listRows(db, tap, {
-    where: [
-      eq(tap.enabled, true),
-      C.nullOrEq(tap.serverId, i.serverId),
-      C.nullOrEq(tap.agentId, i.agentId),
-      C.nullOrEq(tap.toolId, i.toolId),
-      C.nullOrEq(tap.httpMethod, i.method),
-      C.nullOrEq(tap.pathTemplate, i.pathTemplate),
-    ],
-    orderBy: [asc(tap.id)],
-  });
-
+  listEnabledTap(db, i.serverId, i.agentId, [
+    C.nullOrEq(tap.toolId, i.toolId),
+    C.nullOrEq(tap.httpMethod, i.method),
+    C.nullOrEq(tap.pathTemplate, i.pathTemplate),
+  ]);
 export const listEnabledToolPoliciesForServer = (db: DbHandle, i: { serverId: string; agentId: string | null }) =>
-  C.listRows(db, tap, {
-    where: [
-      eq(tap.enabled, true),
-      C.nullOrEq(tap.serverId, i.serverId),
-      C.nullOrEq(tap.agentId, i.agentId),
-      isNull(tap.toolId),
-      isNull(tap.httpMethod),
-      isNull(tap.pathTemplate),
-    ],
-    orderBy: [asc(tap.id)],
-  });
-
-export const createToolApprovalPolicy = (db: Database, input: ToolApprovalPolicyCreate, actor: string) =>
-  C.insertOne(db, tap, {
-    id: newId('toolApprovalPolicy'),
-    ...input,
-    createdBy: actor,
-    updatedBy: actor,
-  });
+  listEnabledTap(db, i.serverId, i.agentId, [isNull(tap.toolId), isNull(tap.httpMethod), isNull(tap.pathTemplate)]);
 
 export const updateToolApprovalPolicy = (
   db: Database,
   id: string,
-  patch: ToolApprovalPolicyUpdate,
+  patch: SH.ToolApprovalPolicyUpdate,
   actor: string,
   validate?: (cur: ToolApprovalPolicyRow) => Promise<void>,
 ) =>
   db.transaction(async (tx) => {
-    const previous = await C.forUpd(tx, tap, eq(tap.id, id));
+    const previous = await tapC.lock(tx, id);
     if (!previous) return null;
     await validate?.(previous);
-    const updated = await C.updateById(tx, tap, id, {
+    const updated = await tapC.update(tx, id, {
       ...patch,
       updatedBy: actor,
       version: sql`${tap.version} + 1`,
@@ -332,11 +242,5 @@ export const updateToolApprovalPolicy = (
     });
     return updated && { previous, updated };
   });
-
-export const deleteToolApprovalPolicy = (db: Database, id: string) => C.deleteOne(db, tap, eq(tap.id, id));
-export const toolApprovalPolicies = {
-  create: createToolApprovalPolicy,
-  delete: deleteToolApprovalPolicy,
-};
 
 export * from './integrations.js';

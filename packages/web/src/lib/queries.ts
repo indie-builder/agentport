@@ -1,11 +1,10 @@
+export { useRefetchWhenRunEnds, withRunQuestion } from './queries/_factory.js';
 export * from './queries/admin.js';
 export * from './queries/agents.js';
 export * from './queries/channels.js';
 export * from './queries/chat.js';
 export * from './queries/client.js';
 export * from './queries/knowledge-docs.js';
-export * from './queries/knowledge-extra.js';
 export * from './queries/plugins.js';
 export * from './queries/resources.js';
-export { useRefetchWhenRunEnds, withRunQuestion } from './queries/run-questions.js';
 export { clearSessionQueries, logoutAccount, meQuery } from './queries/session.js';

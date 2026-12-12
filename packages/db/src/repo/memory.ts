@@ -1,24 +1,20 @@
-import {
-  INDEX_FILE_NAME,
-  type MemoryChange,
-  type MemoryContentSnapshot,
-  type MemoryReviewDecision,
-  type MemoryReviewProposal,
-  type MemoryReviewSource,
-  type MemoryReviewTarget,
-} from '@agentport/shared';
-import { and, desc, eq, exists, or, type SQL, sql } from 'drizzle-orm';
+import * as SH from '@agentport/shared';
+import { and, eq, exists, getTableColumns, or, type SQL, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
-import { agentRuns, agents, memoryChanges, memoryReviews } from '../schema.js';
+import * as S from '../schema.js';
 import { getAgentVersion } from './agents.js';
-import { countWhere, getById, getOne, insertOne, keysetPage, listKeyset, listRows, updateOne } from './crud.js';
+import * as C from './crud.js';
 import { getDepartmentIdForBusinessId } from './governance.js';
 
-export type MemoryChangeRow = typeof memoryChanges.$inferSelect;
-export type MemoryReviewRow = typeof memoryReviews.$inferSelect;
+const { agentRuns: ar, agents: ag, memoryChanges: mc, memoryReviews: mr } = S;
+const mcCrud = C.entityCrud(mc);
 
+export type MemoryChangeRow = typeof mc.$inferSelect;
+export type MemoryReviewRow = typeof mr.$inferSelect;
+export type MemoryReviewDetail = MemoryReviewRow &
+  Pick<typeof ar.$inferSelect, 'status' | 'error' | 'costUsd' | 'conversationId'> & { runAgentId: string };
 type ChangeFilter = {
   agentId: string;
   kind: 'personal' | 'agent_memory' | 'agent_rule';
@@ -27,153 +23,80 @@ type ChangeFilter = {
   includeIndexChanges?: boolean;
 };
 
-const changeOrder = [desc(memoryChanges.createdAt), desc(memoryChanges.id)];
-
-function changeFilters(o: ChangeFilter): SQL[] {
-  const f: SQL[] = [eq(memoryChanges.agentId, o.agentId), sql`${memoryChanges.target}->>'kind' = ${o.kind}`];
-  if (o.slug !== undefined) f.push(sql`${memoryChanges.target}->>'slug' = ${o.slug}`);
-  if (o.name !== undefined) {
-    const own = sql`${memoryChanges.target}->>'name' = ${o.name}`;
-    f.push(
-      o.includeIndexChanges
-        ? (or(own, sql`${memoryChanges.before}->'index' IS DISTINCT FROM ${memoryChanges.after}->'index'`) as SQL)
-        : own,
-    );
-  }
-  return f;
-}
+const changeFilters = (o: ChangeFilter): (SQL | undefined)[] => [
+  eq(mc.agentId, o.agentId),
+  sql`${mc.target}->>'kind' = ${o.kind}`,
+  o.slug !== undefined ? sql`${mc.target}->>'slug' = ${o.slug}` : undefined,
+  o.name !== undefined
+    ? o.includeIndexChanges
+      ? or(sql`${mc.target}->>'name' = ${o.name}`, sql`${mc.before}->'index' IS DISTINCT FROM ${mc.after}->'index'`)
+      : sql`${mc.target}->>'name' = ${o.name}`
+    : undefined,
+];
 
 export const insertChange = (
   db: DbHandle,
-  input: Omit<typeof memoryChanges.$inferInsert, 'id' | 'state' | 'createdAt'> & { id?: string },
-) =>
-  insertOne(db, memoryChanges, {
-    id: input.id ?? newId('memoryChange'),
-    ...input,
-    state: 'applied',
-  });
-
-export const findChange = (db: Database, id: string) => getById(db, memoryChanges, id);
-
+  input: Omit<typeof mc.$inferInsert, 'id' | 'state' | 'createdAt'> & { id?: string },
+) => mcCrud.insert(db, { id: input.id ?? newId('memoryChange'), ...input, state: 'applied' });
+export const findChange = mcCrud.get;
 export const findChangeByReverses = (db: Database, reversesChangeId: string) =>
-  getOne(db, memoryChanges, eq(memoryChanges.reversesChangeId, reversesChangeId));
-
+  C.getOne(db, mc, eq(mc.reversesChangeId, reversesChangeId));
 export const listPersonalChanges = (db: Database, businessId: string, opts: { cursor?: string; limit: number }) =>
-  listKeyset(db, memoryChanges, {
-    ...opts,
-    where: [eq(memoryChanges.businessId, businessId), sql`${memoryChanges.target}->>'kind' = 'personal'`],
-  });
-
+  mcCrud.page(db, { ...opts, where: [eq(mc.businessId, businessId), sql`${mc.target}->>'kind' = 'personal'`] });
 export const listFilteredChanges = (db: Database, opts: ChangeFilter & { limit: number }) =>
-  listRows(db, memoryChanges, {
-    where: changeFilters(opts),
-    orderBy: changeOrder,
-    limit: opts.limit,
-  });
-
+  mcCrud.list(db, { where: changeFilters(opts), orderBy: C.orderPair(mc.createdAt, mc.id), limit: opts.limit });
 export const listFilteredChangesPage = (
   db: Database,
   opts: ChangeFilter & { limit: number; cursor?: string | undefined },
-) =>
-  listKeyset(db, memoryChanges, {
-    cursor: opts.cursor,
-    limit: opts.limit,
-    where: changeFilters(opts),
-  });
-
-export const countFilteredChanges = (db: Database, opts: ChangeFilter) =>
-  countWhere(db, memoryChanges, ...changeFilters(opts));
+) => mcCrud.page(db, { cursor: opts.cursor, limit: opts.limit, where: changeFilters(opts) });
+export const countFilteredChanges = (db: Database, opts: ChangeFilter) => C.countWhere(db, mc, ...changeFilters(opts));
 
 export async function latestChangeCreatedAtByTarget(db: Database, agentId: string, kind: ChangeFilter['kind']) {
   const rows = await db.execute<{ name: string | null; latest: Date | string }>(sql`
     select entries.name as name, max(entries.created_at) as latest from (
-      select ${memoryChanges.target}->>'name' as name, ${memoryChanges.createdAt} as created_at
-      from ${memoryChanges} where ${memoryChanges.agentId} = ${agentId} and ${memoryChanges.target}->>'kind' = ${kind}
+      select ${mc.target}->>'name' as name, ${mc.createdAt} as created_at
+      from ${mc} where ${mc.agentId} = ${agentId} and ${mc.target}->>'kind' = ${kind}
       union all
-      select ${INDEX_FILE_NAME}::text as name, ${memoryChanges.createdAt} as created_at
-      from ${memoryChanges} where ${memoryChanges.agentId} = ${agentId} and ${memoryChanges.target}->>'kind' = ${kind}
-        and ${memoryChanges.before}->'index' IS DISTINCT FROM ${memoryChanges.after}->'index'
+      select ${SH.INDEX_FILE_NAME}::text as name, ${mc.createdAt} as created_at
+      from ${mc} where ${mc.agentId} = ${agentId} and ${mc.target}->>'kind' = ${kind}
+        and ${mc.before}->'index' IS DISTINCT FROM ${mc.after}->'index'
     ) entries group by entries.name
   `);
-  const latest = new Map<string, Date>();
-  for (const r of rows) {
-    if (r.name !== null) latest.set(r.name, r.latest instanceof Date ? r.latest : new Date(r.latest));
-  }
-  return latest;
+  const entries = rows.flatMap((r) =>
+    r.name === null ? [] : [[r.name, r.latest instanceof Date ? r.latest : new Date(r.latest)] as const],
+  );
+  return new Map(entries);
 }
 
-export const toMemoryChange = (r: MemoryChangeRow): MemoryChange => ({
-  id: r.id,
-  target: r.target,
-  before: r.before,
-  after: r.after,
-  sourceReviewRunId: r.sourceReviewRunId,
-  reversesChangeId: r.reversesChangeId,
-  state: r.state,
+export const toMemoryChange = (r: MemoryChangeRow): SH.MemoryChange => ({
+  ...C.pickCols(r, 'id', 'target', 'before', 'after', 'sourceReviewRunId', 'reversesChangeId', 'state'),
   createdAt: r.createdAt.toISOString(),
 });
 
-const runCols = {
-  status: agentRuns.status,
-  error: agentRuns.error,
-  costUsd: agentRuns.costUsd,
-  runAgentId: agentRuns.agentId,
-  conversationId: agentRuns.conversationId,
-};
-
-const reviewCols = {
-  runId: memoryReviews.runId,
-  businessId: memoryReviews.businessId,
-  modelAgentId: memoryReviews.modelAgentId,
-  requestKey: memoryReviews.requestKey,
-  requestHash: memoryReviews.requestHash,
-  target: memoryReviews.target,
-  sources: memoryReviews.sources,
-  instruction: memoryReviews.instruction,
-  before: memoryReviews.before,
-  proposal: memoryReviews.proposal,
-  decision: memoryReviews.decision,
-  appliedChangeId: memoryReviews.appliedChangeId,
-  createdAt: memoryReviews.createdAt,
-};
-
-export type MemoryReviewDetail = MemoryReviewRow & {
-  status: (typeof agentRuns.$inferSelect)['status'];
-  error: string | null;
-  costUsd: string | null;
-  runAgentId: string;
-  conversationId: string;
+const reviewDetailCols = {
+  ...getTableColumns(mr),
+  ...C.pickCols(ar, 'status', 'error', 'costUsd', 'conversationId'),
+  runAgentId: ar.agentId,
 };
 
 export async function createReviewWithRun(
   db: Database,
-  input: {
-    businessId: string;
-    modelAgentId: string;
-    requestKey: string;
-    requestHash: string;
-    target: MemoryReviewTarget;
-    sources: MemoryReviewSource[];
+  input: Omit<typeof mr.$inferInsert, 'runId' | 'proposal' | 'decision' | 'appliedChangeId' | 'createdAt'> & {
     instruction: string;
-    before: MemoryContentSnapshot;
     agentVersion: number | null;
   },
 ) {
   const src = input.sources[0];
   if (!src) throw new Error('memory review needs at least one source');
   return db.transaction(async (tx) => {
-    const [agent] = await tx
-      .select({ model: agents.model })
-      .from(agents)
-      .where(eq(agents.id, input.modelAgentId))
-      .limit(1);
-    if (!agent) throw new Error('memory review model agent not found');
+    const model = await C.val(tx, ag, ag.model, eq(ag.id, input.modelAgentId));
+    if (model === null) throw new Error('memory review model agent not found');
     const def =
       input.agentVersion === null
         ? null
         : ((await getAgentVersion(tx, input.modelAgentId, input.agentVersion))?.definition ?? null);
     const runId = newId('run');
-    await tx.insert(agentRuns).values({
+    await tx.insert(ar).values({
       id: runId,
       conversationId: src.conversationId,
       agentId: input.modelAgentId,
@@ -182,108 +105,88 @@ export async function createReviewWithRun(
       subjectKind: 'user',
       initiatedBy: input.businessId,
       agentVersion: input.agentVersion,
-      model: def?.agent.model ?? agent.model,
+      model: def?.agent.model ?? model,
       departmentId: await getDepartmentIdForBusinessId(tx, input.businessId),
     });
     const { agentVersion: _, ...review } = input;
-    return insertOne(tx, memoryReviews, { ...review, runId });
+    return C.insertOne(tx, mr, { ...review, runId });
   });
 }
 
-export const findReview = (db: Database, runId: string) => getOne(db, memoryReviews, eq(memoryReviews.runId, runId));
-
+export const findReview = (db: Database, runId: string) => C.getOne(db, mr, eq(mr.runId, runId));
 export const findReviewByRequest = (db: Database, businessId: string, requestKey: string) =>
-  getOne(db, memoryReviews, eq(memoryReviews.businessId, businessId), eq(memoryReviews.requestKey, requestKey));
+  C.getOne(db, mr, eq(mr.businessId, businessId), eq(mr.requestKey, requestKey));
 
-export async function findReviewForUser(
+export const findReviewForUser = async (
   db: Database,
   businessId: string,
   runId: string,
-): Promise<MemoryReviewDetail | null> {
-  const [row] = await db
-    .select({ ...reviewCols, ...runCols })
-    .from(memoryReviews)
-    .innerJoin(agentRuns, eq(agentRuns.id, memoryReviews.runId))
-    .where(and(eq(memoryReviews.businessId, businessId), eq(memoryReviews.runId, runId)))
-    .limit(1);
-  return row ?? null;
-}
+): Promise<MemoryReviewDetail | null> =>
+  C.first(
+    await db
+      .select(reviewDetailCols)
+      .from(mr)
+      .innerJoin(ar, eq(ar.id, mr.runId))
+      .where(and(eq(mr.businessId, businessId), eq(mr.runId, runId)))
+      .limit(1),
+  );
 
 export async function listReviewsForUser(
   db: Database,
   businessId: string,
   opts: { limit: number; cursor?: string; conversationId?: string; agentId?: string },
 ) {
+  const agentMatch =
+    opts.agentId !== undefined
+      ? or(eq(ar.agentId, opts.agentId), sql`${mr.target}->>'agentId' = ${opts.agentId}`)
+      : undefined;
   const run = db
-    .select({ id: agentRuns.id })
-    .from(agentRuns)
-    .where(
-      and(
-        eq(agentRuns.id, memoryReviews.runId),
-        opts.conversationId !== undefined ? eq(agentRuns.conversationId, opts.conversationId) : undefined,
-        opts.agentId !== undefined
-          ? or(eq(agentRuns.agentId, opts.agentId), sql`${memoryReviews.target}->>'agentId' = ${opts.agentId}`)
-          : undefined,
-      ),
-    );
-  const page = await keysetPage(db, {
-    table: memoryReviews,
-    id: memoryReviews.runId,
-    column: memoryReviews.createdAt,
+    .select({ id: ar.id })
+    .from(ar)
+    .where(and(eq(ar.id, mr.runId), C.optEq(ar.conversationId, opts.conversationId), agentMatch));
+  const hasFilter = opts.conversationId !== undefined || opts.agentId !== undefined;
+  const page = await C.keysetPage(db, {
+    table: mr,
+    id: mr.runId,
+    column: mr.createdAt,
     cursor: opts.cursor,
     limit: opts.limit,
-    where: [
-      eq(memoryReviews.businessId, businessId),
-      opts.conversationId === undefined && opts.agentId === undefined ? undefined : exists(run),
-    ],
+    where: [eq(mr.businessId, businessId), hasFilter ? exists(run) : undefined],
     load: ({ where, limit }) =>
       db
-        .select({ id: memoryReviews.runId, ...reviewCols, ...runCols })
-        .from(memoryReviews)
-        .innerJoin(agentRuns, eq(agentRuns.id, memoryReviews.runId))
+        .select({ id: mr.runId, ...reviewDetailCols })
+        .from(mr)
+        .innerJoin(ar, eq(ar.id, mr.runId))
         .where(where)
-        .orderBy(desc(memoryReviews.createdAt), desc(memoryReviews.runId))
+        .orderBy(...C.orderPair(mr.createdAt, mr.runId))
         .limit(limit),
   });
   return page && { items: page.items.map(({ id: _, ...row }) => row), nextCursor: page.nextCursor };
 }
 
-export function rejectReviewIfRunNotActive(db: Database, runId: string) {
-  return db.transaction(async (tx) => {
-    const [run] = await tx
-      .select({ status: agentRuns.status })
-      .from(agentRuns)
-      .where(eq(agentRuns.id, runId))
-      .limit(1)
-      .for('update');
-    const [review] = await tx
-      .select({ decision: memoryReviews.decision })
-      .from(memoryReviews)
-      .where(eq(memoryReviews.runId, runId))
-      .limit(1)
-      .for('update');
+export const rejectReviewIfRunNotActive = (db: Database, runId: string) =>
+  db.transaction(async (tx) => {
+    const [run, review] = [await C.forUpd(tx, ar, eq(ar.id, runId)), await C.forUpd(tx, mr, eq(mr.runId, runId))];
     if (!review) return 'missing' as const;
-    if (review.decision === 'applied') return 'applied' as const;
-    if (review.decision === 'rejected') return 'already_rejected' as const;
+    if (review.decision !== 'pending')
+      return review.decision === 'applied' ? ('applied' as const) : ('already_rejected' as const);
     if (run?.status === 'queued' || run?.status === 'running') return 'run_active' as const;
-    await tx.update(memoryReviews).set({ decision: 'rejected' }).where(eq(memoryReviews.runId, runId));
+    await tx.update(mr).set({ decision: 'rejected' }).where(eq(mr.runId, runId));
     return 'rejected' as const;
   });
-}
 
 export const updateReviewDecisionIfPending = (
   db: DbHandle,
   runId: string,
-  decision: Exclude<MemoryReviewDecision, 'pending'>,
+  decision: Exclude<SH.MemoryReviewDecision, 'pending'>,
   appliedChangeId?: string | null,
 ) =>
-  updateOne(
+  C.updateOne(
     db,
-    memoryReviews,
+    mr,
     { decision, ...(appliedChangeId !== undefined ? { appliedChangeId } : {}) },
-    eq(memoryReviews.runId, runId),
-    eq(memoryReviews.decision, 'pending'),
+    eq(mr.runId, runId),
+    eq(mr.decision, 'pending'),
   );
-
-export const updateReviewProposal = (db: Database, runId: string, proposal: MemoryReviewProposal | null) =>
-  updateOne(db, memoryReviews, { proposal }, eq(memoryReviews.runId, runId));
+export const updateReviewProposal = (db: Database, runId: string, proposal: SH.MemoryReviewProposal | null) =>
+  C.updateOne(db, mr, { proposal }, eq(mr.runId, runId));

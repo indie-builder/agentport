@@ -36,38 +36,30 @@ export const searchRouter = os.router({
       const groups = await Promise.all([
         hasPermission(c, 'agents.read')
           ? repo.agents
-              .listAgents(c.db, accessFilter(c, 'agents.read'), undefined, {
-                q,
-                limit,
-                enabled: true,
-              })
-              .then((rows): SearchItem[] =>
+              .listAgents(c.db, accessFilter(c, 'agents.read'), undefined, { q, limit, enabled: true })
+              .then((rows) =>
                 rows.map((r) => ({
-                  kind: 'agent',
+                  kind: 'agent' as const,
                   id: r.id,
                   title: r.name,
-                  subtitle: r.tags.length === 0 ? r.role : `${r.role} · ${r.tags.join(' / ')}`,
+                  subtitle: r.tags.length ? `${r.role} · ${r.tags.join(' / ')}` : r.role,
                 })),
               )
           : [],
         canConv
           ? repo.chat
-              .searchConversations(c.db, {
-                q,
-                limit,
-                access: accessFilter(c, 'conversations.read'),
-              })
-              .then(({ items }): SearchItem[] =>
+              .searchConversations(c.db, { q, limit, access: accessFilter(c, 'conversations.read') })
+              .then(({ items }) =>
                 items.map((r) => ({
-                  kind: 'conversation',
+                  kind: 'conversation' as const,
                   id: r.id,
                   title: r.title || '未命名会话',
                   subtitle: r.agentName,
-                  updatedAt: r.updatedAt.toISOString(),
+                  updatedAt: r.updatedAt,
                 })),
               )
           : [],
-        ...RESOURCES.map(async ([perm, resKind, kind, fn]): Promise<SearchItem[]> => {
+        ...RESOURCES.map(async ([perm, resKind, kind, fn]) => {
           if (!hasPermission(c, perm)) return [];
           const access = await resourceAccessFilter(c, perm, resKind, 'read');
           return (await fn(c.db, access, q, limit)).map((r) => ({
@@ -78,17 +70,17 @@ export const searchRouter = os.router({
           }));
         }),
         canConv
-          ? collectPersonalOutputs(c, { q, limit }).then(({ items }): SearchItem[] =>
-              items.map((x) => ({
-                kind: 'output',
-                id: `${x.conversationId}:${x.runId}:${x.path}`,
-                title: x.path.split('/').at(-1) ?? x.path,
-                subtitle: x.conversationTitle,
-                updatedAt: x.createdAt,
-                conversationId: x.conversationId,
-                agentId: x.agentId,
-                runId: x.runId,
-                path: x.path,
+          ? collectPersonalOutputs(c, { q, limit }).then(({ items }) =>
+              items.map(({ conversationId, conversationTitle, agentId, runId, path, createdAt }) => ({
+                kind: 'output' as const,
+                id: `${conversationId}:${runId}:${path}`,
+                title: path.split('/').at(-1) ?? path,
+                subtitle: conversationTitle,
+                updatedAt: createdAt,
+                conversationId,
+                agentId,
+                runId,
+                path,
               })),
             )
           : [],

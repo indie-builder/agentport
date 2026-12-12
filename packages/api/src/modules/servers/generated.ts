@@ -1,19 +1,20 @@
 import { AppError, createConcurrencyLimit, readCappedText } from '@agentport/core';
 import { assertServerEndpoint } from '@agentport/core/net-guard';
 import type { ApiTool } from '@agentport/shared';
-import type { CallToolResult } from '@modelcontextprotocol/server';
-import { fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { type CallToolResult, fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
 
+import { errText, textResult, watchRunActive } from '../mcp-kit.js';
 import type { createApprovalEvaluator } from '../runs/approval-policy.js';
 
 const execution = createConcurrencyLimit(4);
-const MAX_PENDING_EXECUTIONS = 8;
+const [MAX_PENDING, MAX_BODY] = [8, 1_048_576];
 const runMcpExecution = <T>(task: () => Promise<T>): Promise<T> =>
-  execution.pendingCount >= MAX_PENDING_EXECUTIONS
+  execution.pendingCount >= MAX_PENDING
     ? Promise.reject(new AppError('SERVICE_UNAVAILABLE', '工具执行队列已满，请稍后重试'))
     : execution(task);
 
-type ApprovalEvaluation = Pick<
+type ApprovalEval = Pick<
   Awaited<ReturnType<ReturnType<typeof createApprovalEvaluator>>>,
   'effectiveMode' | 'baseline' | 'approved' | 'decisionHash' | 'matchedRuleIds'
 > & { approval?: { deniedAt: Date | null } | null };
@@ -25,26 +26,19 @@ export interface GeneratedServerInput {
   baseUrl: string;
   headers: Record<string, string>;
   tools: ApiTool[];
-  evaluateApproval?: (tool: ApiTool, baseUrl: string) => Promise<ApprovalEvaluation>;
+  evaluateApproval?: (tool: ApiTool, baseUrl: string) => Promise<ApprovalEval>;
   recheckApproval?: (tool: ApiTool, baseUrl: string) => Promise<CallToolResult | string | null>;
   isRunActive?: () => Promise<boolean>;
-  onApprovalRequired?: (toolName: string, args: Record<string, unknown>, decision: ApprovalEvaluation) => Promise<void>;
+  onApprovalRequired?: (toolName: string, args: Record<string, unknown>, decision: ApprovalEval) => Promise<void>;
   onDenied?: (toolName: string, args: Record<string, unknown>, matchedRuleIds?: readonly string[]) => Promise<void>;
   checkOutbound?: (
     toolName: string,
     args: Record<string, unknown>,
   ) => Promise<{ blocked: boolean; args: Record<string, unknown> }>;
 }
-
-const errResult = (text: string): CallToolResult => ({
-  isError: true,
-  content: [{ type: 'text', text }],
-});
-const cancelledResult = (n: string) =>
-  errResult(`调用已取消：${n}。运行已结束或请求已断开；已发送的上游请求可能仍在处理。`);
-const policyDeniedResult = (n: string) => errResult(`禁止调用：${n}。该工具被策略禁止调用，请联系管理员。`);
-
-const paramString = (v: unknown): string =>
+const cancelled = (n: string) => errText(`调用已取消：${n}。运行已结束或请求已断开；已发送的上游请求可能仍在处理。`);
+const denied = (n: string) => errText(`禁止调用：${n}。该工具被策略禁止调用，请联系管理员。`);
+const paramStr = (v: unknown) =>
   typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint'
     ? String(v)
     : (JSON.stringify(v) ?? '');
@@ -55,173 +49,142 @@ function fillPath(template: string, args: Record<string, unknown>) {
   const path = template.replace(/\{([^{}]+)\}/g, (_m, key: string) => {
     const val = rest[key];
     delete rest[key];
-    const text = val === undefined ? '' : paramString(val);
+    const text = val === undefined ? '' : paramStr(val);
     // encodeURIComponent 不转义点号，`..` 会被 URL 归一化后跳出工具声明的路径段。
-    if (text === '.' || text === '..') {
-      invalid ??= key;
-      return '';
-    }
+    if (text === '.' || text === '..') return ((invalid ??= key), '');
     return encodeURIComponent(text);
   });
   return invalid === undefined ? { ok: true as const, path, rest } : { ok: false as const, param: invalid };
 }
-
 async function callUpstream(
   tool: ApiTool,
-  input: GeneratedServerInput,
+  inp: GeneratedServerInput,
   args: Record<string, unknown>,
-  signal: AbortSignal,
-  recheckApproval: (() => Promise<CallToolResult | null>) | undefined,
+  sig: AbortSignal,
+  isCancelled: () => Promise<boolean>,
+  recheck: (() => Promise<CallToolResult | null>) | undefined,
 ): Promise<CallToolResult> {
   if (tool.paramsIn === 'body' && (tool.method === 'GET' || tool.method === 'DELETE'))
-    return errResult(`${tool.method} 工具「${tool.name}」不能使用 body 参数；请改为 query`);
+    return errText(`${tool.method} 工具「${tool.name}」不能使用 body 参数；请改为 query`);
   const filled = fillPath(tool.pathTemplate, args);
-  if (!filled.ok) return errResult(`${tool.method} 工具「${tool.name}」的参数 ${filled.param} 不能是 "." 或 ".."`);
+  if (!filled.ok) return errText(`${tool.method} 工具「${tool.name}」的参数 ${filled.param} 不能是 "." 或 ".."`);
   const url = new URL(
-    input.baseUrl.replace(/\/+$/, '') + (filled.path.startsWith('/') ? filled.path : `/${filled.path}`),
+    inp.baseUrl.replace(/\/+$/, '') + (filled.path.startsWith('/') ? filled.path : `/${filled.path}`),
   );
-  await assertServerEndpoint(url.toString(), {
-    nodeEnv: input.nodeEnv,
-    allowlist: input.privateHostAllowlist,
-  });
-  if (signal.aborted || (input.isRunActive && !(await input.isRunActive()))) return cancelledResult(tool.name);
-
-  const headers: Record<string, string> = { ...input.headers };
+  await assertServerEndpoint(url.toString(), { nodeEnv: inp.nodeEnv, allowlist: inp.privateHostAllowlist });
+  if (await isCancelled()) return cancelled(tool.name);
+  const headers: Record<string, string> = { ...inp.headers };
   const init: RequestInit = { method: tool.method, headers };
   if (tool.paramsIn === 'query') {
-    for (const [k, v] of Object.entries(filled.rest)) {
-      if (v !== undefined && v !== null) url.searchParams.set(k, paramString(v));
-    }
+    for (const [k, v] of Object.entries(filled.rest)) if (v != null) url.searchParams.set(k, paramStr(v));
   } else if (tool.method !== 'GET' && tool.method !== 'DELETE') {
     init.body = JSON.stringify(filled.rest);
     headers['content-type'] = 'application/json';
   }
-
   return runMcpExecution(async () => {
-    if (signal.aborted || (input.isRunActive && !(await input.isRunActive())) || signal.aborted)
-      return cancelledResult(tool.name);
-    const blocked = await recheckApproval?.();
+    if (await isCancelled()) return cancelled(tool.name);
+    const blocked = await recheck?.();
     if (blocked) return blocked;
-    if ((input.isRunActive && !(await input.isRunActive())) || signal.aborted) return cancelledResult(tool.name);
-    const runAbort = new AbortController();
-    const stopCheck =
-      input.isRunActive &&
-      (() => {
-        const isActive = input.isRunActive;
-        let checking = false;
-        const timer = setInterval(() => {
-          if (checking || runAbort.signal.aborted || signal.aborted) return;
-          checking = true;
-          void isActive()
-            .then((active) => {
-              if (!active) runAbort.abort();
-            })
-            .catch(() => runAbort.abort())
-            .finally(() => {
-              checking = false;
-            });
-        }, 50);
-        timer.unref?.();
-        return () => clearInterval(timer);
-      })();
+    if (await isCancelled()) return cancelled(tool.name);
+    const watch = watchRunActive(sig, inp.isRunActive);
+    const aborted = () => sig.aborted || watch.signal.aborted;
     try {
-      const res = await fetch(url, {
-        ...init,
-        redirect: 'error',
-        signal: AbortSignal.any([signal, runAbort.signal, AbortSignal.timeout(30_000)]),
-      });
-      if (signal.aborted || runAbort.signal.aborted) return cancelledResult(tool.name);
-      const MAX_BODY = 1_048_576;
+      const fetchSig = AbortSignal.any([sig, watch.signal, AbortSignal.timeout(30_000)]);
+      const res = await fetch(url, { ...init, redirect: 'error', signal: fetchSig });
+      if (aborted()) return cancelled(tool.name);
       let truncated = false;
-      let text = await readCappedText(res, MAX_BODY, 'generated tool response', {
-        truncate: true,
-        onTruncated: () => {
-          truncated = true;
-        },
-      });
+      const cap = { truncate: true, onTruncated: () => (truncated = true) };
+      let text = await readCappedText(res, MAX_BODY, 'generated tool response', cap);
       if (truncated) text = `${text}\n…[truncated at ${MAX_BODY} chars]`;
-      if (signal.aborted || runAbort.signal.aborted) return cancelledResult(tool.name);
-      return res.ok ? { content: [{ type: 'text', text }] } : errResult(`upstream ${res.status}: ${text}`);
+      if (aborted()) return cancelled(tool.name);
+      return res.ok ? textResult(text) : errText(`upstream ${res.status}: ${text}`);
     } catch (err) {
-      if (signal.aborted || runAbort.signal.aborted) return cancelledResult(tool.name);
+      if (aborted()) return cancelled(tool.name);
       throw err;
     } finally {
-      stopCheck?.();
+      watch.stop();
     }
   });
 }
-
+async function runToolCall(tool: ApiTool, inp: GeneratedServerInput, args: Record<string, unknown>, sig: AbortSignal) {
+  const isCancelled = async () =>
+    sig.aborted || (inp.isRunActive !== undefined && !(await inp.isRunActive())) || sig.aborted;
+  if (await isCancelled()) return cancelled(tool.name);
+  const gate = async (dec?: ApprovalEval) => {
+    const mode = dec?.effectiveMode ?? tool.approvalMode;
+    if (mode === 'allow') return null;
+    if (mode === 'deny') {
+      await inp.onDenied?.(tool.name, args, dec?.matchedRuleIds);
+      return denied(tool.name);
+    }
+    if (dec?.approved) return null;
+    if (await isCancelled()) return cancelled(tool.name);
+    if (dec?.approval?.deniedAt != null) return errText(`已拒绝：${tool.name}。用户拒绝了本次调用。`);
+    if (dec !== undefined) await inp.onApprovalRequired?.(tool.name, args, dec);
+    return errText(`需要批准：${tool.name}。请在运行详情页批准后重试。`);
+  };
+  const { evaluateApproval } = inp;
+  const dec = await evaluateApproval?.(tool, inp.baseUrl);
+  const blocked = await gate(dec);
+  if (blocked) return blocked;
+  const checked = inp.checkOutbound ? await inp.checkOutbound(tool.name, args) : { blocked: false, args };
+  if (checked.blocked) return denied(tool.name);
+  const recheck =
+    evaluateApproval || inp.recheckApproval
+      ? async (): Promise<CallToolResult | null> => {
+          if (evaluateApproval) {
+            const cur = await evaluateApproval(tool, inp.baseUrl);
+            if (cur?.decisionHash !== dec?.decisionHash)
+              return cur.effectiveMode === 'deny' ? gate(cur) : errText('工具审批判定已变更，调用未执行。');
+            const g = await gate(cur);
+            if (g) return g;
+          }
+          if (!inp.recheckApproval) return null;
+          const custom = await inp.recheckApproval(tool, inp.baseUrl);
+          return typeof custom === 'string' ? errText(custom) : custom;
+        }
+      : undefined;
+  const result = await callUpstream(tool, inp, checked.args, sig, isCancelled, recheck);
+  if (!tool.outputSchema || result.isError) return result;
+  const text = result.content?.find((item) => item.type === 'text')?.text ?? '';
+  try {
+    // MCP SDK 要求声明 outputSchema 的工具必须返回 structuredContent，否则整次调用被判失败。
+    return { ...result, structuredContent: JSON.parse(text) };
+  } catch (err) {
+    return errText(`上游返回非 JSON，无法满足 outputSchema：${err instanceof Error ? err.message : '解析失败'}`);
+  }
+}
 export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
   const server = new McpServer({ name: input.name, version: '1.0.0' });
+  const toSchema = (s: Record<string, unknown>) =>
+    fromJsonSchema<Record<string, unknown>>(s as Parameters<typeof fromJsonSchema>[0]);
   for (const tool of input.tools) {
     if (!tool.enabled) continue;
-    const inputSchema = fromJsonSchema<Record<string, unknown>>(
-      tool.inputSchema as Parameters<typeof fromJsonSchema>[0],
-    );
-    const outputSchema = tool.outputSchema
-      ? fromJsonSchema<Record<string, unknown>>(tool.outputSchema as Parameters<typeof fromJsonSchema>[0])
-      : undefined;
-    server.registerTool(
-      tool.name,
-      {
-        description: tool.description || `${tool.method} ${tool.pathTemplate}`,
-        inputSchema,
-        ...(outputSchema ? { outputSchema } : {}),
-      },
-      async (args, ctx) => {
-        const signal = ctx.mcpReq.signal;
-        if (signal.aborted || (input.isRunActive && !(await input.isRunActive()))) return cancelledResult(tool.name);
-        const approvalGate = async (decision?: ApprovalEvaluation) => {
-          const mode = decision?.effectiveMode ?? tool.approvalMode;
-          if (mode === 'allow') return null;
-          if (mode === 'deny') {
-            await input.onDenied?.(tool.name, args, decision?.matchedRuleIds);
-            return policyDeniedResult(tool.name);
-          }
-          if (decision?.approved) return null;
-          if (signal.aborted || (input.isRunActive && !(await input.isRunActive())) || signal.aborted)
-            return cancelledResult(tool.name);
-          if (decision?.approval?.deniedAt != null) return errResult(`已拒绝：${tool.name}。用户拒绝了本次调用。`);
-          if (decision !== undefined) await input.onApprovalRequired?.(tool.name, args, decision);
-          return errResult(`需要批准：${tool.name}。请在运行详情页批准后重试。`);
-        };
-        const { evaluateApproval } = input;
-        const decision = await evaluateApproval?.(tool, input.baseUrl);
-        const blocked = await approvalGate(decision);
-        if (blocked) return blocked;
-        const checked = input.checkOutbound ? await input.checkOutbound(tool.name, args) : { blocked: false, args };
-        if (checked.blocked) return policyDeniedResult(tool.name);
-        const recheck =
-          evaluateApproval || input.recheckApproval
-            ? async (): Promise<CallToolResult | null> => {
-                if (evaluateApproval) {
-                  const current = await evaluateApproval(tool, input.baseUrl);
-                  if (current?.decisionHash !== decision?.decisionHash) {
-                    return current.effectiveMode === 'deny'
-                      ? approvalGate(current)
-                      : errResult('工具审批判定已变更，调用未执行。');
-                  }
-                  const gate = await approvalGate(current);
-                  if (gate) return gate;
-                }
-                if (!input.recheckApproval) return null;
-                const custom = await input.recheckApproval(tool, input.baseUrl);
-                return typeof custom === 'string' ? errResult(custom) : custom;
-              }
-            : undefined;
-        const result = await callUpstream(tool, input, checked.args, signal, recheck);
-        if (!tool.outputSchema || result.isError) return result;
-        const text = result.content?.find((item) => item.type === 'text')?.text ?? '';
-        try {
-          // MCP SDK 要求声明 outputSchema 的工具必须返回 structuredContent，否则整次调用被判失败。
-          return { ...result, structuredContent: JSON.parse(text) };
-        } catch (err) {
-          return errResult(
-            `上游返回非 JSON，无法满足 outputSchema：${err instanceof Error ? err.message : '解析失败'}`,
-          );
-        }
-      },
-    );
+    const cfg = {
+      description: tool.description || `${tool.method} ${tool.pathTemplate}`,
+      inputSchema: toSchema(tool.inputSchema),
+      ...(tool.outputSchema && { outputSchema: toSchema(tool.outputSchema) }),
+    };
+    server.registerTool(tool.name, cfg, (args, ctx) => runToolCall(tool, input, args, ctx.mcpReq.signal));
   }
   return server;
+}
+export async function invokeGeneratedInMemory(
+  input: GeneratedServerInput,
+  clientName: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  timeout = 35_000,
+) {
+  const built = buildGeneratedServer(input);
+  const [cs, ss] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: clientName, version: '0.1.0' });
+  try {
+    await built.connect(ss);
+    await client.connect(cs);
+    return await client.callTool({ name: toolName, arguments: args }, { timeout });
+  } finally {
+    await client.close().catch(() => undefined);
+    await built.close().catch(() => undefined);
+  }
 }

@@ -73,10 +73,11 @@ const VARIANT_SCALE: Record<Variant, EmptyScale> = {
   clear: 'section',
   idle: 'panel',
 };
-const VARIANT_ICON: Partial<Record<Variant, LucideIcon>> = {
-  filter: SearchX,
-  clear: Check,
-  permission: Lock,
+const VARIANT_ICON: Partial<Record<Variant, LucideIcon>> = { filter: SearchX, clear: Check, permission: Lock };
+const SCALE_CLS: Record<Exclude<EmptyScale, 'inline'>, string> = {
+  page: 'min-h-[360px] flex-1 px-6 py-12',
+  section: 'min-h-[220px] px-6 py-12',
+  panel: 'px-5 py-10',
 };
 
 export function ActiveFilterChips({
@@ -143,23 +144,18 @@ export function EmptyState({
   className?: string | undefined;
 }) {
   const resolvedScale = scale ?? VARIANT_SCALE[variant];
+  const inline = resolvedScale === 'inline';
   const Icon = specimen ? SPECIMEN_ICON[specimen] : VARIANT_ICON[variant];
   const resolvedIcon = icon ?? (Icon ? <Icon aria-hidden="true" /> : null);
-  const actions = (action || secondaryAction) && (
+  return (
     <div
-      className={cn('flex flex-wrap items-center justify-center gap-2', resolvedScale === 'inline' ? 'mt-2' : 'mt-4')}
+      className={cn(
+        'flex flex-col items-center justify-center text-center',
+        inline ? 'gap-1.5 px-4 py-6' : SCALE_CLS[resolvedScale],
+        className,
+      )}
     >
-      {action}
-      {secondaryAction}
-    </div>
-  );
-  const chips = activeFilters && (
-    <ActiveFilterChips filters={activeFilters} className="mt-3 max-w-[440px] justify-center" />
-  );
-
-  if (resolvedScale === 'inline') {
-    return (
-      <div className={cn('flex flex-col items-center justify-center gap-1.5 px-4 py-6 text-center', className)}>
+      {inline ? (
         <div className="flex items-center justify-center gap-2 text-sm font-medium text-fg">
           {resolvedIcon && (
             <span
@@ -174,47 +170,41 @@ export function EmptyState({
           )}
           <span>{title}</span>
         </div>
-        {description && <div className="max-w-[360px] text-xs text-muted-foreground">{description}</div>}
-        {chips}
-        {actions}
-        {footer && <div className="mt-2 text-xs text-muted-foreground">{footer}</div>}
-      </div>
-    );
-  }
-  return (
-    <div
-      className={cn(
-        'flex flex-col items-center justify-center text-center',
-        resolvedScale === 'page'
-          ? 'min-h-[360px] flex-1 px-6 py-12'
-          : resolvedScale === 'section'
-            ? 'min-h-[220px] px-6 py-12'
-            : 'px-5 py-10',
-        className,
-      )}
-    >
-      {illustration ? (
-        <div className="mb-4">{illustration}</div>
       ) : (
-        resolvedIcon && (
-          <div
-            aria-hidden="true"
-            className={cn(
-              'mb-3 flex size-9 items-center justify-center rounded-popover [&_svg]:size-4',
-              variant === 'clear'
-                ? 'bg-success-soft text-success'
-                : 'border border-line bg-surface text-muted-foreground shadow-xs',
-            )}
-          >
-            {resolvedIcon}
-          </div>
-        )
+        <>
+          {illustration ? (
+            <div className="mb-4">{illustration}</div>
+          ) : (
+            resolvedIcon && (
+              <div
+                aria-hidden="true"
+                className={cn(
+                  'mb-3 flex size-9 items-center justify-center rounded-popover [&_svg]:size-4',
+                  variant === 'clear'
+                    ? 'bg-success-soft text-success'
+                    : 'border border-line bg-surface text-muted-foreground shadow-xs',
+                )}
+              >
+                {resolvedIcon}
+              </div>
+            )
+          )}
+          <div className="text-base font-medium text-fg">{title}</div>
+        </>
       )}
-      <div className="text-base font-medium text-fg">{title}</div>
-      {description && <div className="mt-1 max-w-[360px] text-sm text-muted-foreground">{description}</div>}
-      {chips}
-      {actions}
-      {footer && <div className="mt-3 text-xs text-muted-foreground">{footer}</div>}
+      {description && (
+        <div className={cn('max-w-[360px] text-muted-foreground', inline ? 'text-xs' : 'mt-1 text-sm')}>
+          {description}
+        </div>
+      )}
+      {activeFilters && <ActiveFilterChips filters={activeFilters} className="mt-3 max-w-[440px] justify-center" />}
+      {(action || secondaryAction) && (
+        <div className={cn('flex flex-wrap items-center justify-center gap-2', inline ? 'mt-2' : 'mt-4')}>
+          {action}
+          {secondaryAction}
+        </div>
+      )}
+      {footer && <div className={cn('text-xs text-muted-foreground', inline ? 'mt-2' : 'mt-3')}>{footer}</div>}
     </div>
   );
 }

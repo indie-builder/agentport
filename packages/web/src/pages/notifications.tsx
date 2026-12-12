@@ -34,17 +34,15 @@ export function NotificationsPage() {
   const unreadOnly = useSearch({ from: '/_shell/notifications' }).filter === 'unread';
   const navigate = useNavigate({ from: '/notifications' });
   const nav = useNavigate();
-  const q = useNotifications(unreadOnly);
-  const markRead = useMarkNotificationRead();
-  const markAll = useMarkAllNotificationsRead();
+  const [q, markRead, markAll] = [
+    useNotifications(unreadOnly),
+    useMarkNotificationRead(),
+    useMarkAllNotificationsRead(),
+  ];
   const items = q.data?.items ?? [];
   const unreadCount = q.data?.unreadCount ?? 0;
   const setFilter = (f: 'all' | 'unread') =>
-    void navigate({
-      to: '/notifications',
-      search: f === 'unread' ? { filter: 'unread' } : {},
-      replace: true,
-    });
+    void navigate({ to: '/notifications', search: f === 'unread' ? { filter: 'unread' } : {}, replace: true });
 
   return (
     <Page>

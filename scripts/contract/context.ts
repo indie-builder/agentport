@@ -1,507 +1,418 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative } from 'node:path';
 
-import { parse, type ParseResult } from '@babel/parser';
-import traverse, { type Binding, type NodePath, type TraverseOptions, type Visitor } from '@babel/traverse';
-import {
-  type Comment,
-  type Node as OxcNode,
-  type ParseResult as OxcParseResult,
-  parseSync,
-  Visitor as OxcVisitor,
-} from 'oxc-parser';
+import { type Comment, type Node as AstNode, parseSync, type Program, Visitor, type VisitorObject } from 'oxc-parser';
 
-import {
-  type AstNode,
-  importedBinding,
-  isInTypePosition,
-  isMember,
-  isUnboundGlobalOrMember,
-  nameOf,
-  type ParsedModule,
-  stringLiteral,
-  unwrapExpression,
-  unwrapNodePath,
-} from './ast-utils.js';
-import { findCycles } from './cycles.js';
-
+export type { AstNode };
+type N = AstNode | null | undefined;
+type Id = Extract<AstNode, { type: 'Identifier' }>;
+export type Scope = { p: Scope | null; map: Map<string, Binding> };
+export type Binding = { id: AstNode; sc: Scope; k: string; mut?: boolean; d: AstNode; src: string; imp: string };
+export type PackageRef = { source: string; path: string[] };
 export type ModuleImport = { specifier: string; line: number; isTypeOnly: boolean; isDynamic: boolean };
 export type RuleModule = { rules: readonly string[]; run: (ctx: ContractContext) => void };
+export type WalkCtx = { sc: Scope; inType: boolean; isRef: boolean; p: AstNode | null; gp: AstNode | null };
+type ExpHit = { file: string; b: Binding } | null;
+type ImpMatch = readonly string[] | ((s: string, i: ModuleImport, dp: string) => boolean);
+type ImpOpt = { valueOnly?: boolean; named?: string; skip?: (dp: string) => boolean };
+type ImportRow = readonly [string, readonly string[], ImpMatch, string, ImpOpt?];
+type RegOpt = { stripped?: boolean; filter?: (dp: string, s: string) => boolean };
+type RegexRow = readonly [string, readonly string[], RegExp, string | ((m: RegExpExecArray) => string), RegOpt?];
 
-type SplitKey<S extends string> = S extends `${infer L}|${infer R}` ? L | SplitKey<R> : S;
-type VisitNode<N extends AstNode> =
-  ((path: NodePath<N>) => void) | { enter?: (path: NodePath<N>) => void; exit?: (path: NodePath<N>) => void };
-type AstVisitorOpt<K extends string> = K extends keyof TraverseOptions
-  ? TraverseOptions[K]
-  : K extends `${string}|${string}`
-    ? VisitNode<Extract<AstNode, { type: SplitKey<K> }>>
-    : K extends keyof Visitor
-      ? Visitor[K]
-      : never;
-
-const OXC_WRAPPERS = new Set([
-  'TSAsExpression',
-  'TSSatisfiesExpression',
-  'TSNonNullExpression',
-  'ParenthesizedExpression',
-  'ChainExpression',
-]);
-
-function unwrapOxc(node: OxcNode | null | undefined): OxcNode | null | undefined {
-  let cur = node;
-  while (cur && OXC_WRAPPERS.has(cur.type) && 'expression' in cur) cur = cur.expression as OxcNode;
-  return cur;
+const WRAPS_RE = /^(?:TS(?:As|Satisfies|NonNull)|Parenthesized|Chain)Expression$/;
+const TS_VAL_RE =
+  /^TS(?:As|Satisfies|NonNull|TypeAssertion|Instantiation|ParameterProperty|Enum|Module|ImportEquals|ExportAssignment|ExternalModule)/;
+const SCOPE_RE =
+  /^(?:Program|BlockStatement|StaticBlock|TSModuleBlock|SwitchStatement|CatchClause|Function|ArrowFunction|Class|For)/;
+const FN_RE = /^(?:Program|StaticBlock|Function|ArrowFunction)/;
+const NON_REF_RE = /^(?:Import(?:Default|Namespace)?Specifier|MetaProperty|JSXAttribute)$/;
+const KEY_OWN_RE = /^(?:Property|MethodDefinition|PropertyDefinition)$/;
+const isNode = (v: unknown): v is AstNode =>
+  typeof v === 'object' && v !== null && 'type' in v && typeof v.type === 'string';
+export const lineAt = (s: string, off: number) => s.slice(0, off).split('\n').length;
+export const matchesPackage = (s: string, pkg: string) => s === pkg || s.startsWith(`${pkg}/`);
+export const stripCssComments = (s: string) =>
+  s.replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\*[\s\S]*?\*\//g, (m, q) => q ?? m.replace(/[^\n]/g, ' '));
+export function strText(n: AstNode) {
+  if (n.type === 'Literal' && typeof n.value === 'string') return n.value;
+  return n.type === 'TemplateElement' ? (n.value.cooked ?? n.value.raw) : null;
 }
-
-function oxcStringLiteral(node: OxcNode | null | undefined): string | undefined {
-  const u = unwrapOxc(node);
+const stripComments = (s: string, cs: readonly Comment[]) => {
+  let [o, p] = ['', 0];
+  for (const c of cs) [o, p] = [o + s.slice(p, c.start) + s.slice(c.start, c.end).replace(/[^\n]/g, ' '), c.end];
+  return p ? o + s.slice(p) : s;
+};
+export function unwrap(n: N): N {
+  let c = n;
+  while (c && WRAPS_RE.test(c.type) && 'expression' in c && isNode(c.expression)) c = c.expression;
+  return c;
+}
+export function strLit(n: N): string | undefined {
+  const u = unwrap(n);
   if (u?.type === 'Literal' && typeof u.value === 'string') return u.value;
-  if (u?.type === 'TemplateLiteral' && u.expressions.length === 0) return u.quasis[0]?.value.cooked ?? undefined;
+  return u?.type === 'TemplateLiteral' && !u.expressions.length ? (u.quasis[0]?.value.cooked ?? undefined) : undefined;
+}
+export const nameOf = (n: N) =>
+  n?.type === 'Identifier' ? n.name : n?.type === 'Literal' && typeof n.value === 'string' ? n.value : '';
+export const propKey = (p: Extract<AstNode, { type: 'Property' }>) =>
+  !p.computed && p.key.type === 'Identifier' ? p.key.name : strLit(p.key);
+export function memberName(n: N) {
+  if (n?.type !== 'MemberExpression') return undefined;
+  return n.computed ? strLit(n.property) : n.property.type === 'Identifier' ? n.property.name : undefined;
+}
+export const isMember = (n: N, name: string) => memberName(n) === name;
+export function lookup(sc: Scope | undefined, name: string): Binding | undefined {
+  for (let c: Scope | null | undefined = sc; c; c = c.p) if (c.map.has(name)) return c.map.get(name);
   return undefined;
 }
-
-function isOxcRequireCallee(node: OxcNode): boolean {
-  const u = unwrapOxc(node);
-  if (!u) return false;
-  if (u.type === 'Identifier') return u.name === 'require';
-  if (u.type !== 'MemberExpression') return false;
-  const prop = !u.computed
-    ? u.property.type === 'Identifier'
-      ? u.property.name
-      : undefined
-    : oxcStringLiteral(u.property);
-  if (prop !== 'require') return false;
-  const obj = unwrapOxc(u.object);
-  return obj?.type === 'Identifier' && obj.name === 'globalThis';
-}
-
-function buildLineStarts(src: string): number[] {
-  const starts = [0];
-  for (let i = 0; i < src.length; i += 1) {
-    const c = src.charCodeAt(i);
-    if (c === 13) {
-      if (src.charCodeAt(i + 1) === 10) i += 1;
-      starts.push(i + 1);
-    } else if (c === 10 || c === 0x2028 || c === 0x2029) {
-      starts.push(i + 1);
+export const isUnbound = (n: N, sc: Scope | undefined, name: string) => {
+  const r = resolveRef(n, sc);
+  return r?.source === '' && r.path.length === 1 && r.path[0] === name;
+};
+function destructuredPath(pat: N, id: AstNode): string[] | null {
+  if (pat === id) return [];
+  if (pat?.type === 'AssignmentPattern') return destructuredPath(pat.left, id);
+  if (pat?.type === 'ObjectPattern')
+    for (const p of pat.properties) {
+      const sub = p.type === 'Property' ? destructuredPath(p.value, id) : null;
+      const k = sub && p.type === 'Property' ? propKey(p) : undefined;
+      if (sub) return k === undefined ? null : [k, ...sub];
     }
-  }
-  return starts;
+  return null;
+}
+function patIds(p: N, out: Id[] = []): Id[] {
+  if (!p) return out;
+  if (p.type === 'Identifier') out.push(p);
+  else if (p.type === 'ArrayPattern') p.elements.forEach((e) => patIds(e, out));
+  else if (p.type === 'ObjectPattern')
+    p.properties.forEach((x) => patIds(x.type === 'Property' ? x.value : x.argument, out));
+  else if (p.type === 'AssignmentPattern') patIds(p.left, out);
+  else if (p.type === 'RestElement') patIds(p.argument, out);
+  else if (p.type === 'TSParameterProperty') patIds(p.parameter, out);
+  return out;
+}
+const bindId = (sc: Scope, id: Id, k: string, d: AstNode, src = '', imp = '') => {
+  if (!sc.map.has(id.name)) sc.map.set(id.name, { id, sc, k, d, src, imp });
+};
+function hoistStmt(st: AstNode, sc: Scope, fn: Scope): void {
+  if (st.type === 'ImportDeclaration' && st.importKind !== 'type') {
+    for (const sp of st.specifiers)
+      if (sp.type !== 'ImportSpecifier' || sp.importKind !== 'type') {
+        const isN = sp.type === 'ImportSpecifier';
+        const k = isN ? 'named' : sp.type === 'ImportDefaultSpecifier' ? 'default' : 'ns';
+        bindId(sc, sp.local, k, sp, st.source.value, isN ? nameOf(sp.imported) : '');
+      }
+  } else if (st.type === 'VariableDeclaration')
+    st.declarations.forEach((v) => patIds(v.id).forEach((id) => bindId(st.kind === 'var' ? fn : sc, id, st.kind, v)));
+  else if (st.type === 'ExportNamedDeclaration' && st.exportKind !== 'type' && st.declaration)
+    hoistStmt(st.declaration, sc, fn);
+  else if (st.type === 'ExportDefaultDeclaration') hoistStmt(st.declaration, sc, fn);
+  else if ((st.type === 'FunctionDeclaration' || st.type === 'ClassDeclaration') && st.id)
+    bindId(sc, st.id, st.type === 'ClassDeclaration' ? 'class' : 'fn', st);
+}
+function isIdentRef(n: AstNode, p: AstNode | null, gp: AstNode | null, k: string) {
+  if (n.type !== 'Identifier' || !p || NON_REF_RE.test(p.type)) return false;
+  if ((k === 'id' && /^(?:Function|Class)/.test(p.type)) || (k === 'label' && p.type.endsWith('Statement')))
+    return false;
+  if (k === 'property' && p.type === 'MemberExpression' && !p.computed) return false;
+  if (k === 'key' && KEY_OWN_RE.test(p.type) && !('computed' in p && p.computed)) return false;
+  const isReExp = gp?.type === 'ExportNamedDeclaration' && Boolean(gp.source);
+  return !(p.type === 'ExportSpecifier' && (k === 'exported' || isReExp));
 }
 
-function lineAtOffset(starts: readonly number[], offset: number): number {
-  let lo = 0;
-  let hi = starts.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >>> 1;
-    if ((starts[mid] ?? 0) <= offset) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  return hi + 1;
-}
-
-function stripCommentsFromOxc(src: string, comments: readonly Comment[]): string {
-  if (!comments.length) return src;
-  let out = '';
-  let copyStart = 0;
-  for (const c of comments) {
-    if (c.start > copyStart) out += src.slice(copyStart, c.start);
-    const span = c.end - c.start;
-    if (c.type === 'Block') {
-      const slice = src.slice(c.start, c.end);
-      out += slice.includes('\n') ? slice.replace(/[^\n]/g, ' ') : ' '.repeat(span);
-    } else {
-      out += ' '.repeat(span);
+export function walkModule(prog: Program, onEnter: (n: AstNode, w: WalkCtx) => void, onExit?: (n: AstNode) => void) {
+  type St = [AstNode | null, AstNode | null, string, Scope | null, Scope | null, boolean];
+  const go = (n: AstNode, [p, gp, k, ps, fn, inT]: St) => {
+    let cur: Scope = ps ?? { p: null, map: new Map() };
+    let nf: Scope = fn ?? cur;
+    const forL = 'left' in n && n.type.startsWith('For') ? n.left : null;
+    if (SCOPE_RE.test(n.type)) {
+      const s: Scope = { p: ps, map: new Map() };
+      const f: Scope = FN_RE.test(n.type) ? s : (fn ?? s);
+      [cur, nf] = [s, f];
+      if ('body' in n && Array.isArray(n.body)) n.body.forEach((st) => hoistStmt(st, s, f));
+      else if (n.type === 'SwitchStatement') n.cases.forEach((c) => c.consequent.forEach((st) => hoistStmt(st, s, f)));
+      const fd = n.type === 'ForStatement' ? n.init : forL;
+      if (fd?.type === 'VariableDeclaration') hoistStmt(fd, s, f);
+      if ((n.type === 'FunctionExpression' || n.type === 'ClassExpression') && n.id)
+        bindId(s, n.id, n.type === 'ClassExpression' ? 'class' : 'fn', n);
+      const pars =
+        n.type === 'CatchClause' && n.param ? [n.param] : 'params' in n && Array.isArray(n.params) ? n.params : [];
+      pars.forEach((par) => patIds(par).forEach((id) => bindId(s, id, 'param', n)));
     }
-    copyStart = c.end;
-  }
-  return copyStart < src.length ? out + src.slice(copyStart) : out;
+    const nt = inT || (n.type.startsWith('TS') && !TS_VAL_RE.test(n.type));
+    const mPat =
+      n.type === 'AssignmentExpression'
+        ? n.left
+        : n.type === 'UpdateExpression'
+          ? n.argument
+          : forL?.type !== 'VariableDeclaration'
+            ? forL
+            : null;
+    if (mPat && mPat.type !== 'MemberExpression')
+      for (const id of patIds(mPat)) {
+        const b = lookup(cur, id.name);
+        if (b && b.k !== 'const') b.mut = true;
+      }
+    onEnter(n, { sc: cur, inType: nt, isRef: isIdentRef(n, p, gp, k), p, gp });
+    for (const [ck, val] of Object.entries(n)) {
+      if (!val || typeof val !== 'object') continue;
+      const nxt: St = [n, p, ck, cur, nf, nt];
+      if (Array.isArray(val)) {
+        for (const it of val) if (isNode(it)) go(it, nxt);
+      } else if (isNode(val)) go(val, nxt);
+    }
+    onExit?.(n);
+  };
+  go(prog, [null, null, '', null, null, false]);
 }
 
-const isTypeOnlyImportExport = (
-  kind: string | null | undefined,
-  specs: readonly { type: string; importKind?: string | null; exportKind?: string | null }[],
-  specType: string,
-) =>
-  kind === 'type' ||
-  (specs.length > 0 && specs.every((s) => s.type === specType && (s.importKind ?? s.exportKind) === 'type'));
-
-export const matchesPackage = (spec: string, pkg: string): boolean => spec === pkg || spec.startsWith(`${pkg}/`);
-const lineAt = (src: string, index: number): number => src.slice(0, index).split('\n').length;
-const stripCssComments = (src: string): string =>
-  src.replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\*[\s\S]*?\*\//g, (m, q) => q ?? m.replace(/[^\n]/g, ' '));
-
-function walkDir(dir: string, ext: RegExp): string[] {
+export function resolveRef(n: N, sc: Scope | undefined, seen = new Set<Binding>()): PackageRef | null {
+  const u = unwrap(n);
+  if (!u) return null;
+  if (u.type === 'AwaitExpression') return resolveRef(u.argument, sc, seen);
+  if (u.type === 'ImportExpression' || (u.type === 'CallExpression' && isUnbound(u.callee, sc, 'require'))) {
+    const sp = strLit(u.type === 'ImportExpression' ? u.source : u.arguments[0]);
+    return sp ? { source: sp, path: [] } : null;
+  }
+  if (u.type === 'MemberExpression') {
+    const [prop, base] = [memberName(u), resolveRef(u.object, sc, seen)];
+    if (!base || prop === undefined) return null;
+    const isG = base.source === '' && base.path.length === 1 && base.path[0] === 'globalThis';
+    return isG ? { source: '', path: [prop] } : { source: base.source, path: [...base.path, prop] };
+  }
+  if (u.type !== 'Identifier') return null;
+  const b = lookup(sc, u.name);
+  if (!b) return { source: '', path: [u.name] };
+  if (b.src) return { source: b.src, path: b.k === 'ns' ? [] : b.k === 'default' ? ['default'] : [b.imp] };
+  if (b.mut || b.d.type !== 'VariableDeclarator' || !b.d.init || seen.has(b)) return null;
+  seen.add(b);
+  if (b.d.id.type === 'Identifier') return resolveRef(b.d.init, b.sc, seen);
+  const prop = b.d.id.type === 'ObjectPattern' ? destructuredPath(b.d.id, b.id) : null;
+  const base = prop ? resolveRef(b.d.init, b.sc, seen) : null;
+  return base && prop ? { source: base.source, path: [...base.path, ...prop] } : null;
+}
+const envSrc = (sp: string): 'process' | 'Bun' | null =>
+  sp === 'node:process' || sp === 'process' ? 'process' : sp === 'bun' ? 'Bun' : null;
+const resolveEnvRoot = (n: N, sc: Scope | undefined): 'process' | 'Bun' | null => {
+  const r = resolveRef(n, sc);
+  if (!r) return null;
+  if (r.source) return r.path.every((p) => p === 'default') ? envSrc(r.source) : null;
+  const p0 = r.path[0];
+  return (p0 === 'process' || p0 === 'Bun') && r.path.slice(1).every((p) => p === 'default') ? p0 : null;
+};
+export const isBunServeCall = (callee: N, sc: Scope | undefined) => {
+  const r = resolveRef(callee, sc);
+  const k = r?.path.join('.');
+  return (r?.source === '' && k === 'Bun.serve') || (r?.source === 'bun' && (k === 'serve' || k === 'default.serve'));
+};
+export function walkDir(dir: string, ext: RegExp, skip?: ReadonlySet<string>): string[] {
   if (!existsSync(dir)) return [];
   const out: string[] = [];
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    if (statSync(full).isDirectory()) out.push(...walkDir(full, ext));
-    else if (ext.test(name)) out.push(full);
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (skip?.has(e.name)) continue;
+    const p = join(dir, e.name);
+    if (e.isDirectory()) out.push(...walkDir(p, ext, skip));
+    else if (e.isFile() && ext.test(e.name)) out.push(p);
   }
   return out;
 }
-
-const envSourceOfModule = (spec: string): 'process' | 'Bun' | null =>
-  spec === 'node:process' || spec === 'process' ? 'process' : spec === 'bun' ? 'Bun' : null;
-
-function resolveEnvRootSource(path: NodePath<AstNode | null>, seen = new Set<Binding>()): 'process' | 'Bun' | null {
-  const u = unwrapNodePath(path);
-  if (!u.node) return null;
-  if (u.isIdentifier()) {
-    const name = u.node.name;
-    const binding = u.scope.getBinding(name);
-    if (!binding) return name === 'process' ? 'process' : name === 'Bun' ? 'Bun' : null;
-    const p = binding.path;
-    if (
-      (p.isImportDefaultSpecifier() || p.isImportNamespaceSpecifier()) &&
-      p.parent.type === 'ImportDeclaration' &&
-      p.parent.importKind !== 'type'
-    ) {
-      return envSourceOfModule(p.parent.source.value);
-    }
-    const imp = importedBinding(binding);
-    if (imp?.name === 'default') return envSourceOfModule(imp.source);
-    if (
-      binding.constant &&
-      p.isVariableDeclarator() &&
-      p.get('id').isIdentifier() &&
-      p.node.init &&
-      !seen.has(binding)
-    ) {
-      seen.add(binding);
-      return resolveEnvRootSource(p.get('init'), seen);
-    }
-    return null;
-  }
-  if (u.isMemberExpression() || u.isOptionalMemberExpression()) {
-    if (isMember(u.node, 'default')) return resolveEnvRootSource(u.get('object'), seen);
-    const target = isMember(u.node, 'process') ? 'process' : isMember(u.node, 'Bun') ? 'Bun' : null;
-    if (!target) return null;
-    const obj = unwrapNodePath(u.get('object'));
-    return obj.isIdentifier() && obj.node.name === 'globalThis' && !obj.scope.getBinding('globalThis') ? target : null;
-  }
-  if (u.isAwaitExpression()) return resolveEnvRootSource(u.get('argument'), seen);
-  if (u.isImportExpression()) {
-    const spec = stringLiteral(u.node.source);
-    return spec ? envSourceOfModule(spec) : null;
-  }
-  if ((u.isCallExpression() || u.isOptionalCallExpression()) && isUnboundGlobalOrMember(u.get('callee'), 'require')) {
-    const spec = stringLiteral(u.node.arguments[0]);
-    return spec ? envSourceOfModule(spec) : null;
-  }
-  return null;
-}
-
-export function createContractContext(root: string, activeRules: ReadonlySet<string> | null) {
-  const problems: string[] = [];
-  const sources = new Map<string, string>();
-  const strippedSources = new Map<string, string>();
-  const oxcResults = new Map<string, OxcParseResult>();
-  const asts = new Map<string, ParseResult>();
-  const modules = new Map<string, ParsedModule>();
-  const fileImports = new Map<string, ModuleImport[]>();
-
-  const hasRule = (rule: string): boolean => !activeRules || activeRules.has(rule);
-  const hasAnyRule = (rules: readonly string[]): boolean => !activeRules || rules.some((r) => activeRules.has(r));
-  const report = (rule: string, message: string): void => {
-    if (!activeRules || activeRules.has(rule)) problems.push(`[${rule}] ${message}`);
+const memo = <V>(fn: (k: string) => V) => {
+  const m = new Map<string, V>();
+  return (k: string): V => {
+    let v = m.get(k);
+    if (v === undefined) m.set(k, (v = fn(k)));
+    return v;
   };
-  const rel = (file: string): string => relative(root, file);
-  const cached = <V>(map: Map<string, V>, key: string, compute: () => V): V => {
-    const hit = map.get(key);
-    if (hit !== undefined) return hit;
-    const val = compute();
-    map.set(key, val);
-    return val;
+};
+const isTSpec = (x: AstNode) =>
+  ('importKind' in x && x.importKind === 'type') || ('exportKind' in x && x.exportKind === 'type');
+const allType = (k: string | null | undefined, s: readonly AstNode[]) =>
+  k === 'type' || (s.length > 0 && s.every(isTSpec));
+
+export class ContractContext {
+  readonly problems: string[] = [];
+  readonly pkgNames: string[];
+  readonly allSrcFiles: string[];
+  constructor(
+    readonly root: string,
+    private readonly activeRules: ReadonlySet<string> | null,
+  ) {
+    const dir = join(root, 'packages');
+    this.pkgNames = existsSync(dir) ? readdirSync(dir).sort() : [];
+    this.allSrcFiles = this.pkgNames.flatMap((n) => this.pkgFiles(`${n}/src`));
+  }
+  hasRule = (r: string) => !this.activeRules || this.activeRules.has(r);
+  report = (rule: string, msg: string) => {
+    if (this.hasRule(rule)) this.problems.push(`[${rule}] ${msg}`);
   };
-  const read = (file: string): string => cached(sources, file, () => readFileSync(file, 'utf8'));
-  const parseOxc = (file: string): OxcParseResult =>
-    cached(oxcResults, file, () =>
-      parseSync(file, read(file), { sourceType: 'module', lang: file.endsWith('.tsx') ? 'tsx' : 'ts' }),
-    );
-  const parseFile = (file: string): ParseResult =>
-    cached(asts, file, () =>
-      parse(read(file), {
-        sourceFilename: file,
-        sourceType: 'module',
-        plugins: file.endsWith('.tsx') ? ['typescript', 'jsx'] : ['typescript'],
-      }),
-    );
-  const traverseAst = <T extends object>(file: string, visitor: { [K in keyof T]: AstVisitorOpt<K & string> }): void =>
-    traverse(parseFile(file), { noScope: true, ...(visitor as TraverseOptions & Visitor) });
-  const readStripped = (file: string): string =>
-    cached(strippedSources, file, () => {
-      const src = read(file);
-      return src.includes('//') || src.includes('/*') ? stripCommentsFromOxc(src, parseOxc(file).comments) : src;
-    });
-  const readModule = (file: string): ParsedModule => {
-    const cached = modules.get(file);
-    if (cached) return cached;
-    const ast = parseFile(file);
-    let parsed: ParsedModule | undefined;
-    traverse(ast, {
-      Program(path) {
-        parsed = { ast, program: path };
-        modules.set(file, parsed);
-        path.stop();
-      },
-    });
-    if (!parsed) throw new Error(`Failed to traverse program: ${file}`);
-    return parsed;
-  };
-  const extractImportsOxc = (file: string, stripped: string): ModuleImport[] | null => {
-    if (!stripped.includes('import') && !stripped.includes('export') && !stripped.includes('require')) return [];
-    const oxc = parseOxc(file);
-    if (oxc.errors.length) return null;
-    const src = read(file);
-    let starts: number[] | undefined;
-    const lineOf = (offset: number) => lineAtOffset((starts ??= buildLineStarts(src)), offset);
-    const imports: ModuleImport[] = [];
-    const push = (spec: string | undefined, offset: number, isTypeOnly: boolean, isDynamic = false) => {
-      if (spec !== undefined) imports.push({ specifier: spec, line: lineOf(offset), isTypeOnly, isDynamic });
+  flag = (rule: string, f: string, off: number, msg: string) =>
+    this.report(rule, `${this.rel(f)}:${this.lineOf(f, off)}: ${msg}`);
+  rel = (f: string) => relative(this.root, f);
+  read = memo((f) => readFileSync(f, 'utf8'));
+  lineOf = (f: string, off: number) => lineAt(this.read(f), off);
+  parseOxc = memo((f) => parseSync(f, this.read(f), { sourceType: 'module', lang: f.endsWith('.tsx') ? 'tsx' : 'ts' }));
+  readStripped = memo((f) => {
+    const s = this.read(f);
+    return s.includes('//') || s.includes('/*') ? stripComments(s, this.parseOxc(f).comments) : s;
+  });
+  visit = (f: string, v: VisitorObject) => new Visitor(v).visit(this.parseOxc(f).program);
+  pkgFiles = memo((spec) => {
+    const [sub = '', ext] = spec.split('|');
+    return walkDir(join(this.root, 'packages', sub), ext ? new RegExp(ext) : /\.(ts|tsx)$/);
+  });
+  getModuleImports = memo((file): ModuleImport[] => {
+    const s = this.readStripped(file);
+    if (!s.includes('import') && !s.includes('export') && !s.includes('require')) return [];
+    const out: ModuleImport[] = [];
+    const push = (sp: string | undefined, off: number, isTypeOnly: boolean, isDynamic = false) => {
+      if (sp !== undefined) out.push({ specifier: sp, line: this.lineOf(file, off), isTypeOnly, isDynamic });
     };
-    const needAst =
-      /\bimport\s*\(/.test(stripped) ||
-      /\brequire\b/.test(stripped) ||
-      /\{\s*\}\s*from\b/.test(stripped) ||
-      /\b(?:module|namespace)\b/.test(stripped);
-    if (!needAst) {
-      const sis = oxc.module.staticImports;
-      const ses = oxc.module.staticExports.filter(
-        (se) => se.entries[0]?.moduleRequest != null && src.startsWith('export', se.start),
-      );
-      let i = 0;
-      let j = 0;
-      while (i < sis.length || j < ses.length) {
-        const si = sis[i];
-        const se = ses[j];
-        if (si && (!se || si.start <= se.start)) {
-          i += 1;
-          const isTypeOnly = si.entries.length
-            ? si.entries.every((e) => e.isType)
-            : /^import\s+type\b/.test(stripped.slice(si.start, si.moduleRequest.start));
-          push(si.moduleRequest.value, si.start, isTypeOnly);
-        } else if (se) {
-          j += 1;
-          const req = se.entries[0]?.moduleRequest;
-          if (req)
-            push(
-              req.value,
-              se.start,
-              se.entries.every((e) => e.isType),
-            );
-        }
-      }
-      return imports;
-    }
-    const hasRequireKw = /\brequire\b/.test(stripped);
-    let hasRequireCall = false;
-    new OxcVisitor({
-      ImportDeclaration(n) {
-        push(n.source.value, n.start, isTypeOnlyImportExport(n.importKind, n.specifiers, 'ImportSpecifier'));
-      },
-      ExportNamedDeclaration(n) {
-        if (n.source)
-          push(n.source.value, n.start, isTypeOnlyImportExport(n.exportKind, n.specifiers, 'ExportSpecifier'));
-      },
-      ExportAllDeclaration(n) {
-        push(n.source.value, n.start, n.exportKind === 'type');
-      },
-      TSImportEqualsDeclaration(n) {
-        if (n.moduleReference.type === 'TSExternalModuleReference')
-          push(n.moduleReference.expression.value, n.start, n.importKind === 'type');
-      },
-      ImportExpression(n) {
-        push(oxcStringLiteral(n.source), n.start, false, true);
-      },
-      TSImportType(n) {
-        push(oxcStringLiteral(n.source), n.start, true);
-      },
-      ...(hasRequireKw
-        ? {
-            CallExpression(n) {
-              if (isOxcRequireCallee(n.callee)) hasRequireCall = true;
-            },
-          }
-        : {}),
-    }).visit(oxc.program);
-    return hasRequireCall ? null : imports;
-  };
-  const extractImportsBabel = (file: string, stripped: string): ModuleImport[] => {
-    const imports: ModuleImport[] = [];
-    type Loc = { start: { line: number } } | null | undefined;
-    const push = (spec: string | undefined, loc: Loc, isTypeOnly: boolean, isDynamic = false) => {
-      if (spec !== undefined) imports.push({ specifier: spec, line: loc?.start.line ?? 0, isTypeOnly, isDynamic });
-    };
-    const needRequireScope = /\brequire\b/.test(stripped);
-    const ast = needRequireScope ? readModule(file).ast : parseFile(file);
-    traverse(ast, {
-      noScope: !needRequireScope,
-      ImportDeclaration: ({ node: n }) =>
-        push(n.source.value, n.loc, isTypeOnlyImportExport(n.importKind, n.specifiers, 'ImportSpecifier')),
-      ExportNamedDeclaration({ node: { exportKind, specifiers, source, loc } }) {
-        if (source) push(source.value, loc, isTypeOnlyImportExport(exportKind, specifiers, 'ExportSpecifier'));
-      },
-      ExportAllDeclaration: ({ node: n }) => push(n.source.value, n.loc, n.exportKind === 'type'),
-      TSImportEqualsDeclaration({ node: { importKind, moduleReference, loc } }) {
-        if (moduleReference.type === 'TSExternalModuleReference')
-          push(moduleReference.expression.value, loc, importKind === 'type');
-      },
-      ImportExpression: ({ node: n }) => push(stringLiteral(n.source), n.loc, false, true),
-      TSImportType: ({ node: n }) => push(stringLiteral(n.source), n.loc, true),
-      'CallExpression|OptionalCallExpression'(path) {
-        if (needRequireScope && isUnboundGlobalOrMember(path.get('callee'), 'require')) {
-          push(stringLiteral(path.node.arguments[0]), path.node.loc, false, true);
-        }
-      },
+    this.visit(file, {
+      ImportDeclaration: (n) => push(n.source.value, n.start, allType(n.importKind, n.specifiers)),
+      ExportNamedDeclaration: (n) => n.source && push(n.source.value, n.start, allType(n.exportKind, n.specifiers)),
+      ExportAllDeclaration: (n) => push(n.source.value, n.start, n.exportKind === 'type'),
+      TSImportEqualsDeclaration: (n) =>
+        n.moduleReference.type === 'TSExternalModuleReference' &&
+        push(n.moduleReference.expression.value, n.start, n.importKind === 'type'),
+      ImportExpression: (n) => push(strLit(n.source), n.start, false, true),
+      TSImportType: (n) => push(strLit(n.source), n.start, true),
     });
-    return imports;
-  };
-  const getModuleImports = (file: string): ModuleImport[] =>
-    cached(fileImports, file, () => {
-      const stripped = readStripped(file);
-      return extractImportsOxc(file, stripped) ?? extractImportsBabel(file, stripped);
-    });
-  const checkForbiddenImports = (
-    files: readonly string[],
-    forbidden: readonly string[],
-    onViolation: (file: string, imp: ModuleImport) => void,
-  ): void => {
-    for (const file of files)
-      for (const imp of getModuleImports(file))
-        if (forbidden.some((pkg) => matchesPackage(imp.specifier, pkg))) onViolation(file, imp);
-  };
-  const checkEnvAccess = (
-    files: readonly string[],
-    excludeRelPath: string | null,
-    onViolation: (displayPath: string, line: number, source: string) => void,
-  ): void => {
-    for (const file of files) {
-      const displayPath = rel(file);
-      if (excludeRelPath && displayPath === excludeRelPath) continue;
-      const stripped = readStripped(file);
-      if (!/\benv\b/.test(stripped) || !/\b(?:process|Bun)\b|['"`](?:node:)?(?:process|bun)['"`]/.test(stripped))
-        continue;
-      readModule(file).program.traverse({
-        'MemberExpression|OptionalMemberExpression'(path) {
-          if (!isMember(path.node, 'env') || isInTypePosition(path)) return;
-          const src = resolveEnvRootSource(path.get('object'));
-          if (src) onViolation(displayPath, path.node.loc?.start.line ?? 0, src);
-        },
-        'VariableDeclarator|AssignmentExpression'(path) {
-          const pattern = path.isVariableDeclarator() ? path.node.id : path.node.left;
-          const rhs = path.isVariableDeclarator() ? path.get('init') : path.get('right');
-          if (pattern.type !== 'ObjectPattern' || !rhs.hasNode()) return;
-          const src = resolveEnvRootSource(rhs);
-          if (!src) return;
-          for (const p of pattern.properties) {
-            if (
-              p.type === 'ObjectProperty' &&
-              ((!p.computed && p.key.type === 'Identifier' && p.key.name === 'env') || stringLiteral(p.key) === 'env')
-            ) {
-              onViolation(displayPath, p.loc?.start.line ?? 0, src);
-            }
-          }
-        },
-        ImportSpecifier(path) {
-          const binding = path.scope.getBinding(path.node.local.name);
-          const imp = importedBinding(binding);
-          const src = imp?.name === 'env' ? envSourceOfModule(imp.source) : null;
-          if (!src || !binding) return;
-          for (const ref of binding.referencePaths) {
-            if (isInTypePosition(ref)) continue;
-            const par = ref.parentPath;
-            if (
-              par?.isExportSpecifier() &&
-              (par.node.exportKind === 'type' ||
-                (par.parent.type === 'ExportNamedDeclaration' && par.parent.exportKind === 'type'))
-            )
-              continue;
-            onViolation(displayPath, ref.node.loc?.start.line ?? 0, src);
-          }
-        },
-        ExportNamedDeclaration(path) {
-          const { exportKind, specifiers, source } = path.node;
-          const src = source && exportKind !== 'type' ? envSourceOfModule(source.value) : null;
-          if (!src) return;
-          for (const s of specifiers) {
-            if (s.type === 'ExportSpecifier' && s.exportKind !== 'type' && nameOf(s.local) === 'env')
-              onViolation(displayPath, s.loc?.start.line ?? 0, src);
-          }
-        },
+    if (/\brequire\b/.test(s))
+      walkModule(this.parseOxc(file).program, (n, { sc }) => {
+        if (n.type === 'CallExpression' && isUnbound(n.callee, sc, 'require'))
+          push(strLit(n.arguments[0]), n.start, false, true);
       });
+    return out;
+  });
+  walkMods = (
+    files: readonly string[],
+    pre: (dp: string, s: string) => boolean,
+    fn: (dp: string, f: string, n: AstNode, w: WalkCtx) => void,
+  ) => {
+    for (const f of files) {
+      const dp = this.rel(f);
+      if (pre(dp, this.readStripped(f))) walkModule(this.parseOxc(f).program, (n, w) => fn(dp, f, n, w));
     }
   };
-  const resolveSourceTarget = (base: string): string | undefined => {
-    const ext = extname(base);
+  importRules = (rows: readonly ImportRow[]) => {
+    for (const [rule, files, match, msg, opts] of rows) {
+      if (!this.hasRule(rule)) continue;
+      const pred = typeof match === 'function' ? match : (sp: string) => match.some((p) => matchesPackage(sp, p));
+      for (const f of files) {
+        const dp = this.rel(f);
+        if (opts?.skip?.(dp)) continue;
+        const imps = this.getModuleImports(f);
+        if (opts?.named) {
+          if (imps.some((i) => !i.isTypeOnly && pred(i.specifier, i, dp)))
+            this.visit(f, {
+              ImportDeclaration: (n) => {
+                const mi = { specifier: n.source.value, line: 0, isTypeOnly: false, isDynamic: false };
+                if (n.importKind !== 'type' && pred(n.source.value, mi, dp))
+                  for (const sp of n.specifiers)
+                    if (sp.type === 'ImportSpecifier' && sp.importKind !== 'type' && nameOf(sp.imported) === opts.named)
+                      this.flag(rule, f, sp.start, msg);
+              },
+            });
+          continue;
+        }
+        for (const i of imps)
+          if ((!opts?.valueOnly || !i.isTypeOnly) && pred(i.specifier, i, dp))
+            this.report(rule, `${dp}:${i.line}: 禁引 ${i.specifier}（${msg}）`);
+      }
+    }
+  };
+  regexRules = (rows: readonly RegexRow[]) => {
+    for (const [rule, files, re, msg, opts] of rows) {
+      if (!this.hasRule(rule)) continue;
+      for (const f of files) {
+        const [dp, src] = [this.rel(f), opts?.stripped ? this.readStripped(f) : this.read(f)];
+        if (!opts?.filter || opts.filter(dp, src))
+          for (const m of src.matchAll(re))
+            if (m.index !== undefined)
+              this.report(rule, `${dp}:${lineAt(src, m.index)}: ${typeof msg === 'string' ? msg : msg(m)}`);
+      }
+    }
+  };
+  checkEnv = (rule: string, files: readonly string[], exclude: string | ReadonlySet<string> | null, hint: string) => {
+    if (!this.hasRule(rule)) return;
+    const pre = (dp: string, s: string) =>
+      !(typeof exclude === 'string' ? dp === exclude : exclude?.has(dp)) &&
+      /\benv\b/.test(s) &&
+      /\b(?:process|Bun)\b|['"`](?:node:)?(?:process|bun)['"`]/.test(s);
+    this.walkMods(files, pre, (_, f, n, { sc, inType, isRef, p, gp }) => {
+      if (inType) return;
+      const emit = (off: number, src: string) => this.flag(rule, f, off, `禁直接访问 ${src}.env（${hint}）`);
+      if (n.type === 'MemberExpression' && isMember(n, 'env')) {
+        const src = resolveEnvRoot(n.object, sc);
+        if (src) emit(n.start, src);
+      } else if (n.type === 'VariableDeclarator' || n.type === 'AssignmentExpression') {
+        const [pat, rhs] = n.type === 'VariableDeclarator' ? [n.id, n.init] : [n.left, n.right];
+        const src = pat.type === 'ObjectPattern' && rhs ? resolveEnvRoot(rhs, sc) : null;
+        if (src && pat.type === 'ObjectPattern')
+          for (const pr of pat.properties) if (pr.type === 'Property' && propKey(pr) === 'env') emit(pr.start, src);
+      } else if (n.type === 'ExportNamedDeclaration' && n.source && n.exportKind !== 'type') {
+        const src = envSrc(n.source.value);
+        if (src)
+          for (const sp of n.specifiers)
+            if (sp.exportKind !== 'type' && nameOf(sp.local) === 'env') emit(sp.start, src);
+      } else if (isRef && n.type === 'Identifier') {
+        const b = lookup(sc, n.name);
+        const src = b?.k === 'named' && b.imp === 'env' && b.src ? envSrc(b.src) : null;
+        const isTE =
+          p?.type === 'ExportSpecifier' &&
+          (p.exportKind === 'type' || (gp?.type === 'ExportNamedDeclaration' && gp.exportKind === 'type'));
+        if (src && !isTE) emit(n.start, src);
+      }
+    });
+  };
+  resolveModule = (file: string, spec: string): string | undefined => {
+    const ws = /^@agentport\/([^/]+)(?:\/(.+))?$/.exec(spec);
+    const base = ws?.[1]
+      ? join(this.root, 'packages', ws[1], 'src', ws[2] ?? 'index')
+      : spec.startsWith('@/') && this.rel(file).startsWith('packages/web/src/')
+        ? join(this.root, 'packages/web/src', spec.slice(2))
+        : /^\.\.?\//.test(spec)
+          ? join(dirname(file), spec)
+          : undefined;
+    if (!base) return undefined;
+    const e = extname(base);
+    const st = base.slice(0, -e.length);
     const cands =
-      ext === '.js'
-        ? [`${base.slice(0, -3)}.ts`, `${base.slice(0, -3)}.tsx`]
-        : ext === '.jsx'
-          ? [`${base.slice(0, -4)}.tsx`, `${base.slice(0, -4)}.ts`]
-          : ext === '.ts' || ext === '.tsx'
+      e === '.js'
+        ? [`${st}.ts`, `${st}.tsx`]
+        : e === '.jsx'
+          ? [`${st}.tsx`, `${st}.ts`]
+          : e === '.ts' || e === '.tsx'
             ? [base]
             : [`${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), join(base, 'index.tsx')];
     return cands.find((c) => existsSync(c) && statSync(c).isFile());
   };
-  const resolveModule = (file: string, spec: string): string | undefined => {
-    const ws = /^@agentport\/([^/]+)(?:\/(.+))?$/.exec(spec);
-    if (ws?.[1]) return resolveSourceTarget(join(root, 'packages', ws[1], 'src', ws[2] ?? 'index'));
-    if (spec.startsWith('@/') && rel(file).startsWith('packages/web/src/')) {
-      return resolveSourceTarget(join(root, 'packages/web/src', spec.slice(2)));
+  resolveExport = (file: string | undefined, name: string, seen = new Set<string>()): ExpHit => {
+    if (!file || seen.has(`${file}:${name}`)) return null;
+    const next = new Set(seen).add(`${file}:${name}`);
+    const body = this.parseOxc(file).program.body;
+    const sc: Scope = { p: null, map: new Map() };
+    body.forEach((st) => hoistStmt(st, sc, sc));
+    const b = sc.map.get(name);
+    for (const st of body) {
+      if (st.type !== 'ExportNamedDeclaration' || st.exportKind === 'type') continue;
+      const d = st.declaration;
+      if (d && b && (d === b.d || (d.type === 'VariableDeclaration' && d.declarations.some((v) => v === b.d))))
+        return { file, b };
+      const sp = st.specifiers.find((e) => e.exportKind !== 'type' && nameOf(e.exported) === name);
+      if (!sp) continue;
+      const local = nameOf(sp.local);
+      if (st.source) return this.resolveExport(this.resolveModule(file, st.source.value), local, next);
+      const lb = sc.map.get(local);
+      if (lb?.k === 'named' && lb.src) return this.resolveExport(this.resolveModule(file, lb.src), lb.imp, next);
+      return lb ? { file, b: lb } : null;
     }
-    return spec.startsWith('./') || spec.startsWith('../') ? resolveSourceTarget(join(dirname(file), spec)) : undefined;
-  };
-
-  const packagesDir = join(root, 'packages');
-  const pkgSrc = (sub: string, ext = /\.(ts|tsx)$/) => walkDir(join(packagesDir, sub), ext);
-  const allSrcFiles = existsSync(packagesDir)
-    ? readdirSync(packagesDir)
-        .sort()
-        .flatMap((n) => pkgSrc(join(n, 'src')))
-    : [];
-
-  return {
-    root,
-    problems,
-    hasRule,
-    hasAnyRule,
-    report,
-    walk: walkDir,
-    rel,
-    read,
-    readStripped,
-    readModule,
-    traverseAst,
-    getModuleImports,
-    lineAt,
-    stripCssComments,
-    importedBinding,
-    unwrapExpression,
-    unwrapNodePath,
-    stringLiteral,
-    isMember,
-    isUnboundGlobalOrMember,
-    matchesPackage,
-    checkForbiddenImports,
-    checkEnvAccess,
-    resolveModule,
-    findCycles,
-    packagesDir,
-    allSrcFiles,
-    webFiles: pkgSrc('web/src'),
-    apiFiles: pkgSrc('api/src'),
-    workerFiles: pkgSrc('worker/src'),
-    coreFiles: pkgSrc('core/src', /\.ts$/),
-    sharedFiles: pkgSrc('shared/src', /\.ts$/),
-    contractFiles: pkgSrc('contract/src', /\.ts$/),
-    dbFiles: pkgSrc('db/src', /\.ts$/),
-    dbSchemaFiles: pkgSrc('db/src/schema', /\.ts$/),
-    sandboxFiles: pkgSrc('sandbox/src'),
-    sdkFiles: pkgSrc('sdk/src', /\.ts$/),
-    cliFiles: pkgSrc('cli/src', /\.ts$/),
+    for (const st of body)
+      if (st.type === 'ExportAllDeclaration' && st.exportKind !== 'type') {
+        const r = this.resolveExport(this.resolveModule(file, st.source.value), name, next);
+        if (r) return r;
+      }
+    return null;
   };
 }
-
-export type ContractContext = ReturnType<typeof createContractContext>;

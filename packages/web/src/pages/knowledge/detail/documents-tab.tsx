@@ -1,69 +1,29 @@
 import { KNOWLEDGE_DOCUMENT_MAX_BYTES, type KnowledgeDocument } from '@agentport/shared';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { createMenuController } from '@ui-sdk/react/menu';
-import {
-  ChevronDown,
-  Download,
-  EllipsisVertical,
-  FileText,
-  FolderOpen,
-  RefreshCw,
-  Search,
-  Tags,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+import * as L from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
+import * as CC from '../../../components/crud-collection.js';
 import { CursorListFooter } from '../../../components/cursor-list-footer.js';
 import { FilterSelect } from '../../../components/filter-select.js';
-import {
-  AUDIO_MAX_BYTES,
-  BatchBar,
-  documentStatusLabel,
-  documentStatusTone,
-  focusOf,
-  isAudioUpload,
-  type KnowledgeCaps,
-  MenuItems,
-  parseKnowledgeDocumentStatusFilter,
-  QueryView,
-  SimpleTable,
-  treeFolders,
-  useSelection,
-} from '../../../components/knowledge/knowledge-shared.js';
+import * as Kc from '../../../components/knowledge/knowledge-common.js';
 import { PageNote, PageToolbar } from '../../../components/page.js';
 import { SearchInput } from '../../../components/search-input.js';
-import { type EmptyFilterChip, ErrorState, LoadingState } from '../../../components/states.js';
+import * as St from '../../../components/states.js';
 import { StatusBadge } from '../../../components/status-badge.js';
 import { Button } from '../../../components/ui/button.js';
 import { Checkbox } from '../../../components/ui/checkbox.js';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu.js';
+import * as DM from '../../../components/ui/dropdown-menu.js';
 import { createFileInputController, FileInput, relativePath } from '../../../components/ui/file-input.js';
-import { TableCell, TableRow } from '../../../components/ui/table.js';
+import * as T from '../../../components/ui/table.js';
 import { downloadBlob, readFileBase64 } from '../../../lib/browser-files.js';
+import { useTriggerFocus } from '../../../lib/dialog-guard.js';
 import { useFormBlocker } from '../../../lib/form.js';
 import { formatDateTime, formatRelative } from '../../../lib/format.js';
-import {
-  knowledgeShouldPoll,
-  useDeleteKnowledgeDocument,
-  useDownloadKnowledgeDocuments,
-  useKnowledgeDocument,
-  useKnowledgeDocuments,
-  useKnowledgeFolders,
-  useKnowledgeTags,
-  useReprocessKnowledgeDocument,
-  useUploadKnowledgeDocument,
-} from '../../../lib/queries.js';
+import * as Q from '../../../lib/queries.js';
 import { toastError, toastSuccess } from '../../../lib/toast.js';
-import {
-  type BatchAction,
-  BatchActionDialog,
-  DocumentDialog,
-  ManualDocumentDialog,
-  UrlImportDialog,
-} from './document-dialogs.js';
+import * as Dlg from './document-dialogs.js';
 import { FolderSidebar, TagDialog } from './document-taxonomy.js';
 import { DocumentViewer } from './document-viewer.js';
 
@@ -77,28 +37,20 @@ type DocSearchPatch = {
 };
 type DocModal =
   | { kind: 'reprocess' | 'delete' | 'edit'; doc: KnowledgeDocument }
-  | { kind: 'batch'; action: BatchAction }
+  | { kind: 'batch'; action: Dlg.BatchAction }
   | { kind: 'tags' | 'manual' | 'url' };
 
-export function DocumentsTab({
-  baseId,
-  baseSlug,
-  caps,
-  asrEnabled,
-  folderId,
-  onFolderChange,
-  documentId,
-  onDocumentChange,
-  query,
-  status,
-  tag,
-  sort,
-  onSearchChange,
-  onViewJobs,
-}: {
+const SORT_OPTS = [
+  { value: 'updated', label: '最近更新' },
+  { value: 'created', label: '最近创建' },
+  { value: 'title', label: '名称' },
+] as const;
+const STATUS_OPTS = CC.toOpts(Kc.documentStatusLabel, '全部状态');
+
+export function DocumentsTab(p: {
   baseId: string;
   baseSlug: string | undefined;
-  caps: KnowledgeCaps;
+  caps: Kc.KnowledgeCaps;
   asrEnabled: boolean;
   folderId: string | undefined;
   onFolderChange: (folderId: string | undefined) => void;
@@ -111,66 +63,55 @@ export function DocumentsTab({
   onSearchChange: (patch: DocSearchPatch, replace?: boolean) => void;
   onViewJobs: (documentId: string) => void;
 }) {
-  const [queryDraft, setQueryDraft] = useState(query);
+  const [queryDraft, setQueryDraft] = useState(p.query);
   const [composing, setComposing] = useState(false);
-  const lastSynced = useRef(query);
-  const searchBoxRef = useRef<HTMLDivElement>(null);
-  const onSearchRef = useRef(onSearchChange);
-  onSearchRef.current = onSearchChange;
+  const lastSynced = useRef(p.query);
+  const onSearchRef = useRef(p.onSearchChange);
+  onSearchRef.current = p.onSearchChange;
 
   useEffect(() => {
-    const node = searchBoxRef.current;
-    if (!node) return;
-    const onS = () => setComposing(true);
-    const onE = () => setComposing(false);
-    node.addEventListener('compositionstart', onS);
-    node.addEventListener('compositionend', onE);
-    return () => {
-      node.removeEventListener('compositionstart', onS);
-      node.removeEventListener('compositionend', onE);
-    };
-  }, []);
-  useEffect(() => {
-    if (query === lastSynced.current) return;
-    lastSynced.current = query;
-    setQueryDraft(query);
-  }, [query]);
+    if (p.query !== lastSynced.current) {
+      lastSynced.current = p.query;
+      setQueryDraft(p.query);
+    }
+  }, [p.query]);
   useEffect(() => {
     const t = queryDraft.trim();
     if (composing || t === lastSynced.current) return;
-    const id = window.setTimeout(() => {
-      lastSynced.current = t;
-      onSearchRef.current({ q: t || undefined }, true);
-    }, 300);
+    const id = window.setTimeout(
+      () => ((lastSynced.current = t), onSearchRef.current({ q: t || undefined }, true)),
+      300,
+    );
     return () => window.clearTimeout(id);
   }, [queryDraft, composing]);
 
-  const settledQuery = query.trim();
-  const folders = useKnowledgeFolders(baseId);
-  const tags = useKnowledgeTags(baseId);
-  const documents = useKnowledgeDocuments(baseId, {
-    ...(folderId !== undefined ? { folderId } : {}),
-    ...(status !== 'all' ? { status } : {}),
-    ...(tag !== 'all' ? { tag } : {}),
+  const settledQuery = p.query.trim();
+  const [folders, tags] = [Q.useKnowledgeFolders(p.baseId), Q.useKnowledgeTags(p.baseId)];
+  const documents = Q.useKnowledgeDocuments(p.baseId, {
+    ...(p.folderId !== undefined ? { folderId: p.folderId } : {}),
+    ...(p.status !== 'all' ? { status: p.status } : {}),
+    ...(p.tag !== 'all' ? { tag: p.tag } : {}),
     ...(settledQuery ? { q: settledQuery } : {}),
-    ...(sort ? { sort, order: sort === 'title' ? 'asc' : 'desc' } : {}),
+    ...(p.sort ? { sort: p.sort, order: p.sort === 'title' ? 'asc' : 'desc' } : {}),
   });
-  const docItems = documents.data?.pages.flatMap((p) => p.items) ?? [];
-  const sel = useSelection(docItems);
-  const upload = useUploadKnowledgeDocument(baseId);
-  const removeDoc = useDeleteKnowledgeDocument(baseId);
-  const reprocessDoc = useReprocessKnowledgeDocument(baseId);
-  const downloadDocs = useDownloadKnowledgeDocuments(baseId);
+  const docItems = documents.data?.pages.flatMap((pg) => pg.items) ?? [];
+  const sel = Kc.useSelection(docItems);
+  const [upload, removeDoc, reprocessDoc, downloadDocs] = [
+    Q.useUploadKnowledgeDocument(p.baseId),
+    Q.useDeleteKnowledgeDocument(p.baseId),
+    Q.useReprocessKnowledgeDocument(p.baseId),
+    Q.useDownloadKnowledgeDocuments(p.baseId),
+  ];
   const [uploadCtrl] = useState(createFileInputController);
   const [folderCtrl] = useState(createFileInputController);
-  const [docMenu] = useState(() => createMenuController<KnowledgeDocument>());
-  const actionRef = useRef<HTMLElement | null>(null);
+  const docMenu = CC.useRowActionsMenu<KnowledgeDocument>();
+  const actionFocus = useTriggerFocus();
 
   const [modal, setModal] = useState<DocModal | null>(null);
   const [viewSnap, setViewSnap] = useState<KnowledgeDocument | null>(null);
-  const listed = docItems.find((d) => d.id === documentId);
-  const known = listed ?? (viewSnap?.id === documentId ? viewSnap : undefined);
-  const selectedDoc = useKnowledgeDocument(documentId ?? null, known === undefined);
+  const listed = docItems.find((d) => d.id === p.documentId);
+  const known = listed ?? (viewSnap?.id === p.documentId ? viewSnap : undefined);
+  const selectedDoc = Q.useKnowledgeDocument(p.documentId ?? null, known === undefined);
   useEffect(() => {
     if (listed && listed !== viewSnap) setViewSnap(listed);
   }, [listed, viewSnap]);
@@ -183,14 +124,17 @@ export function DocumentsTab({
   }, [uploading, uploadBlocker, leaveCancelled]);
 
   const cand = known ?? selectedDoc.data;
-  const viewingDoc = documentId && cand?.baseId === baseId ? cand : null;
+  const viewingDoc = p.documentId && cand?.baseId === p.baseId ? cand : null;
   const viewerDocs = viewingDoc && !docItems.some((d) => d.id === viewingDoc.id) ? [...docItems, viewingDoc] : docItems;
-  const targetFolderId = !folderId || folderId === 'null' ? null : folderId;
-  const filtersActive = settledQuery !== '' || status !== 'all' || tag !== 'all' || folderId !== undefined;
-  const clearFilters = () => {
+  const targetFolderId = !p.folderId || p.folderId === 'null' ? null : p.folderId;
+  const filtersActive = settledQuery !== '' || p.status !== 'all' || p.tag !== 'all' || p.folderId !== undefined;
+  const clearSearch = (all: boolean) => {
     lastSynced.current = '';
     setQueryDraft('');
-    onSearchChange({ q: undefined, status: undefined, tag: undefined, folder: undefined }, true);
+    p.onSearchChange(
+      all ? { q: undefined, status: undefined, tag: undefined, folder: undefined } : { q: undefined },
+      true,
+    );
   };
 
   const onFiles = async (files: File[]) => {
@@ -200,7 +144,7 @@ export function DocumentsTab({
     for (const [i, file] of files.entries()) {
       setUploading({ done: i, total: files.length });
       const over =
-        isAudioUpload(file) && file.size > AUDIO_MAX_BYTES
+        Kc.isAudioUpload(file) && file.size > Kc.AUDIO_MAX_BYTES
           ? '音频超过 25 MB'
           : file.size > KNOWLEDGE_DOCUMENT_MAX_BYTES
             ? '超过 32 MB'
@@ -210,12 +154,11 @@ export function DocumentsTab({
         continue;
       }
       try {
-        const dataBase64 = await readFileBase64(file);
         const path = relativePath(file);
         await upload.mutateAsync({
           filename: path,
           mimeType: file.type || 'application/octet-stream',
-          dataBase64,
+          dataBase64: await readFileBase64(file),
           folderId: targetFolderId,
           ...(path !== file.name ? { relativePath: path } : {}),
         });
@@ -224,119 +167,99 @@ export function DocumentsTab({
       }
     }
     setUploading(null);
-    const ok = files.length - failed.length;
-    if (ok > 0) toastSuccess(`已上传 ${ok} 个文件，正在解析`);
+    if (files.length > failed.length) toastSuccess(`已上传 ${files.length - failed.length} 个文件，正在解析`);
     if (failed.length) toastError(new Error(`${failed.length} 个文件未上传：${failed.join('、')}`));
   };
 
-  const folderRows = [
-    { id: 'all', label: '全部文档', depth: 0 },
-    { id: 'null', label: '未分类', depth: 0 },
-    ...treeFolders(folders.data ?? []),
+  const folderLabel =
+    p.folderId === undefined
+      ? undefined
+      : p.folderId === 'null'
+        ? '未分类'
+        : (Kc.treeFolders(folders.data ?? []).find((o) => o.id === p.folderId)?.label ?? p.folderId);
+  const activeFilters = [
+    ...CC.mkChip('folder', '文件夹', folderLabel, () => p.onFolderChange(undefined)),
+    ...CC.mkChip('status', '状态', p.status !== 'all' ? Kc.documentStatusLabel[p.status] : undefined, () =>
+      p.onSearchChange({ status: undefined }, true),
+    ),
+    ...CC.mkChip('tag', '标签', p.tag !== 'all' ? p.tag : undefined, () => p.onSearchChange({ tag: undefined }, true)),
+    ...CC.mkChip('q', '关键词', settledQuery || undefined, () => clearSearch(false)),
   ];
-  const markAction = (e: { currentTarget: HTMLElement }) => {
-    actionRef.current = e.currentTarget;
-  };
-  const clearQuery = () => {
-    lastSynced.current = '';
-    setQueryDraft('');
-    onSearchChange({ q: undefined }, true);
-  };
-  const activeFilters: EmptyFilterChip[] = [];
-  if (folderId !== undefined)
-    activeFilters.push({
-      key: 'folder',
-      label: '文件夹',
-      value: folderRows.find((o) => o.id === folderId)?.label ?? (folderId === 'null' ? '未分类' : folderId),
-      onRemove: () => onFolderChange(undefined),
-    });
-  if (status !== 'all')
-    activeFilters.push({
-      key: 'status',
-      label: '状态',
-      value: documentStatusLabel[status],
-      onRemove: () => onSearchChange({ status: undefined }, true),
-    });
-  if (tag !== 'all')
-    activeFilters.push({
-      key: 'tag',
-      label: '标签',
-      value: tag,
-      onRemove: () => onSearchChange({ tag: undefined }, true),
-    });
-  if (settledQuery) activeFilters.push({ key: 'q', label: '关键词', value: settledQuery, onRemove: clearQuery });
   const closeModal = () => setModal(null);
+  const canSelect = p.caps.content || p.caps.execute;
+  const folderList = folders.data ?? [];
+  const tagOpts = [
+    { value: 'all', label: '全部标签' },
+    ...(tags.data ?? []).map((t) => ({ value: t.name, label: t.name })),
+  ];
+  const sharedAddProps = { baseId: p.baseId, folderId: targetFolderId, folders: folderList, onClose: closeModal };
+  const batchAct = (label: string, action: Dlg.BatchAction, show: boolean, variant?: 'destructive') => ({
+    label,
+    show,
+    ...(variant ? { variant } : {}),
+    onClick: () => setModal({ kind: 'batch', action }),
+  });
 
   return (
     <div className="grid min-w-0 gap-5 md:grid-cols-[220px_minmax(0,1fr)] md:items-start">
       <FolderSidebar
-        baseId={baseId}
-        folders={folders.data ?? []}
+        baseId={p.baseId}
+        folders={folderList}
         isPending={folders.isPending}
         isError={folders.isError}
         onRetry={() => void folders.refetch()}
-        folderId={folderId}
-        onFolderChange={onFolderChange}
-        canManage={caps.content}
+        folderId={p.folderId}
+        onFolderChange={p.onFolderChange}
+        canManage={p.caps.content}
       />
       <div className="flex min-w-0 flex-col gap-4">
         <PageToolbar>
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             <FilterSelect
               label="按状态筛选"
-              value={status}
-              onValueChange={(n) => {
-                const v = parseKnowledgeDocumentStatusFilter(n);
-                if (v) onSearchChange({ status: v === 'all' ? undefined : v }, true);
-              }}
-              options={[
-                { value: 'all', label: '全部状态' },
-                ...Object.entries(documentStatusLabel).map(([value, label]) => ({ value, label })),
-              ]}
+              value={p.status}
+              options={STATUS_OPTS}
               className="w-36"
+              onValueChange={(n) => {
+                const v = Kc.parseKnowledgeDocumentStatusFilter(n);
+                if (v) p.onSearchChange({ status: v === 'all' ? undefined : v }, true);
+              }}
             />
             {(tags.data?.length ?? 0) > 0 && (
               <FilterSelect
                 label="按标签筛选"
-                value={tag}
-                onValueChange={(n) => onSearchChange({ tag: n === 'all' ? undefined : n }, true)}
-                options={[
-                  { value: 'all', label: '全部标签' },
-                  ...(tags.data ?? []).map((t) => ({ value: t.name, label: t.name })),
-                ]}
+                value={p.tag}
+                options={tagOpts}
                 className="w-36"
+                onValueChange={(n) => p.onSearchChange({ tag: n === 'all' ? undefined : n }, true)}
               />
             )}
             <FilterSelect
               label="按排序展示文档"
-              value={sort ?? 'created'}
-              onValueChange={(n) => onSearchChange({ sort: n === 'updated' || n === 'title' ? n : undefined }, true)}
-              options={[
-                { value: 'updated', label: '最近更新' },
-                { value: 'created', label: '最近创建' },
-                { value: 'title', label: '名称' },
-              ]}
+              value={p.sort ?? 'created'}
+              options={SORT_OPTS}
               className="w-32"
+              onValueChange={(n) => p.onSearchChange({ sort: n === 'updated' || n === 'title' ? n : undefined }, true)}
             />
             {tags.isError && (
               <Button variant="link" size="xs" onClick={() => void tags.refetch()}>
                 标签没有加载出来，重试
               </Button>
             )}
-            {caps.content && (
+            {p.caps.content && (
               <Button variant="ghost" size="sm" onClick={() => setModal({ kind: 'tags' })}>
-                <Tags data-icon="inline-start" aria-hidden="true" /> 管理标签
+                <L.Tags data-icon="inline-start" aria-hidden="true" /> 管理标签
               </Button>
             )}
             <span role="status" className="text-xs text-muted-foreground">
-              {documents.isPending
-                ? '加载中…'
-                : documents.hasNextPage
-                  ? `已加载 ${docItems.length} 个文档`
-                  : `共 ${docItems.length} 个文档`}
+              {documents.isPending ? '加载中…' : `${documents.hasNextPage ? '已加载' : '共'} ${docItems.length} 个文档`}
             </span>
           </div>
-          <div ref={searchBoxRef} className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+          <div
+            className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2"
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+          >
             <SearchInput
               label="搜索文档"
               placeholder="搜索文档…"
@@ -344,40 +267,32 @@ export function DocumentsTab({
               onChange={setQueryDraft}
               className="min-w-40 flex-1 sm:w-56 sm:flex-none"
             />
-            {caps.content && (
+            {p.caps.content && (
               <>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
+                <DM.DropdownMenu>
+                  <DM.DropdownMenuTrigger
                     render={
                       <Button variant="outline" disabled={uploading !== null}>
-                        导入 <ChevronDown data-icon="inline-end" aria-hidden="true" />
+                        导入 <L.ChevronDown data-icon="inline-end" aria-hidden="true" />
                       </Button>
                     }
                   />
-                  <DropdownMenuContent align="end" sideOffset={4} className="w-44">
-                    <MenuItems
-                      items={[
-                        {
-                          label: '上传文件夹',
-                          icon: FolderOpen,
-                          onSelect: () => folderCtrl.open(),
-                        },
-                        {
-                          label: '手写文档',
-                          icon: FileText,
-                          onSelect: () => setModal({ kind: 'manual' }),
-                        },
-                        {
-                          label: '导入网址',
-                          icon: Search,
-                          onSelect: () => setModal({ kind: 'url' }),
-                        },
-                      ]}
-                    />
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                  <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
+                    {(
+                      [
+                        [L.FolderOpen, '上传文件夹', () => folderCtrl.open()],
+                        [L.FileText, '手写文档', () => setModal({ kind: 'manual' })],
+                        [L.Search, '导入网址', () => setModal({ kind: 'url' })],
+                      ] as const
+                    ).map(([Icon, lbl, fn]) => (
+                      <DM.DropdownMenuItem key={lbl} onSelect={fn}>
+                        <Icon aria-hidden="true" /> {lbl}
+                      </DM.DropdownMenuItem>
+                    ))}
+                  </DM.DropdownMenuContent>
+                </DM.DropdownMenu>
                 <Button disabled={uploading !== null} aria-busy={uploading !== null} onClick={() => uploadCtrl.open()}>
-                  <Upload data-icon="inline-start" aria-hidden="true" />
+                  <L.Upload data-icon="inline-start" aria-hidden="true" />
                   {uploading ? `上传中 ${uploading.done}/${uploading.total}` : '上传文件'}
                 </Button>
                 {(
@@ -393,10 +308,7 @@ export function DocumentsTab({
                     {...extra}
                     disabled={uploading !== null}
                     className="contents"
-                    onValueChange={(f, d) => {
-                      d.cancel();
-                      void onFiles([...f]);
-                    }}
+                    onValueChange={(f, d) => (d.cancel(), void onFiles([...f]))}
                   />
                 ))}
               </>
@@ -404,67 +316,45 @@ export function DocumentsTab({
           </div>
         </PageToolbar>
 
-        {caps.content && (
+        {p.caps.content && (
           <p className="text-sm text-muted-foreground">
             音频支持 mp3、wav、m4a、flac、ogg，单个不超过 25 MB。
-            {asrEnabled
+            {p.asrEnabled
               ? '上传后会调用已配置的转录模型，可能计费；失败重试可能再次计费。'
               : '先在知识库设置里绑定音频转录模型。'}
           </p>
         )}
 
-        {(caps.content || caps.execute) && sel.selected.length > 0 && (
-          <BatchBar
+        {canSelect && sel.selected.length > 0 && (
+          <Kc.BatchBar
             label="批量操作"
             count={sel.selected.length}
             onClear={sel.clear}
             actions={[
-              {
-                label: '移动',
-                show: caps.content,
-                onClick: () => setModal({ kind: 'batch', action: 'move' }),
-              },
-              {
-                label: '复制',
-                show: caps.content,
-                onClick: () => setModal({ kind: 'batch', action: 'copy' }),
-              },
-              {
-                label: '标签',
-                show: caps.content,
-                onClick: () => setModal({ kind: 'batch', action: 'tag' }),
-              },
-              {
-                label: '重新解析',
-                show: caps.execute,
-                onClick: () => setModal({ kind: 'batch', action: 'reprocess' }),
-              },
+              batchAct('移动', 'move', p.caps.content),
+              batchAct('复制', 'copy', p.caps.content),
+              batchAct('标签', 'tag', p.caps.content),
+              batchAct('重新解析', 'reprocess', p.caps.execute),
               {
                 label: downloadDocs.isPending ? '下载中…' : '下载',
-                icon: Download,
+                icon: L.Download,
                 disabled: downloadDocs.isPending || sel.selected.length > 200,
                 busy: downloadDocs.isPending,
                 title: sel.selected.length > 200 ? '一次最多下载 200 个文档' : undefined,
-                onClick: () => {
+                onClick: () =>
                   void downloadDocs.mutateAsync(sel.selected.map((d) => d.id)).then((blob) => {
-                    downloadBlob(blob, baseSlug ? `${baseSlug}-documents.zip` : 'documents.zip');
+                    downloadBlob(blob, p.baseSlug ? `${p.baseSlug}-documents.zip` : 'documents.zip');
                     toastSuccess('已开始下载文档 ZIP');
                     sel.clear();
-                  }, toastError);
-                },
+                  }, toastError),
               },
-              {
-                label: '删除',
-                variant: 'destructive',
-                show: caps.content,
-                onClick: () => setModal({ kind: 'batch', action: 'delete' }),
-              },
+              batchAct('删除', 'delete', p.caps.content, 'destructive'),
             ]}
           />
         )}
 
         {docItems.some((d) => d.status === 'pending' || d.status === 'processing') &&
-          !knowledgeShouldPoll(docItems) && (
+          !Q.knowledgeShouldPoll(docItems) && (
             <PageNote
               title="已停止自动刷新"
               description="解析已超过 30 分钟仍未结束，可能已经卡住；刷新查看状态，或在任务页取消后重试。"
@@ -476,127 +366,122 @@ export function DocumentsTab({
             />
           )}
 
-        <QueryView
-          pending={documents.isPending}
-          error={documents.isError && !documents.isFetchNextPageError ? documents.error : null}
-          onRetry={() => void documents.refetch()}
-          rows={4}
-          empty={documents.isSuccess && !docItems.length}
-          emptyProps={
-            filtersActive
-              ? {
-                  variant: 'filter',
-                  scale: 'section',
-                  title: '没有匹配的文档',
-                  activeFilters,
-                  action: (
-                    <Button variant="outline" size="sm" onClick={clearFilters}>
-                      清除全部筛选
-                    </Button>
-                  ),
-                }
-              : {
-                  variant: 'stage',
-                  scale: 'section',
-                  specimen: 'documents',
-                  title: '上传你的第一份文档',
-                  description: '支持文件上传、文件夹导入、手写文档或抓取网页。',
-                  action: caps.content ? (
-                    <Button onClick={() => uploadCtrl.open()}>
-                      <Upload data-icon="inline-start" aria-hidden="true" /> 上传文件
-                    </Button>
-                  ) : undefined,
-                  secondaryAction: caps.content ? (
-                    <Button variant="outline" onClick={() => setModal({ kind: 'manual' })}>
-                      手写文档
-                    </Button>
-                  ) : undefined,
-                  footer: caps.content ? undefined : '当前账户没有上传文档的权限。',
-                }
-          }
-        >
-          <SimpleTable
-            label="文档列表"
-            headers={[
-              ...(caps.content || caps.execute
-                ? [
-                    {
-                      key: 'sel',
-                      label: <Checkbox checked={sel.all} onCheckedChange={sel.setAll} aria-label="选择全部文档" />,
-                      className: 'w-10',
-                    },
-                  ]
-                : []),
-              { label: '标题' },
-              { label: '状态', className: 'w-24' },
-              { label: '更新', className: 'w-40' },
-              { key: 'act', label: <span className="sr-only">操作</span>, className: 'w-12' },
-            ]}
-          >
-            {docItems.map((doc) => {
-              const hasMenu =
-                caps.content ||
-                (caps.execute && !doc.disabledReason && doc.status !== 'disabled' && doc.currentVersionId !== null) ||
-                (doc.status === 'failed' && !doc.currentVersionId);
-              return (
-                <TableRow key={doc.id} data-selected={sel.ids.has(doc.id) || undefined}>
-                  {(caps.content || caps.execute) && (
-                    <TableCell>
-                      <Checkbox
-                        checked={sel.ids.has(doc.id)}
-                        onCheckedChange={() => sel.toggle(doc.id)}
-                        aria-label={`选择 ${doc.title}`}
-                      />
-                    </TableCell>
-                  )}
-                  <TableCell className="max-w-0">
-                    <ButtonPrimitive
-                      className="block w-full truncate text-left text-fg hover:underline"
-                      title={doc.title}
-                      onClick={() => {
-                        actionRef.current = null;
-                        onDocumentChange(doc.id);
-                      }}
-                    >
-                      {doc.title}
-                    </ButtonPrimitive>
-                    {doc.tags.length > 0 && (
-                      <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                        {doc.tags.join(' · ')}
-                      </span>
+        {documents.isPending ? (
+          <St.LoadingState rows={4} />
+        ) : documents.isError && !documents.isFetchNextPageError ? (
+          <St.ErrorState error={documents.error} onRetry={() => void documents.refetch()} />
+        ) : !docItems.length ? (
+          filtersActive ? (
+            <St.EmptyState
+              variant="filter"
+              scale="section"
+              title="没有匹配的文档"
+              activeFilters={activeFilters}
+              action={
+                <Button variant="outline" size="sm" onClick={() => clearSearch(true)}>
+                  清除全部筛选
+                </Button>
+              }
+            />
+          ) : (
+            <St.EmptyState
+              variant="stage"
+              scale="section"
+              specimen="documents"
+              title="上传你的第一份文档"
+              description="支持文件上传、文件夹导入、手写文档或抓取网页。"
+              action={
+                p.caps.content ? (
+                  <Button onClick={() => uploadCtrl.open()}>
+                    <L.Upload data-icon="inline-start" aria-hidden="true" /> 上传文件
+                  </Button>
+                ) : undefined
+              }
+              secondaryAction={
+                p.caps.content ? (
+                  <Button variant="outline" onClick={() => setModal({ kind: 'manual' })}>
+                    手写文档
+                  </Button>
+                ) : undefined
+              }
+              footer={p.caps.content ? undefined : '当前账户没有上传文档的权限。'}
+            />
+          )
+        ) : (
+          <T.Table aria-label="文档列表">
+            <T.TableHeader>
+              <T.TableRow>
+                {canSelect && (
+                  <T.TableHead className="w-10">
+                    <Checkbox checked={sel.all} onCheckedChange={sel.setAll} aria-label="选择全部文档" />
+                  </T.TableHead>
+                )}
+                <T.TableHead>标题</T.TableHead>
+                <T.TableHead className="w-24">状态</T.TableHead>
+                <T.TableHead className="w-40">更新</T.TableHead>
+                <T.TableHead className="w-12">
+                  <span className="sr-only">操作</span>
+                </T.TableHead>
+              </T.TableRow>
+            </T.TableHeader>
+            <T.TableBody>
+              {docItems.map((doc) => {
+                const hasMenu =
+                  p.caps.content ||
+                  (p.caps.execute &&
+                    !doc.disabledReason &&
+                    doc.status !== 'disabled' &&
+                    doc.currentVersionId !== null) ||
+                  (doc.status === 'failed' && !doc.currentVersionId);
+                return (
+                  <T.TableRow key={doc.id} data-selected={sel.ids.has(doc.id) || undefined}>
+                    {canSelect && (
+                      <T.TableCell>
+                        <Checkbox
+                          checked={sel.ids.has(doc.id)}
+                          onCheckedChange={() => sel.toggle(doc.id)}
+                          aria-label={`选择 ${doc.title}`}
+                        />
+                      </T.TableCell>
                     )}
-                  </TableCell>
-                  <TableCell>
-                    <StatusBadge tone={documentStatusTone[doc.status]}>{documentStatusLabel[doc.status]}</StatusBadge>
-                  </TableCell>
-                  <TableCell className="text-xs text-muted-foreground" title={formatDateTime(doc.updatedAt)}>
-                    {formatRelative(doc.updatedAt)}
-                  </TableCell>
-                  <TableCell>
-                    {hasMenu && (
-                      <DropdownMenuTrigger
-                        controller={docMenu}
-                        payload={doc}
-                        render={
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={`操作 ${doc.title}`}
-                            onFocus={markAction}
-                            onPointerDown={markAction}
-                            onClick={markAction}
-                          >
-                            <EllipsisVertical />
-                          </Button>
-                        }
-                      />
-                    )}
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </SimpleTable>
-        </QueryView>
+                    <T.TableCell className="max-w-0">
+                      <ButtonPrimitive
+                        className="block w-full truncate text-left text-fg hover:underline"
+                        title={doc.title}
+                        onClick={() => (actionFocus.capture(null), p.onDocumentChange(doc.id))}
+                      >
+                        {doc.title}
+                      </ButtonPrimitive>
+                      {doc.tags.length > 0 && (
+                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                          {doc.tags.join(' · ')}
+                        </span>
+                      )}
+                    </T.TableCell>
+                    <T.TableCell>
+                      <StatusBadge tone={Kc.documentStatusTone[doc.status]}>
+                        {Kc.documentStatusLabel[doc.status]}
+                      </StatusBadge>
+                    </T.TableCell>
+                    <T.TableCell className="text-xs text-muted-foreground" title={formatDateTime(doc.updatedAt)}>
+                      {formatRelative(doc.updatedAt)}
+                    </T.TableCell>
+                    <T.TableCell>
+                      {hasMenu && (
+                        <CC.RowActionTrigger
+                          menu={docMenu}
+                          row={doc}
+                          label={`操作 ${doc.title}`}
+                          onTrigger={actionFocus.capture}
+                        />
+                      )}
+                    </T.TableCell>
+                  </T.TableRow>
+                );
+              })}
+            </T.TableBody>
+          </T.Table>
+        )}
         <CursorListFooter query={documents} label="文档" errorTitle="更多文档没有加载出来" className="justify-start" />
 
         {(modal?.kind === 'reprocess' || modal?.kind === 'delete') && (
@@ -609,7 +494,7 @@ export function DocumentsTab({
                 : `将删除「${modal.doc.title}」及其分块。引用它的 Wiki 页面会标记为待刷新。`
             }
             {...(modal.kind === 'reprocess' ? { confirmLabel: '重新解析' } : {})}
-            finalFocus={focusOf(actionRef.current)}
+            finalFocus={actionFocus.finalFocus}
             onClose={closeModal}
             onConfirm={async () => {
               if (modal.kind === 'reprocess') {
@@ -623,57 +508,37 @@ export function DocumentsTab({
           />
         )}
         {modal?.kind === 'edit' && (
-          <DocumentDialog baseId={baseId} document={modal.doc} folders={folders.data ?? []} onClose={closeModal} />
+          <Dlg.DocumentDialog baseId={p.baseId} document={modal.doc} folders={folderList} onClose={closeModal} />
         )}
-        {documentId && selectedDoc.isPending && !viewingDoc && <LoadingState rows={2} />}
-        {documentId && selectedDoc.isError && (
-          <ErrorState error={selectedDoc.error} onRetry={() => void selectedDoc.refetch()} />
+        {p.documentId && selectedDoc.isPending && !viewingDoc && <St.LoadingState rows={2} />}
+        {p.documentId && selectedDoc.isError && (
+          <St.ErrorState error={selectedDoc.error} onRetry={() => void selectedDoc.refetch()} />
         )}
         {viewingDoc && (
           <DocumentViewer
             key={viewingDoc.id}
             document={viewingDoc}
             documents={viewerDocs}
-            canManage={caps.content}
-            canPublish={caps.publish}
-            onSelect={(d) => onDocumentChange(d.id)}
-            onClose={() => onDocumentChange(undefined)}
-            onEdit={() => {
-              setModal({ kind: 'edit', doc: viewingDoc });
-              onDocumentChange(undefined);
-            }}
+            canManage={p.caps.content}
+            canPublish={p.caps.publish}
+            onSelect={(d) => p.onDocumentChange(d.id)}
+            onClose={() => p.onDocumentChange(undefined)}
+            onEdit={() => (setModal({ kind: 'edit', doc: viewingDoc }), p.onDocumentChange(undefined))}
           />
         )}
         {modal?.kind === 'batch' && (
-          <BatchActionDialog
-            baseId={baseId}
+          <Dlg.BatchActionDialog
+            baseId={p.baseId}
             action={modal.action}
             documentIds={sel.selected.map((d) => d.id)}
             titles={Object.fromEntries(sel.selected.map((d) => [d.id, d.title]))}
-            folders={folders.data ?? []}
-            onClose={() => {
-              closeModal();
-              sel.clear();
-            }}
+            folders={folderList}
+            onClose={() => (closeModal(), sel.clear())}
           />
         )}
-        {modal?.kind === 'tags' && <TagDialog baseId={baseId} onClose={closeModal} />}
-        {modal?.kind === 'manual' && (
-          <ManualDocumentDialog
-            baseId={baseId}
-            folderId={targetFolderId}
-            folders={folders.data ?? []}
-            onClose={closeModal}
-          />
-        )}
-        {modal?.kind === 'url' && (
-          <UrlImportDialog
-            baseId={baseId}
-            folderId={targetFolderId}
-            folders={folders.data ?? []}
-            onClose={closeModal}
-          />
-        )}
+        {modal?.kind === 'tags' && <TagDialog baseId={p.baseId} onClose={closeModal} />}
+        {modal?.kind === 'manual' && <Dlg.ManualDocumentDialog {...sharedAddProps} />}
+        {modal?.kind === 'url' && <Dlg.UrlImportDialog {...sharedAddProps} />}
         <ConfirmDialog
           open={uploadBlocker.status === 'blocked'}
           title="上传尚未完成"
@@ -681,54 +546,39 @@ export function DocumentsTab({
           confirmLabel="继续离开"
           confirmDisabled={uploading !== null}
           onCancel={() => setLeaveCancelled(true)}
-          onClose={() => {
-            setLeaveCancelled(false);
-            uploadBlocker.reset?.();
-          }}
+          onClose={() => (setLeaveCancelled(false), uploadBlocker.reset?.())}
           onConfirm={async () => uploadBlocker.proceed()}
         />
-        <DropdownMenu controller={docMenu}>
-          <DropdownMenuContent align="end" sideOffset={4} className="w-44">
-            {(s) => {
-              const doc = s.payload as KnowledgeDocument | undefined;
-              return doc ? (
-                <MenuItems
-                  items={[
-                    {
-                      label: '移动 / 标注',
-                      icon: FolderOpen,
-                      show: caps.content,
-                      onSelect: () => setModal({ kind: 'edit', doc }),
-                    },
-                    {
-                      label: '重新解析',
-                      icon: RefreshCw,
-                      show:
-                        caps.execute &&
-                        !doc.disabledReason &&
-                        doc.status !== 'disabled' &&
-                        (doc.currentVersionId !== null || doc.status === 'failed'),
-                      onSelect: () => setModal({ kind: 'reprocess', doc }),
-                    },
-                    {
-                      label: '查看处理记录',
-                      icon: FileText,
-                      show: doc.status === 'failed' && !doc.currentVersionId,
-                      onSelect: () => onViewJobs(doc.id),
-                    },
-                    {
-                      label: '删除',
-                      icon: Trash2,
-                      variant: 'destructive',
-                      show: caps.content,
-                      onSelect: () => setModal({ kind: 'delete', doc }),
-                    },
-                  ]}
-                />
-              ) : null;
-            }}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <CC.RowActionsMenu
+          menu={docMenu}
+          items={(doc) => [
+            p.caps.content && {
+              label: '移动 / 标注',
+              icon: L.FolderOpen,
+              onSelect: () => setModal({ kind: 'edit', doc }),
+            },
+            p.caps.execute &&
+              !doc.disabledReason &&
+              doc.status !== 'disabled' &&
+              (doc.currentVersionId !== null || doc.status === 'failed') && {
+                label: '重新解析',
+                icon: L.RefreshCw,
+                onSelect: () => setModal({ kind: 'reprocess', doc }),
+              },
+            doc.status === 'failed' &&
+              !doc.currentVersionId && {
+                label: '查看处理记录',
+                icon: L.FileText,
+                onSelect: () => p.onViewJobs(doc.id),
+              },
+            p.caps.content && {
+              label: '删除',
+              icon: L.Trash2,
+              danger: true,
+              onSelect: () => setModal({ kind: 'delete', doc }),
+            },
+          ]}
+        />
       </div>
     </div>
   );

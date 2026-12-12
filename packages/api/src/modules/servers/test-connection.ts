@@ -1,121 +1,76 @@
 import { assertSafeUrl, assertServerEndpoint } from '@agentport/core/net-guard';
-import type { SandboxProbeJob, Server, ServerTestResult } from '@agentport/shared';
-import {
-  limitToolCatalog,
-  mcpEndpointPath,
-  redactSecrets,
-  SANDBOX_PROBE_WAIT_TIMEOUT_MS,
-  SANDBOX_PROBES_QUEUE,
-} from '@agentport/shared';
-import { Client, StreamableHTTPClientTransport, type Transport } from '@modelcontextprotocol/client';
+import * as S from '@agentport/shared';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
-import { type QueueJobLogger, runQueueJobAndWait } from '../../queue/job-wait.js';
+import { runQueueJobAndWait, type RunQueueJobAndWaitInput } from '../../queue/job-wait.js';
+import { withTimeout } from '../mcp-kit.js';
 
 const TIMEOUT_MS = 5000;
-
-async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function transportFor(server: Server, self?: { baseUrl: string; token: string }): Transport {
-  if (server.kind === 'http') {
-    return new StreamableHTTPClientTransport(new URL(server.url), {
-      requestInit: { headers: server.headers, redirect: 'error' },
-    });
-  }
-  if (server.kind === 'generated') {
-    if (!self) throw new Error('generated server requires platform MCP endpoint info');
-    return new StreamableHTTPClientTransport(new URL(`${self.baseUrl}${mcpEndpointPath(server.id)}`), {
-      requestInit: { headers: { authorization: `Bearer ${self.token}` }, redirect: 'error' },
-    });
-  }
-  throw new Error('stdio server 只能在沙盒内测试');
-}
+type TestLogger = RunQueueJobAndWaitInput['logger'];
 
 export async function testConnection(
-  server: Server,
+  server: S.Server,
   nodeEnv?: string,
   self?: { baseUrl: string; token: string },
-  logger?: QueueJobLogger,
+  logger?: TestLogger,
   privateHostAllowlist = '',
-): Promise<ServerTestResult> {
-  const startedAt = Date.now();
+): Promise<S.ServerTestResult> {
+  const t0 = Date.now();
   try {
-    if (server.kind === 'http') await assertSafeUrl(server.url, nodeEnv);
-    if (server.kind === 'generated')
+    let [url, headers]: [string, Record<string, string>] = ['', {}];
+    if (server.kind === 'http') {
+      await assertSafeUrl(server.url, nodeEnv);
+      [url, headers] = [server.url, server.headers];
+    } else if (server.kind === 'generated') {
       await assertServerEndpoint(server.baseUrl, { nodeEnv, allowlist: privateHostAllowlist });
+      if (!self) throw new Error('generated server requires platform MCP endpoint info');
+      [url, headers] = [`${self.baseUrl}${S.mcpEndpointPath(server.id)}`, { authorization: `Bearer ${self.token}` }];
+    } else throw new Error('stdio server 只能在沙盒内测试');
+    const transport = new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers, redirect: 'error' } });
     const client = new Client({ name: 'agentport', version: '0.1.0' });
     try {
-      await withTimeout(client.connect(transportFor(server, self), { timeout: TIMEOUT_MS }), TIMEOUT_MS, 'connect');
+      await withTimeout(client.connect(transport, { timeout: TIMEOUT_MS }), TIMEOUT_MS, 'connect');
       const listed = await withTimeout(client.listTools(undefined, { timeout: TIMEOUT_MS }), TIMEOUT_MS, 'listTools');
-      const version = client.getServerVersion();
-      const tools = limitToolCatalog(listed.tools);
-      return {
-        ok: true,
-        ...(version ? { serverInfo: { name: version.name, version: version.version } } : {}),
-        tools,
-        durationMs: Date.now() - startedAt,
-      };
+      const v = client.getServerVersion();
+      const info = v ? { serverInfo: { name: v.name, version: v.version } } : {};
+      return { ok: true, ...info, tools: S.limitToolCatalog(listed.tools), durationMs: Date.now() - t0 };
     } finally {
       await client.close().catch(() => undefined);
     }
   } catch (err) {
-    const durationMs = Date.now() - startedAt;
-    const error = redactSecrets(
+    const durationMs = Date.now() - t0;
+    const error = S.redactSecrets(
       err instanceof Error ? err.message : typeof err === 'string' ? err : 'connection failed',
     );
     logger?.warn({ serverId: server.id, kind: server.kind, durationMs, error }, 'mcp server test failed');
     return { ok: false, tools: [], error, durationMs };
   }
 }
-
 export async function testStdioInSandbox(
   serverId: string,
-  logger: QueueJobLogger,
+  logger: TestLogger,
   options: { runtimeEnvironmentId?: string | null; timeoutMs?: number; redisUrl: string },
-): Promise<ServerTestResult> {
-  const timeoutMs = options.timeoutMs ?? SANDBOX_PROBE_WAIT_TIMEOUT_MS;
-  const startedAt = Date.now();
-  const payload: SandboxProbeJob = {
+): Promise<S.ServerTestResult> {
+  const [timeoutMs, t0] = [options.timeoutMs ?? S.SANDBOX_PROBE_WAIT_TIMEOUT_MS, Date.now()];
+  const payload = {
     serverId,
-    ...(options.runtimeEnvironmentId ? { runtimeEnvironmentId: options.runtimeEnvironmentId } : {}),
+    ...(options.runtimeEnvironmentId && { runtimeEnvironmentId: options.runtimeEnvironmentId }),
   };
-  const result = await runQueueJobAndWait({
+  const res = await runQueueJobAndWait({
     redisUrl: options.redisUrl,
-    queueName: SANDBOX_PROBES_QUEUE,
+    queueName: S.SANDBOX_PROBES_QUEUE,
     jobName: 'probe',
     payload,
     timeoutMs,
     logger: { warn: (obj: object) => logger.warn(obj, 'sandbox probe queue error') },
   });
-  if (result.status === 'completed') return result.value as ServerTestResult;
-  if (result.status === 'timeout') {
+  if (res.status === 'completed') return res.value as S.ServerTestResult;
+  const failRes = (error: string): S.ServerTestResult => ({ ok: false, tools: [], error, durationMs: Date.now() - t0 });
+  if (res.status === 'timeout') {
     logger.warn({ serverId, timeoutMs }, 'sandbox probe timed out before returning a result');
-    return {
-      ok: false,
-      tools: [],
-      error: `连接测试等待超时（${Math.round(timeoutMs / 1000)} 秒），请确认 worker 与 Docker 正常`,
-      durationMs: Date.now() - startedAt,
-    };
+    return failRes(`连接测试等待超时（${Math.round(timeoutMs / 1000)} 秒），请确认 worker 与 Docker 正常`);
   }
-  logger.warn(
-    { err: result.status === 'failed' ? new Error(result.message) : result.error, serverId },
-    'sandbox probe failed before returning a result',
-  );
-  return {
-    ok: false,
-    tools: [],
-    error: '连接测试队列不可用，请确认 worker 正在运行后重试',
-    durationMs: Date.now() - startedAt,
-  };
+  const err = res.status === 'failed' ? new Error(res.message) : res.error;
+  logger.warn({ err, serverId }, 'sandbox probe failed before returning a result');
+  return failRes('连接测试队列不可用，请确认 worker 正在运行后重试');
 }

@@ -65,12 +65,8 @@ export function ConversationSearch({
                 aria-label="搜索会话"
                 aria-describedby={hintsId}
                 placeholder="搜索标题、正文或会话 ID…"
-                onCompositionStart={() => {
-                  composing.current = true;
-                }}
-                onCompositionEnd={() => {
-                  composing.current = false;
-                }}
+                onCompositionStart={() => (composing.current = true)}
+                onCompositionEnd={() => (composing.current = false)}
                 onKeyDown={(e) => {
                   const ime = composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229;
                   if ((e.key === 'Enter' || e.key === 'Escape') && ime) return e.preventDefault();

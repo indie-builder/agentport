@@ -10,11 +10,6 @@ import { type NumSpec, SettingsNumDialog } from './_shared.js';
 
 type Values = Pick<RetentionSettings, 'runDays' | 'messageDays' | 'agentVersions'>;
 const schema = retentionUpdateSchema.required();
-const pick = (s: RetentionSettings): Values => ({
-  runDays: s.runDays,
-  messageDays: s.messageDays,
-  agentVersions: s.agentVersions,
-});
 const FIELDS: readonly NumSpec<Values>[] = [
   ['runDays', '运行记录保留天数', 1, 'numeric', '超过该天数的运行记录及其消息会被清理。'],
   [
@@ -38,12 +33,6 @@ export function RetentionSheet(p: RetentionSheetProps) {
   const retention = useRetention();
   const save = useUpdateRetention();
   if (!p.open) return null;
-  const after = (s: RetentionSettings) =>
-    s.updatedAt && s.updatedBy ? (
-      <p className="text-xs text-muted-foreground">
-        上次修改：{formatDateTime(s.updatedAt)} · {s.updatedBy}
-      </p>
-    ) : null;
   return (
     <SettingsNumDialog
       open={p.open}
@@ -52,12 +41,18 @@ export function RetentionSheet(p: RetentionSheetProps) {
       desc="每日维护任务据此清理；修改后下次维护生效。"
       query={retention}
       schema={schema}
-      toDefaults={pick}
+      toDefaults={({ runDays, messageDays, agentVersions }) => ({ runDays, messageDays, agentVersions })}
       draft="未保存的数据保留策略会丢失。"
       fields={FIELDS}
       inputCls="w-24"
       readOnly={!p.canManage}
-      after={after}
+      after={(s) =>
+        s.updatedAt && s.updatedBy ? (
+          <p className="text-xs text-muted-foreground">
+            上次修改：{formatDateTime(s.updatedAt)} · {s.updatedBy}
+          </p>
+        ) : null
+      }
       {...defined({ finalFocus: p.finalFocus })}
       onSubmit={async (v) => {
         await save.mutateAsync(v);

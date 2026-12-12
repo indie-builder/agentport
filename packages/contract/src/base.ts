@@ -24,7 +24,7 @@ const errorFor = <const T extends ErrorCode>(code: T) => ({
   data: S.problemSchema.extend({ code: z.literal(code) }),
 });
 type ErrRec<T extends readonly ErrorCode[]> = { [K in T[number]]: ReturnType<typeof errorFor> };
-export const domainErrors = <const T extends readonly ErrorCode[]>(...codes: T) =>
+const domainErrors = <const T extends readonly ErrorCode[]>(...codes: T) =>
   Object.fromEntries(codes.map((c) => [c, errorFor(c)])) as ErrRec<T>;
 
 const BASE_CODES = [
@@ -40,8 +40,7 @@ const BASE_CODES = [
   'SERVICE_UNAVAILABLE',
   'UPSTREAM_FAILED',
 ] as const satisfies readonly ErrorCode[];
-export const contractErrors = domainErrors(...BASE_CODES);
-export type DomainErrorCode = Exclude<ErrorCode, keyof typeof contractErrors>;
+const contractErrors = domainErrors(...BASE_CODES);
 
 const statusCodes = new Map<number, ErrorCode>(
   ([...BASE_CODES, 'CONFLICT'] as const)
@@ -49,10 +48,26 @@ const statusCodes = new Map<number, ErrorCode>(
     .map((c) => [S.ERROR_META[c].status, c]),
 );
 export const errorCodeForStatus = (status: number): ErrorCode => statusCodes.get(status) ?? 'INTERNAL_ERROR';
-export const contractProcedure = oc
+const contractProcedure = oc
   .$meta<Partial<RouteMeta>>({})
   .$route({ inputStructure: 'detailed' })
   .errors(contractErrors);
+
+export const errorsWith = <Ext extends z.ZodRawShape, const Extra extends readonly ErrorCode[]>(
+  ext: Ext,
+  ...extra: Extra
+) => {
+  const base = S.problemSchema.extend(ext);
+  type Codes = (typeof BASE_CODES)[number] | Extra[number];
+  return Object.fromEntries(
+    [...BASE_CODES, ...extra].map((c) => [
+      c,
+      { status: S.ERROR_META[c].status, data: base.extend({ code: z.literal(c) }) },
+    ]),
+  ) as {
+    [K in Codes]: { status: number; data: z.ZodObject<typeof S.problemSchema.shape & Ext & { code: z.ZodLiteral<K> }> };
+  };
+};
 
 export const obj = z.object;
 export const arr = z.array;
@@ -65,6 +80,7 @@ export const nId = ne.nullable();
 export const oId = ne.optional();
 export const int = z.number().int();
 export const nInt = int.nullable();
+export const nNum = z.number().nullable();
 export const bool = z.boolean();
 export const rec = z.record(str, z.unknown());
 export const voidOut = z.void();
@@ -89,6 +105,7 @@ export const oStrs = mapKeys(oStr);
 export const ints = mapKeys(int);
 export const nums = mapKeys(z.number());
 export const bools = mapKeys(bool);
+const nes = mapKeys(ne);
 export const enm = <const K extends string>(s: K) => z.enum(s.split(' ') as [Split<K>, ...Split<K>[]]);
 
 const keyMask = <const K extends string>(keys: K) => Object.fromEntries(keys.split(' ').map((k) => [k, true])) as never;
@@ -105,13 +122,16 @@ export function omit<T extends z.ZodRawShape, const K extends string>(
   return s.omit(keyMask(keys)) as z.ZodObject<Omit<T, Split<K> & keyof T>>;
 }
 
-export const idParam = <const K extends string>(k: K) => obj({ [k]: ne } as Record<K, typeof ne>);
+export const idObj = <const K extends string>(k: K) => obj(nes(k));
 export const typeIdParam = (entity: S.EntityIdKind) => obj({ id: S.typeIdSchema(entity) });
-export const idPair = <const K extends string>(k: K) =>
-  obj({ id: ne, [k]: ne } as { id: typeof ne } & Record<K, typeof ne>);
 export const itemsOf = <T extends z.ZodType>(s: T) => obj({ items: arr(s) });
 export const statusBody = <const Code extends number, B extends z.ZodType>(status: Code, body: B) =>
   obj({ status: z.literal(status), body });
+export const statusBodies = <const A extends number, const B extends number, T extends z.ZodType>(
+  a: A,
+  b: B,
+  body: T,
+) => z.union([statusBody(a, body), statusBody(b, body)]);
 
 type StripDefault<T> = T extends z.ZodDefault<infer Inner> ? Inner : T;
 export const stripDefaults = <T extends z.ZodRawShape>(schema: z.ZodObject<T>) =>
@@ -121,12 +141,15 @@ export const stripDefaults = <T extends z.ZodRawShape>(schema: z.ZodObject<T>) =
     ) as { [K in keyof T]: StripDefault<T[K]> },
   );
 
-export type AccessArg = PermissionId | 'auth' | RouteAccess;
+type AccessArg = PermissionId | 'auth' | RouteAccess;
 type PermArg<Perm extends string> = Perm extends ''
   ? AccessArg
   : (Extract<PermissionId, `${Perm}.${string}`> extends `${Perm}.${infer Rest}` ? Rest : never) | 'auth' | RouteAccess;
+type RwPerm = {
+  [K in PermissionId]: K extends `${infer P}.read` ? (`${P}.manage` extends PermissionId ? P : never) : never;
+}[PermissionId];
 type MethodSpec = HTTPMethod | `${HTTPMethod}:${201 | 202 | 204}`;
-export type RouteSpec = MethodSpec | `${MethodSpec} ${HTTPPath}`;
+type RouteSpec = MethodSpec | `${MethodSpec} ${HTTPPath}`;
 const toAccess = (a: string | RouteAccess, perm?: string): RouteAccess =>
   typeof a === 'string'
     ? a === 'auth'
@@ -164,12 +187,12 @@ type InOf<P, Q, B, H, Empty> = [Exclude<P | Q | B | H, undefined>] extends [neve
     : Schema<unknown, unknown>
   : z.ZodObject<InShape<P, Q, B, H>>;
 type BaseErrs = typeof contractErrors;
-type ErrsOf<E, EM> = EM extends ErrorMap
+type ErrsOf<E, EM = undefined> = EM extends ErrorMap
   ? MergedErrorMap<BaseErrs, EM>
   : E extends readonly ErrorCode[]
     ? MergedErrorMap<BaseErrs, ErrRec<E>>
     : BaseErrs;
-type MergeE<A extends readonly ErrorCode[], B> = B extends readonly ErrorCode[]
+type MergeE<A extends readonly ErrorCode[], B = undefined> = B extends readonly ErrorCode[]
   ? readonly [...A, ...B]
   : A extends readonly []
     ? undefined
@@ -197,10 +220,7 @@ function buildEp(
       : contractProcedure;
   const status = specStatus ?? (out === voidOut || out === undefOut ? 204 : undefined);
   const routed = withErrs
-    .meta({
-      access: toAccess(access, def?.perm),
-      ...(opts?.rl === undefined ? {} : { rateLimit: opts.rl }),
-    })
+    .meta({ access: toAccess(access, def?.perm), ...(opts?.rl === undefined ? {} : { rateLimit: opts.rl }) })
     .route({
       method,
       path,
@@ -249,3 +269,49 @@ export const scopeA = <DP extends ZOpt = undefined, const DE extends readonly Er
   access: AccessArg,
   def?: { p?: DP; e?: DE },
 ): EpFn<DP, DE, true> => wrap((s: RouteSpec, o: z.ZodType, x?: Opts) => buildEp(prefix, s, access, o, x, def));
+
+export const res = <const Perm extends string = '', const DE extends readonly ErrorCode[] = readonly []>(
+  prefix: HTTPPath,
+  def?: { e?: DE; perm?: Perm },
+) => [scope(prefix, def), scope(`${prefix}/{id}`, { ...def, p: id })] as const;
+
+export const rwA = <const DE extends readonly ErrorCode[] = readonly []>(
+  prefix: '' | HTTPPath,
+  perm: RwPerm,
+  def?: { e?: DE },
+) =>
+  [scopeA(prefix, `${perm}.read` as PermissionId, def), scopeA(prefix, `${perm}.manage` as PermissionId, def)] as const;
+
+type CrudList<Out extends z.ZodType, Q, DE0 extends readonly ErrorCode[]> = ContractProcedure<
+  InOf<undefined, Q, undefined, undefined, undefined>,
+  [Q] extends [z.ZodType] ? ReturnType<typeof pageOf<Out>> : z.ZodArray<Out>,
+  ErrsOf<MergeE<DE0>>,
+  Partial<RouteMeta>
+>;
+export const crudA = <
+  const DE0 extends readonly ErrorCode[],
+  Out extends z.ZodType,
+  CB extends z.ZodType,
+  UB extends z.ZodType,
+  Q extends ZOpt = undefined,
+  const CE extends readonly ErrorCode[] | undefined = undefined,
+  const UE extends readonly ErrorCode[] | undefined = undefined,
+  const DE extends readonly ErrorCode[] | undefined = undefined,
+>(
+  [r, m]: readonly [EpFn<undefined, DE0, true>, EpFn<undefined, DE0, true>],
+  path: '' | HTTPPath,
+  out: Out,
+  cb: CB,
+  ub: UB,
+  o?: { q?: Q; ce?: CE; ue?: UE; de?: DE },
+) => {
+  const p = path ? ` ${path}` : '';
+  return {
+    list: wrap<CrudList<Out, Q, DE0>>(
+      o?.q ? r(`GET${p}` as RouteSpec, pageOf(out), { q: o.q }) : r(`GET${p}` as RouteSpec, arr(out)),
+    ),
+    create: m(`POST:201${p}` as RouteSpec, out, { b: cb, e: o?.ce as CE }),
+    update: m(`PATCH ${path}/{id}` as RouteSpec, out, { p: id, b: ub, e: o?.ue as UE }),
+    remove: m(`DELETE ${path}/{id}` as RouteSpec, voidOut, { p: id, e: o?.de as DE }),
+  };
+};

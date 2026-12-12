@@ -1,6 +1,6 @@
 import type { Agent, AgentDefinition } from '@agentport/shared';
 import { ChevronRight, History, Play, RotateCcw } from 'lucide-react';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/motion-collapsible.js';
@@ -13,62 +13,57 @@ import { formatDateTime } from '../../lib/format.js';
 import { useAgentVersion, useAgentVersions, useRollbackAgent, useStartEvalRun } from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 
-const DIFF_FIELDS: ReadonlyArray<readonly [keyof Agent, string]> = [
-  ['name', '名称'],
-  ['role', '角色'],
-  ['description', '描述'],
-  ['model', '模型'],
-  ['systemPrompt', '系统提示词'],
-  ['uiFormat', '回复格式'],
-  ['serverIds', 'MCP Servers'],
-  ['skillIds', '技能'],
-  ['subAgentIds', '子智能体'],
-  ['pluginBindings', '插件绑定'],
-  ['allowedTools', '允许的工具'],
-  ['disallowedTools', '禁用的工具'],
-  ['permissionMode', '权限模式'],
-  ['maxTurns', '最大轮次'],
-  ['maxBudgetUsd', '预算上限'],
-  ['monthlyBudgetUsd', '月度预算上限'],
-  ['budgetAlertRatio', '预算告警阈值'],
-  ['timeoutMs', '独立运行超时'],
-  ['runtimeEnvironmentId', '运行环境'],
-  ['effort', '推理强度'],
-  ['enabled', '启用状态'],
-];
+const DIFF_LABELS: Partial<Record<keyof Agent, string>> = {
+  name: '名称',
+  role: '角色',
+  description: '描述',
+  model: '模型',
+  systemPrompt: '系统提示词',
+  uiFormat: '回复格式',
+  serverIds: 'MCP Servers',
+  skillIds: '技能',
+  subAgentIds: '子智能体',
+  pluginBindings: '插件绑定',
+  allowedTools: '允许的工具',
+  disallowedTools: '禁用的工具',
+  permissionMode: '权限模式',
+  maxTurns: '最大轮次',
+  maxBudgetUsd: '预算上限',
+  monthlyBudgetUsd: '月度预算上限',
+  budgetAlertRatio: '预算告警阈值',
+  timeoutMs: '独立运行超时',
+  runtimeEnvironmentId: '运行环境',
+  effort: '推理强度',
+  enabled: '启用状态',
+};
 
 const displayVal = (v: unknown): string =>
   v === undefined || v === null || v === ''
     ? '空'
-    : Array.isArray(v)
-      ? v.length === 0
-        ? '空'
-        : JSON.stringify(v, null, 2)
-      : typeof v === 'boolean'
-        ? v
-          ? '启用'
-          : '停用'
-        : typeof v === 'string' || typeof v === 'number' || typeof v === 'bigint'
-          ? String(v)
-          : typeof v === 'object'
-            ? (JSON.stringify(v, null, 2) ?? '空')
-            : '';
+    : typeof v === 'boolean'
+      ? v
+        ? '启用'
+        : '停用'
+      : Array.isArray(v)
+        ? v.length === 0
+          ? '空'
+          : JSON.stringify(v, null, 2)
+        : typeof v === 'object'
+          ? (JSON.stringify(v, null, 2) ?? '空')
+          : String(v as string | number | bigint);
 
 const diffAgent = (cur: Agent, snap: Agent) =>
-  DIFF_FIELDS.filter(([k]) => JSON.stringify(cur[k]) !== JSON.stringify(snap[k])).map(([k, label]) => ({
-    label,
-    from: displayVal(cur[k]),
-    to: displayVal(snap[k]),
-  }));
+  (Object.entries(DIFF_LABELS) as [keyof Agent, string][])
+    .filter(([k]) => JSON.stringify(cur[k]) !== JSON.stringify(snap[k]))
+    .map(([k, label]) => ({ label, from: displayVal(cur[k]), to: displayVal(snap[k]) }));
 
 function definitionRows(def: AgentDefinition): Array<[string, string]> {
-  const names = (xs: ReadonlyArray<{ name: string }>) => (xs.length === 0 ? '空' : xs.map((x) => x.name).join('、'));
   const { hooks, memoryPolicy: mp, resources: r } = def;
   const bindings = [
-    r.servers.length > 0 && `Servers：${names(r.servers)}`,
-    r.skills.length > 0 && `技能：${names(r.skills)}`,
-    r.plugins.length > 0 && `插件：${names(r.plugins)}`,
-    r.subAgents.length > 0 && `子智能体：${names(r.subAgents)}`,
+    r.servers.length > 0 && `Servers：${r.servers.map((x) => x.name).join('、')}`,
+    r.skills.length > 0 && `技能：${r.skills.map((x) => x.name).join('、')}`,
+    r.plugins.length > 0 && `插件：${r.plugins.map((x) => x.name).join('、')}`,
+    r.subAgents.length > 0 && `子智能体：${r.subAgents.map((x) => x.name).join('、')}`,
     r.runtimeEnvironment && `运行环境：${r.runtimeEnvironment.name}`,
   ].filter(Boolean);
   return [
@@ -84,17 +79,13 @@ function definitionRows(def: AgentDefinition): Array<[string, string]> {
   ];
 }
 
-export function VersionHistory({
-  agentId,
-  current,
-  active,
-  saving,
-  dirty = false,
-  canRestore = true,
-  canEvaluate = false,
-  onPendingChange,
-  onRolledBack,
-}: {
+const DEF_NOTICE: Record<'legacy' | 'forbidden', string> = {
+  legacy:
+    '该版本记录于完整定义上线之前，回滚只能恢复基本字段与绑定；规则、输出风格、工作流、Hooks 与记忆策略不会随该版本恢复。',
+  forbidden: '没有查看该版本完整定义的权限，只能按字段差异查看；回滚仍会按该版本的完整定义恢复。',
+};
+
+export function VersionHistory(p: {
   agentId: string;
   current: Agent;
   active: boolean;
@@ -105,13 +96,13 @@ export function VersionHistory({
   onPendingChange?: (pending: boolean) => void;
   onRolledBack: (agent: Agent) => void;
 }) {
-  const versions = useAgentVersions(agentId, active);
+  const versions = useAgentVersions(p.agentId, p.active);
   const rollback = useRollbackAgent();
   const regression = useStartEvalRun();
   const [pending, setPending] = useState<AgentVersionSummary | null>(null);
-  const detail = useAgentVersion(agentId, pending?.version ?? 0, pending !== null);
-  const disabled = saving || detail.isPending || detail.isError || !detail.data;
-  const diff = pending && detail.data ? diffAgent(current, detail.data.snapshot) : null;
+  const detail = useAgentVersion(p.agentId, pending?.version ?? 0, pending !== null);
+  const disabled = p.saving || detail.isPending || detail.isError || !detail.data;
+  const diff = pending && detail.data ? diffAgent(p.current, detail.data.snapshot) : null;
   const scope =
     detail.data?.definitionState === 'legacy'
       ? '该版本没有完整定义，回滚只恢复基本字段与绑定'
@@ -119,7 +110,7 @@ export function VersionHistory({
 
   return (
     <div className="flex flex-col gap-3">
-      {canEvaluate && (
+      {p.canEvaluate && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
           <p className="max-w-[42ch] text-sm text-muted-foreground">
             用已保存的当前草稿跑一遍评估用例，确认结果后再发布。
@@ -127,15 +118,12 @@ export function VersionHistory({
           <Button
             variant="outline"
             size="sm"
-            disabled={regression.isPending || saving}
+            disabled={regression.isPending || p.saving}
             aria-busy={regression.isPending}
             onClick={() =>
               regression.mutate(
-                { agentId, target: 'draft' },
-                {
-                  onSuccess: () => toastSuccess('已用当前草稿发起回归评估，可在「评估」页查看'),
-                  onError: toastError,
-                },
+                { agentId: p.agentId, target: 'draft' },
+                { onSuccess: () => toastSuccess('已用当前草稿发起回归评估，可在「评估」页查看'), onError: toastError },
               )
             }
           >
@@ -159,11 +147,11 @@ export function VersionHistory({
           {versions.data.map((item) => (
             <VersionRow
               key={item.id}
-              agentId={agentId}
+              agentId={p.agentId}
               item={item}
-              current={current}
-              rollbackDisabled={saving}
-              canRestore={canRestore}
+              current={p.current}
+              rollbackDisabled={p.saving}
+              canRestore={p.canRestore ?? true}
               onRollback={() => setPending(item)}
             />
           ))}
@@ -174,7 +162,7 @@ export function VersionHistory({
         onClose={() => setPending(null)}
         title={`回滚到 v${pending?.version ?? ''}`}
         description={
-          (dirty ? '当前未保存的更改会丢失。回滚失败时会保留当前草稿。' : '') +
+          (p.dirty ? '当前未保存的更改会丢失。回滚失败时会保留当前草稿。' : '') +
           (detail.isError
             ? '无法读取该版本，请重试后再回滚。'
             : diff === null
@@ -187,15 +175,15 @@ export function VersionHistory({
         confirmDisabled={disabled}
         onConfirm={async () => {
           if (!pending || disabled) return;
-          onPendingChange?.(true);
+          p.onPendingChange?.(true);
           try {
-            const res = await rollback.mutateAsync({ id: agentId, version: pending.version });
-            if (res.kind === 'detail') onRolledBack(res.agent);
+            const res = await rollback.mutateAsync({ id: p.agentId, version: pending.version });
+            if (res.kind === 'detail') p.onRolledBack(res.agent);
             toastSuccess(
               `已恢复并发布 v${(res.kind === 'detail' ? res.agent.publishedVersion : null) ?? pending.version}`,
             );
           } finally {
-            onPendingChange?.(false);
+            p.onPendingChange?.(false);
           }
         }}
       >
@@ -205,14 +193,23 @@ export function VersionHistory({
   );
 }
 
-function VersionRow({
-  agentId,
-  item,
-  current,
-  rollbackDisabled,
-  canRestore,
-  onRollback,
-}: {
+const KvRows = ({ rows, divided }: { rows: Array<[string, ReactNode]>; divided?: boolean }) => (
+  <ul className={divided ? 'divide-y divide-line border-y' : 'mt-1 flex flex-col gap-1 text-2xs'}>
+    {rows.map(([label, val]) => (
+      <li
+        key={label}
+        className={divided ? 'grid grid-cols-[6.5rem_minmax(0,1fr)] gap-2 py-1.5 text-2xs' : 'flex gap-2'}
+      >
+        <span className={divided ? 'text-muted-foreground' : 'w-[6.5rem] shrink-0 text-muted-foreground'}>{label}</span>
+        <span className={divided ? 'whitespace-pre-wrap break-all text-fg' : 'min-w-0 flex-1 break-all text-fg'}>
+          {val}
+        </span>
+      </li>
+    ))}
+  </ul>
+);
+
+function VersionRow(p: {
   agentId: string;
   item: AgentVersionSummary;
   current: Agent;
@@ -221,8 +218,12 @@ function VersionRow({
   onRollback: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const detail = useAgentVersion(agentId, item.version, open);
-  const diff = detail.data ? diffAgent(current, detail.data.snapshot) : null;
+  const detail = useAgentVersion(p.agentId, p.item.version, open);
+  const diff = detail.data ? diffAgent(p.current, detail.data.snapshot) : null;
+  const notice =
+    detail.data?.definitionState === 'legacy' || detail.data?.definitionState === 'forbidden'
+      ? DEF_NOTICE[detail.data.definitionState]
+      : null;
 
   return (
     <li className="py-2.5">
@@ -230,16 +231,16 @@ function VersionRow({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="font-mono text-sm font-medium tabular-nums text-fg">v{item.version}</span>
-              {item.version === current.publishedVersion && <StatusBadge tone="success">线上</StatusBadge>}
-              {item.note && (
+              <span className="font-mono text-sm font-medium tabular-nums text-fg">v{p.item.version}</span>
+              {p.item.version === p.current.publishedVersion && <StatusBadge tone="success">线上</StatusBadge>}
+              {p.item.note && (
                 <span className="truncate rounded-tag bg-chip px-1.5 py-0.5 text-2xs text-muted-foreground">
-                  {item.note}
+                  {p.item.note}
                 </span>
               )}
             </div>
             <div className="mt-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
-              {formatDateTime(item.createdAt)}
+              {formatDateTime(p.item.createdAt)}
             </div>
           </div>
           <div className="flex items-center gap-1.5">
@@ -251,8 +252,8 @@ function VersionRow({
                 </Button>
               }
             />
-            {canRestore && (
-              <Button variant="outline" size="sm" disabled={rollbackDisabled} onClick={onRollback}>
+            {p.canRestore && (
+              <Button variant="outline" size="sm" disabled={p.rollbackDisabled} onClick={p.onRollback}>
                 <RotateCcw /> 回滚
               </Button>
             )}
@@ -264,45 +265,27 @@ function VersionRow({
             {detail.isError && <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />}
             {diff?.length === 0 && <p className="text-2xs text-muted-foreground">与当前配置一致。</p>}
             {diff && diff.length > 0 && (
-              <ul className="divide-y divide-line border-y">
-                {diff.map((e) => (
-                  <li key={e.label} className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-2 py-1.5 text-2xs">
-                    <span className="text-muted-foreground">{e.label}</span>
-                    <span className="whitespace-pre-wrap break-all text-fg">
-                      <span className="text-muted-foreground">{e.from}</span>
-                      <span className="mx-1 text-muted-foreground" aria-hidden="true">
-                        →
-                      </span>
-                      <span>{e.to}</span>
+              <KvRows
+                divided
+                rows={diff.map((e) => [
+                  e.label,
+                  <>
+                    <span className="text-muted-foreground">{e.from}</span>
+                    <span className="mx-1 text-muted-foreground" aria-hidden="true">
+                      →
                     </span>
-                  </li>
-                ))}
-              </ul>
+                    <span>{e.to}</span>
+                  </>,
+                ])}
+              />
             )}
             {detail.data?.definition && (
               <div className="mt-2 border-t pt-2">
                 <p className="text-2xs font-medium text-muted-foreground">完整定义</p>
-                <ul className="mt-1 flex flex-col gap-1 text-2xs">
-                  {definitionRows(detail.data.definition).map(([label, value]) => (
-                    <li key={label} className="flex gap-2">
-                      <span className="w-[6.5rem] shrink-0 text-muted-foreground">{label}</span>
-                      <span className="min-w-0 flex-1 break-all text-fg">{value}</span>
-                    </li>
-                  ))}
-                </ul>
+                <KvRows rows={definitionRows(detail.data.definition)} />
               </div>
             )}
-            {detail.data?.definitionState === 'legacy' && (
-              <p className="mt-2 text-2xs text-muted-foreground">
-                该版本记录于完整定义上线之前，回滚只能恢复基本字段与绑定；规则、输出风格、工作流、Hooks
-                与记忆策略不会随该版本恢复。
-              </p>
-            )}
-            {detail.data?.definitionState === 'forbidden' && (
-              <p className="mt-2 text-2xs text-muted-foreground">
-                没有查看该版本完整定义的权限，只能按字段差异查看；回滚仍会按该版本的完整定义恢复。
-              </p>
-            )}
+            {notice && <p className="mt-2 text-2xs text-muted-foreground">{notice}</p>}
           </div>
         </CollapsibleContent>
       </Collapsible>

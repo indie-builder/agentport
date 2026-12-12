@@ -7,37 +7,35 @@ import type { RequestContext } from '../../http/context.js';
 import { listWorkspaceOutputs } from '../../lib/outputs.js';
 
 export async function collectPersonalOutputs(
-  context: RequestContext,
+  c: RequestContext,
   options: { q: string | undefined; limit: number },
 ): Promise<PersonalOutputList> {
-  const conversations = await repo.chat.listOwnConversationsWithAgent(context.db, requireUser(context).businessId, 50);
+  const convs = await repo.chat.listOwnConversationsWithAgent(c.db, requireUser(c).businessId, 50);
   const pages = await Promise.all(
-    conversations.map(async (conversation) => ({
-      conversation,
-      page: await listWorkspaceOutputs(context, {
-        slug: conversation.agentSlug,
-        conversationId: conversation.id,
-        limit: 100,
-      }).catch((err: unknown) => {
-        if (isAppError(err) && err.code === 'NOT_FOUND') return { items: [], nextCursor: null };
-        throw err;
-      }),
+    convs.map(async (conv) => ({
+      conv,
+      page: await listWorkspaceOutputs(c, { slug: conv.agentSlug, conversationId: conv.id, limit: 100 }).catch(
+        (err: unknown) => {
+          if (isAppError(err) && err.code === 'NOT_FOUND') return { items: [], nextCursor: null };
+          throw err;
+        },
+      ),
     })),
   );
   const needle = options.q ? options.q.toLocaleLowerCase() : null;
-  const items: PersonalOutputItem[] = pages.flatMap(({ conversation, page }) =>
+  const items: PersonalOutputItem[] = pages.flatMap(({ conv, page }) =>
     page.items
       .filter((f) => needle === null || f.path.toLocaleLowerCase().includes(needle))
-      .map((f) => ({
-        conversationId: conversation.id,
-        conversationTitle: conversation.title || '未命名会话',
-        agentId: conversation.agentId,
-        agentName: conversation.agentName,
-        runId: f.runId,
-        path: f.path,
-        size: f.size,
-        mimeType: f.mediaType,
-        createdAt: f.createdAt,
+      .map(({ runId, path, size, mediaType: mimeType, createdAt }) => ({
+        conversationId: conv.id,
+        conversationTitle: conv.title || '未命名会话',
+        agentId: conv.agentId,
+        agentName: conv.agentName,
+        runId,
+        path,
+        size,
+        mimeType,
+        createdAt,
       })),
   );
   items.sort((a, b) =>
@@ -49,6 +47,6 @@ export async function collectPersonalOutputs(
   );
   return {
     items: items.slice(0, options.limit),
-    truncated: items.length > options.limit || pages.some(({ page }) => page.nextCursor !== null),
+    truncated: items.length > options.limit || pages.some((p) => p.page.nextCursor !== null),
   };
 }

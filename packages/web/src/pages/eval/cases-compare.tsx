@@ -18,7 +18,7 @@ import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { FilterSelect } from '../../components/filter-select.js';
 import { PageToolbar } from '../../components/page.js';
 import { SearchInput } from '../../components/search-input.js';
-import { type EmptyFilterChip, EmptyState, ErrorState, LoadingState } from '../../components/states.js';
+import { EmptyState, ErrorState, LoadingState, mkChip } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
@@ -43,7 +43,7 @@ import {
   shortId,
 } from '../../lib/format.js';
 import { useEvalComparison } from '../../lib/queries.js';
-import { type EvalCaseFilter, type EvalCtx, type EvalDiffFilter, LabeledText } from './runs-tab.js';
+import { type EvalCaseFilter, type EvalCtx, type EvalDiffFilter, LabeledText, passBadge } from './runs-tab.js';
 
 const CASE_FILTERS = [
   { value: 'all', label: '全部' },
@@ -51,6 +51,7 @@ const CASE_FILTERS = [
   { value: 'contains', label: '包含匹配' },
   { value: 'tools', label: '含工具约束' },
 ] as const;
+const judgeLabel = (m: 'llm' | 'contains') => (m === 'llm' ? 'LLM 评判' : '包含匹配');
 
 export function EvalCasesTab(p: {
   ctx: EvalCtx;
@@ -100,18 +101,14 @@ export function EvalCasesTab(p: {
     return !nq || c.name.toLowerCase().includes(nq) || c.prompt.toLowerCase().includes(nq);
   });
   const active = filtered.find((c) => c.id === p.selectedCaseId) ?? filtered[0] ?? null;
-  const chips: EmptyFilterChip[] = [
-    ...(draft.trim() ? [{ key: 'query', label: '搜索', value: draft.trim(), onRemove: () => clear(false) }] : []),
-    ...(p.filter !== 'all'
-      ? [
-          {
-            key: 'filter',
-            label: '类型',
-            value: CASE_FILTERS.find((o) => o.value === p.filter)?.label ?? p.filter,
-            onRemove: () => ctx.setSearch({ filter: undefined }, true),
-          },
-        ]
-      : []),
+  const chips = [
+    ...mkChip('query', '搜索', draft.trim() || undefined, () => clear(false)),
+    ...mkChip(
+      'filter',
+      '类型',
+      p.filter !== 'all' && (CASE_FILTERS.find((o) => o.value === p.filter)?.label ?? p.filter),
+      () => ctx.setSearch({ filter: undefined }, true),
+    ),
   ];
   const cursorQuery = {
     ...cases,
@@ -120,6 +117,12 @@ export function EvalCasesTab(p: {
         ? cases.refetch()
         : cases.fetchNextPage(),
   };
+  const createBtn = ctx.canManage ? (
+    <Button variant="outline" size="sm" ref={ctx.createButtonRef} onClick={(e) => ctx.onCreateCase(e.currentTarget)}>
+      <Plus data-icon="inline-start" aria-hidden="true" />
+      新建用例
+    </Button>
+  ) : undefined;
 
   return (
     <div
@@ -153,17 +156,7 @@ export function EvalCasesTab(p: {
           onChange={(v) => ctx.setSearch({ filter: v === 'all' ? undefined : v }, true)}
         />
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {ctx.canManage && !empty && (
-            <Button
-              variant="outline"
-              size="sm"
-              ref={ctx.createButtonRef}
-              onClick={(e) => ctx.onCreateCase(e.currentTarget)}
-            >
-              <Plus data-icon="inline-start" aria-hidden="true" />
-              新建用例
-            </Button>
-          )}
+          {!empty && createBtn}
           {ctx.canManage && ctx.canReadRuns && (
             <Button variant="outline" size="sm" onClick={(e) => ctx.onSampleRuns(e.currentTarget)}>
               <Shuffle data-icon="inline-start" aria-hidden="true" />
@@ -221,19 +214,7 @@ export function EvalCasesTab(p: {
           specimen="eval"
           title="添加第一条评估用例"
           description="用固定输入与预期标准持续回归验证专家表现。"
-          action={
-            ctx.canManage ? (
-              <Button
-                variant="outline"
-                size="sm"
-                ref={ctx.createButtonRef}
-                onClick={(e) => ctx.onCreateCase(e.currentTarget)}
-              >
-                <Plus data-icon="inline-start" aria-hidden="true" />
-                新建用例
-              </Button>
-            ) : undefined
-          }
+          action={createBtn}
           footer={ctx.canManage ? undefined : '当前账户没有维护该专家用例的权限。'}
         />
       )}
@@ -272,7 +253,7 @@ export function EvalCasesTab(p: {
                         <span className="min-w-0 flex-1 text-sm font-medium text-fg [overflow-wrap:anywhere]">
                           {tc.name}
                         </span>
-                        <StatusBadge tone="default">{tc.judgeMode === 'llm' ? 'LLM 评判' : '包含匹配'}</StatusBadge>
+                        <StatusBadge tone="default">{judgeLabel(tc.judgeMode)}</StatusBadge>
                         {Boolean(tc.expectedTools?.length) && (
                           <Badge variant="secondary">预期 {tc.expectedTools?.length} 工具</Badge>
                         )}
@@ -298,7 +279,7 @@ export function EvalCasesTab(p: {
                   <div className="flex min-w-0 flex-col gap-1.5">
                     <h2 className="min-w-0 break-words text-base font-medium text-fg">{active.name}</h2>
                     <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge tone="default">{active.judgeMode === 'llm' ? 'LLM 评判' : '包含匹配'}</StatusBadge>
+                      <StatusBadge tone="default">{judgeLabel(active.judgeMode)}</StatusBadge>
                       <span className="text-xs text-muted-foreground">创建于 {formatDateTime(active.createdAt)}</span>
                     </div>
                   </div>
@@ -340,19 +321,21 @@ export function EvalCasesTab(p: {
                       ['预期调用工具', active.expectedTools, 'mono'],
                       ['禁止调用工具', active.forbiddenTools, 'destructive'],
                     ] as const
-                  ).map(([label, tools, variant]) =>
-                    tools && tools.length > 0 ? (
-                      <div key={label}>
-                        <div className="text-xs text-muted-foreground">{label}</div>
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {tools.map((t) => (
-                            <Badge key={t} variant={variant}>
-                              {variant === 'destructive' ? <span className="font-mono">{t}</span> : t}
-                            </Badge>
-                          ))}
+                  ).map(
+                    ([label, tools, variant]) =>
+                      tools &&
+                      tools.length > 0 && (
+                        <div key={label}>
+                          <div className="text-xs text-muted-foreground">{label}</div>
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {tools.map((t) => (
+                              <Badge key={t} variant={variant}>
+                                {variant === 'destructive' ? <span className="font-mono">{t}</span> : t}
+                              </Badge>
+                            ))}
+                          </div>
                         </div>
-                      </div>
-                    ) : null,
+                      ),
                   )}
                 </div>
               </>
@@ -380,9 +363,7 @@ function CompareSide({
     <div className="min-w-0">
       <div className="flex min-h-5 items-center gap-2 text-xs text-muted-foreground">
         <span className="font-medium text-fg">{title}</span>
-        {showPass && r && (
-          <StatusBadge tone={r.passed ? 'success' : 'danger'}>{r.passed ? '通过' : '未通过'}</StatusBadge>
-        )}
+        {showPass && r && passBadge(r.passed)}
       </div>
       {r ? (
         <div className="mt-2 flex flex-col gap-2">
@@ -467,23 +448,30 @@ export function EvalCompareTab(p: {
   };
 
   const rows = comp.data?.rows ?? [];
-  const cnt = (fn: (r: (typeof rows)[number]) => boolean) => rows.filter(fn).length;
-  const regressed = cnt((r) => r.status === 'regressed');
-  const changed = cnt((r) => r.status !== 'unchanged');
+  const c = {
+    regressed: 0,
+    improved: 0,
+    fail: 0,
+    pass: 0,
+    changed_inputs: 0,
+    base_only: 0,
+    head_only: 0,
+    unverified: 0,
+  };
+  for (const r of rows) {
+    if (r.status === 'unchanged') c[r.head?.passed ? 'pass' : 'fail']++;
+    else c[r.status]++;
+  }
+  const changed = rows.length - c.pass - c.fail;
   const badges: [string, number, 'danger' | 'success' | 'warn' | 'default' | 'outline', boolean][] = [
-    ['退化', regressed, regressed ? 'danger' : 'default', true],
-    ['改善', cnt((r) => r.status === 'improved'), cnt((r) => r.status === 'improved') ? 'success' : 'default', true],
-    [
-      '持续未通过',
-      cnt((r) => r.status === 'unchanged' && r.head?.passed === false),
-      cnt((r) => r.status === 'unchanged' && r.head?.passed === false) ? 'warn' : 'default',
-      true,
-    ],
-    ['持续通过', cnt((r) => r.status === 'unchanged' && r.head?.passed === true), 'default', true],
-    ['输入已变更', cnt((r) => r.status === 'changed_inputs'), 'warn', false],
-    ['仅基准', cnt((r) => r.status === 'base_only'), 'outline', false],
-    ['仅对比', cnt((r) => r.status === 'head_only'), 'outline', false],
-    ['无法核对', cnt((r) => r.status === 'unverified'), 'warn', false],
+    ['退化', c.regressed, c.regressed ? 'danger' : 'default', true],
+    ['改善', c.improved, c.improved ? 'success' : 'default', true],
+    ['持续未通过', c.fail, c.fail ? 'warn' : 'default', true],
+    ['持续通过', c.pass, 'default', true],
+    ['输入已变更', c.changed_inputs, 'warn', false],
+    ['仅基准', c.base_only, 'outline', false],
+    ['仅对比', c.head_only, 'outline', false],
+    ['无法核对', c.unverified, 'warn', false],
   ];
   const visible = rows.filter((r) =>
     p.diff === 'regressed' ? r.status === 'regressed' : p.diff === 'changed' ? r.status !== 'unchanged' : true,
@@ -514,7 +502,7 @@ export function EvalCompareTab(p: {
           value={p.diff}
           options={[
             { value: 'changed', label: `仅变化 (${changed})` },
-            { value: 'regressed', label: `仅退化 (${regressed})` },
+            { value: 'regressed', label: `仅退化 (${c.regressed})` },
             { value: 'all', label: `全部 (${rows.length})` },
           ]}
           onChange={(diff) => ctx.setSearch({ diff })}
@@ -523,12 +511,13 @@ export function EvalCompareTab(p: {
 
       {comp.isSuccess && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {badges.map(([label, n, tone, always]) =>
-            always || n > 0 ? (
-              <StatusBadge key={label} tone={tone}>
-                {label} {n}
-              </StatusBadge>
-            ) : null,
+          {badges.map(
+            ([label, n, tone, always]) =>
+              (always || n > 0) && (
+                <StatusBadge key={label} tone={tone}>
+                  {label} {n}
+                </StatusBadge>
+              ),
           )}
           <span className="ml-auto">只比较相同冻结输入的结果；专家配置未固定，不构成完整可复现结论。</span>
         </div>

@@ -3,10 +3,10 @@ import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { FileText, MessagesSquare } from 'lucide-react';
 
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
-import { FilterSelect } from '../../components/filter-select.js';
+import { FilterSelect, toOpts } from '../../components/filter-select.js';
 import * as P from '../../components/page.js';
 import { SearchInput } from '../../components/search-input.js';
-import { type EmptyFilterChip, EmptyState, ErrorState, LoadingState } from '../../components/states.js';
+import { EmptyState, ErrorState, LoadingState, mkChip } from '../../components/states.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import * as T from '../../components/ui/tabs.js';
 import { can } from '../../lib/access.js';
@@ -19,11 +19,8 @@ const TABS = [
   { value: 'conversations', label: '会话' },
   { value: 'outputs', label: '成果' },
 ] as const;
-const SOURCES = [
-  { value: 'all', label: '全部' },
-  { value: 'manual', label: '手动对话' },
-  { value: 'scheduled', label: '定时任务' },
-] as const;
+const SOURCE_LABELS = { manual: '手动对话', scheduled: '定时任务' } as const;
+const SOURCES = toOpts(SOURCE_LABELS, '全部');
 const ROW =
   'flex items-center gap-3 border-b border-line py-3 text-sm text-fg transition-colors duration-150 ease-out-soft last:border-b-0 hover:bg-hover';
 const isSched = (t: string) => /^定时[:：]\s*/.test(t.trim());
@@ -34,17 +31,16 @@ export function PersonalWorkPage() {
   const nav = useNavigate({ from: '/personal/work' });
   const tab: WorkTab = s.tab ?? 'conversations';
   const [optTab, commitTab] = useOptimisticValue(tab);
-  const query = s.q ?? '';
-  const source = s.source ?? 'all';
+  const [query, source] = [s.q ?? '', s.source ?? 'all'];
   const canRead = can(me.data, 'conversations.read');
-  const conv = Q.usePersonalWorkConversations(canRead && tab === 'conversations');
-  const out = Q.usePersonalWorkOutputs(canRead && tab === 'outputs');
-  const q = query.trim().toLowerCase();
   const isConv = tab === 'conversations';
+  const conv = Q.usePersonalWorkConversations(canRead && isConv);
+  const out = Q.usePersonalWorkOutputs(canRead && !isConv);
+  const q = query.trim().toLowerCase();
   const patch = (p: Record<string, unknown>, replace = false) =>
     void nav({ to: '/personal/work', search: (c) => ({ ...c, ...p }), replace });
 
-  if (me.data !== undefined && !canRead) {
+  if (me.data !== undefined && !canRead)
     return (
       <P.Page>
         <P.PageTopbar>
@@ -65,7 +61,6 @@ export function PersonalWorkPage() {
         </P.PageBody>
       </P.Page>
     );
-  }
 
   const convItems = (conv.data ?? []).filter(
     (c) =>
@@ -75,29 +70,39 @@ export function PersonalWorkPage() {
   const outItems = (out.data?.items ?? []).filter(
     (o) => !q || o.path.toLowerCase().includes(q) || o.conversationTitle.toLowerCase().includes(q),
   );
-
   const active = isConv ? conv : out;
   const rawCount = isConv ? (conv.data?.length ?? 0) : (out.data?.items.length ?? 0);
-  const filteredCount = isConv ? convItems.length : outItems.length;
-  const chips: EmptyFilterChip[] = [];
-  if (query.trim())
-    chips.push({
-      key: 'q',
-      label: '关键词',
-      value: query.trim(),
-      onRemove: () => patch({ q: undefined }, true),
-    });
-  if (isConv && source !== 'all')
-    chips.push({
-      key: 'source',
-      label: '来源',
-      value: SOURCES.find((o) => o.value === source)?.label ?? source,
-      onRemove: () => patch({ source: undefined }),
-    });
-
+  const rows = isConv
+    ? convItems.map((c) => ({
+        key: c.id,
+        search: { conversation: c.id },
+        icon: MessagesSquare,
+        title: c.title || '未命名会话',
+        sub: undefined as string | undefined,
+        tag: c.agentName,
+        at: c.updatedAt,
+      }))
+    : outItems.map((o) => ({
+        key: `${o.conversationId}:${o.runId}:${o.path}`,
+        search: { conversation: o.conversationId, outputRun: o.runId, outputPath: o.path },
+        icon: FileText,
+        title: o.path,
+        sub: `${o.conversationTitle} · ${formatBytes(o.size)}`,
+        tag: undefined as string | undefined,
+        at: o.createdAt,
+      }));
+  const chips = [
+    ...mkChip('q', '关键词', query.trim() || false, () => patch({ q: undefined }, true)),
+    ...mkChip(
+      'source',
+      '来源',
+      isConv && source !== 'all' ? (SOURCE_LABELS[source as keyof typeof SOURCE_LABELS] ?? source) : false,
+      () => patch({ source: undefined }),
+    ),
+  ];
   const statusText = isConv
-    ? conv.data && `${conv.hasNextPage ? '已加载' : '共'} ${convItems.length} 条会话`
-    : out.data && `共 ${outItems.length} 份成果`;
+    ? conv.data && `${conv.hasNextPage ? '已加载' : '共'} ${rows.length} 条会话`
+    : out.data && `共 ${rows.length} 份成果`;
 
   return (
     <P.Page>
@@ -106,10 +111,7 @@ export function PersonalWorkPage() {
         onValueChange={(next, d) => {
           if (next === optTab || !TABS.some((t) => t.value === next)) return d.cancel();
           commitTab(next as WorkTab, () =>
-            nav({
-              to: '/personal/work',
-              search: next === 'conversations' ? {} : { tab: next as WorkTab },
-            }),
+            nav({ to: '/personal/work', search: next === 'conversations' ? {} : { tab: next as WorkTab } }),
           );
         }}
         className="min-h-0 flex-1 gap-4"
@@ -165,7 +167,7 @@ export function PersonalWorkPage() {
                 }
               />
             )}
-            {active.data && rawCount > 0 && filteredCount === 0 && (
+            {active.data && rawCount > 0 && rows.length === 0 && (
               <EmptyState
                 variant="filter"
                 scale="section"
@@ -183,41 +185,23 @@ export function PersonalWorkPage() {
                 }
               />
             )}
-            {filteredCount > 0 && (
+            {rows.length > 0 && (
               <ul>
-                {isConv
-                  ? convItems.map((c) => (
-                      <li key={c.id}>
-                        <Link to="/chat" search={{ conversation: c.id }} className={ROW}>
-                          <MessagesSquare aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                          <span className="min-w-0 flex-1 truncate">{c.title || '未命名会话'}</span>
-                          <span className="shrink-0 text-xs text-muted-foreground">{c.agentName}</span>
-                          <span className="shrink-0 text-xs text-muted-foreground">{formatDateTime(c.updatedAt)}</span>
-                        </Link>
-                      </li>
-                    ))
-                  : outItems.map((o) => (
-                      <li key={`${o.conversationId}:${o.runId}:${o.path}`}>
-                        <Link
-                          to="/chat"
-                          search={{
-                            conversation: o.conversationId,
-                            outputRun: o.runId,
-                            outputPath: o.path,
-                          }}
-                          className={ROW}
-                        >
-                          <FileText aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                          <span className="flex min-w-0 flex-1 flex-col">
-                            <span className="truncate" title={o.path}>
-                              {o.path}
-                            </span>
-                            <span className="truncate text-xs text-muted-foreground">{`${o.conversationTitle} · ${formatBytes(o.size)}`}</span>
-                          </span>
-                          <span className="shrink-0 text-xs text-muted-foreground">{formatDateTime(o.createdAt)}</span>
-                        </Link>
-                      </li>
-                    ))}
+                {rows.map(({ key, search: toSearch, icon: Icon, title, sub, tag, at }) => (
+                  <li key={key}>
+                    <Link to="/chat" search={toSearch} className={ROW}>
+                      <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate" title={sub ? title : undefined}>
+                          {title}
+                        </span>
+                        {sub && <span className="truncate text-xs text-muted-foreground">{sub}</span>}
+                      </span>
+                      {tag && <span className="shrink-0 text-xs text-muted-foreground">{tag}</span>}
+                      <span className="shrink-0 text-xs text-muted-foreground">{formatDateTime(at)}</span>
+                    </Link>
+                  </li>
+                ))}
               </ul>
             )}
             {isConv && <CursorListFooter query={conv} className="pt-2" />}

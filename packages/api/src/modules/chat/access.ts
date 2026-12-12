@@ -15,17 +15,20 @@ export const MESSAGE_NOT_IN_CONVERSATION_MESSAGE = '消息不属于该会话，�
 const OUTPUT_PATH_INVALID_MESSAGE = '所选成果路径不合法；请刷新成果列表后重试';
 
 async function loadConv(c: Ctx, id: string, p: PermissionId, m = CONVERSATION_MISSING) {
-  const conv = await repo.chat.getConversation(c.db, id);
-  if (!conv) notFound('conversation', m);
-  const res = { objectId: conv.id, createdBy: conv.createdBy, privateContent: true };
-  await authorizeObject(c, p, res, m, 'conversation');
+  const conv = (await repo.chat.getConversation(c.db, id)) ?? notFound('conversation', m);
+  await authorizeObject(
+    c,
+    p,
+    { objectId: conv.id, createdBy: conv.createdBy, privateContent: true },
+    m,
+    'conversation',
+  );
   return conv;
 }
 export const loadReadableConversation = (c: Ctx, id: string) => loadConv(c, id, 'conversations.read');
 export const loadWritableConversation = (c: Ctx, id: string) => loadConv(c, id, 'conversations.update');
 export const loadOpenuiConversation = (c: Ctx, id: string, p: PermissionId) =>
   loadConv(c, id, p, NOT_FOUND_MESSAGES.conversation);
-
 export function outputSelectionProblem(err: unknown): { code: ErrorCode; message: string } | null {
   if (!isAppError(err)) return null;
   if (err.code === 'NOT_FOUND')
@@ -33,17 +36,18 @@ export function outputSelectionProblem(err: unknown): { code: ErrorCode; message
   return err.code === 'INVALID_INPUT' ? { code: 'INVALID_INPUT', message: OUTPUT_PATH_INVALID_MESSAGE } : null;
 }
 type ConvRef = { id: string; agentId: string };
-type OutQ = { limit: number; cursor?: string | undefined; runId?: string | undefined };
-type AttFile = { data: Buffer; filename: string; mimeType: string };
-export async function listConvOutputs(c: Ctx, conv: ConvRef, q: OutQ) {
+export async function listConvOutputs(
+  c: Ctx,
+  conv: ConvRef,
+  q: { limit: number; cursor?: string | undefined; runId?: string | undefined },
+) {
   const slug = await repo.agents.findAgentSlug(c.db, conv.agentId);
   if (slug === null) {
     if (q.cursor !== undefined) invalidCursor();
     return { items: [], nextCursor: null };
   }
-  const base = { slug, conversationId: conv.id, limit: q.limit };
   const ex = { ...(q.cursor && { before: q.cursor }), ...(q.runId && { runId: q.runId }) };
-  return O.listWorkspaceOutputs(c, { ...base, ...ex });
+  return O.listWorkspaceOutputs(c, { slug, conversationId: conv.id, limit: q.limit, ...ex });
 }
 export async function readConvOutput(
   c: Pick<Ctx, 'db' | 'config'>,
@@ -67,7 +71,9 @@ export async function readConvOutput(
     throw err;
   }
 }
-export async function sendAttachmentFile(read: () => Promise<AttFile>) {
+export const sendOutputDownload = (out: { file: { path: string; mediaType: string }; data: Buffer }) =>
+  attachmentResponse(new Uint8Array(out.data), out.file.path, O.safeMediaType(out.file.mediaType));
+export async function sendAttachmentFile(read: () => Promise<{ data: Buffer; filename: string; mimeType: string }>) {
   try {
     const f = await read();
     return attachmentResponse(new Uint8Array(f.data), f.filename, f.mimeType);

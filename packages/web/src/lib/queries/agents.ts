@@ -1,84 +1,68 @@
 import type * as S from '@agentport/shared';
-import { type QueryClient, queryOptions, useQuery } from '@tanstack/react-query';
+import { type QueryClient, useQuery } from '@tanstack/react-query';
 
-import type { AgentListParams, AgentMemberList, AgentSummary, AgentWriteResult } from '../api.js';
+import type { AgentSummary } from '../api.js';
 import { type ApiClient, rpc } from '../orpc.js';
 import * as F from './_factory.js';
-import { useCursorList } from './client.js';
 
 export const AGENTS_QUERY_KEY = F.AGENTS_QUERY_KEY;
-const agentKeys = {
+const k = F.k;
+const AK = {
   all: AGENTS_QUERY_KEY,
   browse: [...AGENTS_QUERY_KEY, 'list'] as const,
-  options: F.AGENT_OPTIONS_QUERY_KEY,
   tags: ['agent-tags'] as const,
-  detail: F.k('agent-detail'),
-  stats: (id: string, days: number) => ['agent-stats', id, days] as const,
-  budget: F.k('agent-budget'),
-  access: F.kn('agent-access'),
-  members: F.kn('agent-members'),
-  files: F.kn('agent-files'),
+  detail: k('agent-detail'),
+  budget: k('agent-budget'),
+  access: k('agent-access'),
+  members: k('agent-members'),
+  files: k('agent-files'),
   filesAll: ['agent-files'] as const,
-  versions: F.kn('agent-versions'),
-  version: (id: string, v: number) => ['agent-version', id, v] as const,
-  rules: F.k('agent-rules'),
-  rulesAll: ['agent-rules'] as const,
-  outputStyles: F.k('agent-output-styles'),
-  workflows: F.k('agent-workflows'),
-  hooks: F.k('agent-hooks'),
+  versions: k('agent-versions'),
+  rules: k('agent-rules'),
+  outputStyles: k('agent-output-styles'),
+  workflows: k('agent-workflows'),
+  hooks: k('agent-hooks'),
 };
 
-type AgentRef = Awaited<ReturnType<ApiClient['agents']['reference']>>;
+type AG = ApiClient['agents'];
+type AgentRef = Awaited<ReturnType<AG['reference']>>;
+type AgentWriteResult = Awaited<ReturnType<AG['update']>>;
+type AgentMemberList = Awaited<ReturnType<AG['members']>>;
 const a = rpc.agents;
 const m = rpc.memory;
 const mr = rpc.memoryReviews;
 
-export const agentsQuery = queryOptions({
-  queryKey: agentKeys.all,
-  queryFn: ({ signal }) => a.reference({}, F.sig(signal)),
-});
+export const agentsQuery = F.qO(AK.all, ({ signal }) => a.reference({}, F.sig(signal)));
 export const agentDetailQuery = (id: string, enabled = true) =>
-  queryOptions({
-    queryKey: agentKeys.detail(id),
-    queryFn: ({ signal }) => a.get({ params: { id } }, F.sig(signal)),
-    enabled,
-    staleTime: 0,
-  });
+  F.qO(AK.detail(id), ({ signal }) => a.get({ params: { id } }, F.sig(signal)), { enabled, staleTime: 0 });
 export const agentStatsQuery = (id: string, days: number) =>
-  queryOptions({
-    queryKey: agentKeys.stats(id, days),
-    queryFn: () => rpc.ops.agentStats({ params: { id }, query: { days } }),
-    staleTime: 60_000,
-  });
+  F.qO(['agent-stats', id, days], () => rpc.ops.agentStats({ params: { id }, query: { days } }), F.M1);
 
-export const useAgentOptions = F.sQ(agentKeys.options, () => a.options({}), { staleTime: 60_000 });
+export const useAgentOptions = F.sQ(F.AGENT_OPTIONS_QUERY_KEY, () => a.options({}), F.M1);
 export const useAgents = () => useQuery({ ...agentsQuery, select: (p) => p.items });
 export const useAgentsTruncated = () => useQuery({ ...agentsQuery, select: (p) => p.truncated });
-export const useAgentsBrowse = (filters: Omit<AgentListParams, 'cursor' | 'limit'>) =>
-  useCursorList({
-    queryKey: [...agentKeys.browse, filters],
-    queryFn: (c, s) => a.list({ query: { ...filters, ...(c ? { cursor: c } : {}) } }, F.sig(s)),
+export const useAgentsBrowse = (filters: Omit<Parameters<AG['list']>[0]['query'], 'cursor' | 'limit'>) =>
+  F.usePage([...AK.browse, filters], a.list, 0, filters, {
     select: ({ pages }) => pages.flatMap(({ items }) => items.filter((x) => !x.isDefault)),
   });
 export const useExperts = () => useQuery({ ...agentsQuery, select: (p) => p.items.filter((x) => !x.isDefault) });
-export const useAgentTags = F.sQ(agentKeys.tags, () => a.tags({}));
-export const useSetAgentFavorite = F.mut(
-  (v: { id: string; favorite: boolean }) => a.favorite({ params: { id: v.id }, body: { favorite: v.favorite } }),
+export const useAgentTags = F.sQ(AK.tags, () => a.tags({}));
+export const useSetAgentFavorite = F.asIdBodyM(
+  'id',
+  a.favorite,
   (c, _, v) => {
     const up = (x: AgentSummary) => (x.id === v.id ? { ...x, isFavorite: v.favorite } : x);
-    c.setQueryData<AgentRef>(agentKeys.all, (o) => o && { ...o, items: o.items.map(up) });
-    c.setQueriesData<F.CursorPages<AgentSummary>>({ queryKey: agentKeys.browse }, (o) =>
-      F.mapPages(o, (it) => it.map(up)),
-    );
+    c.setQueryData<AgentRef>(AK.all, (o) => o && { ...o, items: o.items.map(up) });
+    c.setQueriesData<F.CursorPages<AgentSummary>>({ queryKey: AK.browse }, (o) => F.mapPages(o, (it) => it.map(up)));
   },
-  { settled: [agentKeys.all, agentKeys.tags] },
+  { settled: [AK.all, AK.tags] },
 );
 
 const invLife = (c: QueryClient, _: unknown, id: string) =>
-  F.inv(c, agentKeys.all, agentKeys.tags, F.OVERVIEW_QUERY_KEY, agentKeys.detail(id), agentKeys.access(id));
+  F.inv(c, AK.all, AK.tags, F.OVERVIEW_QUERY_KEY, AK.detail(id), AK.access(id));
 const applyWrite = (c: QueryClient, r: AgentWriteResult) => {
-  if (r.kind === 'detail') c.setQueryData(agentKeys.detail(r.agent.id), r.agent);
-  F.inv(c, agentKeys.all, agentKeys.detail(r.agent.id), agentKeys.versions(r.agent.id));
+  if (r.kind === 'detail') c.setQueryData(AK.detail(r.agent.id), r.agent);
+  F.inv(c, AK.all, AK.detail(r.agent.id), AK.versions(r.agent.id));
 };
 
 export const useArchiveAgent = F.idM(a.archive, invLife);
@@ -87,20 +71,17 @@ export const useAgentSummary = (id: string | null) =>
   useQuery({ ...agentsQuery, select: (p) => p.items.find((x) => x.id === id) ?? null });
 export const useAgentDetail = (id: string | null, enabled = true) =>
   useQuery(agentDetailQuery(id ?? '', enabled && id !== null));
-export const useAgentBudget = F.nPQ('id', (id) => agentKeys.budget(id ?? ''), a.budget, {
-  staleTime: 30_000,
-});
-export const useAgentAccess = F.nPQ('id', agentKeys.access, a.access, { staleTime: 0 });
-export const useAgentMembers = F.nPQ('id', agentKeys.members, a.members, { staleTime: 0 });
+export const useAgentBudget = F.nPQ('id', AK.budget, a.budget, { staleTime: 30_000 });
+export const useAgentAccess = F.nPQ('id', AK.access, a.access, F.ST0);
+export const useAgentMembers = F.nPQ('id', AK.members, a.members, F.ST0);
 export const useSetAgentMember = () =>
   F.useOptMut<
     Awaited<ReturnType<typeof a.setMember>>,
     { agentId: string; businessId: string; canUse: boolean; canMaintain: boolean },
     AgentMemberList
   >(
-    ({ agentId, businessId, canUse, canMaintain }) =>
-      a.setMember({ params: { id: agentId, businessId }, body: { canUse, canMaintain } }),
-    (v) => agentKeys.members(v.agentId),
+    ({ agentId, businessId, ...body }) => a.setMember({ params: { id: agentId, businessId }, body }),
+    (v) => AK.members(v.agentId),
     (old, v) =>
       old && {
         ...old,
@@ -108,56 +89,44 @@ export const useSetAgentMember = () =>
           x.businessId === v.businessId ? { ...x, canUse: v.canUse, canMaintain: v.canMaintain } : x,
         ),
       },
-    { invErr: true, onSuccess: (c, _, v) => F.inv(c, agentKeys.members(v.agentId), agentKeys.all) },
+    { invErr: true, onSuccess: (c, _, v) => F.inv(c, AK.members(v.agentId), AK.all) },
   );
 export const useDeleteAgentMember = F.mut(
-  (v: { agentId: string; businessId: string }) =>
-    a.deleteMember({ params: { id: v.agentId, businessId: v.businessId } }),
-  (c, _, v) => F.inv(c, agentKeys.members(v.agentId), agentKeys.all),
+  ({ agentId: id, businessId }: { agentId: string; businessId: string }) =>
+    a.deleteMember({ params: { id, businessId } }),
+  (c, _, v) => F.inv(c, AK.members(v.agentId), AK.all),
 );
-export const useTransferAgent = F.mut(
-  (v: { agentId: string; ownerBusinessId: string }) =>
-    a.transfer({ params: { id: v.agentId }, body: { ownerBusinessId: v.ownerBusinessId } }),
-  (c, agent) => {
-    c.setQueryData(agentKeys.detail(agent.id), agent);
-    F.inv(c, agentKeys.all, agentKeys.access(agent.id));
-  },
-);
+export const useTransferAgent = F.asIdBodyM('agentId', a.transfer, (c, agent) => {
+  c.setQueryData(AK.detail(agent.id), agent);
+  F.inv(c, AK.all, AK.access(agent.id));
+});
 export const useAgentFiles = (id: string | null, enabled = true) =>
-  F.useQ(agentKeys.files(id), () => a.files({ params: { id: id ?? '' }, query: {} }), {
+  F.useQ(AK.files(id ?? ''), () => a.files({ params: { id: id ?? '' }, query: {} }), {
     enabled: id !== null && enabled,
     staleTime: 0,
   });
-export const useAgentVersions = F.nPQ('id', agentKeys.versions, a.versions, { staleTime: 0 });
+export const useAgentVersions = F.nPQ('id', AK.versions, a.versions, F.ST0);
 export const useAgentVersion = (id: string, version: number, enabled: boolean) =>
-  F.useQ(agentKeys.version(id, version), () => a.version({ params: { id, version } }), { enabled });
+  F.useQ(['agent-version', id, version], () => a.version({ params: { id, version } }), { enabled });
 export const useRollbackAgent = F.pFieldM('id', 'version', a.rollback, (c, r, { id }) => {
-  if (r.kind === 'detail') c.setQueryData(agentKeys.detail(id), r.agent);
-  F.inv(c, agentKeys.all, agentKeys.versions(id), agentKeys.filesAll, agentKeys.detail(id), agentKeys.budget(id));
+  if (r.kind === 'detail') c.setQueryData(AK.detail(id), r.agent);
+  F.inv(c, AK.all, AK.versions(id), AK.filesAll, AK.detail(id), AK.budget(id));
 });
 export const usePublishAgent = F.mut(
-  (v: { id: string; note?: string }) => a.publish({ params: { id: v.id }, body: v.note ? { note: v.note } : {} }),
+  ({ id, note }: { id: string; note?: string }) => a.publish({ params: { id }, body: F.def({ note }) }),
   applyWrite,
 );
 export const useOfflineAgent = F.idM(a.offline, applyWrite);
 export const useTrialAgent = F.pFieldM('id', 'prompt', a.trial, [F.RUNS_QUERY_KEY]);
-export const useCreateAgent = F.bodyM(a.create, [agentKeys.all, agentKeys.tags, F.OVERVIEW_QUERY_KEY]);
-export const useDuplicateAgent = F.mut(
-  (v: { id: string; slug: string; name: string }) =>
-    a.duplicate({ params: { id: v.id }, body: { slug: v.slug, name: v.name } }),
-  (c, agent) => {
-    F.inv(c, agentKeys.all, F.OVERVIEW_QUERY_KEY);
-    c.setQueryData<AgentRef>(agentKeys.all, (p) => p && { ...p, items: [...p.items, { ...agent, isFavorite: false }] });
-  },
-);
+export const useCreateAgent = F.bodyM(a.create, [AK.all, AK.tags, F.OVERVIEW_QUERY_KEY]);
+export const useDuplicateAgent = F.asIdBodyM('id', a.duplicate, (c, agent) => {
+  F.inv(c, AK.all, F.OVERVIEW_QUERY_KEY);
+  c.setQueryData<AgentRef>(AK.all, (p) => p && { ...p, items: [...p.items, { ...agent, isFavorite: false }] });
+});
 export const useUpdateAgent = () =>
   F.useOptMut<AgentWriteResult, { id: string; input: S.AgentPatch; expectedUpdatedAt?: string }, AgentRef>(
-    ({ id, input, expectedUpdatedAt }) =>
-      a.update({
-        params: { id },
-        body: { ...input, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) },
-      }),
-    agentKeys.all,
+    (v) => a.update(F.verBody(v)),
+    AK.all,
     (old, { id, input }) =>
       old && {
         ...old,
@@ -167,64 +136,52 @@ export const useUpdateAgent = () =>
           return { ...next, effort: next.effort ?? undefined };
         }),
       },
-    {
-      onSettled: (c, v) =>
-        F.inv(c, agentKeys.all, agentKeys.tags, agentKeys.filesAll, agentKeys.detail(v.id), agentKeys.budget(v.id)),
-    },
+    { onSettled: (c, v) => F.inv(c, AK.all, AK.tags, AK.filesAll, AK.detail(v.id), AK.budget(v.id)) },
   );
 export const useDeleteAgent = F.idM(
   a.delete,
   (c, _, id) => {
-    c.setQueryData<AgentRef>(agentKeys.all, (o) => o && { ...o, items: o.items.filter((x) => x.id !== id) });
-    c.removeQueries({ queryKey: agentKeys.detail(id), exact: true });
-    c.removeQueries({ queryKey: agentKeys.access(id), exact: true });
+    c.setQueryData<AgentRef>(AK.all, (o) => o && { ...o, items: o.items.filter((x) => x.id !== id) });
+    c.removeQueries({ queryKey: AK.detail(id), exact: true });
+    c.removeQueries({ queryKey: AK.access(id), exact: true });
     F.inv(c, F.OVERVIEW_QUERY_KEY);
   },
-  { settled: [agentKeys.all] },
+  { settled: [AK.all] },
 );
 
 // --- Workflows, Rules, Output Styles & Hooks ---
-export const agentRulesQuery = F.qOpt(agentKeys.rules, a.rules);
-export const agentOutputStylesQuery = F.qOpt(agentKeys.outputStyles, a.outputStyles);
-export const agentWorkflowsQuery = F.qOpt(agentKeys.workflows, rpc.workflows.list);
-export const agentHooksQuery = F.qOpt(agentKeys.hooks, a.hooks);
+export const agentRulesQuery = F.qOpt(AK.rules, a.rules);
+export const agentOutputStylesQuery = F.qOpt(AK.outputStyles, a.outputStyles);
+export const agentWorkflowsQuery = F.qOpt(AK.workflows, rpc.workflows.list);
+export const agentHooksQuery = F.qOpt(AK.hooks, a.hooks);
 const invWf = (c: QueryClient, _: unknown, v: { agentId: string }) =>
-  F.inv(c, agentKeys.workflows(v.agentId), agentKeys.files(v.agentId));
+  F.inv(c, AK.workflows(v.agentId), AK.files(v.agentId));
 const invHk = (c: QueryClient, _: unknown, v: { agentId: string }) =>
-  F.inv(c, agentKeys.hooks(v.agentId), agentKeys.files(v.agentId));
-export const useCreateAgentWorkflow = F.mut(
-  (v: { agentId: string; slug: string; content: string }) =>
-    rpc.workflows.create({ params: { id: v.agentId }, body: { slug: v.slug, content: v.content } }),
-  invWf,
-);
+  F.inv(c, AK.hooks(v.agentId), AK.files(v.agentId));
+export const useCreateAgentWorkflow = F.asIdBodyM('agentId', rpc.workflows.create, invWf);
 export const useUpdateAgentWorkflow = F.mut(
-  (v: { agentId: string; workflowId: string; content: string; expectedUpdatedAt?: string }) =>
-    rpc.workflows.update({
-      params: { id: v.agentId, workflowId: v.workflowId },
-      body: {
-        content: v.content,
-        ...(v.expectedUpdatedAt ? { expectedUpdatedAt: v.expectedUpdatedAt } : {}),
-      },
-    }),
+  ({
+    agentId: id,
+    workflowId,
+    content,
+    expectedUpdatedAt,
+  }: {
+    agentId: string;
+    workflowId: string;
+    content: string;
+    expectedUpdatedAt?: string;
+  }) => rpc.workflows.update({ params: { id, workflowId }, body: { content, ...F.def({ expectedUpdatedAt }) } }),
   invWf,
 );
 export const useDeleteAgentWorkflow = F.mut(
-  (v: { agentId: string; workflowId: string }) =>
-    rpc.workflows.delete({ params: { id: v.agentId, workflowId: v.workflowId } }),
+  ({ agentId: id, workflowId }: { agentId: string; workflowId: string }) =>
+    rpc.workflows.delete({ params: { id, workflowId } }),
   invWf,
 );
-export const useWriteAgentHooksSettings = F.mut(
-  ({ agentId, ...body }: { agentId: string; enabled: boolean; config: Record<string, unknown> | null }) =>
-    a.writeHooksSettings({ params: { id: agentId }, body }),
-  invHk,
-);
-export const useWriteAgentHookFile = F.mut(
-  ({ agentId, ...body }: { agentId: string; path: string; content: string; executable: boolean }) =>
-    a.writeHookFile({ params: { id: agentId }, body }),
-  invHk,
-);
+export const useWriteAgentHooksSettings = F.asIdBodyM('agentId', a.writeHooksSettings, invHk);
+export const useWriteAgentHookFile = F.asIdBodyM('agentId', a.writeHookFile, invHk);
 export const useDeleteAgentHookFile = F.mut(
-  (v: { agentId: string; path: string }) => a.deleteHookFile({ params: { id: v.agentId }, query: { path: v.path } }),
+  ({ agentId: id, path }: { agentId: string; path: string }) => a.deleteHookFile({ params: { id }, query: { path } }),
   invHk,
 );
 
@@ -235,69 +192,50 @@ const AM = {
   overview: (id: string) => ['agent-memory', id, 'overview'] as const,
   assembly: (id: string) => ['agent-memory', id, 'assembly'] as const,
 };
-const MK = {
-  personal: ['personal-memory'] as const,
-  versions: (t: S.MemoryReviewTarget) => ['memory-versions', t] as const,
-  versionsAll: ['memory-versions'] as const,
-  reviews: F.kn('memory-reviews'),
-  reviewsAll: ['memory-reviews'] as const,
-  review: F.k('memory-review'),
-  reviewAll: ['memory-review'] as const,
-};
-const reviewActive = (r: S.MemoryReview) => r.status === 'queued' || r.status === 'running';
-const memContent = [MK.personal, MK.versionsAll, AM.list(), AM.file(), agentKeys.rulesAll] as const;
-const memReviews = [MK.reviewsAll, MK.reviewAll] as const;
+const MEM_PERS = ['personal-memory'] as const;
+const MEM_VERS = ['memory-versions'] as const;
+const MEM_REVS = ['memory-reviews'] as const;
+const memContent = [MEM_PERS, MEM_VERS, AM.list(), AM.file(), ['agent-rules']] as const;
+const memReviews = [MEM_REVS, ['memory-review']] as const;
 
 export const agentMemoryQuery = F.qOpt(AM.list, a.memory);
 export const agentMemoryOverviewQuery = F.qOpt(AM.overview, m.agentMemoryOverview);
 export const agentMemoryAssemblyQuery = F.qOpt(AM.assembly, m.agentMemoryAssembly);
-export const useUpdateAgentMemoryPolicy = F.mut(
-  (v: { agentId: string; policy: S.MemoryPolicy }) =>
-    m.updateAgentMemoryPolicy({ params: { id: v.agentId }, body: { policy: v.policy } }),
-  (c, _, v) => F.inv(c, AM.overview(v.agentId), AM.assembly(v.agentId)),
+export const useUpdateAgentMemoryPolicy = F.asIdBodyM('agentId', m.updateAgentMemoryPolicy, (c, _, v) =>
+  F.inv(c, AM.overview(v.agentId), AM.assembly(v.agentId)),
 );
 export const agentMemoryFileQuery = (id: string, name: string) =>
-  queryOptions({
-    queryKey: AM.file(id, name),
-    queryFn: () => a.memoryFile({ params: { id, name } }),
-  });
+  F.qO(AM.file(id, name), () => a.memoryFile({ params: { id, name } }));
 export const memoryVersionsQuery = (t: S.MemoryReviewTarget, enabled = true) =>
-  queryOptions({
-    queryKey: MK.versions(t),
-    queryFn: ({ signal }) =>
+  F.qO(
+    ['memory-versions', t],
+    ({ signal }) =>
       t.kind === 'personal'
         ? m.personalVersions({ query: {} }, F.sig(signal))
         : t.kind === 'agent_memory'
           ? m.agentFileVersions({ params: { id: t.agentId, name: t.name }, query: {} }, F.sig(signal))
           : m.agentRuleVersions({ params: { id: t.agentId, slug: t.slug }, query: {} }, F.sig(signal)),
-    enabled,
-    staleTime: 0,
-  });
-export const usePersonalMemory = F.sQ(MK.personal, () => m.readPersonal(), { staleTime: 0 });
+    { enabled, staleTime: 0 },
+  );
+export const usePersonalMemory = F.sQ(MEM_PERS, () => m.readPersonal(), F.ST0);
 export const usePersonalMemoryVersions = () => useQuery(memoryVersionsQuery({ kind: 'personal' }));
 export const useSavePersonalMemory = F.bodyM(m.writePersonal, (c, saved) => {
-  c.setQueryData(MK.personal, saved);
-  F.inv(c, MK.personal, MK.versionsAll);
+  c.setQueryData(MEM_PERS, saved);
+  F.inv(c, MEM_PERS, MEM_VERS);
 });
 export const useRollbackMemoryChange = F.idM(m.rollback, [...memContent, ...memReviews]);
 export const useMemoryReviews = (agentId: string | null) =>
-  useCursorList({
-    queryKey: MK.reviews(agentId),
-    queryFn: (c, s) => mr.list({ query: F.pg(50, c, agentId ? { agentId } : {}) }, F.sig(s)),
+  F.usePage(['memory-reviews', agentId], mr.list, 50, agentId ? { agentId } : {}, {
     staleTime: 0,
-    refetchInterval: (q) => (q.state.data?.pages.some((p) => p.items.some(reviewActive)) ? 3_000 : false),
+    refetchInterval: F.pollPages(3_000, F.isActive),
   });
-export const useMemoryReview = F.nPQ('runId', (id) => MK.review(id ?? ''), mr.detail, {
+export const useMemoryReview = F.nPQ('runId', k('memory-review'), mr.detail, {
   staleTime: 0,
-  refetchInterval: (q) => (q.state.data && reviewActive(q.state.data) ? 3_000 : false),
+  refetchInterval: F.poll(3_000, F.isActive),
 });
 export const useCreateMemoryReview = F.mut(
   (v: { input: S.CreateMemoryReviewInput; idempotencyKey: string }) =>
-    mr.create({
-      headers: { 'idempotency-key': v.idempotencyKey },
-      query: { scope: 'own' },
-      body: v.input,
-    }),
+    mr.create({ headers: { 'idempotency-key': v.idempotencyKey }, query: { scope: 'own' }, body: v.input }),
   memReviews,
 );
 export const useApplyMemoryReview = F.pM('runId', mr.apply, [...memReviews, ...memContent]);
@@ -308,14 +246,14 @@ export const useRejectMemoryReview = F.mut(
 export const useCancelMemoryReview = F.pM('runId', rpc.chat.cancelRun, memReviews);
 export const useWriteAgentMemoryFile = F.sIdBodyM('name', a.writeMemory, (id) => (c, file) => {
   c.setQueryData(AM.file(id, file.name), file);
-  F.inv(c, AM.list(id), AM.file(id), MK.versionsAll, MK.reviewsAll);
+  F.inv(c, AM.list(id), AM.file(id), MEM_VERS, MEM_REVS);
 });
 export const useDeleteAgentMemoryFile = F.sIdPM('name', a.deleteMemory, (id) => (c, _, name) => {
   c.removeQueries({ queryKey: AM.file(id, name) });
-  F.inv(c, AM.list(id), AM.file(id), MK.versionsAll, MK.reviewsAll);
+  F.inv(c, AM.list(id), AM.file(id), MEM_VERS, MEM_REVS);
 });
-export const useWriteAgentRule = F.sIdBodyM('slug', a.writeRule, (id) => [agentKeys.rules(id)]);
-export const useDeleteAgentRule = F.sIdPM('slug', a.deleteRule, (id) => [agentKeys.rules(id)]);
-export const useWriteAgentOutputStyle = F.sIdBodyM('slug', a.writeOutputStyle, (id) => [agentKeys.outputStyles(id)]);
-export const useUnselectAgentOutputStyle = F.sIdPM('slug', a.unselectOutputStyle, (id) => [agentKeys.outputStyles(id)]);
-export const useDeleteAgentOutputStyle = F.sIdPM('slug', a.deleteOutputStyle, (id) => [agentKeys.outputStyles(id)]);
+export const useWriteAgentRule = F.sIdBodyM('slug', a.writeRule, (id) => [AK.rules(id)]);
+export const useDeleteAgentRule = F.sIdPM('slug', a.deleteRule, (id) => [AK.rules(id)]);
+export const useWriteAgentOutputStyle = F.sIdBodyM('slug', a.writeOutputStyle, (id) => [AK.outputStyles(id)]);
+export const useUnselectAgentOutputStyle = F.sIdPM('slug', a.unselectOutputStyle, (id) => [AK.outputStyles(id)]);
+export const useDeleteAgentOutputStyle = F.sIdPM('slug', a.deleteOutputStyle, (id) => [AK.outputStyles(id)]);

@@ -1,12 +1,4 @@
-import {
-  ALERT_DEFAULTS,
-  type AlertSettings,
-  type CostGroupBy,
-  FAILED_RUN_STATUSES,
-  SLO_DEFAULTS,
-  type SloSettings,
-  utcWindowStart,
-} from '@agentport/shared';
+import * as SH from '@agentport/shared';
 import { and, count, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle } from '../client.js';
@@ -15,15 +7,14 @@ import * as C from './crud.js';
 
 const { agentRuns: ar, authUsers: au, departments: dep, platformSettings: ps } = S;
 
-export async function costSummary(db: DbHandle, i: { days: number; groupBy: CostGroupBy }) {
-  const since = utcWindowStart(i.days);
-  const key = i.groupBy === 'user' ? ar.initiatedBy : i.groupBy === 'department' ? ar.departmentId : ar.model;
-  const label =
+export async function costSummary(db: DbHandle, i: { days: number; groupBy: SH.CostGroupBy }) {
+  const since = SH.utcWindowStart(i.days);
+  const [key, label] =
     i.groupBy === 'user'
-      ? sql<string>`coalesce(${au.name}, ${ar.initiatedBy}, '未分配')`
+      ? [ar.initiatedBy, sql<string>`coalesce(${au.name}, ${ar.initiatedBy}, '未分配')`]
       : i.groupBy === 'department'
-        ? sql<string>`coalesce(${dep.name}, ${ar.departmentId}, '未分配')`
-        : sql<string>`coalesce(${ar.model}, '未知模型')`;
+        ? [ar.departmentId, sql<string>`coalesce(${dep.name}, ${ar.departmentId}, '未分配')`]
+        : [ar.model, sql<string>`coalesce(${ar.model}, '未知模型')`];
   const groups = await db
     .select({
       key,
@@ -46,8 +37,9 @@ export async function costSummary(db: DbHandle, i: { days: number; groupBy: Cost
   };
 }
 
-export async function getAlertSettings(db: DbHandle): Promise<AlertSettings> {
-  const [r, d] = [await C.getById(db, ps, 'singleton'), ALERT_DEFAULTS];
+type PsRow = typeof ps.$inferSelect | null;
+const toAlert = (r: PsRow): SH.AlertSettings => {
+  const d = SH.ALERT_DEFAULTS;
   return {
     runFailures: {
       enabled: r?.alertRunFailuresEnabled ?? d.runFailures.enabled,
@@ -64,58 +56,63 @@ export async function getAlertSettings(db: DbHandle): Promise<AlertSettings> {
     },
     updatedAt: r?.updatedAt.toISOString() ?? new Date(0).toISOString(),
   };
-}
-
-async function upsertPlatformSingleton(db: Database, values: Partial<typeof ps.$inferInsert>, updatedBy?: string) {
-  const row = { ...values, updatedAt: new Date(), ...(updatedBy !== undefined ? { updatedBy } : {}) };
-  await C.upsertOne(db, ps, { id: 'singleton', ...row }, ps.id, row);
-}
-
-export async function updateAlertSettings(db: Database, i: AlertSettings, updatedBy?: string) {
-  await upsertPlatformSingleton(
-    db,
-    {
-      alertRunFailuresEnabled: i.runFailures.enabled,
-      alertRunFailuresThreshold: i.runFailures.threshold,
-      alertRunFailuresWindowMinutes: i.runFailures.windowMinutes,
-      alertQueueFailedEnabled: i.queueFailed.enabled,
-      alertQueueFailedThreshold: i.queueFailed.threshold,
-      alertQueueWaitingEnabled: i.queueWaiting.enabled,
-      alertQueueWaitingThreshold: i.queueWaiting.threshold,
-    },
-    updatedBy,
-  );
-  return getAlertSettings(db);
-}
-
-export async function getSloSettings(db: DbHandle): Promise<SloSettings> {
-  const [r, s] = [await C.getById(db, ps, 'singleton'), SLO_DEFAULTS];
+};
+const toSlo = (r: PsRow): SH.SloSettings => {
+  const s = SH.SLO_DEFAULTS;
   return {
     enabled: r?.sloEnabled ?? s.enabled,
     windowMinutes: r?.sloWindowMinutes ?? s.windowMinutes,
-    runSuccessTarget: r?.sloRunSuccessTarget === undefined ? s.runSuccessTarget : Number(r.sloRunSuccessTarget),
+    runSuccessTarget: r ? Number(r.sloRunSuccessTarget) : s.runSuccessTarget,
     runP95LatencyMs: r?.sloRunP95LatencyMs ?? s.runP95LatencyMs,
     queueOldestWaitMs: r?.sloQueueOldestWaitMs ?? s.queueOldestWaitMs,
-    providerErrorRateTarget:
-      r?.sloProviderErrorRateTarget === undefined ? s.providerErrorRateTarget : Number(r.sloProviderErrorRateTarget),
+    providerErrorRateTarget: r ? Number(r.sloProviderErrorRateTarget) : s.providerErrorRateTarget,
   };
-}
+};
+const upsertPs = (db: Database, values: Partial<typeof ps.$inferInsert>, updatedBy?: string) => {
+  const row = { ...values, updatedAt: new Date(), ...(updatedBy !== undefined ? { updatedBy } : {}) };
+  return C.upsertOne(db, ps, { id: 'singleton', ...row }, ps.id, row);
+};
 
-export async function updateSloSettings(db: Database, i: SloSettings, updatedBy?: string): Promise<SloSettings> {
-  await upsertPlatformSingleton(
-    db,
-    {
-      sloEnabled: i.enabled,
-      sloWindowMinutes: i.windowMinutes,
-      sloRunSuccessTarget: String(i.runSuccessTarget),
-      sloRunP95LatencyMs: i.runP95LatencyMs,
-      sloQueueOldestWaitMs: i.queueOldestWaitMs,
-      sloProviderErrorRateTarget: String(i.providerErrorRateTarget),
-    },
-    updatedBy,
-  );
-  return getSloSettings(db);
-}
-
+export const getAlertSettings = async (db: DbHandle): Promise<SH.AlertSettings> =>
+  toAlert(await C.getById(db, ps, 'singleton'));
+export const getSloSettings = async (db: DbHandle): Promise<SH.SloSettings> =>
+  toSlo(await C.getById(db, ps, 'singleton'));
 export const countRecentFailedRuns = (db: DbHandle, since: Date) =>
-  C.countWhere(db, ar, inArray(ar.status, [...FAILED_RUN_STATUSES]), gte(ar.endedAt, since));
+  C.countWhere(db, ar, inArray(ar.status, [...SH.FAILED_RUN_STATUSES]), gte(ar.endedAt, since));
+
+export const updateAlertSettings = async (
+  db: Database,
+  { runFailures: rf, queueFailed: qf, queueWaiting: qw }: SH.AlertSettings,
+  by?: string,
+) =>
+  toAlert(
+    await upsertPs(
+      db,
+      {
+        alertRunFailuresEnabled: rf.enabled,
+        alertRunFailuresThreshold: rf.threshold,
+        alertRunFailuresWindowMinutes: rf.windowMinutes,
+        alertQueueFailedEnabled: qf.enabled,
+        alertQueueFailedThreshold: qf.threshold,
+        alertQueueWaitingEnabled: qw.enabled,
+        alertQueueWaitingThreshold: qw.threshold,
+      },
+      by,
+    ),
+  );
+
+export const updateSloSettings = async (db: Database, i: SH.SloSettings, by?: string): Promise<SH.SloSettings> =>
+  toSlo(
+    await upsertPs(
+      db,
+      {
+        sloEnabled: i.enabled,
+        sloWindowMinutes: i.windowMinutes,
+        sloRunSuccessTarget: String(i.runSuccessTarget),
+        sloRunP95LatencyMs: i.runP95LatencyMs,
+        sloQueueOldestWaitMs: i.queueOldestWaitMs,
+        sloProviderErrorRateTarget: String(i.providerErrorRateTarget),
+      },
+      by,
+    ),
+  );

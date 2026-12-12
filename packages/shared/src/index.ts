@@ -13,3 +13,4 @@ export * from './memory.js';
 export * from './openui/segment.js';
 export * from './platform.js';
 export * from './run-stream.js';
+export * from './wire.js';

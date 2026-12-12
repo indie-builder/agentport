@@ -1,46 +1,23 @@
 import { isActiveRunStatus } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import {
-  CircleAlert,
-  CircleStop,
-  ClipboardList,
-  Download,
-  EllipsisVertical,
-  FileText,
-  ListTree,
-  LoaderCircle,
-  RotateCcw,
-  Sparkles,
-} from 'lucide-react';
+import * as I from 'lucide-react';
 import { useRef, useState } from 'react';
 
 import { BackLink } from '../../components/back-link.js';
 import { CopyButton } from '../../components/copy-button.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
-import { InspectorSheet } from '../../components/inspector-sheet.js';
+import { DetailInspector } from '../../components/detail-inspector.js';
 import { Metric } from '../../components/metric-label.js';
 import { Page, PageBody, PageHeader, PageTopbar } from '../../components/page.js';
-import { RecordRows } from '../../components/record-rows.js';
+import { RowActionsMenu, useRowActionsMenu } from '../../components/row-actions-menu.js';
 import { EvalFromRunDialog, RunFeedbackPanel } from '../../components/run/run-feedback.js';
 import { RunQuestionCard } from '../../components/run/run-question.js';
 import { RunStatusBadge } from '../../components/run/run-status-badge.js';
-import {
-  questionForStep,
-  RunErrorAlert,
-  StepInspector,
-  stepName,
-  StepRowContent,
-} from '../../components/run/run-steps.js';
+import * as Steps from '../../components/run/run-steps.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '../../components/ui/dropdown-menu.js';
+import { DropdownMenuTrigger } from '../../components/ui/dropdown-menu.js';
 import { Listbox, ListboxItem } from '../../components/ui/listbox.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs.js';
 import { SegmentedToggle } from '../../components/view-toggle.js';
@@ -48,22 +25,8 @@ import { can } from '../../lib/access.js';
 import { api, type ApprovalRequest } from '../../lib/api.js';
 import { downloadJson } from '../../lib/browser-files.js';
 import { questionFromContent } from '../../lib/chat-state.js';
-import { formatBytes, formatCost, formatDateTime, formatDuration, formatTokens, shortId } from '../../lib/format.js';
-import {
-  chatKeys,
-  meQuery,
-  useApproveRun,
-  useCancelRun,
-  useConversationOutputs,
-  useDenyRun,
-  useDrainPages,
-  useRefetchWhenRunEnds,
-  useRerun,
-  useRun,
-  useRunApprovals,
-  useRunQuestions,
-  useSkillDraftFromRun,
-} from '../../lib/queries.js';
+import * as F from '../../lib/format.js';
+import * as Q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 
 type StepFilter = 'all' | 'tool' | 'message';
@@ -73,46 +36,42 @@ const STEP_FILTERS = [
   { value: 'message', label: '消息' },
 ] as const;
 const MONO2 = 'shrink-0 font-mono text-2xs tabular-nums text-muted-foreground';
-const elapsed = (at: string, start: string | null) => {
-  const d = new Date(at).getTime() - new Date(start ?? at).getTime();
-  return Number.isNaN(d) ? 0 : Math.max(0, d);
-};
+const elapsed = (at: string, start: string | null) =>
+  Math.max(0, new Date(at).getTime() - new Date(start ?? at).getTime() || 0);
 
 export function RunDetailPage() {
   const { runId } = useParams({ from: '/_shell/runs/$runId' });
   const search = useSearch({ from: '/_shell/runs/$runId' });
-  const run = useRun(runId);
-  const me = useQuery(meQuery);
+  const run = Q.useRun(runId);
+  const me = useQuery(Q.meQuery);
   const [exporting, setExporting] = useState(false);
   const [evalOpen, setEvalOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [stepFilter, setStepFilter] = useState<StepFilter>('all');
   const contextRef = useRef<HTMLButtonElement | null>(null);
   const inFlight = useRef(false);
+  const moreMenu = useRowActionsMenu<true>();
   const navigate = useNavigate({ from: '/runs/$runId' });
 
   const status = run.data?.run.status;
   const active = !status || isActiveRunStatus(status);
-  const approvals = useRunApprovals(runId, active);
-  const questions = useRunQuestions(runId, active);
+  const approvals = Q.useRunApprovals(runId, active);
+  const questions = Q.useRunQuestions(runId, active);
   const convId = run.data?.conversation.id ?? null;
-  const outputs = useConversationOutputs(convId, runId);
-  useDrainPages(outputs);
-  useRefetchWhenRunEnds(runId, isActiveRunStatus(status), chatKeys.runOutputs(convId, runId));
+  const outputs = Q.useConversationOutputs(convId, runId);
+  Q.useDrainPages(outputs);
+  Q.useRefetchWhenRunEnds(runId, isActiveRunStatus(status), Q.chatKeys.runOutputs(convId, runId));
 
-  const rerunMut = useRerun();
-  const cancelMut = useCancelRun();
-  const draftMut = useSkillDraftFromRun();
-  const approveMut = useApproveRun();
-  const denyMut = useDenyRun();
+  const [rerunMut, cancelMut, draftMut, approveMut, denyMut] = [
+    Q.useRerun(),
+    Q.useCancelRun(),
+    Q.useSkillDraftFromRun(),
+    Q.useApproveRun(),
+    Q.useDenyRun(),
+  ];
 
   const patchSearch = (patch: Partial<typeof search>) =>
-    void navigate({
-      to: '/runs/$runId',
-      params: { runId },
-      search: (p) => ({ ...p, ...patch }),
-      replace: true,
-    });
+    void navigate({ to: '/runs/$runId', params: { runId }, search: (p) => ({ ...p, ...patch }), replace: true });
 
   const decide = (item: ApprovalRequest, kind: 'approve' | 'deny') => {
     if (!run.data || inFlight.current) return;
@@ -144,61 +103,51 @@ export function RunDetailPage() {
   const canEval = can(me.data, 'eval.manage');
   const moreBusy = draftMut.isPending || exporting;
   const menuItems = [
-    ...(terminal && hasPrompt && can(me.data, 'skills.create')
-      ? [
-          {
-            key: 'skill',
-            icon: Sparkles,
-            busy: draftMut.isPending,
-            label: draftMut.isPending ? '生成中…' : '存为技能',
-            onSelect: () =>
-              run.data &&
-              draftMut.mutate(run.data.run.id, {
-                onSuccess: (s) => toastSuccess(`已生成技能草稿「${s.name}」，审核通过后可绑定`),
-                onError: toastError,
-              }),
-          },
-        ]
-      : []),
-    ...(terminal && hasPrompt && canEval
-      ? [
-          {
-            key: 'eval',
-            icon: ClipboardList,
-            busy: false,
-            label: '存为评估用例',
-            onSelect: () => setEvalOpen(true),
-          },
-        ]
-      : []),
-    ...(can(me.data, 'runs.export')
-      ? [
-          {
-            key: 'export',
-            icon: Download,
-            busy: exporting,
-            label: exporting ? '导出中…' : '导出轨迹',
-            onSelect: async () => {
-              if (!run.data || exporting) return;
-              setExporting(true);
-              try {
-                downloadJson(await api.exportRun(run.data.run.id), `run-${run.data.run.id}.json`);
-                toastSuccess('已导出运行轨迹');
-              } catch (err) {
-                toastError(err);
-              } finally {
-                setExporting(false);
-              }
-            },
-          },
-        ]
-      : []),
-  ];
+    terminal &&
+      hasPrompt &&
+      can(me.data, 'skills.create') && {
+        key: 'skill',
+        icon: I.Sparkles,
+        disabled: draftMut.isPending,
+        label: draftMut.isPending ? '生成中…' : '存为技能',
+        onSelect: () =>
+          run.data &&
+          draftMut.mutate(run.data.run.id, {
+            onSuccess: (s) => toastSuccess(`已生成技能草稿「${s.name}」，审核通过后可绑定`),
+            onError: toastError,
+          }),
+      },
+    terminal &&
+      hasPrompt &&
+      canEval && {
+        key: 'eval',
+        icon: I.ClipboardList,
+        label: '存为评估用例',
+        onSelect: () => setEvalOpen(true),
+      },
+    can(me.data, 'runs.export') && {
+      key: 'export',
+      icon: I.Download,
+      disabled: exporting,
+      label: exporting ? '导出中…' : '导出轨迹',
+      onSelect: () => {
+        if (!run.data || exporting) return;
+        setExporting(true);
+        void api
+          .exportRun(run.data.run.id)
+          .then((d) => {
+            downloadJson(d, `run-${run.data?.run.id ?? runId}.json`);
+            toastSuccess('已导出运行轨迹');
+          }, toastError)
+          .finally(() => setExporting(false));
+      },
+    },
+  ].filter(Boolean);
 
   const header = (
     <PageHeader
       leading={<BackLink to={search.backTo ?? '/runs'} label={search.backTo ? '返回来源' : '返回运行列表'} />}
-      title={`运行 ${shortId(runId)}`}
+      title={`运行 ${F.shortId(runId)}`}
       eyebrow={run.data ? <RunStatusBadge status={run.data.run.status} /> : null}
       actions={
         run.data && (
@@ -217,7 +166,7 @@ export function RunDetailPage() {
                   })
                 }
               >
-                <CircleStop data-icon="inline-start" aria-hidden="true" />
+                <I.CircleStop data-icon="inline-start" aria-hidden="true" />
                 {cancelMut.isPending ? '取消中…' : '取消'}
               </Button>
             )}
@@ -230,11 +179,7 @@ export function RunDetailPage() {
                   const msg = run.data.steps.find((s) => s.kind === 'user')?.text;
                   if (!msg) return toastError(new Error('这次运行没有可重发的用户消息。'));
                   rerunMut.mutate(
-                    {
-                      agentId: run.data.run.agentId,
-                      conversationId: run.data.run.conversationId,
-                      message: msg,
-                    },
+                    { agentId: run.data.run.agentId, conversationId: run.data.run.conversationId, message: msg },
                     {
                       onSuccess: (a) =>
                         void navigate({
@@ -247,7 +192,7 @@ export function RunDetailPage() {
                   );
                 }}
               >
-                <RotateCcw data-icon="inline-start" aria-hidden="true" />
+                <I.RotateCcw data-icon="inline-start" aria-hidden="true" />
                 {rerunMut.isPending ? '提交中…' : '重跑'}
               </Button>
             )}
@@ -255,32 +200,15 @@ export function RunDetailPage() {
               运行信息
             </Button>
             {menuItems.length > 0 && (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button variant="ghost" size="icon" aria-label="更多操作" aria-busy={moreBusy}>
-                      {moreBusy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <EllipsisVertical />}
-                    </Button>
-                  }
-                />
-                <DropdownMenuContent align="end" sideOffset={4} className="w-48">
-                  <DropdownMenuGroup>
-                    {menuItems.map(({ key, icon: Icon, busy, label, onSelect }) => (
-                      <DropdownMenuItem
-                        key={key}
-                        disabled={busy}
-                        aria-busy={busy}
-                        onSelect={() => {
-                          onSelect();
-                        }}
-                      >
-                        <Icon aria-hidden="true" />
-                        {label}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
+              <DropdownMenuTrigger
+                controller={moreMenu}
+                payload={true}
+                render={
+                  <Button variant="ghost" size="icon" aria-label="更多操作" aria-busy={moreBusy}>
+                    {moreBusy ? <I.LoaderCircle className="animate-spin" aria-hidden="true" /> : <I.EllipsisVertical />}
+                  </Button>
+                }
+              />
             )}
           </>
         )
@@ -288,7 +216,7 @@ export function RunDetailPage() {
     />
   );
 
-  if (run.isPending || !run.data) {
+  if (run.isPending || !run.data)
     return (
       <Page>
         <PageTopbar>{header}</PageTopbar>
@@ -301,7 +229,6 @@ export function RunDetailPage() {
         </PageBody>
       </Page>
     );
-  }
 
   const { run: detail, steps, conversation } = run.data;
   const liveQs = new Map((questions.data?.items ?? []).map((q) => [q.toolUseId, q]));
@@ -318,15 +245,16 @@ export function RunDetailPage() {
   const start = detail.startedAt ?? steps[0]?.at ?? null;
   const failed = detail.status === 'failed' || detail.status === 'timeout';
   const appItems = approvals.data?.items ?? [];
-  const pendingApps = appItems.filter((i) => !i.approvedAt && !i.deniedAt);
-  const deniedApps = appItems.filter((i) => i.deniedAt !== null);
+  const [pendingApps, deniedApps] = [
+    appItems.filter((i) => !i.approvedAt && !i.deniedAt),
+    appItems.filter((i) => i.deniedAt !== null),
+  ];
   const activeIdx = search.step !== undefined && search.step < steps.length ? search.step : steps.length - 1;
   const activeStep = steps[activeIdx];
   const userPrompt = steps.find((s) => s.kind === 'user')?.text ?? '';
   const lastMsgId = steps.flatMap((s) => (s.kind === 'assistant' ? [s.messageId ?? null] : [])).at(-1) ?? null;
   const runFiles = (outputs.data?.items ?? []).filter((f) => f.runId === detail.id);
-  const canAnswer = can(me.data, 'runs.questions.answer');
-  const canApprove = can(me.data, 'runs.approve');
+  const [canAnswer, canApprove] = [can(me.data, 'runs.questions.answer'), can(me.data, 'runs.approve')];
 
   const seen = new Map<string, number>();
   const filteredSteps = steps
@@ -348,23 +276,6 @@ export function RunDetailPage() {
     pendingApps.length > 0 ||
     deniedApps.length > 0 ||
     orphanQs.length > 0;
-  const metrics: [string, string | number, boolean?][] = [
-    ['运行耗时', formatDuration(detail.latencyMs), detail.status === 'timeout'],
-    ['轮次', detail.turns ?? '—'],
-    ['成本', formatCost(detail.costUsd)],
-    ['Tokens 输入 / 输出', `${formatTokens(detail.inputTokens)} / ${formatTokens(detail.outputTokens)}`],
-  ];
-  const ctxRows: [string, string, boolean?, boolean?][] = [
-    ['运行 ID', detail.id, true, true],
-    ['专家（当前）', detail.agentName ?? detail.agentId],
-    ['入队时版本', detail.agentVersion != null ? `v${detail.agentVersion}` : '—', true],
-    ['运行环境', detail.runtimeEnvironment?.environmentName ?? '—'],
-    ['环境版本', detail.runtimeEnvironment?.versionId ?? '—', true, detail.runtimeEnvironment !== null],
-    ['开始', formatDateTime(detail.startedAt), true],
-    ['结束', formatDateTime(detail.endedAt), true],
-    ['Sandbox', detail.sandboxId ?? '—', true, detail.sandboxId != null],
-    ['Session', detail.sessionId ?? '—', true, detail.sessionId != null],
-  ];
 
   return (
     <Page>
@@ -383,7 +294,17 @@ export function RunDetailPage() {
             >
               {conversation.title || '返回会话'}
             </Link>
-            {metrics.map(([label, value, danger]) => (
+            {(
+              [
+                ['运行耗时', F.formatDuration(detail.latencyMs), detail.status === 'timeout'],
+                ['轮次', detail.turns ?? '—'],
+                ['成本', F.formatCost(detail.costUsd)],
+                [
+                  'Tokens 输入 / 输出',
+                  `${F.formatTokens(detail.inputTokens)} / ${F.formatTokens(detail.outputTokens)}`,
+                ],
+              ] as const
+            ).map(([label, value, danger]) => (
               <Metric key={label} label={label} value={value} {...(danger ? { danger } : {})} />
             ))}
           </div>
@@ -406,7 +327,7 @@ export function RunDetailPage() {
               {run.isError && (
                 <ErrorState error={run.error} title="刷新失败，内容仍是上次结果" onRetry={() => void run.refetch()} />
               )}
-              {failed && detail.error && <RunErrorAlert status={detail.status} error={detail.error} />}
+              {failed && detail.error && <Steps.RunErrorAlert status={detail.status} error={detail.error} />}
               {approvals.isError && <ErrorState error={approvals.error} onRetry={() => void approvals.refetch()} />}
               {questions.isError && (
                 <ErrorState
@@ -421,7 +342,7 @@ export function RunDetailPage() {
                   className="flex min-w-0 flex-col gap-2 rounded-item border border-line bg-warning-soft px-4 py-2.5"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <CircleAlert className="size-4 shrink-0 text-warning" aria-hidden="true" />
+                    <I.CircleAlert className="size-4 shrink-0 text-warning" aria-hidden="true" />
                     <span className="min-w-0 [overflow-wrap:anywhere] text-xs text-fg">
                       {pendingApps.length > 0
                         ? detail.status === 'running'
@@ -443,7 +364,7 @@ export function RunDetailPage() {
                               </span>
                               <span className="text-2xs text-muted-foreground">
                                 {item.waiting
-                                  ? `等待至 ${formatDateTime(item.expiresAt)}`
+                                  ? `等待至 ${F.formatDateTime(item.expiresAt)}`
                                   : '审批已失效，请让智能体重新发起'}
                               </span>
                             </div>
@@ -518,7 +439,7 @@ export function RunDetailPage() {
                   <EmptyState
                     variant="idle"
                     scale="section"
-                    icon={<ListTree className="size-5" aria-hidden="true" />}
+                    icon={<I.ListTree className="size-5" aria-hidden="true" />}
                     title="还没有产生执行步骤"
                     description={cancellable ? '正在等待事件流入，稍后自动刷新。' : '本次运行未记录到步骤事件。'}
                   />
@@ -535,12 +456,17 @@ export function RunDetailPage() {
                     className="min-h-0 flex-1 overflow-y-auto overscroll-contain max-xl:max-h-80"
                   >
                     {filteredSteps.map(({ step, index, key }) => (
-                      <ListboxItem key={key} size="lg" value={String(index)} label={`${index + 1} ${stepName(step)}`}>
-                        <StepRowContent
+                      <ListboxItem
+                        key={key}
+                        size="lg"
+                        value={String(index)}
+                        label={`${index + 1} ${Steps.stepName(step)}`}
+                      >
+                        <Steps.StepRowContent
                           num={index + 1}
                           step={step}
-                          meta={`+${formatDuration(elapsed(step.at, start))}`}
-                          metaTitle={`事件时间：${formatDateTime(step.at)}`}
+                          meta={`+${F.formatDuration(elapsed(step.at, start))}`}
+                          metaTitle={`事件时间：${F.formatDateTime(step.at)}`}
                           dimNonTool
                         />
                       </ListboxItem>
@@ -552,7 +478,7 @@ export function RunDetailPage() {
                 className="min-w-0 border-t border-line pt-4 xl:min-h-0 xl:overflow-y-auto xl:overscroll-contain xl:border-t-0 xl:border-l xl:pt-0 xl:pl-5"
                 aria-label="步骤详情"
               >
-                <StepInspector
+                <Steps.StepInspector
                   key={
                     activeStep
                       ? `${activeIdx}:${activeStep.at}:${activeStep.kind === 'tool' ? (activeStep.toolUseId ?? activeStep.name ?? '') : activeStep.kind}`
@@ -560,7 +486,7 @@ export function RunDetailPage() {
                   }
                   step={activeStep}
                   index={activeIdx}
-                  question={activeStep ? questionForStep(activeStep, liveQs, cancellable) : undefined}
+                  question={activeStep ? Steps.questionForStep(activeStep, liveQs, cancellable) : undefined}
                   live={cancellable && canAnswer}
                 />
               </section>
@@ -586,12 +512,12 @@ export function RunDetailPage() {
                     {runFiles.map((f) => (
                       <li key={f.path} className="flex min-w-0 items-center justify-between gap-3 px-3 py-2 text-xs">
                         <span className="flex min-w-0 items-center gap-2">
-                          <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <I.FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                           <span className="min-w-0 truncate font-mono text-fg" title={f.path}>
                             {f.path}
                           </span>
                         </span>
-                        <span className={MONO2}>{formatBytes(f.size)}</span>
+                        <span className={MONO2}>{F.formatBytes(f.size)}</span>
                       </li>
                     ))}
                   </ul>
@@ -611,15 +537,28 @@ export function RunDetailPage() {
         </PageBody>
       </Tabs>
 
-      <InspectorSheet
-        open={contextOpen}
-        onOpenChange={setContextOpen}
+      <RowActionsMenu menu={moreMenu} items={() => menuItems} />
+
+      <DetailInspector
+        item={contextOpen ? true : null}
+        onClose={() => setContextOpen(false)}
+        triggerRef={contextRef}
         size="sm"
         title="运行上下文"
-        finalFocus={() => (contextRef.current?.isConnected ? contextRef.current : null)}
-      >
-        <RecordRows
-          rows={ctxRows.map(([label, value, mono, copy]) => ({
+        rows={() =>
+          (
+            [
+              ['运行 ID', detail.id, true, true],
+              ['专家（当前）', detail.agentName ?? detail.agentId],
+              ['入队时版本', detail.agentVersion != null ? `v${detail.agentVersion}` : '—', true],
+              ['运行环境', detail.runtimeEnvironment?.environmentName ?? '—'],
+              ['环境版本', detail.runtimeEnvironment?.versionId ?? '—', true, detail.runtimeEnvironment !== null],
+              ['开始', F.formatDateTime(detail.startedAt), true],
+              ['结束', F.formatDateTime(detail.endedAt), true],
+              ['Sandbox', detail.sandboxId ?? '—', true, detail.sandboxId != null],
+              ['Session', detail.sessionId ?? '—', true, detail.sessionId != null],
+            ] as [string, string, boolean?, boolean?][]
+          ).map(([label, value, mono, copy]) => ({
             label,
             mono: Boolean(mono),
             title: value,
@@ -631,9 +570,9 @@ export function RunDetailPage() {
             ) : (
               value
             ),
-          }))}
-        />
-      </InspectorSheet>
+          }))
+        }
+      />
 
       {evalOpen && (
         <EvalFromRunDialog

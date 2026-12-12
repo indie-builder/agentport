@@ -1,16 +1,6 @@
-import { appendStreamEvent } from '@agentport/core';
+import { appendStreamEvent, fail } from '@agentport/core';
 import { logEvent, type Logger } from '@agentport/core/logger';
-import type {
-  AgentRunJob,
-  ChannelEvent,
-  ChatEvent,
-  DataDomainBuildJob,
-  DataDomainEnrichmentJob,
-  EvalRunJob,
-  KnowledgeJobQueuePayload,
-  MonitoredQueueName,
-  RuntimeEnvironmentBuildJob,
-} from '@agentport/shared';
+import type * as S from '@agentport/shared';
 import {
   channelEventSchema,
   channelEventsConnectionName,
@@ -19,6 +9,7 @@ import {
   DATA_DOMAIN_BUILDS_QUEUE,
   DATA_DOMAIN_ENRICHMENTS_QUEUE,
   EVAL_RUNS_QUEUE,
+  isActiveJobState,
   isRedisStreamId,
   KNOWLEDGE_CANCEL_PAYLOAD,
   KNOWLEDGE_JOBS_QUEUE,
@@ -34,43 +25,87 @@ import {
   STREAM_INTERRUPTED_MESSAGE,
   STREAM_TTL_SECONDS,
 } from '@agentport/shared';
-import { createBunRedisClient, Queue } from 'bullmq';
+import { createBunRedisClient, type JobsOptions, Queue } from 'bullmq';
 import { RedisClient } from 'bun';
 
 type QueueEntry = { queue: Queue; conn: ReturnType<typeof createBunRedisClient> };
+type StreamEntry = [string, string[]];
+const asError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
+
+export function createLazyRedis(opts: { connectionTimeout?: number; idleTimeout?: number } = {}) {
+  const pool = new Map<string, { client: RedisClient; connecting?: Promise<void> | undefined }>();
+  const drop = (url: string, target: RedisClient) => {
+    if (pool.get(url)?.client === target) pool.delete(url);
+    target.onclose = () => undefined;
+    target.close();
+  };
+  return {
+    async get(url: string): Promise<RedisClient> {
+      let entry = pool.get(url);
+      if (!entry) {
+        const c = new RedisClient(url, {
+          connectionTimeout: opts.connectionTimeout ?? 3_000,
+          ...(opts.idleTimeout === undefined ? {} : { idleTimeout: opts.idleTimeout }),
+          autoReconnect: false,
+        });
+        const cur: { client: RedisClient; connecting?: Promise<void> | undefined } = { client: c };
+        c.onclose = () => {
+          if (pool.get(url) === cur) pool.delete(url);
+        };
+        pool.set(url, (entry = cur));
+      }
+      if (!entry.client.connected) {
+        const cur = entry;
+        cur.connecting ??= cur.client
+          .connect()
+          .catch((err) => {
+            drop(url, cur.client);
+            throw err;
+          })
+          .finally(() => {
+            cur.connecting = undefined;
+          });
+        await cur.connecting;
+      }
+      return entry.client;
+    },
+    drop,
+    close(): void {
+      for (const { client: c } of pool.values()) {
+        c.onclose = () => undefined;
+        c.close();
+      }
+      pool.clear();
+    },
+  };
+}
+
 let redisUrl: string | undefined;
 let logger: Logger | undefined;
 let client: RedisClient | undefined;
-let channelClient: RedisClient | undefined;
-let channelConnecting: Promise<RedisClient> | undefined;
 let queueConnection: ReturnType<typeof createBunRedisClient> | undefined;
+const channelPool = createLazyRedis({ connectionTimeout: 1_000, idleTimeout: 1_000 });
 const queues = new Map<string, QueueEntry>();
 const subscriptions = new Set<() => void>();
 const READ_PAGE_SIZE = 128;
-type StreamEntry = [string, string[]];
 
-function compareStreamIds(a: string, b: string): number {
+const compareStreamIds = (a: string, b: string) => {
   const [aMs = 0, aSeq = 0] = a.split('-').map(Number);
   const [bMs = 0, bSeq = 0] = b.split('-').map(Number);
   return aMs !== bMs ? aMs - bMs : aSeq - bSeq;
-}
+};
 
-function parseStreamEntry<T>(entry: StreamEntry, parse: (payload: string) => T | null): T | null {
-  const [, fields] = entry;
-  const idx = fields.indexOf('payload');
-  return parse((idx >= 0 ? fields[idx + 1] : undefined) ?? '');
-}
+const parseStreamEntry = <T>(entry: StreamEntry, parse: (p: string) => T | null): T | null => {
+  const idx = entry[1].indexOf('payload');
+  return parse((idx >= 0 ? entry[1][idx + 1] : undefined) ?? '');
+};
 
 function isStreamTrimmed(info: unknown): boolean {
   if (!info || typeof info !== 'object') return false;
-  const rec = info as Record<string, unknown>;
-  const added = Number(rec['entries-added']);
-  const length = Number(rec.length);
-  return Number.isFinite(added) && Number.isFinite(length) && added > length;
+  const r = info as Record<string, unknown>;
+  const [added, len] = [Number(r['entries-added']), Number(r.length)];
+  return Number.isFinite(added) && Number.isFinite(len) && added > len;
 }
-
-const isTerminalChatEvent = (ev: ChatEvent): boolean =>
-  ev.type === 'run_finished' || ev.type === 'error' || ev.type === 'run_unavailable';
 
 export function configureQueueProducer(url: string, log?: Logger): void {
   redisUrl ??= url;
@@ -81,16 +116,13 @@ const requireRedisUrl = () => {
   if (redisUrl === undefined) throw new Error('Queue producer used before configureQueueProducer(redisUrl)');
   return redisUrl;
 };
-const logErr = (queue: string) => (err: Error) => {
-  if (logger) logEvent(logger, 'queue error', { queue }, 'error', { err });
+const logErr = (queue: string) => (err: unknown) => {
+  if (logger) logEvent(logger, 'queue error', { queue }, 'error', { err: asError(err) });
 };
 const getConn = () => {
   if (!queueConnection) {
     queueConnection = createBunRedisClient(
-      new RedisClient(requireRedisUrl(), {
-        connectionTimeout: 3_000,
-        autoReconnect: false,
-      }),
+      new RedisClient(requireRedisUrl(), { connectionTimeout: 3_000, autoReconnect: false }),
     );
     queueConnection.on('error', logErr('redis'));
   }
@@ -108,23 +140,18 @@ function resetQueueConnection(broken: ReturnType<typeof createBunRedisClient>): 
   void broken.quit().catch(() => undefined);
 }
 
-function lazyQueue<T>(name: string, skipMetasUpdate = false): Queue<T> {
+export function lazyQueue<T>(name: string, skipMetasUpdate = false): Queue<T> {
   const key = skipMetasUpdate ? `mon:${name}` : name;
   let entry = queues.get(key);
   if (!entry) {
     const conn = getConn();
-    const queue = new Queue(name, {
-      connection: conn,
-      ...(skipMetasUpdate ? { skipMetasUpdate: true } : {}),
-    });
+    const queue = new Queue(name, { connection: conn, ...(skipMetasUpdate ? { skipMetasUpdate: true } : {}) });
     queue.on('error', logErr(name));
-    entry = { queue, conn };
-    queues.set(key, entry);
+    queues.set(key, (entry = { queue, conn }));
     const current = entry;
     void queue.waitUntilReady().catch((err) => {
-      const stillCached = queues.get(key) === current;
-      if (stillCached) {
-        logErr(name)(err instanceof Error ? err : new Error(String(err)));
+      if (queues.get(key) === current) {
+        logErr(name)(err);
         queues.delete(key);
         void queue.close().catch(() => undefined);
       }
@@ -134,14 +161,80 @@ function lazyQueue<T>(name: string, skipMetasUpdate = false): Queue<T> {
   return entry.queue as Queue<T>;
 }
 
-export const getQueue = () => lazyQueue<AgentRunJob>(RUNS_QUEUE);
-export const getEvalQueue = () => lazyQueue<EvalRunJob>(EVAL_RUNS_QUEUE);
-export const getKnowledgeQueue = () => lazyQueue<KnowledgeJobQueuePayload>(KNOWLEDGE_JOBS_QUEUE);
+export async function closeQueue(name: string): Promise<void> {
+  const entry = queues.get(name);
+  if (!entry) return;
+  queues.delete(name);
+  await entry.queue.close();
+}
+
+export interface EnqueueWithCompensationOptions<T, N extends string = string> {
+  queue: Queue<T, unknown, N>;
+  jobName: Parameters<Queue<T, unknown, N>['add']>[0];
+  jobId: string;
+  payload: Parameters<Queue<T, unknown, N>['add']>[1];
+  jobOptions: JobsOptions;
+  verifyActive?: boolean;
+  isProgressedInDb?: () => Promise<boolean>;
+  compensate: (err: unknown) => Promise<void>;
+  onError?: (err: unknown) => void;
+  failureMessage: string;
+}
+
+export async function enqueueWithCompensation<T, N extends string = string>(
+  opts: EnqueueWithCompensationOptions<T, N>,
+): Promise<void> {
+  const {
+    queue,
+    jobName,
+    jobId,
+    payload,
+    jobOptions,
+    verifyActive,
+    isProgressedInDb,
+    compensate,
+    onError,
+    failureMessage,
+  } = opts;
+  try {
+    if (!verifyActive) {
+      await queue.add(jobName, payload, jobOptions);
+      return;
+    }
+    const existing = await queue.getJob(jobId);
+    if (existing) {
+      const st = await existing.getState();
+      if (st === 'completed' || st === 'failed') await existing.remove().catch(() => undefined);
+    }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await queue.add(jobName, payload, jobOptions);
+      const after = await queue.getJob(jobId);
+      const st = after ? await after.getState() : null;
+      if (st !== null && isActiveJobState(st)) return;
+      if (st === null || st === 'completed' || st === 'failed') {
+        if (isProgressedInDb && (await isProgressedInDb())) return;
+        if (attempt === 0 && after) {
+          await after.remove().catch(() => undefined);
+          continue;
+        }
+      }
+      throw new Error(`job ${jobId} not active after enqueue (state=${st ?? 'missing'})`);
+    }
+  } catch (err) {
+    await compensate(err).catch(() => undefined);
+    onError?.(err);
+    fail('SERVICE_UNAVAILABLE', failureMessage, { cause: err });
+  }
+}
+
+export const getQueue = () => lazyQueue<S.AgentRunJob>(RUNS_QUEUE);
+export const getEvalQueue = () => lazyQueue<S.EvalRunJob>(EVAL_RUNS_QUEUE);
+export const getKnowledgeQueue = () => lazyQueue<S.KnowledgeJobQueuePayload>(KNOWLEDGE_JOBS_QUEUE);
 export const getRuntimeEnvironmentBuildQueue = () =>
-  lazyQueue<RuntimeEnvironmentBuildJob>(RUNTIME_ENVIRONMENT_BUILDS_QUEUE);
-export const getDataDomainBuildQueue = () => lazyQueue<DataDomainBuildJob>(DATA_DOMAIN_BUILDS_QUEUE);
-export const getDataDomainEnrichmentQueue = () => lazyQueue<DataDomainEnrichmentJob>(DATA_DOMAIN_ENRICHMENTS_QUEUE);
-export const getMonitoringQueue = (name: MonitoredQueueName): Queue => lazyQueue(name, true);
+  lazyQueue<S.RuntimeEnvironmentBuildJob>(RUNTIME_ENVIRONMENT_BUILDS_QUEUE);
+export const getDataDomainBuildQueue = () => lazyQueue<S.DataDomainBuildJob>(DATA_DOMAIN_BUILDS_QUEUE);
+export const getDataDomainEnrichmentQueue = () => lazyQueue<S.DataDomainEnrichmentJob>(DATA_DOMAIN_ENRICHMENTS_QUEUE);
+export const getMonitoringQueue = (name: S.MonitoredQueueName): Queue => lazyQueue(name, true);
 
 const getClient = () => {
   if (!client) {
@@ -150,52 +243,21 @@ const getClient = () => {
   }
   return client;
 };
-async function getChannelClient(): Promise<RedisClient> {
-  if (!channelClient) {
-    const created = new RedisClient(requireRedisUrl(), {
-      connectionTimeout: 1_000,
-      idleTimeout: 1_000,
-      autoReconnect: false,
-    });
-    created.onclose = () => {
-      if (channelClient === created) channelClient = undefined;
-    };
-    channelClient = created;
-  }
-  if (channelClient.connected) return channelClient;
-  const target = channelClient;
-  if (!channelConnecting) {
-    const pending = target
-      .connect()
-      .then(() => target)
-      .catch((err) => {
-        if (channelClient === target) channelClient = undefined;
-        target.onclose = () => undefined;
-        target.close();
-        throw err;
-      })
-      .finally(() => {
-        if (channelConnecting === pending) channelConnecting = undefined;
-      });
-    channelConnecting = pending;
-  }
-  return channelConnecting;
-}
+const getChannelClient = () => channelPool.get(requireRedisUrl());
 
 export const publishKnowledgeCancel = async (jobId: string) => {
   await getClient().set(knowledgeCancelKey(jobId), KNOWLEDGE_CANCEL_PAYLOAD, 'EX', STREAM_TTL_SECONDS);
 };
-export const publishRun = (runId: string, event: ChatEvent) =>
+export const publishRun = (runId: string, event: S.ChatEvent) =>
   appendStreamEvent(getClient(), runStreamKey(runId), event);
 export async function publishChannelEventSafely(
   log: Logger,
   channelId: string,
-  event: ChannelEvent,
+  event: S.ChannelEvent,
   fields: Record<string, unknown> = {},
 ): Promise<void> {
   try {
-    const r = await getChannelClient();
-    await appendStreamEvent(r, channelStreamKey(channelId), event);
+    await appendStreamEvent(await getChannelClient(), channelStreamKey(channelId), event);
   } catch (err) {
     log.warn({ err, channelId, ...fields, type: event.type }, 'channel event publish failed');
   }
@@ -210,22 +272,22 @@ export async function requestRunCancel(runId: string): Promise<boolean> {
   return setRes !== null;
 }
 export const isRunCancelRequested = (runId: string) => getClient().exists(runCancelKey(runId));
+
 export interface RunSubscription {
   close: () => void;
   atTerminalTail?: boolean;
 }
 
-type ErrEvent = { type: 'error'; message: string };
-const ERR_SHUTDOWN: ErrEvent = { type: 'error', message: SERVER_SHUTDOWN_MESSAGE };
-const ERR_INTERRUPTED: ErrEvent = { type: 'error', message: STREAM_INTERRUPTED_MESSAGE };
+const ERR_SHUTDOWN = { type: 'error' as const, message: SERVER_SHUTDOWN_MESSAGE };
+const ERR_INTERRUPTED = { type: 'error' as const, message: STREAM_INTERRUPTED_MESSAGE };
 
 export const subscribeRun = (
   runId: string,
-  cb: (e: ChatEvent, streamId?: string) => void | Promise<void>,
+  cb: (e: S.ChatEvent, streamId?: string) => void | Promise<void>,
   signal?: AbortSignal,
   lastEventId?: string,
 ) =>
-  subscribeStream<ChatEvent>({
+  subscribeStream<S.ChatEvent>({
     key: runStreamKey(runId),
     connName: runEventsConnectionName(runId),
     parse: (p) => parseJsonAs(p, chatEventSchema),
@@ -235,15 +297,16 @@ export const subscribeRun = (
     signal,
     lastEventId,
     retentionEvent: { type: 'replay_truncated', reason: 'retention' },
-    isTerminalEvent: isTerminalChatEvent,
+    isTerminalEvent: (ev) => ev.type === 'run_finished' || ev.type === 'error' || ev.type === 'run_unavailable',
   });
+
 export const subscribeChannel = (
   channelId: string,
-  cb: (e: ChannelEvent, streamId?: string) => void | Promise<void>,
+  cb: (e: S.ChannelEvent, streamId?: string) => void | Promise<void>,
   signal?: AbortSignal,
   lastEventId?: string,
 ) =>
-  subscribeStream<ChannelEvent>({
+  subscribeStream<S.ChannelEvent>({
     key: channelStreamKey(channelId),
     connName: channelEventsConnectionName(channelId),
     parse: (p) => parseJsonAs(p, channelEventSchema),
@@ -286,25 +349,29 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
   if (signal?.aborted) return { close: () => undefined };
   let closed = false;
   let redis: RedisClient | undefined;
-  let shutdown: (() => void) | undefined;
+  const openBlocking = () => {
+    const c = new RedisClient(requireRedisUrl());
+    c.onclose = (err) => {
+      if (!closed) logErr('redis')(err);
+    };
+    return c;
+  };
   const release = () => {
     if (closed) return;
     closed = true;
     signal?.removeEventListener('abort', release);
-    if (shutdown) subscriptions.delete(shutdown);
+    subscriptions.delete(shutdown);
     if (redis) {
-      // QUIT 会排在阻塞中的 XREAD 后面等它返回，所以关闭必须直接断开连接。
+      // QUIT queues behind blocking XREAD; close socket directly.
       redis.onclose = () => undefined;
       redis.close();
     }
   };
-  signal?.addEventListener('abort', release, { once: true });
-  shutdown = () => {
-    void Promise.resolve(cb(shutdownEvent)).catch((e: unknown) =>
-      logErr('redis')(e instanceof Error ? e : new Error(String(e))),
-    );
+  const shutdown = () => {
+    void Promise.resolve(cb(shutdownEvent)).catch(logErr('redis'));
     release();
   };
+  signal?.addEventListener('abort', release, { once: true });
   subscriptions.add(shutdown);
   const liveOnly = lastEventId === '$';
   const resumeId = !liveOnly && lastEventId !== undefined && isRedisStreamId(lastEventId) ? lastEventId : undefined;
@@ -317,7 +384,7 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
       if (ev) await cb(ev, entry[0]);
     }
   };
-  const readClient = async () => (getReplayClient ? getReplayClient() : getClient());
+  const readClient = () => (getReplayClient ? getReplayClient() : Promise.resolve(getClient()));
   let atTerminalTail = false;
   try {
     const reader = await readClient();
@@ -329,36 +396,28 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
         reader.send('XRANGE', [key, '-', '+', 'COUNT', '1']),
         reader.send('XREVRANGE', [key, '+', '-', 'COUNT', '1']),
       ])) as [StreamEntry[], StreamEntry[]];
-      const headEntry = headPage[0];
-      const tailEntry = tailPage[0];
-
+      const [headEntry, tailEntry] = [headPage[0], tailPage[0]];
       if (headEntry && retentionEvent !== undefined) {
-        let truncated = false;
-        if (resumeId !== undefined && resumeId !== '0-0') {
-          truncated = compareStreamIds(resumeId, headEntry[0]) < 0;
-        } else {
-          const info = await reader.send('XINFO', ['STREAM', key]).catch(() => null);
-          truncated = isStreamTrimmed(info);
-        }
+        const truncated =
+          resumeId !== undefined && resumeId !== '0-0'
+            ? compareStreamIds(resumeId, headEntry[0]) < 0
+            : isStreamTrimmed(await reader.send('XINFO', ['STREAM', key]).catch(() => null));
         if (truncated) {
           await cb(retentionEvent);
           if (closed) return { close: release, atTerminalTail: false };
         }
       }
-
       if (resumeId !== undefined && tailEntry && isTerminalEvent) {
         const tailEvent = parseStreamEntry(tailEntry, parse);
-        if (tailEvent !== null && isTerminalEvent(tailEvent) && compareStreamIds(resumeId, tailEntry[0]) >= 0) {
+        if (tailEvent !== null && isTerminalEvent(tailEvent) && compareStreamIds(resumeId, tailEntry[0]) >= 0)
           atTerminalTail = true;
-        }
       }
-
       if (!atTerminalTail) {
         let cursor = resumeId ? `(${resumeId}` : '0-0';
-        for (;;) {
-          if (closed) break;
-          const r = await readClient();
-          const page: StreamEntry[] = await r.send('XRANGE', [key, cursor, '+', 'COUNT', String(READ_PAGE_SIZE)]);
+        while (!closed) {
+          const page: StreamEntry[] = await (
+            await readClient()
+          ).send('XRANGE', [key, cursor, '+', 'COUNT', String(READ_PAGE_SIZE)]);
           await emit(page);
           const newest = page.at(-1)?.[0];
           if (closed || page.length < READ_PAGE_SIZE || newest === undefined) break;
@@ -370,10 +429,7 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
       release();
       return { close: release, atTerminalTail };
     }
-    redis = new RedisClient(requireRedisUrl());
-    redis.onclose = (err) => {
-      if (!closed) logErr('redis')(err);
-    };
+    redis = openBlocking();
     await redis.send('CLIENT', ['SETNAME', connName]);
   } catch (err) {
     release();
@@ -394,14 +450,10 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
         } catch (err) {
           if (closed) return;
           if (err instanceof Error && 'code' in err && err.code === 'ERR_REDIS_SERVER_ERROR') throw err;
-          logErr('redis')(err instanceof Error ? err : new Error(String(err)));
+          logErr('redis')(err);
           conn.onclose = () => undefined;
           conn.close();
-          conn = new RedisClient(requireRedisUrl());
-          conn.onclose = (closeErr) => {
-            if (!closed) logErr('redis')(closeErr);
-          };
-          redis = conn;
+          redis = conn = openBlocking();
           await Bun.sleep(500);
           continue;
         }
@@ -409,7 +461,7 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
       }
     } catch (err) {
       if (!closed) {
-        logErr('redis')(err instanceof Error ? err : new Error(String(err)));
+        logErr('redis')(err);
         try {
           await cb(errorEvent);
         } finally {
@@ -422,16 +474,11 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
 }
 
 export async function closeProducer(): Promise<void> {
-  if (channelClient) channelClient.onclose = () => undefined;
-  channelClient?.close();
-  channelClient = undefined;
-  channelConnecting = undefined;
+  channelPool.close();
   const openQueues = [...queues.values()].map((e) => e.queue);
-  const openClient = client;
-  const openConn = queueConnection;
+  const [openClient, openConn] = [client, queueConnection];
   queues.clear();
-  client = undefined;
-  queueConnection = undefined;
+  client = queueConnection = undefined;
   const closingQueues = Promise.allSettled(openQueues.map((q) => q.close()));
   for (const close of subscriptions) close();
   await closingQueues;

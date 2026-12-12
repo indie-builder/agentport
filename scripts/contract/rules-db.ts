@@ -1,155 +1,79 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { RuleModule } from './context.js';
+import * as A from './context.js';
+import type { AstNode, RuleModule } from './context.js';
 
-const DB_RULES = [
-  'db-no-process-env',
-  'db-like-call',
-  'db-like-sql',
-  'db-enum-check',
-  'db-schema-index-sync',
-  'db-typeid-single-source',
-] as const;
-const likeFix = '改用 packages/db/src/repo/like.ts 的 ilikeContains / likePrefix / containsPattern';
-const DB_ENUM_CHECK_ALLOWLIST = new Set([
-  'packages/db/src/schema/chat.ts:channel_wakes_status_check',
-  'packages/db/src/schema/governance.ts:budget_limits_scope_metric_check',
-  'packages/db/src/schema/integrations.ts:webhook_deliveries_status_check',
-  'packages/db/src/schema/knowledge-bases.ts:knowledge_model_profiles_dimensions_check',
-  'packages/db/src/schema/knowledge-documents.ts:knowledge_document_tags_origin_check',
-]);
+const DB_ENUM_CHECK_ALLOWLIST = new Set(
+  'chat.ts:channel_wakes_status_check governance.ts:budget_limits_scope_metric_check integrations.ts:webhook_deliveries_status_check knowledge-bases.ts:knowledge_model_profiles_dimensions_check knowledge-documents.ts:knowledge_document_tags_origin_check'
+    .split(' ')
+    .map((s) => `packages/db/src/schema/${s}`),
+);
+const tplParts = (s: string, q: Extract<AstNode, { type: 'TemplateLiteral' }>) =>
+  [
+    q.quasis.map((e) => e.value.cooked ?? e.value.raw).join(' '),
+    q.expressions.map((e) => s.slice(e.start, e.end)).join(' '),
+  ] as const;
 
-const tplParts = (
-  src: string,
-  q: {
-    quasis: { value: { cooked?: string | null; raw: string } }[];
-    expressions: { start?: number | null; end?: number | null }[];
-  },
-) => ({
-  staticText: q.quasis.map((el) => el.value.cooked ?? el.value.raw).join(' '),
-  exprText: q.expressions.map((e) => src.slice(e.start ?? 0, e.end ?? 0)).join(' '),
-});
-
-export const dbRulesModule: RuleModule = {
-  rules: DB_RULES,
+export const dbMod: RuleModule = {
+  rules: 'db-no-process-env db-like-call db-like-sql db-enum-check db-schema-index-sync db-typeid-single-source'.split(
+    ' ',
+  ),
   run(ctx) {
-    if (ctx.hasRule('db-no-process-env')) {
-      ctx.checkEnvAccess(ctx.dbFiles, null, (dp, line, src) =>
-        ctx.report(
-          'db-no-process-env',
-          `${dp}:${line}: db 模块禁止直接访问 ${src}.env（连接串等配置由调用方经 createDb 或参数传入）`,
-        ),
-      );
-    }
-    if (ctx.hasAnyRule(['db-like-call', 'db-like-sql'])) {
-      for (const file of ctx.dbFiles) {
-        const dp = ctx.rel(file);
-        if (dp === 'packages/db/src/repo/like.ts') continue;
-        const src = ctx.read(file);
-        if (!/like/i.test(src)) continue;
-        if (ctx.hasRule('db-like-call')) {
-          for (const m of src.matchAll(/\b(?:i?like)\s*\(/g)) {
-            if (m.index !== undefined)
-              ctx.report(
-                'db-like-call',
-                `${dp}:${ctx.lineAt(src, m.index)}: 直接调用 ${m[0].replace(/\($/, '')}（${likeFix}）`,
-              );
-          }
-        }
-        if (ctx.hasRule('db-like-sql') && /sql\s*`/.test(src)) {
-          ctx.readModule(file).program.traverse({
-            TaggedTemplateExpression({ node }) {
-              if (node.tag.type !== 'Identifier' || node.tag.name !== 'sql' || !node.quasi.expressions.length) return;
-              const { staticText, exprText } = tplParts(src, node.quasi);
-              if (
-                /\b(?:i?like)\b/i.test(staticText) &&
-                !/\b(?:containsPattern|prefixPattern|escapeLike)\b/.test(exprText)
-              ) {
-                ctx.report(
-                  'db-like-sql',
-                  `${dp}:${node.loc?.start.line ?? 0}: sql 模板中未转义的 LIKE/ILIKE（${likeFix}）`,
-                );
-              }
-            },
-          });
-        }
-      }
-    }
-    if (ctx.hasRule('db-enum-check')) {
-      for (const file of ctx.dbSchemaFiles) {
-        const dp = ctx.rel(file);
-        const src = ctx.read(file);
-        if (!src.includes('check(')) continue;
-        ctx.readModule(file).program.traverse({
-          CallExpression({ node }) {
-            if (node.callee.type !== 'Identifier' || node.callee.name !== 'check') return;
-            const checkName = ctx.stringLiteral(node.arguments[0]);
-            const arg1 = ctx.unwrapExpression(node.arguments[1]);
-            if (
-              !checkName ||
-              arg1?.type !== 'TaggedTemplateExpression' ||
-              arg1.tag.type !== 'Identifier' ||
-              arg1.tag.name !== 'sql'
-            )
-              return;
-            const { staticText, exprText } = tplParts(src, arg1.quasi);
-            if (!/\bin\s*\(/i.test(staticText) && !/<@\s*array\s*\[/i.test(staticText)) return;
-            const hardcoded = /\bin\s*\([^)]*'/i.test(staticText) || /<@\s*array\s*\[[^\]]*'/i.test(staticText);
-            if ((hardcoded || !/\.options\b/.test(exprText)) && !DB_ENUM_CHECK_ALLOWLIST.has(`${dp}:${checkName}`)) {
-              ctx.report(
-                'db-enum-check',
-                `${dp}:${node.loc?.start.line ?? 0}: DB check '${checkName}' 未从 @agentport/shared 的 *.options 派生（改用 \${schema}.options 派生枚举，或确认属 DB 内部约束后加入 DB_ENUM_CHECK_ALLOWLIST）`,
-              );
-            }
+    const { flag, report } = ctx;
+    const [dbFiles, schemaFiles] = [ctx.pkgFiles('db/src|\\.ts$'), ctx.pkgFiles('db/src/schema|\\.ts$')];
+    const likeOpt = { filter: (dp: string, s: string) => dp !== 'packages/db/src/repo/like.ts' && /like/i.test(s) };
+    const likeMsg = (m: RegExpExecArray) => `禁直接调 ${m[0].replace(/\($/, '')}`;
+    const idOpt = { skip: (dp: string) => dp === 'packages/db/src/id.ts' };
+    ctx.checkEnv('db-no-process-env', dbFiles, null, 'db 配置须经 createDb 参数传入');
+    ctx.regexRules([['db-like-call', dbFiles, /\b(?:i?like)\s*\(/g, likeMsg, likeOpt]]);
+    ctx.importRules([['db-typeid-single-source', ctx.allSrcFiles, ['typeid-js'], '仅 db/src/id.ts 允许导入', idOpt]]);
+    if (ctx.hasRule('db-like-sql'))
+      for (const f of dbFiles) {
+        const src = ctx.read(f);
+        if (ctx.rel(f) === 'packages/db/src/repo/like.ts' || !/like/i.test(src) || !/sql\s*`/.test(src)) continue;
+        ctx.visit(f, {
+          TaggedTemplateExpression(n) {
+            if (n.tag.type !== 'Identifier' || n.tag.name !== 'sql' || !n.quasi.expressions.length) return;
+            const [st, ex] = tplParts(src, n.quasi);
+            if (/\b(?:i?like)\b/i.test(st) && !/\b(?:containsPattern|prefixPattern|escapeLike)\b/.test(ex))
+              flag('db-like-sql', f, n.start, 'sql 模板未转义 LIKE/ILIKE');
           },
         });
       }
-    }
-    if (ctx.hasRule('db-schema-index-sync')) {
-      const indexPath = join(ctx.packagesDir, 'db/src/schema/index.ts');
-      if (!existsSync(indexPath)) {
-        ctx.report(
-          'db-schema-index-sync',
-          'packages/db/src/schema/index.ts 不存在（须统一 re-export 所有 schema 文件）',
-        );
-      } else {
-        const exported = new Set<string>();
-        for (const stmt of ctx.readModule(indexPath).program.node.body) {
-          if (
-            (stmt.type === 'ExportAllDeclaration' || stmt.type === 'ExportNamedDeclaration') &&
-            stmt.exportKind !== 'type' &&
-            stmt.source
-          ) {
-            const target = ctx.resolveModule(indexPath, stmt.source.value);
-            if (target) exported.add(target);
-          }
-        }
-        for (const file of ctx.dbSchemaFiles) {
-          const dp = ctx.rel(file);
-          if (dp === 'packages/db/src/schema/index.ts' || dp === 'packages/db/src/schema/helpers.ts') continue;
-          if (!exported.has(file)) {
-            ctx.report(
-              'db-schema-index-sync',
-              `${dp}: 未在 packages/db/src/schema/index.ts 中 re-export（在 index.ts 添加 export * from './...'）`,
-            );
-          }
-        }
+    if (ctx.hasRule('db-enum-check'))
+      for (const f of schemaFiles) {
+        const [dp, src] = [ctx.rel(f), ctx.read(f)];
+        if (!src.includes('check(')) continue;
+        ctx.visit(f, {
+          CallExpression(n) {
+            if (n.callee.type !== 'Identifier' || n.callee.name !== 'check') return;
+            const [name, a1] = [A.strLit(n.arguments[0]), A.unwrap(n.arguments[1])];
+            if (!name || a1?.type !== 'TaggedTemplateExpression' || A.nameOf(a1.tag) !== 'sql') return;
+            const [st, ex] = tplParts(src, a1.quasi);
+            if (!/\bin\s*\(/i.test(st) && !/<@\s*array\s*\[/i.test(st)) return;
+            const hardcoded = /\bin\s*\([^)]*'/i.test(st) || /<@\s*array\s*\[[^\]]*'/i.test(st);
+            if ((hardcoded || !/\.options\b/.test(ex)) && !DB_ENUM_CHECK_ALLOWLIST.has(`${dp}:${name}`))
+              flag('db-enum-check', f, n.start, `check '${name}' 未从 *.options 派生`);
+          },
+        });
       }
-    }
-    if (ctx.hasRule('db-typeid-single-source')) {
-      for (const file of ctx.allSrcFiles) {
-        const dp = ctx.rel(file);
-        if (dp === 'packages/db/src/id.ts') continue;
-        for (const imp of ctx.getModuleImports(file)) {
-          if (ctx.matchesPackage(imp.specifier, 'typeid-js')) {
-            ctx.report(
-              'db-typeid-single-source',
-              `${dp}:${imp.line}: 禁止在 packages/db/src/id.ts 之外导入 ${imp.specifier}（改用 @agentport/db 导出的 newId / idPrefixes / idSuffix）`,
-            );
-          }
-        }
+    const idx = join(ctx.root, 'packages/db/src/schema/index.ts');
+    if (!existsSync(idx)) return report('db-schema-index-sync', 'packages/db/src/schema/index.ts 不存在');
+    const exported = new Set<string>();
+    for (const st of ctx.parseOxc(idx).program.body)
+      if (
+        (st.type === 'ExportAllDeclaration' || st.type === 'ExportNamedDeclaration') &&
+        st.exportKind !== 'type' &&
+        st.source
+      ) {
+        const t = ctx.resolveModule(idx, st.source.value);
+        if (t) exported.add(t);
       }
+    for (const f of schemaFiles) {
+      const dp = ctx.rel(f);
+      if (dp !== 'packages/db/src/schema/index.ts' && dp !== 'packages/db/src/schema/helpers.ts' && !exported.has(f))
+        report('db-schema-index-sync', `${dp}: 未在 schema/index.ts 中 re-export`);
     }
   },
 };

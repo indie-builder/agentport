@@ -5,36 +5,29 @@ import type { SQL } from 'bun';
 import { and, eq } from 'drizzle-orm';
 
 import type { RequestContext as Ctx } from '../../http/context.js';
-import { pickIso } from '../../lib/iso.js';
 import * as MF from './memory-files.js';
 
 const P_LIM = `个人偏好最多 ${S.PERSONAL_MEMORY_MAX_CHARS} 个字符，请精简后保存`;
-const STALE = '目标内容在审核后已被修改，请重新生成';
-const PENDING = '存在未完成的记忆写入，请先重试原操作或重新生成';
-const IDX = S.INDEX_FILE_NAME;
-const P_KS = ['content', 'revision', 'updatedAt'] as const;
+const [STALE, PENDING, IDX] = [
+  '目标内容在审核后已被修改，请重新生成',
+  '存在未完成的记忆写入，请先重试原操作或重新生成',
+  S.INDEX_FILE_NAME,
+];
 const { memory: mem, agents: agR, access: acc } = repo;
 type Snap = S.MemoryContentSnapshot;
 type Tgt = S.MemoryReviewTarget;
 type Jrn = MF.MemoryJournalEntry;
-type Op = Jrn['operation'];
 type Log = { warn(obj: unknown, msg?: string): void };
 type Extra = { id?: string; rev?: string | null; revOf?: string | null };
-type POpts = Extra & { exp?: string; log?: Log };
 type Ins = Parameters<typeof mem.insertChange>[1];
-type RevRef = { runId: string; target: Tgt };
-type State = Record<'content' | 'globs', string | null> & {
-  index: Snap['index'];
-  revision?: number;
-};
+type State = { content: string | null; globs: string | null; index: Snap['index']; revision?: number };
 type Base = Record<'workspacesDir' | 'businessId', string> &
   Partial<Record<'sourceReviewRunId' | 'reversesChangeId', string | null>> & {
     target: Tgt;
     before?: Snap;
     logger?: Log;
   };
-export type WriteMemoryTargetInput = Base &
-  ({ after: Snap; manualContent?: never } | { after?: never; manualContent: string | null });
+type WriteInput = Base & ({ after: Snap; manualContent?: never } | { after?: never; manualContent: string | null });
 const bad: (m: string) => never = (m) => fail('INVALID_INPUT', m);
 const cfl: (m: string) => never = (m) => fail('CONFLICT', m);
 const nf: (m: string) => never = (m) => fail('NOT_FOUND', m);
@@ -52,35 +45,46 @@ const applyFile = (r: string, s: string, n: string, d: string | Buffer | null) =
 const dropJrn = (r: string, s: string, id: string, log?: Log) =>
   MF.deleteMemoryJournal(r, s, id).catch((err: unknown) => log?.warn({ err }, 'failed to remove memory write journal'));
 const mkIns = (businessId: string, target: Tgt, before: Snap, after: Snap, x?: Extra): Ins => {
-  const id = x?.id !== undefined ? { id: x.id } : {};
-  const ag = target.kind !== 'personal' ? { agentId: target.agentId } : {};
-  const b = { ...id, businessId, ...ag, target, before, after };
-  return { ...b, sourceReviewRunId: x?.rev ?? null, reversesChangeId: x?.revOf ?? null };
+  const b = {
+    ...(x?.id !== undefined && { id: x.id }),
+    businessId,
+    ...(target.kind !== 'personal' && { agentId: target.agentId }),
+  };
+  return { ...b, target, before, after, sourceReviewRunId: x?.rev ?? null, reversesChangeId: x?.revOf ?? null };
 };
-
 async function recordChange(db: DbHandle, ins: Ins) {
   const c = await mem.insertChange(db, ins);
-  const rid = c.sourceReviewRunId;
-  if (rid && !(await mem.updateReviewDecisionIfPending(db, rid, 'applied', c.id)))
+  if (c.sourceReviewRunId && !(await mem.updateReviewDecisionIfPending(db, c.sourceReviewRunId, 'applied', c.id)))
     throw new Error('review decision changed under memory lock');
   return c;
 }
 const txRec = (db: Db, ins: Ins) => db.transaction((tx) => recordChange(tx, ins));
-export async function readPersonalMemory(db: Db, uid: string): Promise<S.PersonalMemory> {
+export async function readPersonalMemory(db: Db, uid: string) {
   const r = await acc.getUserPreference(db, uid);
-  return r ? pickIso(r, P_KS) : { content: '', revision: 0, updatedAt: null };
+  return r
+    ? { content: r.content, revision: r.revision, updatedAt: r.updatedAt }
+    : { content: '', revision: 0, updatedAt: null };
 }
-async function writePers(db: Db, r: string, u: string, c: string, rev: number, o?: POpts) {
-  const over =
-    Array.from(c).length > S.PERSONAL_MEMORY_MAX_CHARS || Buffer.byteLength(c, 'utf8') > S.PERSONAL_MEMORY_MAX_BYTES;
-  if (over) fail('PAYLOAD_TOO_LARGE', P_LIM);
+async function writePers(
+  db: Db,
+  r: string,
+  u: string,
+  c: string,
+  rev: number,
+  o?: Extra & { exp?: string; log?: Log },
+) {
+  if (Array.from(c).length > S.PERSONAL_MEMORY_MAX_CHARS || Buffer.byteLength(c, 'utf8') > S.PERSONAL_MEMORY_MAX_BYTES)
+    fail('PAYLOAD_TOO_LARGE', P_LIM);
   const b = (await acc.getUserPreference(db, u))?.content ?? '';
   if (o?.exp !== undefined && b !== o.exp) cfl('目标内容在审核后已被修改，请刷新后重试');
   const saved = await db.transaction(async (tx) => {
     const row = await acc.upsertUserPreferenceWithRevision(tx, u, c, rev);
     if (!row) return null;
     const ch = await recordChange(tx, mkIns(u, { kind: 'personal' }, snap(b), snap(c), o));
-    return { personal: pickIso(row, P_KS, { changeId: ch.id }), change: ch };
+    return {
+      personal: { content: row.content, revision: row.revision, updatedAt: row.updatedAt, changeId: ch.id },
+      change: ch,
+    };
   });
   if (!saved) return null;
   const msg = 'personal memory projection failed; database content will be projected before the next run';
@@ -88,10 +92,12 @@ async function writePers(db: Db, r: string, u: string, c: string, rev: number, o
   return saved;
 }
 export const writePersonalMemory = (c: Ctx, uid: string, content: string, rev: number) =>
-  withMemoryTargetLock(c.client, { kind: 'personal' }, uid, async () => {
-    const s = await writePers(c.db, c.config.WORKSPACES_DIR, uid, content, rev, { log: c.log });
-    return s?.personal ?? null;
-  });
+  withMemoryTargetLock(
+    c.client,
+    { kind: 'personal' },
+    uid,
+    async () => (await writePers(c.db, c.config.WORKSPACES_DIR, uid, content, rev, { log: c.log }))?.personal ?? null,
+  );
 export async function readMemoryTarget(db: Db, r: string, t: Tgt, u: string): Promise<State> {
   if (t.kind === 'personal') {
     const m = await readPersonalMemory(db, u);
@@ -120,7 +126,7 @@ export async function assertTopicCapacity(db: Db, r: string, slug: string, aid: 
   if ((await MF.countMemoryTopics(r, slug)) >= pol.topicLimit)
     cfl(`主题数量已达上限 ${pol.topicLimit}，请先合并或删除现有主题`);
 }
-export async function discardReviewWriteJournal(db: Db, r: string, rev: RevRef, log?: Log) {
+export async function discardReviewWriteJournal(db: Db, r: string, rev: { runId: string; target: Tgt }, log?: Log) {
   if (rev.target.kind !== 'agent_memory') return;
   try {
     await MF.deleteMemoryJournal(r, await reqSlug(db, rev.target.agentId), rev.runId);
@@ -144,21 +150,17 @@ function jrnState(e: Jrn, hashes: Map<string, string | null>) {
   return b === e.files.length ? 'all-before' : a === e.files.length ? 'all-after' : 'mixed';
 }
 async function restoreFiles(r: string, slug: string, e: Jrn) {
-  for (const f of e.files) {
-    const buf = f.beforeBase64 === null ? null : Buffer.from(f.beforeBase64, 'base64');
-    await applyFile(r, slug, f.name, buf);
-  }
+  for (const f of e.files)
+    await applyFile(r, slug, f.name, f.beforeBase64 === null ? null : Buffer.from(f.beforeBase64, 'base64'));
   const rest = await curHashes(r, slug, e);
   for (const f of e.files)
     if ((rest.get(f.name) ?? null) !== f.beforeSha256)
       throw new Error('memory write journal restore did not restore the baseline bytes');
 }
 function assertSide(e: Jrn, t: MF.AgentMemoryTarget, s: Snap, side: 'before' | 'after') {
-  for (const f of e.files) {
-    const want = side === 'before' ? f.beforeSha256 : f.afterSha256;
-    if (MF.bufferSha256(u8(fOf(t, s, f.name))) !== want)
+  for (const f of e.files)
+    if (MF.bufferSha256(u8(fOf(t, s, f.name))) !== (side === 'before' ? f.beforeSha256 : f.afterSha256))
       throw new Error(`memory write journal does not match the ${side} snapshot`);
-  }
 }
 function reqTgt(e: Jrn, raw: unknown, badM: string, misM: string): MF.AgentMemoryTarget {
   const t = S.memoryReviewTargetSchema.safeParse(raw);
@@ -215,8 +217,7 @@ async function finalizeJrn(db: Db, r: string, slug: string, e: Jrn) {
   const isIdx = t.name === IDX;
   const aC = (await rd(r, slug, t.name))?.content ?? null;
   const aI = isIdx ? null : ((await rd(r, slug, IDX))?.content ?? null);
-  const tf = e.files.find((f) => f.name === t.name);
-  const iF = isIdx ? undefined : e.files.find((f) => f.name === IDX);
+  const [tf, iF] = [e.files.find((f) => f.name === t.name), isIdx ? undefined : e.files.find((f) => f.name === IDX)];
   const bIdx = isIdx ? null : { content: iF ? b64(iF.beforeBase64) : aI };
   const before: Snap = { content: tf ? b64(tf.beforeBase64) : aC, globs: null, index: bIdx };
   const after: Snap = { content: aC, globs: null, index: isIdx ? null : { content: aI } };
@@ -224,7 +225,7 @@ async function finalizeJrn(db: Db, r: string, slug: string, e: Jrn) {
   assertSide(e, t, after, 'after');
   return mem.insertChange(db, mkIns(e.businessId, t, before, after, { id }));
 }
-async function resolveJrns(db: Db, r: string, slug: string, op: Op, ownId?: string, log?: Log) {
+async function resolveJrns(db: Db, r: string, slug: string, op: Jrn['operation'], ownId?: string, log?: Log) {
   let res: repo.memory.MemoryChangeRow | null = null;
   for (const e of await MF.listMemoryJournals(r, slug)) {
     const own = ownId !== undefined && e.operationId === ownId && e.operation === op;
@@ -237,25 +238,22 @@ async function resolveJrns(db: Db, r: string, slug: string, op: Op, ownId?: stri
     const st = jrnState(e, await curHashes(r, slug, e));
     if (st === 'conflict') cfl('目标记忆文件已被修改，存在未完成的写入，请重新生成或重试原操作');
     if (!own && st !== 'all-before' && !(op === 'manual' && e.operation === 'manual')) cfl(PENDING);
-    if (st === 'all-before') {
-      await MF.deleteMemoryJournal(r, slug, e.operationId);
-      continue;
-    }
-    if (st === 'mixed') {
+    if (st === 'all-before') await MF.deleteMemoryJournal(r, slug, e.operationId);
+    else if (st === 'mixed') {
       await restoreFiles(r, slug, e).catch((err: unknown) => {
         log?.warn({ err }, 'failed to restore a partially written memory journal');
         throw err;
       });
       await MF.deleteMemoryJournal(r, slug, e.operationId);
-      continue;
+    } else {
+      const c = await finalizeJrn(db, r, slug, e);
+      await dropJrn(r, slug, e.operationId, log);
+      if (own) res = c;
     }
-    const c = await finalizeJrn(db, r, slug, e);
-    await dropJrn(r, slug, e.operationId, log);
-    if (own) res = c;
   }
   return res;
 }
-export async function assertNoPendingReviewWrite(db: Db, r: string, rev: RevRef) {
+export async function assertNoPendingReviewWrite(db: Db, r: string, rev: { runId: string; target: Tgt }) {
   if (rev.target.kind !== 'agent_memory') return;
   const slug = await reqSlug(db, rev.target.agentId);
   for (const e of await MF.listMemoryJournals(r, slug)) {
@@ -278,7 +276,7 @@ function assertLimits(t: MF.AgentMemoryTarget, after: Snap, chg: string[]) {
   if (t.name === IDX) chk(after.content);
   if (chg.includes(IDX)) chk(after.index?.content ?? null);
 }
-export async function writeMemoryTargetLocked(db: Db, inp: WriteMemoryTargetInput) {
+export async function writeMemoryTargetLocked(db: Db, inp: WriteInput) {
   const { workspacesDir: root, businessId: u, target: t, logger: log } = inp;
   if (t.kind === 'personal') {
     if (inp.manualContent !== undefined) bad('个人记忆不支持手工正文意图');
@@ -287,12 +285,7 @@ export async function writeMemoryTargetLocked(db: Db, inp: WriteMemoryTargetInpu
     const e = inp.before !== undefined ? { exp: inp.before.content ?? '' } : {};
     const r1 = inp.sourceReviewRunId ? { rev: inp.sourceReviewRunId } : {};
     const r2 = inp.reversesChangeId ? { revOf: inp.reversesChangeId } : {};
-    const saved = await writePers(db, root, u, inp.after.content, rev, {
-      ...e,
-      ...r1,
-      ...r2,
-      ...(log && { log }),
-    });
+    const saved = await writePers(db, root, u, inp.after.content, rev, { ...e, ...r1, ...r2, ...(log && { log }) });
     return saved?.change ?? cfl(S.PERSONAL_MEMORY_STALE_MESSAGE);
   }
   const agT = schema.agents;
@@ -302,7 +295,7 @@ export async function writeMemoryTargetLocked(db: Db, inp: WriteMemoryTargetInpu
   if (await agR.hasActiveRunUsingAgents(db, ids))
     cfl('该专家或其发起中的父专家仍有运行未结束，请等待完成或取消后再修改记忆');
   const slug = await reqSlug(db, t.agentId);
-  const op: Op = inp.sourceReviewRunId ? 'review' : inp.reversesChangeId ? 'rollback' : 'manual';
+  const op: Jrn['operation'] = inp.sourceReviewRunId ? 'review' : inp.reversesChangeId ? 'rollback' : 'manual';
   const ownId = inp.sourceReviewRunId ?? inp.reversesChangeId ?? undefined;
   const rec = await resolveJrns(db, root, slug, op, ownId, log);
   if (rec) return rec;
@@ -329,13 +322,10 @@ export async function writeMemoryTargetLocked(db: Db, inp: WriteMemoryTargetInpu
         for (const n of chg) if (fOf(t, inp.before, n) !== fOf(t, cur, n)) cfl(S.MEMORY_ROLLBACK_STALE_MESSAGE);
       } else if (!eqS(cur, inp.before)) fail('CONFLICT_STALE', STALE);
     }
-    if (chg.length === 0) {
+    if (!chg.length) {
       if (inp.before === undefined) {
         const f = { agentId: t.agentId, kind: 'agent_memory' as const, name: t.name, limit: 1 };
-        const [lat] = await mem.listFilteredChanges(db, {
-          ...f,
-          includeIndexChanges: t.name === IDX,
-        });
+        const [lat] = await mem.listFilteredChanges(db, { ...f, includeIndexChanges: t.name === IDX });
         const isI = lat?.target.kind === 'agent_memory' && lat.target.name === IDX;
         const lIdx = isI ? (lat.after.content ?? null) : (lat?.after.index?.content ?? null);
         const same = lat !== undefined && (t.name === IDX ? lIdx === cur.content : eqS(lat.after, cur));
@@ -350,8 +340,7 @@ export async function writeMemoryTargetLocked(db: Db, inp: WriteMemoryTargetInpu
     const files = await Promise.all(
       ordered.map(async (name) => {
         const b = await MF.readMemoryFileBytes(root, slug, name);
-        const beforeSha256 = MF.bufferSha256(b);
-        const afterSha256 = MF.bufferSha256(u8(fOf(t, after, name)));
+        const [beforeSha256, afterSha256] = [MF.bufferSha256(b), MF.bufferSha256(u8(fOf(t, after, name)))];
         return { name, beforeSha256, afterSha256, beforeBase64: b?.toString('base64') ?? null };
       }),
     );
@@ -377,18 +366,19 @@ export async function writeMemoryTargetLocked(db: Db, inp: WriteMemoryTargetInpu
   if (eqS(cur, after)) return inp.before === undefined ? null : txRec(db, insOf(inp.before));
   return agR.retryOnVersionConflict(() =>
     db.transaction(async (tx) => {
-      const globs = after.globs ?? '';
       if (after.content === null) await agR.deleteRule(tx, t.agentId, t.slug);
-      else await agR.upsertRule(tx, t.agentId, { slug: t.slug, content: after.content, globs });
+      else await agR.upsertRule(tx, t.agentId, { slug: t.slug, content: after.content, globs: after.globs ?? '' });
       await agR.recordDraftVersionTx(tx, t.agentId, null);
       return recordChange(tx, insOf(cur));
     }),
   );
 }
-type RollbackRow = { businessId: string; id: string; before: Snap; after: Snap };
-export const writeMemoryTarget = (c: Ctx, ch: RollbackRow, target: Tgt) =>
+export const writeMemoryTarget = (
+  c: Ctx,
+  ch: { businessId: string; id: string; before: Snap; after: Snap },
+  target: Tgt,
+) =>
   withMemoryTargetLock(c.client, target, ch.businessId, () => {
     const w1 = { workspacesDir: c.config.WORKSPACES_DIR, businessId: ch.businessId, target };
-    const w2 = { before: ch.after, after: ch.before, reversesChangeId: ch.id };
-    return writeMemoryTargetLocked(c.db, { ...w1, ...w2 });
+    return writeMemoryTargetLocked(c.db, { ...w1, before: ch.after, after: ch.before, reversesChangeId: ch.id });
   });

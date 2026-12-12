@@ -6,6 +6,7 @@ import { errorMessage } from '../../lib/api.js';
 import { formatDateTime } from '../../lib/format.js';
 import * as q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
+import { toOpts } from '../crud-collection.js';
 import { CursorListFooter } from '../cursor-list-footer.js';
 import { FilterSelect } from '../filter-select.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
@@ -14,24 +15,22 @@ import { Button } from '../ui/button.js';
 import { EVENT_LABEL } from './shared.js';
 
 type DeliveryStatusFilter = 'all' | WebhookDeliveryStatus;
-
-const DELIVERY_STATUS_OPTS: readonly { value: DeliveryStatusFilter; label: string }[] = [
-  { value: 'all', label: '全部状态' },
-  { value: 'succeeded', label: '成功' },
-  { value: 'failed', label: '失败' },
-  { value: 'pending', label: '待投递' },
-  { value: 'delivering', label: '投递中' },
-];
-
 const DELIVERY_STATUS_META: Record<
   WebhookDeliveryStatus,
   { label: string; tone: 'default' | 'brand' | 'success' | 'danger' }
 > = {
-  pending: { label: '待投递', tone: 'default' },
-  delivering: { label: '投递中', tone: 'brand' },
   succeeded: { label: '成功', tone: 'success' },
   failed: { label: '失败', tone: 'danger' },
+  pending: { label: '待投递', tone: 'default' },
+  delivering: { label: '投递中', tone: 'brand' },
 };
+const DELIVERY_STATUS_OPTS = toOpts(
+  Object.fromEntries(Object.entries(DELIVERY_STATUS_META).map(([k, v]) => [k, v.label])) as Record<
+    WebhookDeliveryStatus,
+    string
+  >,
+  '全部状态',
+);
 
 export function WebhookDeliveriesSection({ endpoint, canManage }: { endpoint: WebhookEndpoint; canManage: boolean }) {
   const [status, setStatus] = useState<DeliveryStatusFilter>('all');
@@ -68,7 +67,6 @@ export function WebhookDeliveriesSection({ endpoint, canManage }: { endpoint: We
           <RefreshCw className={deliveries.isFetching ? 'animate-spin' : undefined} aria-hidden="true" />
         </Button>
       </div>
-
       {deliveries.isPending && <LoadingState rows={3} />}
       {deliveries.isError && <ErrorState error={deliveries.error} onRetry={() => void deliveries.refetch()} />}
       {!deliveries.isPending && !deliveries.isError && rows.length === 0 && (
@@ -86,7 +84,6 @@ export function WebhookDeliveriesSection({ endpoint, canManage }: { endpoint: We
           }
         />
       )}
-
       {rows.length > 0 && (
         <ul aria-label="Webhook 投递记录" className="divide-y divide-line rounded-card border border-line bg-surface">
           {rows.map((d) => {
@@ -120,7 +117,6 @@ export function WebhookDeliveriesSection({ endpoint, canManage }: { endpoint: We
                     </Button>
                   )}
                 </div>
-
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                   <span className="min-w-0 truncate font-mono" title={d.eventId}>
                     {d.eventId}
@@ -128,7 +124,6 @@ export function WebhookDeliveriesSection({ endpoint, canManage }: { endpoint: We
                   <span className="tabular-nums">尝试 {d.attempts} 次</span>
                   <span className="tabular-nums">{formatDateTime(d.deliveredAt ?? d.createdAt)}</span>
                 </div>
-
                 {d.lastError && <p className="break-words text-xs text-danger">{d.lastError}</p>}
                 {summary && (
                   <pre
@@ -143,7 +138,6 @@ export function WebhookDeliveriesSection({ endpoint, canManage }: { endpoint: We
           })}
         </ul>
       )}
-
       <CursorListFooter query={deliveries} label="投递记录" errorVariant="note" />
       {redeliver.isError && <p className="text-xs text-danger">{errorMessage(redeliver.error)}</p>}
     </div>

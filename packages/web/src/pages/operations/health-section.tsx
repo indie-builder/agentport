@@ -26,10 +26,9 @@ const META = {
 
 const Pill = ({ state }: { state: State }) => {
   const [label, tone, Icon] = META[state];
-  const cls = state === 'pending' ? 'size-3 animate-spin' : 'size-3';
   return (
     <StatusBadge tone={tone}>
-      <Icon className={cls} aria-hidden="true" />
+      <Icon className={state === 'pending' ? 'size-3 animate-spin' : 'size-3'} aria-hidden="true" />
       {label}
     </StatusBadge>
   );
@@ -49,6 +48,8 @@ const unknown = (desc?: string) =>
   idleEmpty(<CircleDashed className="size-4" aria-hidden="true" />, '暂未采集到指标', desc, undefined, 'inline');
 const readyOk = (p: HealthProbe<HealthReady>) =>
   p.reachable && p.httpStatus === 200 && p.body?.status === 'ok' && p.body.db === 'ok' && p.body.redis === 'ok';
+const mkRows = (...a: [string, string, boolean?][]): RecordRow[] =>
+  a.map(([label, value, mono = true]) => ({ label, value, mono }));
 
 const readyErr = (r: { isPending: boolean; isError: boolean; data: HealthProbe<HealthReady> | undefined }) => {
   if (r.isPending) return null;
@@ -60,29 +61,31 @@ const readyErr = (r: { isPending: boolean; isError: boolean; data: HealthProbe<H
   return `就绪检查返回 HTTP ${p.httpStatus ?? '未知'}${bad.length ? `：${bad.join('、')} 不可用。` : '，响应体无法解析。'}`;
 };
 
+const httpProbe =
+  <T,>(
+    fetch: () => Promise<HealthProbe<T>>,
+    isOk: (p: HealthProbe<T>) => boolean,
+    fmt: (p: HealthProbe<T>) => string,
+  ) =>
+  async () => {
+    const p = await fetch();
+    return !p.reachable
+      ? { ok: false, detail: p.error ?? '请求失败' }
+      : { ok: isOk(p), detail: `HTTP ${p.httpStatus} · ${fmt(p)}` };
+  };
+
 const PROBES: [string, () => Promise<{ ok: boolean; detail: string }>][] = [
   [
     'GET /health/live',
-    async () => {
-      const p = await api.healthLive();
-      return !p.reachable
-        ? { ok: false, detail: p.error ?? '请求失败' }
-        : {
-            ok: p.httpStatus === 200,
-            detail: `HTTP ${p.httpStatus} · ${p.body?.status ?? '无响应体'}`,
-          };
-    },
+    httpProbe(
+      api.healthLive,
+      (p) => p.httpStatus === 200,
+      (p) => p.body?.status ?? '无响应体',
+    ),
   ],
   [
     'GET /health/ready',
-    async () => {
-      const p = await api.healthReady();
-      if (!p.reachable) return { ok: false, detail: p.error ?? '请求失败' };
-      return {
-        ok: readyOk(p),
-        detail: `HTTP ${p.httpStatus} · ${p.body ? `db=${p.body.db} · redis=${p.body.redis}` : '响应体无法解析'}`,
-      };
-    },
+    httpProbe(api.healthReady, readyOk, (p) => (p.body ? `db=${p.body.db} · redis=${p.body.redis}` : '响应体无法解析')),
   ],
   [
     'GET /health/metrics',
@@ -124,10 +127,7 @@ function SmokeSheet(p: {
     const list: Step[] = [];
     for (const [label, fn] of PROBES) {
       const t = performance.now();
-      const res = await fn().catch((e) => ({
-        ok: false,
-        detail: e instanceof Error ? e.message : '未知错误',
-      }));
+      const res = await fn().catch((e) => ({ ok: false, detail: e instanceof Error ? e.message : '未知错误' }));
       if (!ref.current.on || ref.current.id !== id) return;
       list.push({ label, ...res, ms: Math.round(performance.now() - t) });
       setSteps([...list]);
@@ -212,13 +212,9 @@ export interface HealthSectionProps {
   smokeButtonRef?: RefObject<HTMLButtonElement | null> | undefined;
 }
 
-const mkRows = (...a: [string, string, boolean?][]): RecordRow[] =>
-  a.map(([label, value, mono = true]) => ({ label, value, mono }));
-
 export function HealthSection(p: HealthSectionProps = {}) {
   const [iOpen, setIOpen] = useState(false);
-  const smokeOpen = p.smokeOpen ?? iOpen;
-  const setSmokeOpen = p.onSmokeOpenChange ?? setIOpen;
+  const [smokeOpen, setSmokeOpen] = [p.smokeOpen ?? iOpen, p.onSmokeOpenChange ?? setIOpen];
   const live = useQuery(Q.healthLiveQuery);
   const ready = useQuery(Q.healthReadyQuery);
   const metrics = useQuery({ ...Q.healthMetricsQuery, refetchInterval: 10_000 });
@@ -240,62 +236,18 @@ export function HealthSection(p: HealthSectionProps = {}) {
         ? '存活检查请求失败。'
         : (live.data?.error ?? `HTTP ${live.data?.httpStatus ?? '未知'}，进程未返回 200。`)
       : null;
-  const probes: [string, string, State, string | null, string][] = [
-    ['存活检查', '/health/live', liveSt, lErr, 'sm:pr-5'],
-    ['就绪检查', '/health/ready', ready.isPending ? 'pending' : rErr ? 'error' : 'ok', rErr, 'sm:pl-5'],
-  ];
-  const cards: [string, State, RecordRow[] | null, ReactNode, ReactNode][] = [
-    [
-      '进程',
-      ms(false),
-      d &&
-        mkRows(
-          ['运行时长', F.formatUptime(d.process.uptimeSeconds)],
-          ['内存 RSS', F.formatBytes(d.process.memoryRssBytes)],
-          ['Bun', d.process.bunVersion],
-        ),
-      null,
-      null,
-    ],
-    [
-      '队列 agent-runs',
-      ms(qh.condition === 'unavailable', qh.condition === 'ok'),
-      queue &&
-        mkRows(
-          ['等待', String(queue.waiting)],
-          ['运行中', String(queue.active)],
-          ['失败', String(queue.failed)],
-          ['延迟', String(queue.delayed)],
-        ),
-      d && <Reason text={qMsg} />,
-      queue && qh.condition !== 'ok' && <Reason tone="warn" text={qMsg} />,
-    ],
-    [
-      '数据库',
-      ms(!db?.connected),
-      db &&
-        mkRows(
-          ['连接', db.connected ? '正常' : '失败', false],
-          ['Ping', db.pingMs === null ? '未测得' : `${db.pingMs} ms`],
-          ['连接上限', db.maxConnections === null ? '未提供' : String(db.maxConnections)],
-        ),
-      d && unknown('指标端点未返回数据库数据。'),
-      db && !db.connected && <Reason text="数据库探测失败：检查 DATABASE_URL 与 PostgreSQL 服务。" />,
-    ],
-    [
-      'Redis',
-      ms(!redis),
-      redis && mkRows(['Ping', `${redis.pingMs} ms`], ['状态', 'PONG']),
-      d && <Reason text="Ping 失败：检查 REDIS_URL 与 redis 容器；队列、会话和限流都会同时受影响。" />,
-      null,
-    ],
-  ];
+
   return (
     <>
       <C.Card size="sm" hover="static" className="min-w-0">
         <C.CardContent>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-line">
-            {probes.map(([title, path, state, err, cls]) => (
+            {(
+              [
+                ['存活检查', '/health/live', liveSt, lErr, 'sm:pr-5'],
+                ['就绪检查', '/health/ready', ready.isPending ? 'pending' : rErr ? 'error' : 'ok', rErr, 'sm:pl-5'],
+              ] as const
+            ).map(([title, path, state, err, cls]) => (
               <div key={path} className={`flex min-w-0 items-start justify-between gap-3 ${cls}`}>
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <div className="flex flex-wrap items-baseline gap-2">
@@ -319,7 +271,54 @@ export function HealthSection(p: HealthSectionProps = {}) {
         />
       )}
       <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
-        {cards.map(([title, state, rows, fallback, footer]) => (
+        {(
+          [
+            [
+              '进程',
+              ms(false),
+              d &&
+                mkRows(
+                  ['运行时长', F.formatUptime(d.process.uptimeSeconds)],
+                  ['内存 RSS', F.formatBytes(d.process.memoryRssBytes)],
+                  ['Bun', d.process.bunVersion],
+                ),
+              null,
+              null,
+            ],
+            [
+              '队列 agent-runs',
+              ms(qh.condition === 'unavailable', qh.condition === 'ok'),
+              queue &&
+                mkRows(
+                  ['等待', String(queue.waiting)],
+                  ['运行中', String(queue.active)],
+                  ['失败', String(queue.failed)],
+                  ['延迟', String(queue.delayed)],
+                ),
+              d && <Reason text={qMsg} />,
+              queue && qh.condition !== 'ok' && <Reason tone="warn" text={qMsg} />,
+            ],
+            [
+              '数据库',
+              ms(!db?.connected),
+              db &&
+                mkRows(
+                  ['连接', db.connected ? '正常' : '失败', false],
+                  ['Ping', db.pingMs === null ? '未测得' : `${db.pingMs} ms`],
+                  ['连接上限', db.maxConnections === null ? '未提供' : String(db.maxConnections)],
+                ),
+              d && unknown('指标端点未返回数据库数据。'),
+              db && !db.connected && <Reason text="数据库探测失败：检查 DATABASE_URL 与 PostgreSQL 服务。" />,
+            ],
+            [
+              'Redis',
+              ms(!redis),
+              redis && mkRows(['Ping', `${redis.pingMs} ms`], ['状态', 'PONG']),
+              d && <Reason text="Ping 失败：检查 REDIS_URL 与 redis 容器；队列、会话和限流都会同时受影响。" />,
+              null,
+            ],
+          ] as [string, State, RecordRow[] | null, ReactNode, ReactNode][]
+        ).map(([title, state, rows, fallback, footer]) => (
           <C.Card key={title} size="sm" hover="static" className="min-w-0">
             <C.CardHeader>
               <C.CardTitle>

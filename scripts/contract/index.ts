@@ -1,70 +1,44 @@
-import { createContractContext, type RuleModule } from './context.js';
-import { apiRulesModule } from './rules-api.js';
-import { boundariesRulesModule } from './rules-boundaries.js';
-import { dbRulesModule } from './rules-db.js';
-import { manifestsRulesModule } from './rules-manifests.js';
-import { webRulesModule } from './rules-web.js';
-import { workerRulesModule } from './rules-worker.js';
+import { ContractContext, type RuleModule } from './context.js';
+import { apiMod } from './rules-api.js';
+import { boundariesMod } from './rules-boundaries.js';
+import { dbMod } from './rules-db.js';
+import { manifestsMod } from './rules-manifests.js';
+import { webMod } from './rules-web.js';
+import { workerMod } from './rules-worker.js';
 
-const RULE_MODULES: readonly RuleModule[] = [
-  webRulesModule,
-  boundariesRulesModule,
-  apiRulesModule,
-  dbRulesModule,
-  workerRulesModule,
-  manifestsRulesModule,
-];
-const CONTRACT_RULE_IDS = RULE_MODULES.flatMap((m) => m.rules).sort();
-const CONTRACT_RULE_SET = new Set<string>(CONTRACT_RULE_IDS);
-
-function parseRuleList(raw: string): { ok: true; ids: string[] } | { ok: false; error: string } {
-  const parts = raw.split(',').map((p) => p.trim());
-  if (!parts.length || parts.some((p) => !p))
-    return { ok: false, error: `无效的 --rule 参数值: ${JSON.stringify(raw)}` };
-  for (const id of parts) {
-    if (!CONTRACT_RULE_SET.has(id))
-      return { ok: false, error: `未知契约规则 ID: ${id}（使用 --list-rules 查看全部规则）` };
-  }
-  return { ok: true, ids: parts };
-}
+const MODS: readonly RuleModule[] = [webMod, boundariesMod, apiMod, dbMod, workerMod, manifestsMod];
+const IDS = MODS.flatMap((m) => m.rules).sort();
+const ID_SET = new Set<string>(IDS);
 
 export function runContractCli(argv: readonly string[]): number {
-  let listRules = false;
+  let list = false;
   const rules: string[] = [];
+  const fail = (m: string) => {
+    console.error(m);
+    return 1;
+  };
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === undefined) continue;
-    if (arg === '--list-rules') listRules = true;
-    else if (arg === '--rule' || arg.startsWith('--rule=')) {
-      const val = arg === '--rule' ? argv[++i] : arg.slice('--rule='.length);
-      if (val === undefined) {
-        console.error('--rule 缺少规则 ID 参数');
-        return 1;
-      }
-      const parsed = parseRuleList(val);
-      if (!parsed.ok) {
-        console.error(parsed.error);
-        return 1;
-      }
-      rules.push(...parsed.ids);
-    } else {
-      console.error(`未知参数: ${arg}`);
-      return 1;
-    }
+    const a = argv[i];
+    if (a === undefined) continue;
+    if (a === '--list-rules') list = true;
+    else if (a === '--rule' || a.startsWith('--rule=')) {
+      const raw = a === '--rule' ? argv[++i] : a.slice(7);
+      if (raw === undefined) return fail('--rule 缺少规则 ID 参数');
+      const parts = raw.split(',').map((p) => p.trim());
+      if (!parts.length || parts.some((p) => !p)) return fail(`无效的 --rule 参数值: ${JSON.stringify(raw)}`);
+      const bad = parts.find((id) => !ID_SET.has(id));
+      if (bad) return fail(`未知契约规则 ID: ${bad}（使用 --list-rules 查看全部规则）`);
+      rules.push(...parts);
+    } else return fail(`未知参数: ${a}`);
   }
-  if (listRules) {
-    console.log(CONTRACT_RULE_IDS.join('\n'));
+  if (list) {
+    console.log(IDS.join('\n'));
     return 0;
   }
   const active = rules.length ? new Set(rules) : null;
-  const ctx = createContractContext(process.cwd(), active);
-  for (const mod of RULE_MODULES) {
-    if (!active || mod.rules.some((r) => active.has(r))) mod.run(ctx);
-  }
-  if (ctx.problems.length) {
-    console.error(ctx.problems.join('\n'));
-    return 1;
-  }
+  const ctx = new ContractContext(process.cwd(), active);
+  for (const m of MODS) if (!active || m.rules.some((r) => active.has(r))) m.run(ctx);
+  if (ctx.problems.length) return fail(ctx.problems.join('\n'));
   console.log('project contract OK');
   return 0;
 }

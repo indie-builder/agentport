@@ -10,22 +10,25 @@ import { queueState } from '../queue-state.js';
 import { openQueue } from '../queue-worker.js';
 import { finalizeRun, type RunFinishedEvent } from '../run-finish.js';
 
-const RECONCILE_MS = 5 * 60 * 1000;
-const GRACE_MS = 5 * 60 * 1000;
-const EVAL_STALE_MS = 60 * 60 * 1000;
-const PROBE_TIMEOUT_MS = 20_000;
-
-const LOST_RUN_ERROR = 'worker lost track of this run';
-const EVAL_LOST_ERROR = 'eval run lost';
-
-const LOST_EVENT: RunFinishedEvent = {
-  type: 'run_finished',
-  status: 'failed',
-  error: LOST_RUN_ERROR,
-};
+const [RECONCILE_MS, GRACE_MS, EVAL_STALE_MS, PROBE_TIMEOUT_MS] = [300_000, 300_000, 3_600_000, 20_000];
+const [LOST_RUN_ERROR, EVAL_LOST_ERROR] = ['worker lost track of this run', 'eval run lost'];
+const LOST_EVENT: RunFinishedEvent = { type: 'run_finished', status: 'failed', error: LOST_RUN_ERROR };
 const DB_RETRY_DELAYS_MS = [200, 400, 800] as const;
 const GONE = new Set(['completed', 'failed', 'unknown']);
 const { agentRuns: AR, agents: AG, evalRuns: ER } = schema;
+const RUNNING_REF = {
+  id: AR.id,
+  conversationId: AR.conversationId,
+  status: AR.status,
+  sandboxId: AR.sandboxId,
+  pendingFinish: AR.pendingFinish,
+};
+type ReconcileCleanup = (i: { runId: string; conversationId: string; sandboxId: string }) => Promise<void>;
+
+const each4 = <T, R>(items: T[], fn: (item: T) => Promise<R>) => {
+  const lim = createConcurrencyLimit(4);
+  return Promise.all(items.map((x) => lim(() => fn(x))));
+};
 
 async function withDb<A>(run: () => Promise<A>): Promise<A> {
   let lastCause: unknown;
@@ -41,18 +44,13 @@ async function withDb<A>(run: () => Promise<A>): Promise<A> {
   throw new DbError(S.errorText(lastCause), lastCause);
 }
 
-async function probeGone(
-  q: Pick<Queue, 'getJob'>,
-  id: string,
-  onWarn: () => void,
-  ms = PROBE_TIMEOUT_MS,
-): Promise<boolean> {
+async function probeGone(q: Pick<Queue, 'getJob'>, id: string, onWarn: () => void): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const state = await Promise.race([
       queueState(q, id),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('queue probe failed')), ms);
+      new Promise<never>((_, rej) => {
+        timer = setTimeout(() => rej(new Error('queue probe failed')), PROBE_TIMEOUT_MS);
       }),
     ]);
     return state === null || GONE.has(state);
@@ -64,7 +62,7 @@ async function probeGone(
   }
 }
 
-async function reconcileOrphanedEvalRuns(db: Database, logger: Logger, queue: Pick<Queue, 'getJob'>): Promise<number> {
+async function reconcileOrphanedEvalRuns(db: Database, log: Logger, queue: Pick<Queue, 'getJob'>): Promise<number> {
   const cutoff = new Date(Date.now() - EVAL_STALE_MS);
   const candidates = await withDb(() =>
     db
@@ -72,51 +70,37 @@ async function reconcileOrphanedEvalRuns(db: Database, logger: Logger, queue: Pi
       .from(ER)
       .where(and(eq(ER.status, 'running'), lt(ER.createdAt, cutoff))),
   );
-  const limit = createConcurrencyLimit(4);
-  const failed = await Promise.all(
-    candidates.map((c) =>
-      limit(async () => {
-        const warn = () => logger.warn({ evalRunId: c.id }, 'eval queue probe failed, keeping running eval run');
-        if (!(await probeGone(queue, c.id, warn))) return [];
-        return withDb(() =>
-          db
-            .update(ER)
-            .set({ status: 'failed', error: EVAL_LOST_ERROR, finishedAt: new Date() })
-            .where(and(eq(ER.id, c.id), eq(ER.status, 'running'), lt(ER.createdAt, cutoff)))
-            .returning({ id: ER.id }),
-        );
-      }),
-    ),
-  );
+  const failed = await each4(candidates, async (c) => {
+    if (
+      !(await probeGone(queue, c.id, () =>
+        log.warn({ evalRunId: c.id }, 'eval queue probe failed, keeping running eval run'),
+      ))
+    )
+      return [];
+    return withDb(() =>
+      db
+        .update(ER)
+        .set({ status: 'failed', error: EVAL_LOST_ERROR, finishedAt: new Date() })
+        .where(and(eq(ER.id, c.id), eq(ER.status, 'running'), lt(ER.createdAt, cutoff)))
+        .returning({ id: ER.id }),
+    );
+  });
   const count = failed.flat().length;
-  if (count) logger.warn({ count }, 'reconciled orphaned running eval runs');
+  if (count) log.warn({ count }, 'reconciled orphaned running eval runs');
   return count;
 }
 
-type ReconcileCleanup = (input: { runId: string; conversationId: string; sandboxId: string }) => Promise<void>;
-const RUNNING_REF = {
-  id: AR.id,
-  conversationId: AR.conversationId,
-  status: AR.status,
-  sandboxId: AR.sandboxId,
-  pendingFinish: AR.pendingFinish,
-};
-
 async function reconcileOrphanedRuns(
   db: Database,
-  logger: Logger,
-  _agentTimeoutMs: number,
+  log: Logger,
   queue: Pick<Queue, 'getJob'>,
   cleanup: ReconcileCleanup,
-  options?: { queueProbeTimeoutMs?: number | undefined },
 ): Promise<number> {
-  const probeMs = options?.queueProbeTimeoutMs ?? PROBE_TIMEOUT_MS;
   const now = new Date();
-  const nowIso = now.toISOString();
   const staleRunning = lt(AR.startedAt, sql`now() - (${AG.timeoutMs} + ${GRACE_MS}) * interval '1 millisecond'`);
   const staleQueued = lt(
     AR.createdAt,
-    sql`${nowIso}::timestamptz - (${AG.timeoutMs} + ${GRACE_MS}) * interval '1 millisecond'`,
+    sql`${now.toISOString()}::timestamptz - (${AG.timeoutMs} + ${GRACE_MS}) * interval '1 millisecond'`,
   );
   const [running, queued] = await Promise.all([
     withDb(() =>
@@ -135,98 +119,88 @@ async function reconcileOrphanedRuns(
     ),
   ]);
 
-  const limitRunning = createConcurrencyLimit(4);
-  const limitQueued = createConcurrencyLimit(4);
   const [recRunning, recQueued] = await Promise.all([
-    Promise.all(
-      running.map((c) =>
-        limitRunning(async () => {
-          const warn = () => logger.warn({ runId: c.id }, 'run queue probe failed, keeping running run');
-          if (!(await probeGone(queue, c.id, warn, probeMs))) return false;
-          const [cur] = await withDb(() => db.select(RUNNING_REF).from(AR).where(eq(AR.id, c.id)).limit(1));
-          const changed =
-            cur?.status !== 'running' ||
-            cur.sandboxId !== c.sandboxId ||
-            (cur.pendingFinish === null) !== (c.pendingFinish === null);
-          if (changed) return false;
-          if (cur.sandboxId !== null) {
-            const sandboxId = cur.sandboxId;
-            try {
-              await cleanup({ runId: cur.id, conversationId: cur.conversationId, sandboxId });
-            } catch (e) {
-              logger.warn(
-                { runId: cur.id, sandboxId, error: S.errorText(e) },
-                'run sandbox cleanup failed, keeping running run',
-              );
-              return false;
-            }
-          }
-          const event = cur.pendingFinish ?? LOST_EVENT;
-          return finalizeRun({
-            db,
-            logger,
-            runId: cur.id,
-            event,
-            pending: cur.pendingFinish === null ? 'absent' : 'required',
-            ...(cur.pendingFinish === null ? { values: { error: LOST_RUN_ERROR, errorKind: 'infra' } } : {}),
-            audit: {
-              action: 'agent.run.reconciled',
-              status: event.status === 'succeeded' ? 'ok' : 'error',
-            },
-          });
-        }),
-      ),
-    ),
-    Promise.all(
-      queued.map((c) =>
-        limitQueued(async () => {
-          const warn = () => logger.warn({ runId: c.id }, 'run queue probe failed, keeping queued run');
-          if (!(await probeGone(queue, c.id, warn, probeMs))) return false;
-          return finalizeRun({
-            db,
-            logger,
-            runId: c.id,
-            event: LOST_EVENT,
-            fromStatus: 'queued',
-            queuedBefore: new Date(now.getTime() - c.timeoutMs - GRACE_MS),
-            values: { error: LOST_RUN_ERROR, errorKind: 'infra' },
-            audit: { action: 'agent.run.reconciled', status: 'error' },
-          });
-        }),
-      ),
-    ),
+    each4(running, async (c) => {
+      if (
+        !(await probeGone(queue, c.id, () => log.warn({ runId: c.id }, 'run queue probe failed, keeping running run')))
+      )
+        return false;
+      const [cur] = await withDb(() => db.select(RUNNING_REF).from(AR).where(eq(AR.id, c.id)).limit(1));
+      if (
+        cur?.status !== 'running' ||
+        cur.sandboxId !== c.sandboxId ||
+        (cur.pendingFinish === null) !== (c.pendingFinish === null)
+      )
+        return false;
+      if (cur.sandboxId !== null) {
+        try {
+          await cleanup({ runId: cur.id, conversationId: cur.conversationId, sandboxId: cur.sandboxId });
+        } catch (e) {
+          log.warn(
+            { runId: cur.id, sandboxId: cur.sandboxId, error: S.errorText(e) },
+            'run sandbox cleanup failed, keeping running run',
+          );
+          return false;
+        }
+      }
+      const event = cur.pendingFinish ?? LOST_EVENT;
+      return finalizeRun({
+        db,
+        logger: log,
+        runId: cur.id,
+        event,
+        pending: cur.pendingFinish === null ? 'absent' : 'required',
+        ...(cur.pendingFinish === null ? { values: { error: LOST_RUN_ERROR, errorKind: 'infra' } } : {}),
+        audit: { action: 'agent.run.reconciled', status: event.status === 'succeeded' ? 'ok' : 'error' },
+      });
+    }),
+    each4(queued, async (c) => {
+      if (
+        !(await probeGone(queue, c.id, () => log.warn({ runId: c.id }, 'run queue probe failed, keeping queued run')))
+      )
+        return false;
+      return finalizeRun({
+        db,
+        logger: log,
+        runId: c.id,
+        event: LOST_EVENT,
+        fromStatus: 'queued',
+        queuedBefore: new Date(now.getTime() - c.timeoutMs - GRACE_MS),
+        values: { error: LOST_RUN_ERROR, errorKind: 'infra' },
+        audit: { action: 'agent.run.reconciled', status: 'error' },
+      });
+    }),
   ]);
-
   const count = recRunning.filter(Boolean).length + recQueued.filter(Boolean).length;
-  if (count) logger.warn({ count }, 'reconciled orphaned runs');
+  if (count) log.warn({ count }, 'reconciled orphaned runs');
   return count;
 }
 
-export function startReconciler(input: {
+export function startReconciler(i: {
   db: Database;
   logger: Logger;
   agentTimeoutMs: number;
   redisUrl: string;
   cleanup: ReconcileCleanup;
 }): () => Promise<void> {
-  const runsQ = openQueue<S.AgentRunJob>(input.redisUrl, S.RUNS_QUEUE, {
-    onError: () => input.logger.warn('run queue connection failed'),
+  const runsQ = openQueue<S.AgentRunJob>(i.redisUrl, S.RUNS_QUEUE, {
+    onError: () => i.logger.warn('run queue connection failed'),
   });
-  const evalQ = openQueue(input.redisUrl, S.EVAL_RUNS_QUEUE, {
-    onError: () => input.logger.warn('eval queue connection failed'),
+  const evalQ = openQueue(i.redisUrl, S.EVAL_RUNS_QUEUE, {
+    onError: () => i.logger.warn('eval queue connection failed'),
   });
-  const stopTicker = startIntervalTicker(
+  const stop = startIntervalTicker(
     () =>
       Promise.allSettled([
-        reconcileOrphanedRuns(input.db, input.logger, input.agentTimeoutMs, runsQ.queue, input.cleanup),
-        reconcileOrphanedEvalRuns(input.db, input.logger, evalQ.queue),
+        reconcileOrphanedRuns(i.db, i.logger, runsQ.queue, i.cleanup),
+        reconcileOrphanedEvalRuns(i.db, i.logger, evalQ.queue),
       ]).then((res) => {
-        if (res.some((r) => r.status === 'rejected')) input.logger.error('reconcile failed');
+        if (res.some((r) => r.status === 'rejected')) i.logger.error('reconcile failed');
       }),
     RECONCILE_MS,
   );
   return async () => {
-    await stopTicker();
+    await stop();
     await Promise.all([runsQ.close(), evalQ.close()]);
   };
 }

@@ -8,8 +8,7 @@ import { authorizeObject, requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
-import { cursorOption, isoPage, requireCursorPage } from '../../http/pagination.js';
-import { isoDates } from '../../lib/iso.js';
+import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 
 const os = routerFor(integrationsContract);
 const sec = repo.security;
@@ -17,58 +16,63 @@ const audit = domainAudit('integration');
 const WEBHOOK_MISSING_MESSAGE = 'Webhook 端点不存在';
 const randSec = (pfx: string) =>
   `${pfx}_${crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true })}`;
+const graceExpiry = (hours: number) => (hours > 0 ? new Date(Date.now() + hours * 3_600_000) : null);
 const pg = (c: Ctx, q: { limit: number; cursor?: string | undefined }) => ({
   businessId: requireUser(c).businessId,
   limit: q.limit,
   ...cursorOption(q.cursor),
 });
+const assertOutbound = (c: Ctx, url: string) =>
+  assertServerEndpoint(url, {
+    nodeEnv: c.config.NODE_ENV,
+    allowlist: c.config.WEBHOOK_PRIVATE_HOST_ALLOWLIST,
+    allowDevLocal: false,
+  });
+const requireWebhook = async (c: Ctx, id: string) =>
+  (await sec.getWebhookEndpoint(c.db, requireUser(c).businessId, id)) ?? fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
 
 export const integrationsRouter = os.router({
   tokens: {
     list: os.tokens.list.handler(async ({ input: { query: q }, context: c }) =>
-      isoPage(await sec.listApiTokens(c.db, pg(c, q))),
+      requireCursorPage(await sec.listApiTokens(c.db, pg(c, q))),
     ),
     create: os.tokens.create.handler(async ({ input: { body: b }, context: c }) => {
       const { authUserId, businessId: ownerBusinessId } = requireUser(c);
       const allowedAgentIds = b.allowedAgentIds ?? null;
-      if (allowedAgentIds !== null && allowedAgentIds.length > 0) {
-        for (const agentId of allowedAgentIds) {
-          if (!S.isTypeId('agent', agentId)) {
-            fail('INVALID_INPUT', 'allowedAgentIds 必须为合法的专家 ID', { path: '/body/allowedAgentIds' });
-          }
-          await authorizeObject(c, 'agents.use', { agentId }, AGENT_SELECTION_MISSING_MESSAGE);
-        }
+      for (const agentId of allowedAgentIds ?? []) {
+        if (!S.isTypeId('agent', agentId))
+          fail('INVALID_INPUT', 'allowedAgentIds 必须为合法的专家 ID', { path: '/body/allowedAgentIds' });
+        await authorizeObject(c, 'agents.use', { agentId }, AGENT_SELECTION_MISSING_MESSAGE);
       }
       const token = randSec('atk');
       const [tokenHash, tokenPrefix] = [sha256Hex(token), token.slice(0, 8)];
-      const expiresAt = b.expiresAt === undefined ? null : new Date(b.expiresAt);
-      const maxConcurrentRuns = b.maxConcurrentRuns ?? null;
+      const [expiresAt, maxConcurrentRuns] = [
+        b.expiresAt === undefined ? null : new Date(b.expiresAt),
+        b.maxConcurrentRuns ?? null,
+      ];
       const t1 = { name: b.name, tokenHash, tokenPrefix, scopes: b.scopes, allowedAgentIds, maxConcurrentRuns };
       const r = await sec.createApiToken(c.db, { ...t1, authUserId, ownerBusinessId, expiresAt });
-      await audit(c, 'token.created', r.id, {
-        name: r.name,
-        scopes: r.scopes,
-        allowedAgentIds: r.allowedAgentIds,
-        maxConcurrentRuns: r.maxConcurrentRuns,
-      });
-      return isoDates(r, { token });
+      const { name, scopes, allowedAgentIds: ids, maxConcurrentRuns: mcr } = r;
+      await audit(c, 'token.created', r.id, { name, scopes, allowedAgentIds: ids, maxConcurrentRuns: mcr });
+      return { ...r, token };
     }),
     rotate: os.tokens.rotate.handler(async ({ input: { params, body }, context: c }) => {
-      const { businessId: ownerBusinessId } = requireUser(c);
       const token = randSec('atk');
-      const [tokenHash, tokenPrefix] = [sha256Hex(token), token.slice(0, 8)];
-      const previousTokenExpiresAt =
-        body.gracePeriodHours > 0 ? new Date(Date.now() + body.gracePeriodHours * 3_600_000) : null;
-      const r = await sec.rotateApiToken(c.db, {
-        ownerBusinessId,
+      const [tokenHash, tokenPrefix, previousTokenExpiresAt] = [
+        sha256Hex(token),
+        token.slice(0, 8),
+        graceExpiry(body.gracePeriodHours),
+      ];
+      const o = {
+        ownerBusinessId: requireUser(c).businessId,
         id: params.id,
         tokenHash,
         tokenPrefix,
         previousTokenExpiresAt,
-      });
-      if (!r) fail('NOT_FOUND', 'API token 不存在');
+      };
+      const r = (await sec.rotateApiToken(c.db, o)) ?? fail('NOT_FOUND', 'API token 不存在');
       await audit(c, 'token.rotated', r.id, { name: r.name, gracePeriodHours: body.gracePeriodHours });
-      return isoDates(r, { token });
+      return { ...r, token };
     }),
     revoke: os.tokens.revoke.handler(async ({ input: i, context: c }) => {
       if (await sec.revokeApiToken(c.db, requireUser(c).businessId, i.params.id))
@@ -77,7 +81,7 @@ export const integrationsRouter = os.router({
   },
   webhooks: {
     list: os.webhooks.list.handler(async ({ input: { query: q }, context: c }) =>
-      isoPage(await sec.listWebhookEndpoints(c.db, pg(c, q))),
+      requireCursorPage(await sec.listWebhookEndpoints(c.db, pg(c, q))),
     ),
     create: os.webhooks.create.handler(async ({ input: { body: b }, context: c }) => {
       const { authUserId, businessId: ownerBusinessId } = requireUser(c);
@@ -85,100 +89,74 @@ export const integrationsRouter = os.router({
       if (direction === 'inbound') {
         if (agentId === undefined) fail('INVALID_INPUT', '入站端点必须选择专家');
         await authorizeObject(c, 'agents.use', { agentId }, AGENT_SELECTION_MISSING_MESSAGE);
-      } else if (direction === 'outbound' && url) {
-        const { NODE_ENV: nodeEnv, WEBHOOK_PRIVATE_HOST_ALLOWLIST: allowlist } = c.config;
-        await assertServerEndpoint(url, { nodeEnv, allowlist, allowDevLocal: false });
-      }
+      } else if (direction === 'outbound' && url) await assertOutbound(c, url);
       const secret = randSec('whsec');
       const secretEncrypted = await encryptSecrets({ secret }, c.config.APP_SECRET_KEY);
       const [inb, outb] = [direction === 'inbound', direction === 'outbound'];
-      const w1 = { name, direction, agentId: inb ? (agentId ?? null) : null };
-      const w2 = { url: outb ? (url ?? null) : null, events: outb ? (events ?? []) : [] };
-      const w3 = { secretEncrypted, authUserId, ownerBusinessId };
-      const r = await sec.createWebhookEndpoint(c.db, { ...w1, ...w2, ...w3 });
-      const { name: rn, direction: rd, agentId: ra, events: re } = r;
-      await audit(c, 'webhook.created', r.id, { name: rn, direction: rd, agentId: ra, events: re });
-      return isoDates(r, { secret });
+      const w1 = { name, direction, agentId: inb ? (agentId ?? null) : null, url: outb ? (url ?? null) : null };
+      const w2 = { events: outb ? (events ?? []) : [], secretEncrypted, authUserId, ownerBusinessId };
+      const r = await sec.createWebhookEndpoint(c.db, { ...w1, ...w2 });
+      await audit(c, 'webhook.created', r.id, {
+        name: r.name,
+        direction: r.direction,
+        agentId: r.agentId,
+        events: r.events,
+      });
+      return { ...r, secret };
     }),
     update: os.webhooks.update.handler(async ({ input: { params, body }, context: c }) => {
-      const { businessId } = requireUser(c);
-      const existing = await sec.getWebhookEndpoint(c.db, businessId, params.id);
-      if (!existing) fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
-      if (existing.direction === 'outbound' && body.url !== undefined) {
-        const { NODE_ENV: nodeEnv, WEBHOOK_PRIVATE_HOST_ALLOWLIST: allowlist } = c.config;
-        await assertServerEndpoint(body.url, { nodeEnv, allowlist, allowDevLocal: false });
-      }
-      const updated = await sec.updateWebhookEndpoint(c.db, businessId, params.id, body);
-      if (!updated) fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
-      await audit(c, 'webhook.updated', updated.id, {
-        name: updated.name,
-        enabled: updated.enabled,
-        url: updated.url,
-        events: updated.events,
-      });
-      return isoDates(updated);
+      const existing = await requireWebhook(c, params.id);
+      if (existing.direction === 'outbound' && body.url !== undefined) await assertOutbound(c, body.url);
+      const u =
+        (await sec.updateWebhookEndpoint(c.db, requireUser(c).businessId, params.id, body)) ??
+        fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
+      await audit(c, 'webhook.updated', u.id, { name: u.name, enabled: u.enabled, url: u.url, events: u.events });
+      return u;
     }),
     rotateSecret: os.webhooks.rotateSecret.handler(async ({ input: { params, body }, context: c }) => {
-      const { businessId: ownerBusinessId } = requireUser(c);
       const secret = randSec('whsec');
       const secretEncrypted = await encryptSecrets({ secret }, c.config.APP_SECRET_KEY);
-      const previousSecretExpiresAt =
-        body.gracePeriodHours > 0 ? new Date(Date.now() + body.gracePeriodHours * 3_600_000) : null;
-      const r = await sec.rotateWebhookSecret(c.db, {
-        ownerBusinessId,
-        id: params.id,
-        secretEncrypted,
-        previousSecretExpiresAt,
-      });
-      if (!r) fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
+      const previousSecretExpiresAt = graceExpiry(body.gracePeriodHours);
+      const o = { ownerBusinessId: requireUser(c).businessId, id: params.id, secretEncrypted, previousSecretExpiresAt };
+      const r = (await sec.rotateWebhookSecret(c.db, o)) ?? fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
       await audit(c, 'webhook.secret_rotated', r.id, { gracePeriodHours: body.gracePeriodHours });
-      return isoDates(r, { secret });
+      return { ...r, secret };
     }),
     test: os.webhooks.test.handler(async ({ input: { params }, context: c }) => {
-      const { businessId: ownerBusinessId } = requireUser(c);
       const eventId = newId('webhookEvent');
-      const payload = JSON.stringify(
-        S.buildWebhookEventEnvelope({
-          id: eventId,
-          type: 'webhook.test',
-          data: { endpointId: params.id, message: 'Agentport webhook test event' },
-        }),
-      );
-      const row = await sec.enqueueTestWebhookDelivery(c.db, {
-        ownerBusinessId,
+      const env = S.buildWebhookEventEnvelope({
+        id: eventId,
+        type: 'webhook.test',
+        data: { endpointId: params.id, message: 'Agentport webhook test event' },
+      });
+      const o = {
+        ownerBusinessId: requireUser(c).businessId,
         endpointId: params.id,
         eventId,
-        payload,
-      });
-      if (!row) fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
+        payload: JSON.stringify(env),
+      };
+      const row = (await sec.enqueueTestWebhookDelivery(c.db, o)) ?? fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
       await audit(c, 'webhook.tested', row.id, { endpointId: params.id, eventId });
-      return isoDates(row);
+      return row;
     }),
-    deliveries: os.webhooks.deliveries.handler(async ({ input: { params, query }, context: c }) => {
-      const existing = await sec.getWebhookEndpoint(c.db, requireUser(c).businessId, params.id);
-      if (!existing) fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
-      const page = requireCursorPage(
-        await sec.listWebhookDeliveries(c.db, existing.id, {
-          limit: query.limit,
-          ...cursorOption(query.cursor),
-          ...(query.status !== undefined && { status: query.status }),
-        }),
-      );
-      return isoPage(page);
+    deliveries: os.webhooks.deliveries.handler(async ({ input: { params, query: q }, context: c }) => {
+      const existing = await requireWebhook(c, params.id);
+      const opts = { limit: q.limit, ...cursorOption(q.cursor), ...(q.status !== undefined && { status: q.status }) };
+      return requireCursorPage(await sec.listWebhookDeliveries(c.db, existing.id, opts));
     }),
     redeliver: os.webhooks.redeliver.handler(async ({ input: { params }, context: c }) => {
-      const existing = await sec.getWebhookEndpoint(c.db, requireUser(c).businessId, params.id);
-      if (!existing) fail('NOT_FOUND', WEBHOOK_MISSING_MESSAGE);
+      const existing = await requireWebhook(c, params.id);
       if (existing.direction !== 'outbound') fail('CONFLICT', '仅出站端点支持重放投递');
       if (!existing.enabled) fail('CONFLICT', 'Webhook 端点已停用，请先启用后再重放');
-      const row = await sec.redeliverWebhookDelivery(c.db, existing.id, params.deliveryId);
-      if (!row) fail('NOT_FOUND', '投递记录不存在');
+      const row =
+        (await sec.redeliverWebhookDelivery(c.db, existing.id, params.deliveryId)) ??
+        fail('NOT_FOUND', '投递记录不存在');
       await audit(c, 'webhook.redelivered', row.id, {
         endpointId: existing.id,
         eventType: row.eventType,
         sourceId: row.sourceId,
       });
-      return isoDates(row);
+      return row;
     }),
     remove: os.webhooks.remove.handler(async ({ input: i, context: c }) => {
       if (await sec.deleteWebhookEndpoint(c.db, requireUser(c).businessId, i.params.id))

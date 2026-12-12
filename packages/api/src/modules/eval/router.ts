@@ -10,25 +10,22 @@ import type { RequestContext as Ctx } from '../../http/context.js';
 import { EVAL_RUN_MISSING_MESSAGE } from '../../http/errors.js';
 import { withIdempotency } from '../../http/idempotency.js';
 import { routerFor } from '../../http/orpc.js';
-import { cursorOption, isoPage, mapPage } from '../../http/pagination.js';
-import { isoDates, omitIso } from '../../lib/iso.js';
-import { getEvalQueue, getQueue } from '../../queue/producer.js';
+import { cursorOption, requireCursorPage } from '../../http/pagination.js';
+import { enqueueWithCompensation, getEvalQueue, getQueue } from '../../queue/producer.js';
 import { authorizeRun, authorizeRunFeedback, RUN_MISSING } from '../runs/access.js';
 import { requireRunQueueCapacity } from '../runs/capacity.js';
 
-const CASE_NF = '用例不存在，可能已被删除；请刷新后重试';
-const FB_CONV = '该反馈已转为评测用例';
-const ENQ_FAIL = '评估入队失败，请稍后重试';
-const os = routerFor(evalContract);
-const ev = repo.evalRepo;
-const audit = domainAudit('eval');
-type PgQ = { limit: number; cursor?: string | undefined; agentId?: string | undefined };
-const pg = (q: PgQ) => ({
+const [CASE_NF, FB_CONV, ENQ_FAIL] = [
+  '用例不存在，可能已被删除；请刷新后重试',
+  '该反馈已转为评测用例',
+  '评估入队失败，请稍后重试',
+];
+const [os, ev, audit] = [routerFor(evalContract), repo.evalRepo, domainAudit('eval')];
+const pg = (q: { limit: number; cursor?: string | undefined; agentId?: string | undefined }) => ({
   ...(q.agentId !== undefined && { agentId: q.agentId }),
   limit: q.limit,
   ...cursorOption(q.cursor),
 });
-const toCase = (r: repo.evalRepo.EvalCase) => omitIso(r, ['sourceRunId']);
 type EvalPerm = 'eval.read' | 'eval.manage' | 'eval.execute' | 'agents.use';
 async function authzAg(c: Ctx, agentId: string, ...perms: EvalPerm[]) {
   for (const p of perms) await authorizeObject(c, p, { agentId }, AGENT_SELECTION_MISSING_MESSAGE);
@@ -42,14 +39,13 @@ async function reqCase(c: Ctx, id: string) {
 export const evalRouter = os.router({
   cases: {
     list: os.cases.list.handler(async ({ input: { query: q }, context: c }) =>
-      mapPage(await ev.listCases(c.db, accessFilter(c, 'eval.read'), pg(q)), toCase),
+      requireCursorPage(await ev.listCases(c.db, accessFilter(c, 'eval.read'), pg(q))),
     ),
     create: os.cases.create.handler(async ({ input: { body: b }, context: c }) => {
-      const createdBy = requireUser(c).businessId;
       await authzAg(c, b.agentId, 'eval.read', 'eval.manage');
-      const r = await ev.createCase(c.db, newId('evalCase'), { ...b, createdBy });
+      const r = await ev.createCase(c.db, newId('evalCase'), { ...b, createdBy: requireUser(c).businessId });
       await audit(c, 'case.created', r.id, { agentId: b.agentId, name: b.name });
-      return toCase(r);
+      return r;
     }),
     fromRun: os.cases.fromRun.handler(async ({ input: { body: b }, context: c }) => {
       const createdBy = requireUser(c).businessId;
@@ -75,39 +71,31 @@ export const evalRouter = os.router({
       const name = ((b.name ?? d.conversation.title).trim() || `运行 ${sourceRunId}`).slice(0, 128);
       const row = await c.db.transaction(async (tx) => {
         const c1 = { agentId, name, prompt: prompt.slice(0, 20_000), expectation, judgeMode };
-        const created = await ev.createCase(tx, newId('evalCase'), {
-          ...c1,
-          sourceRunId,
-          createdBy,
-        });
+        const created = await ev.createCase(tx, newId('evalCase'), { ...c1, sourceRunId, createdBy });
         if (fid !== undefined && !(await repo.runs.setRunFeedbackEvalCase(tx, fid, created.id)))
           fail('CONFLICT', FB_CONV);
         return created;
       });
-      const a = { agentId, name, fromRun: sourceRunId, fromFeedback: fid ?? null };
-      await audit(c, 'case.created', row.id, a);
-      return toCase(row);
+      await audit(c, 'case.created', row.id, { agentId, name, fromRun: sourceRunId, fromFeedback: fid ?? null });
+      return row;
     }),
     sampleCandidates: os.cases.sampleCandidates.handler(async ({ input: { query: q }, context: c }) => {
       await authzAg(c, q.agentId, 'eval.read');
-      const actor = requireUser(c).businessId;
-      const access = accessFilter(c, 'runs.read');
-      const o = { agentId: q.agentId, limit: q.limit, access };
-      const rows = await ev.sampleProductionRuns(c.db, o);
+      const [actor, access] = [requireUser(c).businessId, accessFilter(c, 'runs.read')];
+      const rows = await ev.sampleProductionRuns(c.db, { agentId: q.agentId, limit: q.limit, access });
       if (access.scopes.includes('platform'))
         for (const r of rows)
           if (r.initiatedBy !== null && r.initiatedBy !== actor) {
             const x1 = { actor, permissionId: 'runs.read' as const, target: r.runId };
-            const x2 = { subjectBusinessId: r.initiatedBy, requestId: c.requestId };
-            await writeCrossUserAudit(c.db, c.log, { ...x1, ...x2 });
+            await writeCrossUserAudit(c.db, c.log, { ...x1, subjectBusinessId: r.initiatedBy, requestId: c.requestId });
           }
-      return rows.map((r) => omitIso(r, ['initiatedBy']));
+      return rows;
     }),
     update: os.cases.update.handler(async ({ input: i, context: c }) => {
       await reqCase(c, i.params.id);
       const r = (await ev.updateCase(c.db, i.params.id, i.body)) ?? fail('NOT_FOUND', CASE_NF);
       await audit(c, 'case.updated', i.params.id, { fields: Object.keys(i.body) });
-      return toCase(r);
+      return r;
     }),
     remove: os.cases.remove.handler(async ({ input: i, context: c }) => {
       await reqCase(c, i.params.id);
@@ -115,46 +103,57 @@ export const evalRouter = os.router({
       await audit(c, 'case.deleted', i.params.id);
     }),
     import: os.cases.import.handler(async ({ input: { body: b }, context: c }) => {
-      const uid = requireUser(c).businessId;
       await authzAg(c, b.agentId, 'eval.read', 'eval.manage');
-      const res = await ev.importCases(c.db, b.agentId, b.dataset.cases, uid);
+      const res = await ev.importCases(c.db, b.agentId, b.dataset.cases, requireUser(c).businessId);
       await audit(c, 'cases.imported', b.agentId, { imported: res.imported, skipped: res.skipped });
       return res;
     }),
   },
   runs: {
     list: os.runs.list.handler(async ({ input: { query: q }, context: c }) =>
-      isoPage(await ev.listRuns(c.db, { ...pg(q), access: accessFilter(c, 'eval.read') })),
+      requireCursorPage(await ev.listRuns(c.db, { ...pg(q), access: accessFilter(c, 'eval.read') })),
     ),
-    create: os.runs.create.handler(async ({ input: { body: b }, context: c }) => {
-      const uid = requireUser(c).businessId;
-      const { agentId, target } = b;
-      await authzAg(c, agentId, 'eval.read', 'eval.execute', 'agents.use');
-      return withIdempotency(c, { scope: 'eval.runs.create', actor: uid, payload: { agentId, target } }, async () => {
-        await requireRunQueueCapacity(undefined, [getQueue(), getEvalQueue()]);
-        const run =
-          (await ev.startRun(c.db, agentId, uid, target)) ?? fail('EVAL_RUN_IN_PROGRESS', '该智能体已有正在运行的评估');
-        try {
-          const opts = { jobId: run.id, ...DEFAULT_JOB_RETENTION };
-          await getEvalQueue().add('eval-run', { evalRunId: run.id }, opts);
-        } catch {
-          try {
+    create: os.runs.create.handler(
+      async ({
+        input: {
+          body: { agentId, target },
+        },
+        context: c,
+      }) => {
+        const uid = requireUser(c).businessId;
+        await authzAg(c, agentId, 'eval.read', 'eval.execute', 'agents.use');
+        return withIdempotency(c, { scope: 'eval.runs.create', actor: uid, payload: { agentId, target } }, async () => {
+          const evalQ = getEvalQueue();
+          await requireRunQueueCapacity(undefined, [getQueue(), evalQ]);
+          const run =
+            (await ev.startRun(c.db, agentId, uid, target)) ??
+            fail('EVAL_RUN_IN_PROGRESS', '该智能体已有正在运行的评估');
+          const compensate = async () => {
             if (await ev.failUnclaimedEvalRun(c.db, run.id, ENQ_FAIL))
-              await getEvalQueue()
+              await evalQ
                 .getJob(run.id)
                 .then((j) => j?.remove())
                 .catch(() => undefined);
-          } catch {}
-          fail('SERVICE_UNAVAILABLE', ENQ_FAIL);
-        }
-        await audit(c, 'run.requested', run.id, { agentId, target: b.target });
-        return { evalRunId: run.id };
-      });
-    }),
+          };
+          const q1 = { queue: evalQ, jobName: 'eval-run', jobId: run.id, payload: { evalRunId: run.id } };
+          await enqueueWithCompensation({
+            ...q1,
+            jobOptions: { jobId: run.id, ...DEFAULT_JOB_RETENTION },
+            compensate,
+            failureMessage: ENQ_FAIL,
+          });
+          await audit(c, 'run.requested', run.id, { agentId, target });
+          return { evalRunId: run.id };
+        });
+      },
+    ),
     cancel: os.runs.cancel.handler(async ({ input: i, context: c }) => {
       const er = schema.evalRuns;
-      const cols = { id: er.id, agentId: er.agentId };
-      const [run] = await c.db.select(cols).from(er).where(eq(er.id, i.params.id)).limit(1);
+      const [run] = await c.db
+        .select({ id: er.id, agentId: er.agentId })
+        .from(er)
+        .where(eq(er.id, i.params.id))
+        .limit(1);
       if (!run) fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
       await authzAg(c, run.agentId, 'eval.read', 'eval.manage');
       if (await ev.cancelEvalRun(c.db, i.params.id)) await audit(c, 'run.cancelled', i.params.id);
@@ -168,12 +167,12 @@ export const evalRouter = os.router({
       if (cmp.baseRun.agentId !== cmp.headRun.agentId) fail('INVALID_INPUT', '只能对比同一智能体的评估运行');
       if (cmp.baseRun.status === 'running' || cmp.headRun.status === 'running')
         fail('EVAL_RUN_IN_PROGRESS', '评估运行尚未结束，无法对比');
-      return { baseRun: isoDates(cmp.baseRun), headRun: isoDates(cmp.headRun), rows: cmp.rows };
+      return cmp;
     }),
     detail: os.runs.detail.handler(async ({ input: i, context: c }) => {
       const d = (await ev.getRunDetail(c.db, i.params.id)) ?? fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
       await authzAg(c, d.evalRun.agentId, 'eval.read');
-      return { ...d, evalRun: isoDates(d.evalRun) };
+      return d;
     }),
   },
 });

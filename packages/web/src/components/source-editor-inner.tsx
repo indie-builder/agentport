@@ -16,22 +16,11 @@ const editorTheme = EditorView.theme({
   '&': { color: 'var(--color-fg)', backgroundColor: 'transparent' },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: 'var(--font-mono)', lineHeight: 'inherit', overflow: 'auto' },
-  '.cm-content': {
-    padding: '0.5rem 0.625rem',
-    caretColor: 'var(--color-fg)',
-    minHeight: '4rem',
-    outline: 'none',
-  },
-  '.cm-gutters': {
-    backgroundColor: 'transparent',
-    color: 'var(--color-muted-foreground)',
-    border: 'none',
-  },
+  '.cm-content': { padding: '0.5rem 0.625rem', caretColor: 'var(--color-fg)', minHeight: '4rem', outline: 'none' },
+  '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--color-muted-foreground)', border: 'none' },
   '.cm-lineNumbers .cm-gutterElement': { padding: '0 0.25rem 0 0.5rem', minWidth: '1.5rem' },
   '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'transparent' },
-  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
-    backgroundColor: 'var(--color-selected)',
-  },
+  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: 'var(--color-selected)' },
   '.cm-cursor': { borderLeftColor: 'var(--color-fg)' },
   '.cm-panels': { backgroundColor: 'var(--color-surface)', color: 'var(--color-fg)' },
   '.cm-panel.cm-search': {
@@ -47,18 +36,10 @@ const editorTheme = EditorView.theme({
     backgroundColor: 'transparent',
     borderRadius: 'var(--radius-md)',
   },
-  '.cm-panel.cm-search .cm-textfield': {
-    padding: '0.125rem 0.375rem',
-    border: '1px solid var(--color-input)',
-  },
-  '.cm-panel.cm-search .cm-textfield:focus-visible': {
-    borderColor: 'var(--color-input-focus)',
-    outline: 'none',
-  },
+  '.cm-panel.cm-search .cm-textfield': { padding: '0.125rem 0.375rem', border: '1px solid var(--color-input)' },
+  '.cm-panel.cm-search .cm-textfield:focus-visible': { borderColor: 'var(--color-input-focus)', outline: 'none' },
   '.cm-panel.cm-search button': { border: '1px solid var(--color-line)' },
-  '.cm-searchMatch, .cm-searchMatch.cm-searchMatch-selected': {
-    backgroundColor: 'var(--color-selected)',
-  },
+  '.cm-searchMatch, .cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'var(--color-selected)' },
   '.cm-selectionMatch': { backgroundColor: 'var(--color-hover)' },
   '&.cm-focused .cm-matchingBracket': {
     backgroundColor: 'var(--color-selected)',
@@ -109,15 +90,16 @@ export function SourceEditorInner({
     lang: new Compartment(),
     attrs: new Compartment(),
   }));
-  const attrs = useMemo(() => {
-    const out: Record<string, string> = {};
-    if (id) out.id = id;
-    if (label) out['aria-label'] = label;
-    if (describedBy) out['aria-describedby'] = describedBy;
-    if (invalid) out['aria-invalid'] = 'true';
-    if (disabled) out['aria-disabled'] = 'true';
-    return out;
-  }, [id, label, describedBy, invalid, disabled]);
+  const attrs = useMemo(
+    () => ({
+      ...(id ? { id } : {}),
+      ...(label ? { 'aria-label': label } : {}),
+      ...(describedBy ? { 'aria-describedby': describedBy } : {}),
+      ...(invalid ? { 'aria-invalid': 'true' } : {}),
+      ...(disabled ? { 'aria-disabled': 'true' } : {}),
+    }),
+    [id, label, describedBy, invalid, disabled],
+  );
   const [init] = useState(() => ({ value, disabled, readOnly, language, attrs }));
 
   useLayoutEffect(() => {
@@ -140,15 +122,10 @@ export function SourceEditorInner({
           c.ed.of(EditorView.editable.of(!init.disabled)),
           c.lang.of(langExt(init.language)),
           c.attrs.of(EditorView.contentAttributes.of(init.attrs)),
-          EditorView.updateListener.of((u) => {
-            if (u.docChanged && !syncing.current) handlers.current.onChange(u.state.doc.toString());
-          }),
-          EditorView.domEventHandlers({
-            blur: () => {
-              handlers.current.onBlur?.();
-              return false;
-            },
-          }),
+          EditorView.updateListener.of(
+            (u) => u.docChanged && !syncing.current && handlers.current.onChange(u.state.doc.toString()),
+          ),
+          EditorView.domEventHandlers({ blur: () => (handlers.current.onBlur?.(), false) }),
         ],
       }),
     });

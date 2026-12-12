@@ -29,17 +29,17 @@ import { toastSuccess } from '../lib/toast.js';
 import { useOptimisticValue } from '../lib/use-optimistic-value.js';
 import { useZodForm } from '../lib/use-zod-form.js';
 import { governanceTabSchema } from '../routes/-search.js';
-import { AccountCombobox, BudgetsSection, mkCols, NumberControl } from './governance/budgets.js';
+import { AccountCombobox, BudgetsSection, mkCols, NumInput } from './governance/budgets.js';
 import { DepartmentsSection } from './governance/depts.js';
 import { GrantsSection } from './governance/grants.js';
 
-const TABS: readonly { value: z.infer<typeof governanceTabSchema>; label: string }[] = [
-  { value: 'cost', label: '成本' },
-  { value: 'budgets', label: '预算' },
-  { value: 'departments', label: '部门' },
-  { value: 'grants', label: '授权' },
-  { value: 'handover', label: '交接' },
-  { value: 'alerts', label: '告警' },
+const TABS: readonly [z.infer<typeof governanceTabSchema>, string][] = [
+  ['cost', '成本'],
+  ['budgets', '预算'],
+  ['departments', '部门'],
+  ['grants', '授权'],
+  ['handover', '交接'],
+  ['alerts', '告警'],
 ];
 const COST_GROUPS: readonly { value: S.CostGroupBy; label: string }[] = [
   { value: 'user', label: '按人' },
@@ -47,24 +47,29 @@ const COST_GROUPS: readonly { value: S.CostGroupBy; label: string }[] = [
   { value: 'model', label: '按模型' },
 ];
 const WINDOW_OPTS = ([7, 30, 90] as const).map((v) => ({ value: String(v), label: `${v} 天` }));
-const HANDOVER_GROUPS: readonly {
-  key: keyof S.HandoverChecklist['items'];
-  label: string;
-}[] = [
-  { key: 'agents', label: '专家' },
-  { key: 'knowledgeBases', label: '知识库' },
-  { key: 'dataDomains', label: '数据域' },
-  { key: 'skills', label: '技能' },
-  { key: 'servers', label: '连接器' },
-  { key: 'plugins', label: '插件' },
-  { key: 'runtimeEnvironments', label: '运行环境' },
-  { key: 'schedules', label: '定时任务' },
+const GROUP_LABEL: Record<S.CostGroupBy, string> = { user: '用户', department: '部门', model: '模型' };
+const HANDOVER_GROUPS: readonly [keyof S.HandoverChecklist['items'], string][] = [
+  ['agents', '专家'],
+  ['knowledgeBases', '知识库'],
+  ['dataDomains', '数据域'],
+  ['skills', '技能'],
+  ['servers', '连接器'],
+  ['plugins', '插件'],
+  ['runtimeEnvironments', '运行环境'],
+  ['schedules', '定时任务'],
 ];
+const ACCT_STATUS = {
+  active: ['启用', 'success'],
+  deleted: ['已删除', 'danger'],
+  disabled: ['停用', 'default'],
+} as const;
 
 type CostRow = S.CostSummary['groups'][number];
 
 function CostSection({ days, groupBy }: { days: 7 | 30 | 90; groupBy: S.CostGroupBy }) {
   const summary = Q.useCostSummary(days, groupBy);
+  if (summary.isPending) return <St.LoadingState rows={4} />;
+  if (summary.isError) return <St.ErrorState error={summary.error} onRetry={() => void summary.refetch()} />;
   const groups = summary.data?.groups ?? [];
   const t = groups.reduce(
     (a, g) => ({
@@ -75,11 +80,10 @@ function CostSection({ days, groupBy }: { days: 7 | 30 | 90; groupBy: S.CostGrou
     }),
     { costUsd: 0, runs: 0, inTok: 0, outTok: 0 },
   );
-  const hdr = groupBy === 'user' ? '用户' : groupBy === 'department' ? '部门' : '模型';
   const columns = mkCols<CostRow>([
     [
       'label',
-      hdr,
+      GROUP_LABEL[groupBy],
       (g) => (
         <span className="block truncate font-medium text-fg" title={g.label || g.key}>
           {g.label || '未记录'}
@@ -94,32 +98,32 @@ function CostSection({ days, groupBy }: { days: 7 | 30 | 90; groupBy: S.CostGrou
     ['inputTokens', '输入 token', (g) => F.formatTokens(g.inputTokens), '112', 'N', 'inputTokens'],
     ['outputTokens', '输出 token', (g) => F.formatTokens(g.outputTokens), '112', 'N', 'outputTokens'],
   ]);
+  const cards = summary.data
+    ? ([
+        ['总成本', F.formatCost(t.costUsd), `${F.formatDate(summary.data.since)} 起`, Coins],
+        ['运行次数', F.formatTokenCount(t.runs), `近 ${days} 天`, Activity],
+        [
+          'Token 总量',
+          F.formatTokens(t.inTok + t.outTok),
+          `输入 ${F.formatTokens(t.inTok)} · 输出 ${F.formatTokens(t.outTok)}`,
+          Cpu,
+        ],
+        [
+          '统计对象数',
+          F.formatTokenCount(groups.length),
+          `按${groupBy === 'user' ? '人' : GROUP_LABEL[groupBy]}统计`,
+          Layers,
+        ],
+      ] as const)
+    : [];
 
-  if (summary.isPending) return <St.LoadingState rows={4} />;
-  if (summary.isError) return <St.ErrorState error={summary.error} onRetry={() => void summary.refetch()} />;
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      {summary.data && (
+      {cards.length > 0 && (
         <MetricGrid columns={4}>
-          <MetricCard
-            label="总成本"
-            value={F.formatCost(t.costUsd)}
-            hint={`${F.formatDate(summary.data.since)} 起`}
-            icon={Coins}
-          />
-          <MetricCard label="运行次数" value={F.formatTokenCount(t.runs)} hint={`近 ${days} 天`} icon={Activity} />
-          <MetricCard
-            label="Token 总量"
-            value={F.formatTokens(t.inTok + t.outTok)}
-            hint={`输入 ${F.formatTokens(t.inTok)} · 输出 ${F.formatTokens(t.outTok)}`}
-            icon={Cpu}
-          />
-          <MetricCard
-            label="统计对象数"
-            value={F.formatTokenCount(groups.length)}
-            hint={groupBy === 'user' ? '按人统计' : groupBy === 'department' ? '按部门统计' : '按模型统计'}
-            icon={Layers}
-          />
+          {cards.map(([label, value, hint, icon]) => (
+            <MetricCard key={label} label={label} value={value} hint={hint} icon={icon} />
+          ))}
         </MetricGrid>
       )}
       {summary.data && groups.length === 0 && (
@@ -154,14 +158,14 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
   const [optId, commitId] = useOptimisticValue(businessId);
   const checklist = Q.useHandover(businessId);
   const transfer = Q.useTransferHandover();
-  const [receiver, setReceiver] = useState('');
-  const [receiverName, setReceiverName] = useState('');
+  const [receiver, setReceiver] = useState<{ id: string; name: string } | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [transferError, setTransferError] = useState<string | null>(null);
   const [result, setResult] = useState<S.HandoverTransferResult | null>(null);
   const data = checklist.data ?? null;
   const total = data ? Object.values(data.counts).reduce((s, v) => s + v, 0) : 0;
-  const nonEmpty = data ? HANDOVER_GROUPS.filter((g) => data.items[g.key].length > 0) : [];
+  const nonEmpty = data ? HANDOVER_GROUPS.filter(([key]) => data.items[key].length > 0) : [];
+  const disabledTarget = !canManage || !data || total === 0;
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
@@ -173,20 +177,13 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
             label="离职账户"
             placeholder="搜索离职账户姓名或业务 ID…"
             value={optId}
-            {...defined({
-              valueLabel: data?.name ? `${data.name}（${data.businessId}）` : undefined,
-            })}
+            {...defined({ valueLabel: data?.name ? `${data.name}（${data.businessId}）` : undefined })}
             onChange={(next) => {
-              setReceiver('');
-              setReceiverName('');
+              setReceiver(null);
               setResult(null);
               setTransferError(null);
               commitId(next, () =>
-                navigate({
-                  to: '/governance',
-                  search: { ...search, businessId: next || undefined },
-                  replace: true,
-                }),
+                navigate({ to: '/governance', search: { ...search, businessId: next || undefined }, replace: true }),
               );
             }}
           />
@@ -194,19 +191,18 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
         <div className="hidden h-8 items-center justify-center text-muted-foreground lg:flex">
           <ArrowRight aria-hidden="true" />
         </div>
-        <Field className="min-w-0" data-disabled={!canManage || !data || total === 0}>
+        <Field className="min-w-0" data-disabled={disabledTarget}>
           <FieldLabel htmlFor="handover-target">2. 选择接收人</FieldLabel>
           <AccountCombobox
             id="handover-target"
             label="接收人"
             placeholder={!data ? '先选择离职账户' : total === 0 ? '没有可转交资产' : '搜索接收人姓名或业务 ID…'}
-            value={receiver}
+            value={receiver?.id ?? ''}
             activeOnly
             excludeBusinessIds={data ? [data.businessId] : []}
-            disabled={!canManage || !data || total === 0}
+            disabled={disabledTarget}
             onChange={(next, account) => {
-              setReceiver(next);
-              setReceiverName(account?.name ?? '');
+              setReceiver(next ? { id: next, name: account?.name ?? '' } : null);
               setResult(null);
               setTransferError(null);
             }}
@@ -218,7 +214,7 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
               已转交 {result.total} 项
             </span>
           )}
-          <Button disabled={!canManage || !data || total === 0 || !receiver} onClick={() => setConfirming(true)}>
+          <Button disabled={disabledTarget || !receiver} onClick={() => setConfirming(true)}>
             <ArrowRightLeft data-icon="inline-start" aria-hidden="true" /> 批量转交
           </Button>
         </div>
@@ -244,20 +240,16 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="text-sm font-medium text-fg">{data.name}</span>
                 <span className="font-mono text-xs text-muted-foreground">{data.businessId}</span>
-                <StatusBadge
-                  tone={data.status === 'active' ? 'success' : data.status === 'deleted' ? 'danger' : 'default'}
-                >
-                  {data.status === 'active' ? '启用' : data.status === 'deleted' ? '已删除' : '停用'}
-                </StatusBadge>
+                <StatusBadge tone={ACCT_STATUS[data.status][1]}>{ACCT_STATUS[data.status][0]}</StatusBadge>
               </div>
               <span className="text-sm tabular-nums text-muted-foreground">
                 可转交资产 <strong className="font-medium text-fg">{total}</strong> 项
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-line pt-2.5 text-xs">
-              {HANDOVER_GROUPS.map((g) => (
-                <span key={g.key} className={data.counts[g.key] > 0 ? 'text-fg' : 'text-muted-foreground'}>
-                  {g.label} <span className="font-mono font-medium tabular-nums">{data.counts[g.key]}</span>
+              {HANDOVER_GROUPS.map(([key, label]) => (
+                <span key={key} className={data.counts[key] > 0 ? 'text-fg' : 'text-muted-foreground'}>
+                  {label} <span className="font-mono font-medium tabular-nums">{data.counts[key]}</span>
                 </span>
               ))}
             </div>
@@ -278,15 +270,15 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
           ) : (
             <div className="rounded-card border border-line bg-surface px-4">
               <Acc.Accordion multiple aria-label="可转交资产明细">
-                {nonEmpty.map((g) => (
-                  <Acc.AccordionItem key={g.key} value={g.key}>
+                {nonEmpty.map(([key, label]) => (
+                  <Acc.AccordionItem key={key} value={key}>
                     <Acc.AccordionTrigger gap="sm" padding="md" underline={false} className="items-center">
-                      <span className="text-sm font-medium text-fg">{g.label}</span>
-                      <StatusBadge tone="mono">{data.items[g.key].length}</StatusBadge>
+                      <span className="text-sm font-medium text-fg">{label}</span>
+                      <StatusBadge tone="mono">{data.items[key].length}</StatusBadge>
                     </Acc.AccordionTrigger>
                     <Acc.AccordionContent>
                       <ul className="divide-y divide-line border-t border-line">
-                        {data.items[g.key].map((item) => (
+                        {data.items[key].map((item) => (
                           <li key={item.id} className="flex min-w-0 items-baseline justify-between gap-3 py-2 text-sm">
                             <span className="min-w-0 truncate text-fg" title={item.name}>
                               {item.name}
@@ -306,7 +298,7 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
           <ConfirmDialog
             open={confirming}
             title="确认批量转交？"
-            description={`把「${data.name}」名下的 ${total} 项资源转交给${receiverName ? `「${receiverName}」` : '接收人'}；接收人必须对各类资源拥有管理权限，校验失败时不会部分转交。`}
+            description={`把「${data.name}」名下的 ${total} 项资源转交给${receiver?.name ? `「${receiver.name}」` : '接收人'}；接收人必须对各类资源拥有管理权限，校验失败时不会部分转交。`}
             confirmLabel="确认转交"
             tone="default"
             confirmDisabled={transfer.isPending}
@@ -315,10 +307,7 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
               setTransferError(null);
             }}
             onConfirm={async () => {
-              const out = await transfer.mutateAsync({
-                businessId: data.businessId,
-                toBusinessId: receiver,
-              });
+              const out = await transfer.mutateAsync({ businessId: data.businessId, toBusinessId: receiver?.id ?? '' });
               setResult(out);
               toastSuccess(`已转交 ${out.total} 项资源`);
             }}
@@ -334,47 +323,42 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
 
 const alertsSchema = S.alertSettingsSchema.omit({ updatedAt: true });
 const ALERT_ROWS = [
-  {
-    key: 'runFailures',
-    title: '运行失败',
-    desc: '窗口内失败运行数',
-    sw: '启用运行失败告警',
-    id: 'alerts-run-threshold',
-    lbl: '运行失败阈值（次）',
-    unit: '次',
-    win: true,
-  },
-  {
-    key: 'queueFailed',
-    title: '队列失败',
-    desc: '失败队列任务数',
-    sw: '启用队列失败告警',
-    id: 'alerts-queue-failed-threshold',
-    lbl: '队列失败阈值（个）',
-    unit: '个',
-    win: false,
-  },
-  {
-    key: 'queueWaiting',
-    title: '队列积压',
-    desc: '等待中的队列任务数',
-    sw: '启用队列积压告警',
-    id: 'alerts-queue-waiting-threshold',
-    lbl: '队列积压阈值（个）',
-    unit: '个',
-    win: false,
-  },
+  [
+    'runFailures',
+    '运行失败',
+    '窗口内失败运行数',
+    '启用运行失败告警',
+    'alerts-run-threshold',
+    '运行失败阈值（次）',
+    '次',
+    true,
+  ],
+  [
+    'queueFailed',
+    '队列失败',
+    '失败队列任务数',
+    '启用队列失败告警',
+    'alerts-queue-failed-threshold',
+    '队列失败阈值（个）',
+    '个',
+    false,
+  ],
+  [
+    'queueWaiting',
+    '队列积压',
+    '等待中的队列任务数',
+    '启用队列积压告警',
+    'alerts-queue-waiting-threshold',
+    '队列积压阈值（个）',
+    '个',
+    false,
+  ],
 ] as const;
 
 function AlertsForm({ settings, canManage }: { settings: S.AlertSettings; canManage: boolean }) {
   const update = Q.useUpdateAlertSettings();
-  const { control, handleSubmit, reset, formState } = useZodForm(alertsSchema, {
-    defaultValues: {
-      runFailures: settings.runFailures,
-      queueFailed: settings.queueFailed,
-      queueWaiting: settings.queueWaiting,
-    },
-  });
+  const { updatedAt: _, ...initial } = settings;
+  const { control, handleSubmit, reset, formState } = useZodForm(alertsSchema, { defaultValues: initial });
   const [error, setError] = useState<string | null>(null);
   const pending = update.isPending;
   const blocker = useFormBlocker(formState.isDirty, pending);
@@ -383,12 +367,8 @@ function AlertsForm({ settings, canManage }: { settings: S.AlertSettings; canMan
     if (pending) return;
     setError(null);
     try {
-      const saved = await update.mutateAsync({ ...values, updatedAt: settings.updatedAt });
-      reset({
-        runFailures: saved.runFailures,
-        queueFailed: saved.queueFailed,
-        queueWaiting: saved.queueWaiting,
-      });
+      const { updatedAt: _u, ...saved } = await update.mutateAsync({ ...values, updatedAt: settings.updatedAt });
+      reset(saved);
       toastSuccess('告警设置已保存');
     } catch (e) {
       setError(errorMessage(e));
@@ -403,15 +383,20 @@ function AlertsForm({ settings, canManage }: { settings: S.AlertSettings; canMan
   ) => (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-1">
-        <NumberControl
+        <Controller
           control={control}
           name={name}
-          id={id}
-          ariaLabel={ariaLabel}
-          disabled={disabled}
-          invalid={Boolean(err)}
-          describedBy={err ? `${id}-error` : undefined}
-          className="w-24"
+          render={({ field }) => (
+            <NumInput
+              field={field}
+              id={id}
+              ariaLabel={ariaLabel}
+              disabled={disabled}
+              invalid={Boolean(err)}
+              describedBy={err ? `${id}-error` : undefined}
+              className="w-24"
+            />
+          )}
         />
         <span className="text-xs text-muted-foreground">{unit}</span>
       </div>
@@ -437,29 +422,21 @@ function AlertsForm({ settings, canManage }: { settings: S.AlertSettings; canMan
             <span>阈值</span>
             <span>窗口</span>
           </div>
-          {ALERT_ROWS.map((r) => (
-            <div
-              key={r.key}
-              className="grid grid-cols-[minmax(0,1fr)_72px_140px_140px] items-start gap-4 border-b py-4"
-            >
+          {ALERT_ROWS.map(([key, title, desc, sw, id, lbl, unit, win]) => (
+            <div key={key} className="grid grid-cols-[minmax(0,1fr)_72px_140px_140px] items-start gap-4 border-b py-4">
               <div className="min-w-0">
-                <p className="text-sm text-fg">{r.title}</p>
-                <p className="text-xs text-muted-foreground">{r.desc}</p>
+                <p className="text-sm text-fg">{title}</p>
+                <p className="text-xs text-muted-foreground">{desc}</p>
               </div>
               <Controller
                 control={control}
-                name={`${r.key}.enabled`}
+                name={`${key}.enabled`}
                 render={({ field }) => (
-                  <Switch
-                    checked={field.value}
-                    disabled={disabled}
-                    aria-label={r.sw}
-                    onCheckedChange={field.onChange}
-                  />
+                  <Switch checked={field.value} disabled={disabled} aria-label={sw} onCheckedChange={field.onChange} />
                 )}
               />
-              {numCell(`${r.key}.threshold`, r.id, r.unit, r.lbl, formState.errors[r.key]?.threshold?.message)}
-              {r.win ? (
+              {numCell(`${key}.threshold`, id, unit, lbl, formState.errors[key]?.threshold?.message)}
+              {win ? (
                 numCell(
                   'runFailures.windowMinutes',
                   'alerts-run-window',
@@ -511,14 +488,15 @@ export function GovernancePage() {
   const [creatingBudget, setCreatingBudget] = useState(false);
   const [creatingDepartment, setCreatingDepartment] = useState(false);
   const createBudgetRef = useRef<HTMLButtonElement | null>(null);
+  const go = (patch: Partial<typeof search>) =>
+    void navigate({ to: '/governance', search: { ...search, ...patch }, replace: true });
   const actions =
-    tab === 'budgets' && canManage ? (
-      <Button ref={createBudgetRef} onClick={() => setCreatingBudget(true)}>
-        <Plus data-icon="inline-start" aria-hidden="true" /> 新建预算
-      </Button>
-    ) : tab === 'departments' && canManage ? (
-      <Button onClick={() => setCreatingDepartment(true)}>
-        <Plus data-icon="inline-start" aria-hidden="true" /> 新建部门
+    canManage && (tab === 'budgets' || tab === 'departments') ? (
+      <Button
+        {...defined({ ref: tab === 'budgets' ? createBudgetRef : undefined })}
+        onClick={() => (tab === 'budgets' ? setCreatingBudget(true) : setCreatingDepartment(true))}
+      >
+        <Plus data-icon="inline-start" aria-hidden="true" /> {tab === 'budgets' ? '新建预算' : '新建部门'}
       </Button>
     ) : undefined;
 
@@ -529,12 +507,7 @@ export function GovernancePage() {
         onValueChange={(next, details) => {
           details.cancel();
           const parsed = governanceTabSchema.safeParse(next);
-          if (parsed.success && parsed.data !== tab)
-            void navigate({
-              to: '/governance',
-              search: { ...search, tab: parsed.data },
-              replace: true,
-            });
+          if (parsed.success && parsed.data !== tab) go({ tab: parsed.data });
         }}
         className="min-h-0 flex-1"
       >
@@ -542,9 +515,9 @@ export function GovernancePage() {
           <PageHeader title="治理" {...defined({ actions })} />
           <PageToolbar>
             <TabsList variant="line" aria-label="治理分区">
-              {TABS.map((t) => (
-                <TabsTrigger key={t.value} value={t.value}>
-                  {t.label}
+              {TABS.map(([value, label]) => (
+                <TabsTrigger key={value} value={value}>
+                  {label}
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -555,25 +528,13 @@ export function GovernancePage() {
                   options={WINDOW_OPTS}
                   label="统计窗口"
                   className="w-28"
-                  onValueChange={(next) =>
-                    void navigate({
-                      to: '/governance',
-                      search: { ...search, days: Number(next) as 7 | 30 | 90 },
-                      replace: true,
-                    })
-                  }
+                  onValueChange={(next) => go({ days: Number(next) as 7 | 30 | 90 })}
                 />
                 <SegmentedToggle
                   label="成本分组"
                   value={groupBy}
                   options={COST_GROUPS}
-                  onChange={(next) =>
-                    void navigate({
-                      to: '/governance',
-                      search: { ...search, groupBy: next },
-                      replace: true,
-                    })
-                  }
+                  onChange={(next) => go({ groupBy: next })}
                 />
               </div>
             )}

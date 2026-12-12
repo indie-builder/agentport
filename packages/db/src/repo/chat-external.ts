@@ -12,24 +12,17 @@ const { agentRuns: ar, externalRequestKeys: erk } = S;
 export type ExternalRequest = Pick<
   typeof erk.$inferInsert,
   'sourceKind' | 'sourceId' | 'idempotencyKey' | 'requestHash'
-> & {
-  expiresAt?: Date | null;
-};
+> & { expiresAt?: Date | null };
+
+const erkKey = (r: ExternalRequest) =>
+  and(eq(erk.sourceKind, r.sourceKind), eq(erk.sourceId, r.sourceId), eq(erk.idempotencyKey, r.idempotencyKey));
 
 export async function findExternalRequestRun(db: DbHandle, r: ExternalRequest) {
-  const now = new Date();
   const [ex] = await db
     .select({ requestHash: erk.requestHash, runId: erk.runId, run: ar })
     .from(erk)
     .leftJoin(ar, eq(ar.id, erk.runId))
-    .where(
-      and(
-        eq(erk.sourceKind, r.sourceKind),
-        eq(erk.sourceId, r.sourceId),
-        eq(erk.idempotencyKey, r.idempotencyKey),
-        or(isNull(erk.expiresAt), gt(erk.expiresAt, now)),
-      ),
-    )
+    .where(and(erkKey(r), or(isNull(erk.expiresAt), gt(erk.expiresAt, new Date()))))
     .limit(1);
   if (!ex) return null;
   if (ex.requestHash !== r.requestHash) fail('IDEMPOTENCY_KEY_CONFLICT', IDEMPOTENCY_CONFLICT_MESSAGE);
@@ -56,28 +49,15 @@ export async function assertOwnerConcurrencyLimit(
 
 export async function claimExternalRequestKey(tx: Transaction, req: ExternalRequest) {
   const now = new Date();
-  const expiresAt = req.expiresAt !== undefined ? req.expiresAt : new Date(now.getTime() + 24 * 60 * 60 * 1000);
-  await tx
-    .delete(erk)
-    .where(
-      and(
-        eq(erk.sourceKind, req.sourceKind),
-        eq(erk.sourceId, req.sourceId),
-        eq(erk.idempotencyKey, req.idempotencyKey),
-        lte(erk.expiresAt, now),
-      ),
-    );
-  const ins = await C.insertIgnore(tx, erk, {
-    id: newId('externalRequest'),
-    ...req,
-    expiresAt,
-  });
+  const expiresAt = req.expiresAt !== undefined ? req.expiresAt : new Date(now.getTime() + 86_400_000);
+  await tx.delete(erk).where(and(erkKey(req), lte(erk.expiresAt, now)));
+  const ins = await C.insertIgnore(tx, erk, { id: newId('externalRequest'), ...req, expiresAt });
   if (ins) return { id: ins.id };
-  const ex = await findExternalRequestRun(tx, req);
-  if (!ex) fail('IDEMPOTENCY_KEY_CONFLICT', IDEMPOTENCY_CONFLICT_MESSAGE);
-  return { replayedRun: ex };
+  const replayedRun = await findExternalRequestRun(tx, req);
+  if (!replayedRun) fail('IDEMPOTENCY_KEY_CONFLICT', IDEMPOTENCY_CONFLICT_MESSAGE);
+  return { replayedRun };
 }
 
 export async function linkExternalRequestRun(tx: Transaction, externalRequestId: string, runId: string) {
-  await tx.update(erk).set({ runId }).where(eq(erk.id, externalRequestId));
+  await C.updateById(tx, erk, externalRequestId, { runId });
 }

@@ -1,22 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import { shortcuts, useShortcut, useShortcutHint } from '@ui-sdk/react/shortcuts';
-import { ArrowLeft, Bell, ChevronDown, LogOut, Menu, PanelLeftClose, Search, Wrench, X } from 'lucide-react';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import * as L from 'lucide-react';
+import { type ComponentProps, lazy, type ReactElement, Suspense, useEffect, useRef, useState } from 'react';
 
-import {
-  authenticated,
-  BUILD_MENU,
-  canAny,
-  homePath,
-  type MenuItem,
-  OPERATIONS_MENU,
-  PERSONAL_NAV_GROUPS,
-  PLATFORM_MENU,
-  RESOURCE_MENU,
-  ROUTE_META,
-  WORK_MENU,
-} from '../lib/access.js';
+import * as A from '../lib/access.js';
 import { cn } from '../lib/cn.js';
 import { logoutAccount, meQuery, useUnreadNotificationCount } from '../lib/queries.js';
 import { readStorage, writeStorage } from '../lib/storage.js';
@@ -24,15 +12,17 @@ import { animateBrand, Brand } from './brand.js';
 import { Page, PageBody, PageHeader, PageTopbar } from './page.js';
 import { EmptyState } from './states.js';
 import { Button, buttonVariants } from './ui/button.js';
-import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.js';
+import * as Pop from './ui/popover.js';
 import { Separator } from './ui/separator.js';
-import { Sheet, SheetClose, SheetContent, SheetTitle } from './ui/sheet.js';
+import * as Sh from './ui/sheet.js';
 import { Skeleton } from './ui/skeleton.js';
-import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip.js';
+import * as Tip from './ui/tooltip.js';
 
-type NavItem = MenuItem & { navGroup?: 'resources' };
-const opsTargets = new Set(OPERATIONS_MENU.map((i) => i.to));
-const resTargets = new Set<string>(RESOURCE_MENU.map((i) => i.to));
+type NavItem = A.MenuItem & { navGroup?: 'resources' };
+const opsTargets = new Set(A.OPERATIONS_MENU.map((i) => i.to));
+const platTargets = new Set(A.PLATFORM_MENU.map((i) => i.to));
+const resTargets = new Set<string>(A.RESOURCE_MENU.map((i) => i.to));
+const isOpsTo = (to: string) => opsTargets.has(to) || platTargets.has(to);
 const COLLAPSE_KEY = 'agentport:nav-collapsed';
 const AVATAR_TONES = [
   'bg-avatar-1',
@@ -42,17 +32,91 @@ const AVATAR_TONES = [
   'bg-avatar-5',
   'bg-avatar-6',
 ] as const;
+const SIDEBAR_EASE = 'duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none';
+const CLS = {
+  railSearch:
+    '[&>button]:size-8 [&>button]:justify-center [&>button]:rounded-tag [&>button]:p-0 [&>button>span]:hidden',
+  toggleIcon:
+    'inline-flex size-8 items-center justify-center rounded-lg text-fg transition-colors group-hover/button:bg-sidebar-hover',
+  badge:
+    'flex items-center justify-center rounded-full bg-fg text-xs font-medium leading-none text-surface tabular-nums',
+  popLink:
+    'flex h-9 items-center gap-2.5 rounded-item px-3 text-sm text-fg transition-colors duration-150 ease-out-soft hover:bg-hover',
+  popLogout:
+    'inline-flex h-9 w-full items-center justify-start gap-2.5 px-3 text-sm font-medium text-danger transition-colors group-hover/button:text-danger',
+  acctBtn:
+    'inline-flex h-8 items-center text-sm font-normal text-fg transition-colors group-hover/button:bg-sidebar-hover group-aria-expanded/button:bg-sidebar-hover',
+  acctExp: 'w-full min-w-0 justify-start gap-2 rounded-lg pl-1.5 pr-2',
+  profExp: 'h-8 min-w-0 flex-1 justify-start gap-2 rounded-item border-0 pl-1.5 pr-2',
+  sheet: 'w-73.5! max-w-none! gap-0 p-0 sm:max-w-none! lg:hidden',
+  errGate: 'flex min-h-screen flex-col items-center justify-center gap-3 bg-canvas text-sm text-muted-foreground',
+  grpLbl: 'whitespace-nowrap px-2 pb-1.5 pt-4 text-sm font-medium text-muted-foreground',
+  nav: '-mx-2 mt-4 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-2',
+  footDiv: '-mx-2 mt-1 flex items-center gap-1 border-t border-line px-2 pt-2',
+};
+const navCls = (iconOnly: boolean, active?: boolean) =>
+  cn(
+    'relative flex h-8 items-center text-sm transition-colors duration-150 ease-out-soft',
+    iconOnly ? 'w-8 justify-center rounded-tag p-0' : 'gap-2.5 rounded-item px-2',
+    active ? 'bg-sidebar-selected text-selected-foreground' : 'text-fg hover:bg-sidebar-hover',
+  );
 
 const LazyCommandPalette = lazy(() => import('./command-palette.js').then((m) => ({ default: m.CommandPalette })));
 const LazyKeyboardShortcutsDialog = lazy(() =>
   import('./keyboard-shortcuts-dialog.js').then((m) => ({ default: m.KeyboardShortcutsDialog })),
 );
 
-function pickAvatarTone(seed: string): string {
+function pickAvatarTone(seed: string) {
   let n = 0;
   for (const ch of seed) n = (n + (ch.codePointAt(0) ?? 0)) % 9973;
   return AVATAR_TONES[n % AVATAR_TONES.length] ?? AVATAR_TONES[0];
 }
+
+function useLazyOpen() {
+  const [state, setState] = useState<[boolean, boolean]>([false, false]);
+  return {
+    open: state[0],
+    mounted: state[1],
+    show: () => setState([true, true]),
+    setOpen: (o: boolean) => setState(([, m]) => [o, m || o]),
+  };
+}
+
+const RailTip = ({ disabled, label, render }: { disabled: boolean; label: string; render: ReactElement }) => (
+  <Tip.Tooltip disabled={disabled} delay={400}>
+    <Tip.TooltipTrigger render={render} />
+    <Tip.TooltipContent side="right" sideOffset={8}>
+      {label}
+    </Tip.TooltipContent>
+  </Tip.Tooltip>
+);
+
+const PlainBtn = ({
+  bRef,
+  label,
+  expanded,
+  current,
+  ...rest
+}: Omit<
+  ComponentProps<typeof Button>,
+  'ref' | 'type' | 'variant' | 'size' | 'aria-label' | 'aria-expanded' | 'aria-current'
+> & {
+  bRef?: ComponentProps<typeof Button>['ref'];
+  label: string;
+  expanded?: boolean;
+  current?: 'page' | undefined;
+}) => (
+  <Button
+    type="button"
+    variant="plain"
+    size="none"
+    aria-label={label}
+    {...(bRef ? { ref: bRef } : {})}
+    {...(expanded !== undefined ? { 'aria-expanded': expanded } : {})}
+    {...(current ? { 'aria-current': current } : {})}
+    {...rest}
+  />
+);
 
 function SidebarLink({
   to,
@@ -64,42 +128,30 @@ function SidebarLink({
 }: {
   to: string;
   label: string;
-  icon: MenuItem['icon'];
+  icon: A.MenuItem['icon'];
   iconOnly: boolean;
   navGroup?: 'resources' | undefined;
   onNavigate?: (() => void) | undefined;
 }) {
   const activeRoute = useRouterState({ select: (s) => s.matches.at(-1)?.routeId });
-  const activeNav = ROUTE_META[activeRoute ?? '']?.to;
+  const activeNav = A.ROUTE_META[activeRoute ?? '']?.to;
   const active = navGroup === 'resources' ? activeNav !== undefined && resTargets.has(activeNav) : activeNav === to;
-  return (
-    <Tooltip disabled={!iconOnly} delay={400}>
-      <TooltipTrigger
-        render={
-          <Link
-            to={to}
-            onClick={onNavigate}
-            aria-label={label}
-            aria-current={active ? 'page' : undefined}
-            activeOptions={{ exact: true, includeSearch: false }}
-            className={cn(
-              'relative flex h-8 items-center text-sm transition-colors duration-150 ease-out-soft',
-              iconOnly ? 'w-8 justify-center rounded-tag' : 'gap-2.5 rounded-item px-2',
-              active ? 'bg-sidebar-selected text-selected-foreground' : 'text-fg hover:bg-sidebar-hover',
-            )}
-          >
-            <span className="flex size-4 shrink-0 items-center justify-center">
-              <Icon aria-hidden="true" />
-            </span>
-            {!iconOnly && <span className="truncate">{label}</span>}
-          </Link>
-        }
-      />
-      <TooltipContent side="right" sideOffset={8}>
-        {label}
-      </TooltipContent>
-    </Tooltip>
+  const link = (
+    <Link
+      to={to}
+      onClick={onNavigate}
+      aria-label={label}
+      aria-current={active ? 'page' : undefined}
+      activeOptions={{ exact: true, includeSearch: false }}
+      className={navCls(iconOnly, active)}
+    >
+      <span className="flex size-4 shrink-0 items-center justify-center">
+        <Icon aria-hidden="true" />
+      </span>
+      {!iconOnly && <span className="truncate">{label}</span>}
+    </Link>
   );
+  return <RailTip disabled={!iconOnly} label={label} render={link} />;
 }
 
 function AccessDenied({
@@ -112,9 +164,7 @@ function AccessDenied({
   onLogout: () => void;
 }) {
   const client = useQueryClient();
-  const refresh = () => {
-    void client.invalidateQueries({ queryKey: meQuery.queryKey });
-  };
+  const refresh = () => void client.invalidateQueries({ queryKey: meQuery.queryKey });
   return (
     <Page>
       <PageTopbar>
@@ -164,65 +214,57 @@ export function AppShell() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const matchedRoute = useRouterState({ select: (s) => s.matches.at(-1)?.routeId });
   const locationHref = useRouterState({ select: (s) => s.location.href });
-  const meta = matchedRoute ? ROUTE_META[matchedRoute] : undefined;
+  const meta = matchedRoute ? A.ROUTE_META[matchedRoute] : undefined;
   const pageTitle = meta?.label ?? '页面不存在';
   const baseTitle = `${pageTitle} · PACE`;
   const isDetailRoute = Boolean(meta && matchedRoute !== '/_shell/$' && matchedRoute?.includes('$'));
-  const user = authenticated(me.data);
-  const home = homePath(me.data);
-  const byPerm = <T extends MenuItem>(list: readonly T[]) => list.filter((i) => canAny(me.data, i.permissionIds));
-  const firstOps = [...OPERATIONS_MENU, ...PLATFORM_MENU].find((i) => canAny(me.data, i.permissionIds));
-  const isOps = Boolean(meta && (opsTargets.has(meta.to) || PLATFORM_MENU.some((i) => i.to === meta.to)));
-  const isPersonal = meta?.personal === true;
-  const visiblePersonalGroups = PERSONAL_NAV_GROUPS.map((g) => ({
+  const [user, home] = [A.authenticated(me.data), A.homePath(me.data)];
+  const byPerm = <T extends A.MenuItem>(list: readonly T[]) => list.filter((i) => A.canAny(me.data, i.permissionIds));
+  const firstOps = [...A.OPERATIONS_MENU, ...A.PLATFORM_MENU].find((i) => A.canAny(me.data, i.permissionIds));
+  const [isOps, isPersonal] = [Boolean(meta && isOpsTo(meta.to)), meta?.personal === true];
+  const personalGroups = A.PERSONAL_NAV_GROUPS.map((g) => ({
     ...g,
-    items: g.items.filter((i) => i.permissionIds.length === 0 || canAny(me.data, i.permissionIds)),
+    items: g.items.filter((i) => !i.permissionIds.length || A.canAny(me.data, i.permissionIds)),
   })).filter((g) => g.items.length > 0);
-  const resTarget = user ? (RESOURCE_MENU.find((i) => canAny(user, i.permissionIds))?.to ?? null) : null;
-  const buildItems: NavItem[] = byPerm(BUILD_MENU).map((i) =>
+  const resTarget = user ? (A.RESOURCE_MENU.find((i) => A.canAny(user, i.permissionIds))?.to ?? null) : null;
+  const buildItems: NavItem[] = byPerm(A.BUILD_MENU).map((i) =>
     i.navGroup === 'resources' && resTarget ? { ...i, to: resTarget } : i,
   );
   const navGroups: { label: string; items: readonly NavItem[] }[] = (
     isPersonal
-      ? visiblePersonalGroups
+      ? personalGroups
       : isOps
         ? [
-            { label: '运维', items: byPerm(OPERATIONS_MENU) },
-            { label: '平台', items: byPerm(PLATFORM_MENU) },
+            { label: '运维', items: byPerm(A.OPERATIONS_MENU) },
+            { label: '平台', items: byPerm(A.PLATFORM_MENU) },
           ]
         : [
-            { label: '工作', items: byPerm(WORK_MENU) },
+            { label: '工作', items: byPerm(A.WORK_MENU) },
             { label: '构建', items: buildItems },
           ]
   ).filter((g) => g.items.length > 0);
-  const bottomEntry = isPersonal
-    ? home !== null
-      ? { to: home, label: '返回工作区', icon: ArrowLeft }
-      : null
-    : isOps
-      ? home !== null && !opsTargets.has(home) && !PLATFORM_MENU.some((i) => i.to === home)
-        ? { to: home, label: '返回工作区', icon: ArrowLeft }
+  const bottomEntry =
+    isPersonal || isOps
+      ? home !== null && (isPersonal || !isOpsTo(home))
+        ? { to: home, label: '返回工作区', icon: L.ArrowLeft }
         : null
       : firstOps
-        ? { to: firstOps.to, label: '运维', icon: Wrench }
+        ? { to: firstOps.to, label: '运维', icon: L.Wrench }
         : null;
-  const allowed = meta !== undefined && (meta.permissionIds.length === 0 || canAny(me.data, meta.permissionIds));
+  const allowed = meta !== undefined && (!meta.permissionIds.length || A.canAny(me.data, meta.permissionIds));
   const [sidebarMode, setSidebarMode] = useState<'expanded' | 'rail'>(() =>
     readStorage(COLLAPSE_KEY) === 'rail' ? 'rail' : 'expanded',
   );
   const [previewing, setPreviewing] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [paletteMounted, setPaletteMounted] = useState(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [shortcutsMounted, setShortcutsMounted] = useState(false);
+  const [palette, shortcutsDlg] = [useLazyOpen(), useLazyOpen()];
   const [shortcutItems, setShortcutItems] = useState<ReturnType<typeof shortcuts.list>>([]);
   const searchHint = useShortcutHint('mod+k');
   const pointerInSidebar = useRef(false);
+  const restoreToggleFocus = useRef(false);
   const sidebarLogo = useRef<HTMLButtonElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
-  const restoreToggleFocus = useRef(false);
   const navigationTrigger = useRef<HTMLButtonElement>(null);
   const preview = sidebarMode === 'rail' && previewing;
 
@@ -232,8 +274,8 @@ export function AppShell() {
   };
 
   useEffect(() => {
-    if (!me.data || me.data.authenticated || /^\/login(?:[?#]|$)/.test(locationHref)) return;
-    void navigate({ to: '/login', search: { returnTo: locationHref }, replace: true });
+    if (me.data && !me.data.authenticated && !/^\/login(?:[?#]|$)/.test(locationHref))
+      void navigate({ to: '/login', search: { returnTo: locationHref }, replace: true });
   }, [me.data, navigate, locationHref]);
 
   useEffect(() => {
@@ -242,8 +284,7 @@ export function AppShell() {
       if (document.title !== next) document.title = next;
     };
     apply();
-    if (!isDetailRoute) return;
-    const main = document.getElementById('main-content');
+    const main = isDetailRoute ? document.getElementById('main-content') : null;
     if (!main) return;
     const sync = () => apply(main.querySelector('h1')?.textContent?.trim() || undefined);
     sync();
@@ -255,47 +296,36 @@ export function AppShell() {
   useEffect(() => {
     document.getElementById('main-content')?.focus();
   }, [pathname]);
-
   useEffect(() => {
-    if (sidebarMode === 'rail' || !restoreToggleFocus.current) return;
-    restoreToggleFocus.current = false;
-    sidebarToggle.current?.focus();
+    if (sidebarMode !== 'rail' && restoreToggleFocus.current) {
+      restoreToggleFocus.current = false;
+      sidebarToggle.current?.focus();
+    }
   }, [sidebarMode]);
 
-  const openPalette = () => {
-    setPaletteMounted(true);
-    setPaletteOpen(true);
-  };
-  const openShortcuts = () => {
-    setShortcutItems(shortcuts.list());
-    setShortcutsMounted(true);
-    setShortcutsOpen(true);
-  };
-
-  useShortcut(user ? 'mod+k' : null, openPalette, { description: '打开命令面板' });
-  useShortcut(user ? 'shift+?' : null, openShortcuts, { description: '键盘快捷键' });
+  useShortcut(user ? 'mod+k' : null, palette.show, { description: '打开命令面板' });
+  useShortcut(user ? 'shift+?' : null, () => (setShortcutItems(shortcuts.list()), shortcutsDlg.show()), {
+    description: '键盘快捷键',
+  });
   useShortcut(preview && !mobileOpen && !accountOpen ? 'escape' : null, () => {
     if (document.activeElement === sidebarLogo.current) sidebarToggle.current?.focus();
     setPreviewing(false);
   });
 
   if (me.isPending) {
+    const skSide =
+      sidebarMode === 'rail'
+        ? 'w-(--sidebar-collapsed) p-(--sidebar-pad-collapsed)'
+        : 'w-(--sidebar-width) p-(--sidebar-pad)';
     return (
       <div className="flex min-h-screen bg-canvas" aria-busy="true" role="status" aria-label="加载中">
         <PageHeader title={pageTitle} className="sr-only" />
-        <div
-          className={cn(
-            'hidden shrink-0 bg-sidebar lg:block',
-            sidebarMode === 'rail'
-              ? 'w-(--sidebar-collapsed) p-(--sidebar-pad-collapsed)'
-              : 'w-(--sidebar-width) p-(--sidebar-pad)',
-          )}
-        >
+        <div className={cn('hidden shrink-0 bg-sidebar lg:block', skSide)}>
           <Skeleton className="mb-3 h-8 w-full" />
           <div className="flex flex-col gap-2">
-            <Skeleton className="h-8 w-full" />
-            <Skeleton className="h-8 w-full" />
-            <Skeleton className="h-8 w-full" />
+            {[0, 1, 2].map((n) => (
+              <Skeleton key={n} className="h-8 w-full" />
+            ))}
           </div>
         </div>
         <div className="flex flex-1 flex-col gap-4 bg-surface px-6 pb-6">
@@ -308,7 +338,7 @@ export function AppShell() {
   }
   if (me.isError || !me.data?.authenticated) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-canvas text-sm text-muted-foreground">
+      <div className={CLS.errGate}>
         <PageHeader title={pageTitle} className="sr-only" />
         {me.isError ? (
           <>
@@ -326,6 +356,17 @@ export function AppShell() {
   if (!user) return null;
 
   const avatarTone = pickAvatarTone(user.user.username);
+  const initial = (Array.from(user.user.name.trim())[0] ?? Array.from(user.user.username)[0] ?? '').toUpperCase();
+  const [displayName, roleNames, unreadCount] = [
+    user.user.name || user.user.username,
+    user.roles.map((r) => r.name).join('、'),
+    unread.data?.unreadCount ?? 0,
+  ];
+  const [notifLabel, badge] = [
+    unreadCount > 0 ? `通知（${unreadCount} 条未读）` : '通知',
+    unreadCount > 99 ? '99+' : unreadCount,
+  ];
+
   const toggleSidebar = () => {
     const mode = sidebarMode === 'expanded' ? 'rail' : 'expanded';
     restoreToggleFocus.current = mode !== 'rail' && document.activeElement === sidebarToggle.current;
@@ -334,162 +375,136 @@ export function AppShell() {
     writeStorage(COLLAPSE_KEY, mode);
   };
 
-  const sidebar = (drawer: boolean) => {
-    const iconOnly = !drawer && sidebarMode === 'rail' && !preview;
-    const interactiveRail = !drawer && sidebarMode === 'rail';
-    const initial = (Array.from(user.user.name.trim())[0] ?? Array.from(user.user.username)[0] ?? '').toUpperCase();
-    const displayName = user.user.name || user.user.username;
-    const roleNames = user.roles.map((r) => r.name).join('、');
-    const unreadCount = unread.data?.unreadCount ?? 0;
-    const notifLabel = unreadCount > 0 ? `通知（${unreadCount} 条未读）` : '通知';
-    const badge = unreadCount > 99 ? '99+' : unreadCount;
-    const avatar = (
-      <span
-        className={cn(
-          'flex shrink-0 items-center justify-center rounded-full text-2xs font-medium text-surface',
-          iconOnly ? 'size-8' : 'size-5',
-          avatarTone,
-        )}
-      >
-        {initial}
-      </span>
-    );
+  const renderAvatar = (cls: string, decorative?: boolean) => (
+    <span
+      aria-hidden={decorative}
+      className={cn('flex shrink-0 items-center justify-center rounded-full font-medium text-surface', cls, avatarTone)}
+    >
+      {initial}
+    </span>
+  );
+
+  const renderSidebar = (drawer: boolean) => {
+    const [iconOnly, rail] = [!drawer && sidebarMode === 'rail' && !preview, !drawer && sidebarMode === 'rail'];
+    const onNav = () => (drawer ? setMobileOpen(false) : setPreviewing(false));
+    const avatar = renderAvatar(iconOnly ? 'size-8 text-2xs' : 'size-5 text-2xs');
     const label = !iconOnly && (
       <span className="min-w-0 flex-1 truncate text-left">
         <span className="text-fg">{displayName}</span>
         <span className="text-muted-foreground"> · {roleNames || user.user.username}</span>
       </span>
     );
-    const onNav = () => (drawer ? setMobileOpen(false) : setPreviewing(false));
-    return (
-      <aside
-        className={cn(
-          'flex h-full flex-col overflow-hidden bg-sidebar',
-          drawer
-            ? 'w-full'
-            : cn(
-                'absolute inset-y-0 left-0 border-r border-line transition-[width] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-                iconOnly ? 'w-(--sidebar-collapsed)' : 'w-(--sidebar-width)',
-              ),
-          !drawer && preview && 'shadow-overlay',
-        )}
+    const asideCls = cn(
+      'flex h-full flex-col overflow-hidden bg-sidebar',
+      drawer
+        ? 'w-full'
+        : cn(
+            'absolute inset-y-0 left-0 border-r border-line transition-[width]',
+            SIDEBAR_EASE,
+            iconOnly ? 'w-(--sidebar-collapsed)' : 'w-(--sidebar-width)',
+          ),
+      !drawer && preview && 'shadow-overlay',
+    );
+    const innerCls = cn(
+      'flex h-full min-h-0 flex-col',
+      drawer
+        ? 'px-3 py-4'
+        : cn('transition-[padding]', SIDEBAR_EASE, iconOnly ? 'p-(--sidebar-pad-collapsed)' : 'p-(--sidebar-pad)'),
+    );
+    const railEvents = drawer
+      ? {}
+      : {
+          onPointerEnter: () => ((pointerInSidebar.current = true), rail && setPreviewing(true)),
+          onPointerLeave: (e: React.PointerEvent<HTMLDivElement>) => (
+            (pointerInSidebar.current = false),
+            !e.currentTarget.contains(document.activeElement) && setPreviewing(false)
+          ),
+          ...(rail
+            ? {
+                onFocus: (e: React.FocusEvent<HTMLDivElement>) =>
+                  e.currentTarget.contains(e.target) &&
+                  !e.currentTarget.contains(e.relatedTarget) &&
+                  setPreviewing(true),
+                onBlur: (e: React.FocusEvent<HTMLDivElement>) =>
+                  !pointerInSidebar.current && !e.currentTarget.contains(e.relatedTarget) && setPreviewing(false),
+              }
+            : {}),
+        };
+    const notifLink = (
+      <Link
+        to="/notifications"
+        aria-label={notifLabel}
+        aria-current={meta?.notifications ? 'page' : undefined}
+        onClick={onNav}
+        className={navCls(iconOnly, meta?.notifications)}
       >
-        <div
-          className={cn(
-            'flex h-full min-h-0 flex-col',
-            drawer
-              ? 'px-3 py-4'
-              : cn(
-                  'transition-[padding] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-                  iconOnly ? 'p-(--sidebar-pad-collapsed)' : 'p-(--sidebar-pad)',
-                ),
-          )}
-          onPointerEnter={
-            drawer
-              ? undefined
-              : () => {
-                  pointerInSidebar.current = true;
-                  if (interactiveRail) setPreviewing(true);
-                }
-          }
-          onPointerLeave={
-            drawer
-              ? undefined
-              : (e) => {
-                  pointerInSidebar.current = false;
-                  if (!e.currentTarget.contains(document.activeElement)) setPreviewing(false);
-                }
-          }
-          onFocus={
-            interactiveRail
-              ? (e) => {
-                  if (e.currentTarget.contains(e.target) && !e.currentTarget.contains(e.relatedTarget))
-                    setPreviewing(true);
-                }
-              : undefined
-          }
-          onBlur={
-            interactiveRail
-              ? (e) => {
-                  if (!pointerInSidebar.current && !e.currentTarget.contains(e.relatedTarget)) setPreviewing(false);
-                }
-              : undefined
-          }
-        >
+        <L.Bell aria-hidden="true" className="shrink-0" />
+        {!iconOnly && <span className="truncate">通知</span>}
+        {unreadCount > 0 && (
+          <span
+            aria-hidden="true"
+            className={cn(
+              CLS.badge,
+              iconOnly ? 'absolute -top-0.5 -right-0.5 h-4 min-w-4 px-1' : 'ml-auto h-5 min-w-5 px-1.5',
+            )}
+          >
+            {badge}
+          </span>
+        )}
+      </Link>
+    );
+    return (
+      <aside className={asideCls}>
+        <div className={innerCls} {...railEvents}>
           {drawer ? (
             <Link to="/" aria-label="返回首页" onClick={onNav} className="flex h-8 items-center rounded-icon">
               <Brand className="h-8 self-center" />
             </Link>
           ) : (
             <div className="flex h-8 shrink-0 items-center gap-2">
-              <Button
-                ref={sidebarToggle}
-                type="button"
-                variant="plain"
-                size="none"
-                aria-label={sidebarMode === 'expanded' ? '收起为窄边' : '展开侧栏'}
-                aria-expanded={!iconOnly}
+              <PlainBtn
+                bRef={sidebarToggle}
+                label={sidebarMode === 'expanded' ? '收起为窄边' : '展开侧栏'}
+                expanded={!iconOnly}
                 onClick={toggleSidebar}
                 className="shrink-0"
               >
-                <span className="inline-flex size-8 items-center justify-center rounded-lg text-fg transition-colors group-hover/button:bg-sidebar-hover">
-                  <PanelLeftClose className="size-4" />
+                <span className={CLS.toggleIcon}>
+                  <L.PanelLeftClose className="size-4" />
                 </span>
-              </Button>
+              </PlainBtn>
               {!iconOnly && (
-                <Button
-                  ref={sidebarLogo}
-                  type="button"
-                  variant="plain"
-                  size="none"
-                  aria-label="切换 PACE Logo"
+                <PlainBtn
+                  bRef={sidebarLogo}
+                  label="切换 PACE Logo"
                   onClick={animateBrand}
                   className="h-8 min-w-0 flex-1 justify-start"
                 >
                   <Brand className="h-8 self-center" />
-                </Button>
+                </PlainBtn>
               )}
             </div>
           )}
-          <div
-            className={cn(
-              'mt-3',
-              iconOnly &&
-                '[&>button]:size-8 [&>button]:justify-center [&>button]:rounded-tag [&>button]:p-0 [&>button>span]:hidden',
-            )}
-          >
+          <div className={cn('mt-3', iconOnly && CLS.railSearch)}>
             <Button
               variant="nav"
               size="nav"
               aria-label={`搜索（${searchHint.text}）`}
               aria-keyshortcuts={searchHint.ariaKeyshortcuts}
-              onClick={openPalette}
+              onClick={palette.show}
               className="w-full"
             >
               <span className="flex w-full min-w-0 items-center gap-2.5">
-                <Search aria-hidden="true" className="shrink-0" />
+                <L.Search aria-hidden="true" className="shrink-0" />
                 <span className="truncate">搜索…</span>
                 <span className="ml-auto shrink-0 text-xs text-muted-foreground">{searchHint.text}</span>
               </span>
             </Button>
           </div>
-          <nav
-            aria-label="主导航"
-            className={cn(
-              '-mx-2 mt-4 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-2',
-              iconOnly && '[scrollbar-width:none]',
-            )}
-          >
+          <nav aria-label="主导航" className={cn(CLS.nav, iconOnly && '[scrollbar-width:none]')}>
             {navGroups.map((g) => (
               <div key={g.label} className="mt-0.5">
-                <div
-                  className={cn(
-                    'whitespace-nowrap px-2 pb-1.5 pt-4 text-sm font-medium text-muted-foreground',
-                    iconOnly && 'invisible',
-                  )}
-                >
-                  {g.label}
-                </div>
+                <div className={cn(CLS.grpLbl, iconOnly && 'invisible')}>{g.label}</div>
                 <div className="flex flex-col gap-0.5">
                   {g.items.map((item) => (
                     <SidebarLink key={item.to} {...item} iconOnly={iconOnly} onNavigate={onNav} />
@@ -500,68 +515,26 @@ export function AppShell() {
           </nav>
           <div className="flex flex-col gap-1 pt-4">
             {bottomEntry && <SidebarLink {...bottomEntry} iconOnly={iconOnly} onNavigate={onNav} />}
-            <Tooltip disabled={!iconOnly} delay={400}>
-              <TooltipTrigger
-                render={
-                  <Link
-                    to="/notifications"
-                    aria-label={notifLabel}
-                    aria-current={meta?.notifications ? 'page' : undefined}
-                    onClick={onNav}
-                    className={cn(
-                      'flex h-8 items-center text-sm transition-colors duration-150 ease-out-soft',
-                      iconOnly ? 'relative w-8 justify-center rounded-tag p-0' : 'gap-2.5 rounded-item px-2',
-                      meta?.notifications
-                        ? 'bg-sidebar-selected text-selected-foreground'
-                        : 'text-fg hover:bg-sidebar-hover',
-                    )}
-                  >
-                    <Bell aria-hidden="true" className="shrink-0" />
-                    {!iconOnly && <span className="truncate">通知</span>}
-                    {unreadCount > 0 && (
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          'flex items-center justify-center rounded-full bg-fg text-xs font-medium leading-none text-surface tabular-nums',
-                          iconOnly ? 'absolute -top-0.5 -right-0.5 h-4 min-w-4 px-1' : 'ml-auto h-5 min-w-5 px-1.5',
-                        )}
-                      >
-                        {badge}
-                      </span>
-                    )}
-                  </Link>
-                }
-              />
-              <TooltipContent side="right" sideOffset={8}>
-                {notifLabel}
-              </TooltipContent>
-            </Tooltip>
+            <RailTip disabled={!iconOnly} label={notifLabel} render={notifLink} />
             {isPersonal && (
-              <Button
-                type="button"
-                variant="plain"
-                size="none"
-                aria-label="退出登录"
+              <PlainBtn
+                label="退出登录"
                 onClick={() => void logout()}
                 className={iconOnly ? 'self-start' : 'w-full justify-start'}
               >
                 <span
                   className={cn(
-                    'flex h-8 items-center text-sm font-normal text-fg transition-colors duration-150 ease-out-soft group-hover/button:bg-sidebar-hover',
-                    iconOnly ? 'w-8 justify-center rounded-tag p-0' : 'w-full gap-2.5 rounded-item px-2',
+                    navCls(iconOnly),
+                    !iconOnly && 'w-full',
+                    'font-normal group-hover/button:bg-sidebar-hover',
                   )}
                 >
-                  <LogOut aria-hidden="true" />
+                  <L.LogOut aria-hidden="true" />
                   {!iconOnly && <span>退出登录</span>}
                 </span>
-              </Button>
+              </PlainBtn>
             )}
-            <div
-              className={cn(
-                '-mx-2 mt-1 flex items-center gap-1 border-t border-line px-2 pt-2',
-                iconOnly && 'flex-col items-start',
-              )}
-            >
+            <div className={cn(CLS.footDiv, iconOnly && 'flex-col items-start')}>
               {isPersonal ? (
                 <Link
                   to="/personal/profile"
@@ -570,52 +543,41 @@ export function AppShell() {
                   onClick={onNav}
                   className={cn(
                     'flex items-center text-sm text-fg hover:bg-sidebar-hover',
-                    iconOnly
-                      ? 'size-8 justify-center rounded-full p-0'
-                      : 'h-8 min-w-0 flex-1 justify-start gap-2 rounded-item border-0 pl-1.5 pr-2',
+                    iconOnly ? 'size-8 justify-center rounded-full p-0' : CLS.profExp,
                   )}
                 >
                   {avatar}
                   {label}
                 </Link>
               ) : (
-                <Popover open={accountOpen} onOpenChange={setAccountOpen}>
-                  <PopoverTrigger
+                <Pop.Popover open={accountOpen} onOpenChange={setAccountOpen}>
+                  <Pop.PopoverTrigger
                     render={
-                      <Button
-                        type="button"
-                        variant="plain"
-                        size="none"
-                        aria-label="账户菜单"
-                        aria-current={meta?.accountProfile ? 'page' : undefined}
+                      <PlainBtn
+                        label="账户菜单"
+                        current={meta?.accountProfile ? 'page' : undefined}
                         className={iconOnly ? undefined : 'min-w-0 flex-1 justify-start'}
                       >
                         <span
-                          className={cn(
-                            'inline-flex h-8 items-center text-sm font-normal text-fg transition-colors group-hover/button:bg-sidebar-hover group-aria-expanded/button:bg-sidebar-hover',
-                            iconOnly
-                              ? 'size-8 justify-center rounded-full p-0'
-                              : 'w-full min-w-0 justify-start gap-2 rounded-lg pl-1.5 pr-2',
-                          )}
+                          className={cn(CLS.acctBtn, iconOnly ? 'size-8 justify-center rounded-full p-0' : CLS.acctExp)}
                         >
                           {avatar}
                           {label}
-                          {!iconOnly && <ChevronDown className="size-3 shrink-0 text-muted-foreground" />}
+                          {!iconOnly && <L.ChevronDown className="size-3 shrink-0 text-muted-foreground" />}
                         </span>
-                      </Button>
+                      </PlainBtn>
                     }
                   />
-                  <PopoverContent side="top" align="start" sideOffset={8} padding="none" gap="none" className="w-72">
+                  <Pop.PopoverContent
+                    side="top"
+                    align="start"
+                    sideOffset={8}
+                    padding="none"
+                    gap="none"
+                    className="w-72"
+                  >
                     <div className="flex min-w-0 items-center gap-3 p-3">
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          'flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-medium text-surface',
-                          avatarTone,
-                        )}
-                      >
-                        {initial}
-                      </span>
+                      {renderAvatar('size-9 text-sm', true)}
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <p className="min-w-0 truncate text-sm font-medium text-fg">{displayName}</p>
                         <p className="min-w-0 truncate text-xs text-muted-foreground">
@@ -625,18 +587,15 @@ export function AppShell() {
                     </div>
                     <Separator />
                     <div className="flex flex-col gap-0.5 p-2">
-                      {visiblePersonalGroups.map((g) => (
+                      {personalGroups.map((g) => (
                         <div key={g.label} className="flex flex-col gap-0.5">
                           <div className="px-3 pb-1 pt-1.5 text-xs text-muted-foreground">{g.label}</div>
                           {g.items.map((item) => (
                             <Link
                               key={item.to}
                               to={item.to}
-                              onClick={() => {
-                                setAccountOpen(false);
-                                onNav();
-                              }}
-                              className="flex h-9 items-center gap-2.5 rounded-item px-3 text-sm text-fg transition-colors duration-150 ease-out-soft hover:bg-hover"
+                              onClick={() => (setAccountOpen(false), onNav())}
+                              className={CLS.popLink}
                             >
                               <item.icon aria-hidden="true" className="shrink-0 text-muted-foreground" />
                               <span className="min-w-0 truncate">{item.label}</span>
@@ -651,20 +610,17 @@ export function AppShell() {
                         type="button"
                         variant="ghost"
                         size="none"
-                        onClick={() => {
-                          setAccountOpen(false);
-                          void logout();
-                        }}
+                        onClick={() => (setAccountOpen(false), void logout())}
                         className="w-full justify-start"
                       >
-                        <span className="inline-flex h-9 w-full items-center justify-start gap-2.5 px-3 text-sm font-medium text-danger transition-colors group-hover/button:text-danger">
-                          <LogOut aria-hidden="true" className="shrink-0" />
+                        <span className={CLS.popLogout}>
+                          <L.LogOut aria-hidden="true" className="shrink-0" />
                           退出登录
                         </span>
                       </Button>
                     </div>
-                  </PopoverContent>
-                </Popover>
+                  </Pop.PopoverContent>
+                </Pop.Popover>
               )}
             </div>
           </div>
@@ -679,29 +635,27 @@ export function AppShell() {
   ) : (
     <Outlet />
   );
+  const railSlotCls = cn(
+    'relative z-20 hidden shrink-0 transition-[width] lg:block',
+    SIDEBAR_EASE,
+    sidebarMode === 'expanded' ? 'w-(--sidebar-width)' : 'w-(--sidebar-collapsed)',
+  );
 
   return (
     <div className="flex h-dvh bg-canvas text-fg">
       <a href="#main-content" className="skip-link">
         跳到主要内容
       </a>
-      <div
-        className={cn(
-          'relative z-20 hidden shrink-0 transition-[width] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:block',
-          sidebarMode === 'expanded' ? 'w-(--sidebar-width)' : 'w-(--sidebar-collapsed)',
-        )}
-      >
-        {sidebar(false)}
-      </div>
-      <Sheet side="left" open={mobileOpen} onOpenChange={setMobileOpen}>
-        <SheetContent
+      <div className={railSlotCls}>{renderSidebar(false)}</div>
+      <Sh.Sheet side="left" open={mobileOpen} onOpenChange={setMobileOpen}>
+        <Sh.SheetContent
           finalFocus={() => navigationTrigger.current}
           showCloseButton={false}
           aria-describedby={undefined}
-          className="w-73.5! max-w-none! gap-0 p-0 sm:max-w-none! lg:hidden"
+          className={CLS.sheet}
         >
-          <SheetTitle className="sr-only">导航</SheetTitle>
-          <SheetClose
+          <Sh.SheetTitle className="sr-only">导航</Sh.SheetTitle>
+          <Sh.SheetClose
             render={
               <Button
                 variant="nav"
@@ -709,13 +663,13 @@ export function AppShell() {
                 aria-label="关闭导航"
                 className="absolute right-3 top-6 z-10 justify-center"
               >
-                <X className="size-3 text-muted-foreground" />
+                <L.X className="size-3 text-muted-foreground" />
               </Button>
             }
           />
-          {sidebar(true)}
-        </SheetContent>
-      </Sheet>
+          {renderSidebar(true)}
+        </Sh.SheetContent>
+      </Sh.Sheet>
       <div className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
         <header className="flex h-11 shrink-0 items-center gap-3 px-3 lg:hidden">
           <Button
@@ -727,7 +681,7 @@ export function AppShell() {
             onClick={() => setMobileOpen(true)}
             className="-ml-1"
           >
-            <Menu aria-hidden="true" />
+            <L.Menu aria-hidden="true" />
           </Button>
         </header>
         <main id="main-content" tabIndex={-1} className="min-h-0 flex-1 overflow-hidden">
@@ -740,14 +694,18 @@ export function AppShell() {
           )}
         </main>
       </div>
-      {paletteMounted && (
+      {palette.mounted && (
         <Suspense fallback={null}>
-          <LazyCommandPalette me={me.data} open={paletteOpen} onOpenChange={setPaletteOpen} />
+          <LazyCommandPalette me={me.data} open={palette.open} onOpenChange={palette.setOpen} />
         </Suspense>
       )}
-      {shortcutsMounted && (
+      {shortcutsDlg.mounted && (
         <Suspense fallback={null}>
-          <LazyKeyboardShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} items={shortcutItems} />
+          <LazyKeyboardShortcutsDialog
+            open={shortcutsDlg.open}
+            onOpenChange={shortcutsDlg.setOpen}
+            items={shortcutItems}
+          />
         </Suspense>
       )}
     </div>

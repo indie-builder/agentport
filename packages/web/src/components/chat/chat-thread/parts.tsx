@@ -15,13 +15,14 @@ import {
 import { type ComponentProps, memo, type ReactNode, useEffect, useState } from 'react';
 
 import { can } from '../../../lib/access.js';
-import type { ApprovalRequest } from '../../../lib/api.js';
+import { type ApprovalRequest, errorMessage } from '../../../lib/api.js';
 import type { ChatItem } from '../../../lib/chat-state.js';
 import type { ActiveChatPhase, LiveChatPhase, RunMetrics, RunOutcome } from '../../../lib/chat-store.js';
 import { cn } from '../../../lib/cn.js';
 import * as F from '../../../lib/format.js';
 import { meQuery, useRun } from '../../../lib/queries.js';
 import type { useChatStream } from '../../../lib/use-chat-stream.js';
+import { PageNote } from '../../page.js';
 import { ErrorState } from '../../states.js';
 import * as A from '../../ui/attachment.js';
 import { Button } from '../../ui/button.js';
@@ -38,6 +39,22 @@ export const IconBtn = ({
   </Button>
 );
 
+export const SpinIcon = ({ busy, icon, cls }: { busy: boolean; icon: ReactNode; cls?: string }) =>
+  busy ? <LoaderCircle className={cn('animate-spin', cls)} aria-hidden="true" /> : icon;
+
+export const StaleNote = (p: { title?: string; error?: unknown; onRetry: () => void }) => (
+  <PageNote
+    tone="danger"
+    title={p.title ?? '刷新失败，内容仍是上次结果'}
+    description={p.error ? errorMessage(p.error) : undefined}
+    action={
+      <Button variant="outline" size="sm" onClick={p.onRetry}>
+        重试
+      </Button>
+    }
+  />
+);
+
 export const listRowCls = (active: boolean, extra?: string) =>
   cn(
     'flex w-full min-w-0 rounded-item text-left text-sm font-normal whitespace-normal outline-none transition-colors duration-150 ease-out-soft focus-visible:ring-2 focus-visible:ring-ring',
@@ -47,24 +64,17 @@ export const listRowCls = (active: boolean, extra?: string) =>
     extra,
   );
 
-function middleTruncate(name: string, max = 24): string {
+function middleTruncate(name: string, max = 24) {
   if (name.length <= max) return name;
   const dot = name.lastIndexOf('.');
-  const suffix = dot > 0 && dot < name.length - 1 ? name.slice(dot) : '';
-  const stem = suffix ? name.slice(0, -suffix.length) : name;
-  const avail = Math.max(1, max - suffix.length - 1);
-  const head = Math.ceil(avail / 2);
+  const ext = dot > 0 && dot < name.length - 1 ? name.slice(dot) : '';
+  const stem = ext ? name.slice(0, -ext.length) : name;
+  const avail = Math.max(1, max - ext.length - 1);
   const tail = Math.floor(avail / 2);
-  return `${stem.slice(0, head)}…${tail ? stem.slice(-tail) : ''}${suffix}`;
+  return `${stem.slice(0, Math.ceil(avail / 2))}…${tail ? stem.slice(-tail) : ''}${ext}`;
 }
 
-export type AttachmentEntry = {
-  id?: string;
-  name: string;
-  size: number;
-  isImage: boolean;
-  downloadUrl?: string;
-};
+export type AttachmentEntry = { id?: string; name: string; size: number; isImage: boolean; downloadUrl?: string };
 
 export function AttachmentList(p: {
   items: AttachmentEntry[];
@@ -76,18 +86,18 @@ export function AttachmentList(p: {
   const seen = new Map<string, number>();
   return (
     <A.AttachmentGroup role="list" aria-label={p.label}>
-      {p.items.map((item, idx) => {
-        const base = item.id ?? `${item.name}:${item.size}`;
+      {p.items.map((it, idx) => {
+        const base = it.id ?? `${it.name}:${it.size}`;
         const n = (seen.get(base) ?? 0) + 1;
         seen.set(base, n);
-        const sizeText = F.formatBytes(item.size);
+        const sizeText = F.formatBytes(it.size);
         return (
-          <A.Attachment key={item.id ?? `${base}#${n}`} role="listitem" size="sm" state={p.state}>
-            <A.AttachmentMedia variant={item.isImage ? 'image' : 'icon'}>
-              {item.isImage ? <Image aria-hidden="true" /> : <FileText aria-hidden="true" />}
+          <A.Attachment key={it.id ?? `${base}#${n}`} role="listitem" size="sm" state={p.state}>
+            <A.AttachmentMedia variant={it.isImage ? 'image' : 'icon'}>
+              {it.isImage ? <Image aria-hidden="true" /> : <FileText aria-hidden="true" />}
             </A.AttachmentMedia>
             <A.AttachmentContent>
-              <A.AttachmentTitle title={item.name}>{middleTruncate(item.name)}</A.AttachmentTitle>
+              <A.AttachmentTitle title={it.name}>{middleTruncate(it.name)}</A.AttachmentTitle>
               <A.AttachmentDescription>{sizeText}</A.AttachmentDescription>
             </A.AttachmentContent>
             {p.onRemove && (
@@ -95,7 +105,7 @@ export function AttachmentList(p: {
                 <A.AttachmentAction
                   variant="ghost"
                   size="icon-xs"
-                  aria-label={`移除 ${item.name}`}
+                  aria-label={`移除 ${it.name}`}
                   title="移除资料"
                   disabled={Boolean(p.removeDisabled)}
                   onClick={() => p.onRemove?.(idx)}
@@ -104,10 +114,8 @@ export function AttachmentList(p: {
                 </A.AttachmentAction>
               </A.AttachmentActions>
             )}
-            {item.downloadUrl && (
-              <A.AttachmentTrigger
-                render={<a href={item.downloadUrl} aria-label={`下载 ${item.name}（${sizeText}）`} />}
-              />
+            {it.downloadUrl && (
+              <A.AttachmentTrigger render={<a href={it.downloadUrl} aria-label={`下载 ${it.name}（${sizeText}）`} />} />
             )}
           </A.Attachment>
         );
@@ -116,39 +124,31 @@ export function AttachmentList(p: {
   );
 }
 
-const CARD_BTN = 'h-auto min-h-7 max-w-full whitespace-normal';
-
-export const ApprovalCard = memo(function ApprovalCard(p: {
-  item: ApprovalRequest;
+export type ApprovalOps = {
   pending: string | null;
   denying?: string | null;
   onApprove: (item: ApprovalRequest) => void;
   onDeny?: (item: ApprovalRequest) => void;
-}) {
-  const { item } = p;
-  const deciding = p.pending !== null || (p.denying ?? null) !== null;
+};
+
+export const ApprovalCard = memo(function ApprovalCard({ item, ops }: { item: ApprovalRequest; ops: ApprovalOps }) {
+  const deciding = ops.pending !== null || (ops.denying ?? null) !== null;
   const isPending = item.waiting && item.approvedAt === null && item.deniedAt === null;
   const target = `${item.serverName ?? item.serverId} / ${item.toolName}`;
-  const actions = [
-    ...(p.onDeny
-      ? [
-          {
-            variant: 'ghost' as const,
-            busy: p.denying === item.id,
-            verb: '拒绝',
-            text: p.denying === item.id ? '拒绝中…' : '拒绝',
-            onClick: () => p.onDeny?.(item),
-          },
-        ]
-      : []),
-    {
-      variant: 'default' as const,
-      busy: p.pending === item.id,
-      verb: '批准',
-      text: p.pending === item.id ? '批准中…' : '批准本次调用',
-      onClick: () => p.onApprove(item),
-    },
-  ];
+  const btn = (variant: 'ghost' | 'default', verb: string, text: string, busy: boolean, onClick: () => void) => (
+    <Button
+      variant={variant}
+      size="sm"
+      className="h-auto min-h-7 max-w-full whitespace-normal"
+      disabled={deciding}
+      aria-busy={busy}
+      aria-label={`${verb} ${target}`}
+      data-agent-confirm={`${verb} ${target} 的工具调用`}
+      onClick={onClick}
+    >
+      <span className="py-1">{text}</span>
+    </Button>
+  );
   return (
     <div
       role="alert"
@@ -169,21 +169,13 @@ export const ApprovalCard = memo(function ApprovalCard(p: {
       </div>
       {isPending && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {actions.map((a) => (
-            <Button
-              key={a.verb}
-              variant={a.variant}
-              size="sm"
-              className={CARD_BTN}
-              disabled={deciding}
-              aria-busy={a.busy}
-              aria-label={`${a.verb} ${target}`}
-              data-agent-confirm={`${a.verb} ${target} 的工具调用`}
-              onClick={a.onClick}
-            >
-              <span className="py-1">{a.text}</span>
-            </Button>
-          ))}
+          {ops.onDeny &&
+            btn('ghost', '拒绝', ops.denying === item.id ? '拒绝中…' : '拒绝', ops.denying === item.id, () =>
+              ops.onDeny?.(item),
+            )}
+          {btn('default', '批准', ops.pending === item.id ? '批准中…' : '批准本次调用', ops.pending === item.id, () =>
+            ops.onApprove(item),
+          )}
         </div>
       )}
     </div>
@@ -191,10 +183,10 @@ export const ApprovalCard = memo(function ApprovalCard(p: {
 });
 
 const TODO_META = {
-  completed: ['已完成', 'complete', CircleCheck, 'text-success'] as const,
-  in_progress: ['进行中', 'current', LoaderCircle, 'animate-spin text-fg'] as const,
-  pending: ['待处理', 'upcoming', Circle, 'text-subtle'] as const,
-};
+  completed: ['已完成', 'complete', CircleCheck, 'text-success'],
+  in_progress: ['进行中', 'current', LoaderCircle, 'animate-spin text-fg'],
+  pending: ['待处理', 'upcoming', Circle, 'text-subtle'],
+} as const;
 
 export const TodoProgress = memo(function TodoProgress({ todos }: { todos: ProgressTodo[] }) {
   const completed = todos.filter((t) => t.status === 'completed').length;
@@ -251,7 +243,7 @@ const OUTCOME: Record<RunOutcome, [string, string]> = {
   timeout: ['超时', 'text-danger'],
 };
 
-export function RunMetricsLine({ run, title }: { run: RunMetrics; title?: string }) {
+export function RunMetricsLine({ run }: { run: RunMetrics }) {
   const location = useLocation();
   const me = useQuery(meQuery);
   const [label, tone] = OUTCOME[run.status];
@@ -262,7 +254,7 @@ export function RunMetricsLine({ run, title }: { run: RunMetrics; title?: string
     run.costUsd !== undefined && F.formatCost(run.costUsd),
   ].filter((x): x is string => Boolean(x));
   return (
-    <div className="flex flex-col gap-1" title={title}>
+    <div className="flex flex-col gap-1" title={run.endedAt ? `完成于 ${F.formatDateTime(run.endedAt)}` : undefined}>
       <div className="flex flex-wrap items-center gap-x-1.5 font-mono text-xs tabular-nums text-muted-foreground">
         <span className={tone}>{label}</span>
         {parts.map((text) => (
@@ -300,9 +292,7 @@ export function RunReconciliation({
 }) {
   const q = useRun(phase.runId, phase.kind !== 'streaming');
   useEffect(() => {
-    if (q.data && (phase.kind !== 'streaming' || q.data.run.status === 'cancelled')) {
-      void reconcileRun(q.data.run);
-    }
+    if (q.data && (phase.kind !== 'streaming' || q.data.run.status === 'cancelled')) void reconcileRun(q.data.run);
   }, [q.data, phase.kind, reconcileRun]);
   return q.isError ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null;
 }
@@ -350,9 +340,8 @@ export function runStatusText(phase: LiveChatPhase, items: ChatItem[]): string {
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i];
     if (item?.kind === 'user') break;
-    if (item?.kind === 'tool' && item.result === undefined) {
+    if (item?.kind === 'tool' && item.result === undefined)
       return item.name === 'AskUserQuestion' ? '等待你的回答' : `正在调用 ${item.name}`;
-    }
   }
   return '等待回复';
 }

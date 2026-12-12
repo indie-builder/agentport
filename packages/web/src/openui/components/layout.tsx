@@ -1,5 +1,6 @@
 import { useIsStreaming, useTriggerAction } from '@openuidev/react-lang';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
+import type { LucideIcon } from 'lucide-react';
 import * as React from 'react';
 
 import { Markdown } from '../../components/markdown.js';
@@ -18,7 +19,7 @@ import {
   TimelineTitle,
 } from '../../components/ui/timeline.js';
 import { cn } from '../../lib/cn.js';
-import { resolveOpenUiIcon } from './icon-registry.js';
+import * as OPENUI_ICONS from './icon-registry.js';
 import {
   type AnyRenderer,
   asArray,
@@ -28,6 +29,7 @@ import {
   childProps,
   metricTone,
   NESTED_CARD_CLS,
+  parseItems,
   type RenderProps,
   SafeImage,
   safeUrl,
@@ -36,6 +38,14 @@ import {
   uniqueKeys,
   ValueText,
 } from './shared.js';
+
+const ICON_BY_LOWER = new Map<string, LucideIcon>(Object.entries(OPENUI_ICONS).map(([k, v]) => [k.toLowerCase(), v]));
+const CATEGORY_FALLBACKS = Object.fromEntries(
+  'accessibility:Accessibility,account:User,animals:Cat,arrows:ArrowRight,brands:Box,buildings:Building,charts:ChartLine,communication:MessageSquare,connectivity:Wifi,cursors:MousePointer,design:Palette,development:Code,devices:Smartphone,emoji:FaceSlightlySmiling,files:File,finance:DollarSign,food-beverage:CookingPot,gaming:Gamepad,home:House,layout:LayoutGrid,mail:Mail,math:Calculator,medical:HeartPulse,multimedia:ListMusic,nature:TreePine,navigation:MapPin,notifications:Bell,people:Users,photography:Camera,science:Microscope,seasons:Sun,security:Shield,shapes:Circle,shopping:ShoppingCart,social:Share2,sports:Trophy,sustainability:Leaf,text:Type,time:Clock,tools:Wrench,transportation:Car,travel:Plane,weather:Cloud'
+    .split(',')
+    .map((p) => p.split(':') as [string, string]),
+);
+const lookupIcon = (n?: string) => (n ? ICON_BY_LOWER.get(n.replace(/[-_\s]+/g, '').toLowerCase()) : undefined);
 
 const ICON_BADGE_TONES = {
   neutral: 'bg-chip text-fg',
@@ -47,11 +57,6 @@ const ICON_BADGE_TONES = {
   filled: 'bg-chip text-fg',
   soft: 'bg-chip text-muted-foreground',
 } as const;
-
-function IconRenderer({ props }: RenderProps<{ name: string; category?: string }>) {
-  const Icon = resolveOpenUiIcon(String(props.name ?? ''), props.category);
-  return <Icon aria-hidden="true" />;
-}
 
 type TextProps = {
   variant: 'text' | 'number';
@@ -76,10 +81,7 @@ const renderText =
 function CardRenderer({
   props,
   renderNode,
-}: RenderProps<{
-  children: unknown[];
-  sources?: Array<{ url?: string; title?: string; sourceName?: string }>;
-}>) {
+}: RenderProps<{ children: unknown[]; sources?: Array<{ url?: string; title?: string; sourceName?: string }> }>) {
   const sources = React.useMemo<CardSource[]>(
     () =>
       asArray(props.sources)
@@ -94,14 +96,14 @@ function CardRenderer({
         }),
     [props.sources],
   );
+  const keys = uniqueKeys(sources, (s) => s.title || s.url || 'src');
   return (
     <div className={cn('flex min-w-0 flex-col gap-4 rounded-card p-3', NESTED_CARD_CLS)}>
       <CardSourceContext.Provider value={sources}>{renderNode(props.children)}</CardSourceContext.Provider>
       {sources.length > 0 ? (
         <div className="flex min-w-0 flex-col gap-1 border-t border-line pt-3">
           {sources.map((s, i) => (
-            // oxlint-disable-next-line react/no-array-index-key -- 来源由模型按顺序生成，标题可能重复
-            <div key={`${s.title}-${i}`} className="flex min-w-0 items-baseline gap-2 text-sm">
+            <div key={keys[i]} className="flex min-w-0 items-baseline gap-2 text-sm">
               <span className="shrink-0 tabular-nums text-muted-foreground">{i + 1}</span>
               {s.url ? (
                 <a
@@ -124,29 +126,19 @@ function CardRenderer({
   );
 }
 
-type KeyedEntry = {
-  itemProps: { value?: unknown; trigger?: unknown; content?: unknown } | undefined;
-  value: string;
-};
-
+type KeyedEntry = { itemProps: { value?: unknown; trigger?: unknown; content?: unknown }; value: string };
 function keyedItems(raw: unknown[] | undefined, fallback: string): KeyedEntry[] {
-  const list = (raw ?? [])
-    .map((x) => childProps<{ value?: unknown; trigger?: unknown; content?: unknown }>(x))
-    .filter((p) => p !== undefined);
-  const keys = uniqueKeys(list, (p) => {
-    const s = str(p?.value ?? p?.trigger);
-    return s !== '' ? s : fallback;
-  });
+  const list = parseItems<{ value?: unknown; trigger?: unknown; content?: unknown }>(raw);
+  const keys = uniqueKeys(list, (p) => str(p.value ?? p.trigger) || fallback);
   return list.map((itemProps, i) => ({ itemProps, value: keys[i] ?? fallback }));
 }
-
-function groupAriaLabel(entries: readonly KeyedEntry[], fallback: string): string {
+const groupAriaLabel = (entries: readonly KeyedEntry[], fallback: string) => {
   const titles = entries
-    .map((e) => str(e.itemProps?.trigger).trim())
+    .map((e) => str(e.itemProps.trigger).trim())
     .filter(Boolean)
     .slice(0, 2);
-  return titles.length > 0 ? `${fallback}：${titles.join(' / ')}` : fallback;
-}
+  return titles.length ? `${fallback}：${titles.join(' / ')}` : fallback;
+};
 
 function TabsRenderer({ props, renderNode }: RenderProps<{ items: unknown[] }>) {
   const entries = keyedItems(props.items, 'tab');
@@ -155,33 +147,24 @@ function TabsRenderer({ props, renderNode }: RenderProps<{ items: unknown[] }>) 
   const touched = React.useRef(false);
   const prevSizes = React.useRef<Record<string, number> | null>(null);
   const resolved = entries.some((e) => e.value === active) ? active : (entries[0]?.value ?? '');
-  const sig = entries.map((e) => `${e.value}\u0001${JSON.stringify(e.itemProps?.content)?.length ?? 0}`).join('\u0000');
+  const sig = entries.map((e) => `${e.value}\u0001${JSON.stringify(e.itemProps.content)?.length ?? 0}`).join('\u0000');
 
   React.useEffect(() => {
     if (touched.current || !streaming) return;
-    const pairs = sig
-      ? sig.split('\u0000').map((p) => {
-          const [v = '', n = '0'] = p.split('\u0001');
-          return [v, Number(n)] as const;
-        })
-      : [];
+    const pairs = sig ? sig.split('\u0000').map((p) => p.split('\u0001')) : [];
     const base = prevSizes.current;
-    prevSizes.current = Object.fromEntries(pairs);
+    prevSizes.current = Object.fromEntries(pairs.map(([v = '', n = '0']) => [v, Number(n)]));
     if (!base) return;
-    const candidate = pairs.reduce<string | null>((acc, [v, n]) => (n > (base[v] ?? 0) ? v : acc), null);
+    const candidate = pairs.reduce<string | null>(
+      (acc, [v = '', n = '0']) => (Number(n) > (base[v] ?? 0) ? v : acc),
+      null,
+    );
     if (candidate && candidate !== resolved) setActive(candidate);
   }, [streaming, sig, resolved]);
 
-  if (entries.length === 0) return null;
+  if (!entries.length) return null;
   return (
-    <Tabs
-      value={resolved}
-      onValueChange={(v) => {
-        touched.current = true;
-        setActive(String(v));
-      }}
-      className="min-w-0"
-    >
+    <Tabs value={resolved} onValueChange={(v) => ((touched.current = true), setActive(String(v)))} className="min-w-0">
       <TabsList
         variant="line"
         aria-label={groupAriaLabel(entries, '标签页')}
@@ -189,84 +172,70 @@ function TabsRenderer({ props, renderNode }: RenderProps<{ items: unknown[] }>) 
       >
         {entries.map(({ itemProps, value }) => (
           <TabsTrigger key={value} value={value} padding="sm" className="flex-none">
-            {str(itemProps?.trigger)}
+            {str(itemProps.trigger)}
           </TabsTrigger>
         ))}
       </TabsList>
       {entries.map(({ itemProps, value }) => (
         <TabsContent key={value} value={value} keepMounted className="flex flex-col gap-3 pt-1">
-          {renderNode(itemProps?.content)}
+          {renderNode(itemProps.content)}
         </TabsContent>
       ))}
     </Tabs>
   );
 }
 
-function OpenUiAccordion({
-  entries,
-  label,
-  multiple,
-  value,
-  onChange,
-  renderNode,
-}: {
+const OpenUiAccordion = (p: {
   entries: readonly KeyedEntry[];
   label: string;
   multiple?: boolean;
   value: string[];
   onChange: (v: string[]) => void;
   renderNode: (v: unknown) => React.ReactNode;
-}) {
-  return (
-    <Accordion
-      {...(multiple ? { multiple: true } : {})}
-      aria-label={groupAriaLabel(entries, label)}
-      value={value}
-      onValueChange={(v) => onChange(v.map(String))}
-    >
-      {entries.map(({ itemProps, value: k }) => (
-        <AccordionItem key={k} value={k}>
-          <AccordionTrigger>{str(itemProps?.trigger)}</AccordionTrigger>
-          <AccordionContent>
-            <div className="flex flex-col gap-3">{renderNode(itemProps?.content)}</div>
-          </AccordionContent>
-        </AccordionItem>
-      ))}
-    </Accordion>
-  );
-}
+}) => (
+  <Accordion
+    {...(p.multiple ? { multiple: true } : {})}
+    aria-label={groupAriaLabel(p.entries, p.label)}
+    value={p.value}
+    onValueChange={(v) => p.onChange(v.map(String))}
+  >
+    {p.entries.map(({ itemProps, value: k }) => (
+      <AccordionItem key={k} value={k}>
+        <AccordionTrigger>{str(itemProps.trigger)}</AccordionTrigger>
+        <AccordionContent>
+          <div className="flex flex-col gap-3">{p.renderNode(itemProps.content)}</div>
+        </AccordionContent>
+      </AccordionItem>
+    ))}
+  </Accordion>
+);
 
 function AccordionRenderer({ props, renderNode }: RenderProps<{ items: unknown[] }>) {
   const entries = keyedItems(props.items, 'item');
   const [open, setOpen] = React.useState<string[]>(() => (entries[0] ? [entries[0].value] : []));
-  const touched = React.useRef(false);
-  const prevCount = React.useRef<number | null>(null);
-  const autoIdx = React.useRef(-1);
+  const state = React.useRef({ touched: false, prevCount: null as number | null, autoIdx: -1 });
   const valuesKey = entries.map((e) => e.value).join('\u0000');
   const firstOpen = open[0];
   React.useEffect(() => {
     const vals = valuesKey ? valuesKey.split('\u0000') : [];
-    if (!touched.current) {
-      if (prevCount.current === null && vals.length > 0) autoIdx.current = 0;
-      else if (prevCount.current !== null && vals.length > prevCount.current) autoIdx.current = vals.length - 1;
-      const target = vals[autoIdx.current];
+    const s = state.current;
+    if (!s.touched) {
+      if (s.prevCount === null && vals.length) s.autoIdx = 0;
+      else if (s.prevCount !== null && vals.length > s.prevCount) s.autoIdx = vals.length - 1;
+      const target = vals[s.autoIdx];
       if (target && target !== firstOpen) setOpen([target]);
     }
-    prevCount.current = vals.length;
+    s.prevCount = vals.length;
   }, [valuesKey, firstOpen]);
-  if (entries.length === 0) return null;
-  return (
+  return entries.length ? (
     <OpenUiAccordion
       entries={entries}
       label="折叠列表"
       value={open}
-      onChange={(v) => {
-        touched.current = true;
-        setOpen(v);
-      }}
+      onChange={(v) => ((state.current.touched = true), setOpen(v))}
       renderNode={renderNode}
     />
-  );
+  ) : null;
 }
 
 function SectionBlockRenderer({ props, renderNode }: RenderProps<{ sections: unknown[]; isFoldable?: boolean }>) {
@@ -274,38 +243,31 @@ function SectionBlockRenderer({ props, renderNode }: RenderProps<{ sections: unk
   const baseId = React.useId();
   const streaming = useIsStreaming();
   const [openItems, setOpenItems] = React.useState<string[]>(() => (entries[0] ? [entries[0].value] : []));
-  const userSelected = React.useRef(false);
-  const prevCount = React.useRef(0);
-  const prevStreaming = React.useRef(streaming);
+  const state = React.useRef({ userSelected: false, prevCount: 0, prevStreaming: streaming });
   const valuesKey = entries.map((e) => e.value).join('\u0000');
   React.useEffect(() => {
     const vals = valuesKey ? valuesKey.split('\u0000') : [];
-    if (vals.length === 0) return;
-    if (streaming && vals.length > prevCount.current && !userSelected.current) {
-      const arrived = vals.slice(prevCount.current);
-      setOpenItems((prev) => [...prev, ...arrived.filter((v) => !prev.includes(v))]);
-    } else if (vals[0] && !userSelected.current) {
-      const first = vals[0];
-      setOpenItems((prev) => (prev.length === 0 ? [first] : prev));
+    const s = state.current;
+    if (vals.length && !s.userSelected) {
+      if (streaming && vals.length > s.prevCount) {
+        const arrived = vals.slice(s.prevCount);
+        setOpenItems((prev) => [...prev, ...arrived.filter((v) => !prev.includes(v))]);
+      } else if (s.prevStreaming && !streaming) setOpenItems(vals[0] ? [vals[0]] : []);
+      else if (vals[0]) setOpenItems((prev) => (prev.length === 0 ? [vals[0] ?? ''] : prev));
     }
-    prevCount.current = vals.length;
+    s.prevCount = vals.length;
+    s.prevStreaming = streaming;
   }, [valuesKey, streaming]);
-  React.useEffect(() => {
-    const vals = valuesKey ? valuesKey.split('\u0000') : [];
-    if (prevStreaming.current && !streaming && !userSelected.current && vals.length > 0)
-      setOpenItems(vals[0] ? [vals[0]] : []);
-    prevStreaming.current = streaming;
-  }, [streaming, valuesKey]);
-  if (entries.length === 0) return null;
+  if (!entries.length) return null;
   if (props.isFoldable === false) {
     return (
       <div className="flex min-w-0 flex-col gap-4">
         {entries.map(({ itemProps, value }, i) => (
           <section key={value} aria-labelledby={`${baseId}-section-${i}`} className="flex flex-col gap-2">
             <h3 id={`${baseId}-section-${i}`} className="text-base font-medium break-words text-fg">
-              {str(itemProps?.trigger)}
+              {str(itemProps.trigger)}
             </h3>
-            <div className="flex flex-col gap-3">{renderNode(itemProps?.content)}</div>
+            <div className="flex flex-col gap-3">{renderNode(itemProps.content)}</div>
           </section>
         ))}
       </div>
@@ -317,10 +279,7 @@ function SectionBlockRenderer({ props, renderNode }: RenderProps<{ sections: unk
       label="分区"
       multiple
       value={openItems}
-      onChange={(v) => {
-        userSelected.current = true;
-        setOpenItems(v);
-      }}
+      onChange={(v) => ((state.current.userSelected = true), setOpenItems(v))}
       renderNode={renderNode}
     />
   );
@@ -328,30 +287,27 @@ function SectionBlockRenderer({ props, renderNode }: RenderProps<{ sections: unk
 
 function StepsRenderer({ props, renderNode }: RenderProps<{ items: unknown[] }>) {
   const streaming = useIsStreaming();
-  const parsed = (props.items ?? [])
-    .map((x) => childProps<{ title?: unknown; details?: unknown; status?: unknown }>(x))
-    .filter((p) => p !== undefined);
-  if (parsed.length === 0) return null;
-  const keys = uniqueKeys(parsed, (p) => str(p?.title) || 'step');
+  const parsed = parseItems<{ title?: unknown; details?: unknown; status?: unknown }>(props.items);
+  if (!parsed.length) return null;
+  const keys = uniqueKeys(parsed, (p) => str(p.title) || 'step');
   return (
     <Timeline aria-label="步骤" className="min-w-0">
       {parsed.map((p, i) => {
         const key = keys[i] ?? 'step';
-        const raw = p?.status;
         const status: TimelineStatus | undefined =
-          raw === 'complete' || raw === 'current' || raw === 'upcoming'
-            ? raw
+          p.status === 'complete' || p.status === 'current' || p.status === 'upcoming'
+            ? p.status
             : streaming
               ? i < parsed.length - 1
                 ? 'complete'
                 : 'current'
               : undefined;
         return (
-          <TimelineItem key={key} value={key} {...(status === undefined ? {} : { status })}>
+          <TimelineItem key={key} value={key} {...(status ? { status } : {})}>
             <TimelineMarker>{i + 1}</TimelineMarker>
             <TimelineConnector />
-            <TimelineTitle size="base">{str(p?.title)}</TimelineTitle>
-            {p?.details != null && p.details !== '' ? (
+            <TimelineTitle size="base">{str(p.title)}</TimelineTitle>
+            {p.details != null && p.details !== '' ? (
               <TimelineDescription size="base">
                 {typeof p.details === 'string' ? (
                   <Markdown text={p.details} streaming={streaming} presentation="inherit" />
@@ -369,12 +325,10 @@ function StepsRenderer({ props, renderNode }: RenderProps<{ items: unknown[] }>)
 
 function CarouselRenderer({ props, renderNode }: RenderProps<{ children: unknown[][]; variant?: 'card' | 'sunk' }>) {
   const slides = (props.children ?? []).filter((s) => Array.isArray(s));
-  if (slides.length === 0) return null;
+  if (!slides.length) return null;
   const keys = uniqueKeys(slides, (slide) => {
     const f = childProps<Record<string, unknown>>(slide[0]);
-    const hint = [f?.id, f?.value, f?.trigger, f?.heading, f?.title, f?.label].find(
-      (x) => typeof x === 'string' && x.length > 0,
-    );
+    const hint = [f?.id, f?.value, f?.trigger, f?.heading, f?.title, f?.label].find((x) => typeof x === 'string' && x);
     return typeof hint === 'string'
       ? hint
       : slide
@@ -408,18 +362,15 @@ function ListRenderer({
 }: RenderProps<{ items: unknown[]; variant?: 'number' | 'image'; size?: 'default' | 'small' }>) {
   const trigger = useTriggerAction();
   const streaming = useIsStreaming();
-  const items = (props.items ?? [])
-    .map((x) =>
-      childProps<{
-        title: string;
-        subtitle?: string;
-        image?: { src?: string; alt?: string };
-        actionLabel?: string;
-        action?: unknown;
-      }>(x),
-    )
-    .filter((p) => p !== undefined);
-  if (items.length === 0) return null;
+  const items = parseItems<{
+    title: string;
+    subtitle?: string;
+    image?: { src?: string; alt?: string };
+    actionLabel?: string;
+    action?: unknown;
+  }>(props.items);
+  if (!items.length) return null;
+  const keys = uniqueKeys(items, (p) => p.title || 'item');
   return (
     <ul className="flex min-w-0 flex-col divide-y divide-line">
       {items.map((p, i) => {
@@ -449,8 +400,7 @@ function ListRenderer({
           </>
         );
         return (
-          // oxlint-disable-next-line react/no-array-index-key -- 列表项由模型按顺序生成
-          <li key={i} className="min-w-0">
+          <li key={keys[i]} className="min-w-0">
             {clickable ? (
               <ButtonPrimitive
                 type="button"
@@ -474,7 +424,7 @@ function FollowUpBlockRenderer({ props }: RenderProps<{ items: unknown[] }>) {
   const trigger = useTriggerAction();
   const streaming = useIsStreaming();
   const texts = (props.items ?? []).map((x) => str(childProps(x)?.text)).filter(Boolean);
-  if (texts.length === 0) return null;
+  if (!texts.length) return null;
   const keys = uniqueKeys(texts, (t) => t);
   return (
     <div className="flex flex-wrap gap-2 pt-1">
@@ -500,16 +450,12 @@ const isEntityRow = (r: unknown): r is EntityRow => r != null && typeof r === 'o
 
 function EntityListRenderer({
   props,
-}: RenderProps<{
-  rows: EntityRow[];
-  size: 'small' | 'default';
-  header?: EntityRow;
-  footer?: EntityRow;
-}>) {
+}: RenderProps<{ rows: EntityRow[]; size: 'small' | 'default'; header?: EntityRow; footer?: EntityRow }>) {
   const rows = asArray(props.rows ?? []).filter(isEntityRow);
-  if (rows.length === 0) return null;
+  if (!rows.length) return null;
   const showHF = props.size !== 'small';
-  const rowEl = (row: EntityRow, kind: 'header' | 'body' | 'footer', key?: number) => (
+  const keys = uniqueKeys(rows, (r) => `${r.left}:${r.right}`);
+  const rowEl = (row: EntityRow, kind: 'header' | 'body' | 'footer', key?: string) => (
     <div
       key={key}
       className={cn(
@@ -534,7 +480,7 @@ function EntityListRenderer({
   return (
     <div className="flex min-w-0 flex-col">
       {showHF && isEntityRow(props.header) ? rowEl(props.header, 'header') : null}
-      {rows.map((r, i) => rowEl(r, 'body', i))}
+      {rows.map((r, i) => rowEl(r, 'body', keys[i]))}
       {showHF && isEntityRow(props.footer) ? rowEl(props.footer, 'footer') : null}
     </div>
   );
@@ -563,7 +509,13 @@ export const LAYOUT_RENDERERS: Record<string, AnyRenderer> = {
       {...(props.decorative === undefined ? {} : { decorative: props.decorative })}
     />
   ),
-  Icon: IconRenderer,
+  Icon: ({ props }: RenderProps<{ name: string; category?: string }>) => {
+    const Icon =
+      lookupIcon(str(props.name)) ??
+      lookupIcon(CATEGORY_FALLBACKS[str(props.category).trim().toLowerCase()]) ??
+      OPENUI_ICONS.CircleDot;
+    return <Icon aria-hidden="true" />;
+  },
   Text: renderText(false),
   BoldText: renderText(true),
   IconText: ({

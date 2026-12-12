@@ -1,6 +1,6 @@
 import type { PublicRunQuestion } from '@agentport/shared';
 import { CircleAlert, ListChecks, LoaderCircle, Wrench } from 'lucide-react';
-import { lazy, memo, Suspense, useEffect, useState } from 'react';
+import { lazy, memo, type ReactNode, Suspense, useEffect, useState } from 'react';
 
 import type { ApprovalRequest } from '../../../lib/api.js';
 import { type ChatItem, toolFailed } from '../../../lib/chat-state.js';
@@ -10,10 +10,9 @@ import { formatDuration } from '../../../lib/format.js';
 import { JsonBlock } from '../../code-block.js';
 import { KnowledgeCitations, knowledgeHitsFromTool } from '../../knowledge/knowledge-citations.js';
 import { RunQuestionCard } from '../../run/run-question.js';
-import { defined } from '../../ui/part-class.js';
 import { Skeleton } from '../../ui/skeleton.js';
 import * as T from '../../ui/trace.js';
-import { ApprovalCard } from './parts.js';
+import { ApprovalCard, type ApprovalOps } from './parts.js';
 
 const DataDomainResultView = lazy(() =>
   import('./data-domain-result.js').then((m) => ({ default: m.DataDomainResultView })),
@@ -24,32 +23,31 @@ const DataDomainPendingApprovalCard = lazy(() =>
 
 export type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
 export const NO_KIDS: ToolItem[] = [];
-const isTool = (item: ChatItem): item is ToolItem => item.kind === 'tool';
-
 export type ToolCtx = {
   approvalHosts: ReadonlyMap<string, ApprovalRequest>;
-  approvals?:
-    | {
-        pending: string | null;
-        denying?: string | null;
-        onApprove: (item: ApprovalRequest) => void;
-        onDeny?: (item: ApprovalRequest) => void;
-      }
-    | undefined;
+  approvals?: ApprovalOps | undefined;
   questions?: ReadonlyMap<string, PublicRunQuestion> | undefined;
   liveRunId: string | null;
 };
 
 const toolRunning = (i: ToolItem) => i.result === undefined && i.startedAt !== undefined && i.endedAt === undefined;
-
-const hasDataDomainItem = (i: ToolItem) =>
+const hasDataDomain = (i: ToolItem) =>
   dataDomainResultFromTool(i.name, i.result) !== null || dataDomainPendingApprovalFromTool(i.name, i.result) !== null;
 
+function useAutoOpen(shouldOpen: boolean) {
+  const [open, setOpen] = useState(shouldOpen);
+  useEffect(() => setOpen(shouldOpen), [shouldOpen]);
+  return [open, setOpen] as const;
+}
+
 function needsAttention(item: ToolItem, kids: ToolItem[], ctx: ToolCtx): boolean {
-  if (ctx.approvalHosts.has(item.toolUseId) || (ctx.questions?.get(item.toolUseId) ?? item.question)) return true;
-  if (dataDomainPendingApprovalFromTool(item.name, item.result) !== null) return true;
-  if (item.result === undefined ? !toolRunning(item) : toolFailed(item.result)) return true;
-  return kids.some((k) => needsAttention(k, NO_KIDS, ctx));
+  return (
+    ctx.approvalHosts.has(item.toolUseId) ||
+    Boolean(ctx.questions?.get(item.toolUseId) ?? item.question) ||
+    dataDomainPendingApprovalFromTool(item.name, item.result) !== null ||
+    (item.result === undefined ? !toolRunning(item) : toolFailed(item.result)) ||
+    kids.some((k) => needsAttention(k, NO_KIDS, ctx))
+  );
 }
 
 export const foldableToolRoots = (items: ChatItem[], s: ReturnType<typeof buildStructure>, ctx: ToolCtx) =>
@@ -69,13 +67,10 @@ export const TurnTrace = memo(function TurnTrace({
   ctx: ToolCtx;
   live: boolean;
 }) {
-  const anyRunning = roots.some((r) => toolRunning(r) || (kids.get(r.toolUseId) ?? NO_KIDS).some(toolRunning));
-  const hasDataDomain = roots.some(
-    (r) => hasDataDomainItem(r) || (kids.get(r.toolUseId) ?? NO_KIDS).some(hasDataDomainItem),
-  );
-  const shouldOpen = live || anyRunning || hasDataDomain;
-  const [open, setOpen] = useState(shouldOpen);
-  useEffect(() => setOpen(shouldOpen), [shouldOpen]);
+  const anyOf = (fn: (i: ToolItem) => boolean) =>
+    roots.some((r) => fn(r) || (kids.get(r.toolUseId) ?? NO_KIDS).some(fn));
+  const anyRunning = anyOf(toolRunning);
+  const [open, setOpen] = useAutoOpen(live || anyRunning || anyOf(hasDataDomain));
   return (
     <T.Trace>
       <T.TraceCollapsible open={open} onOpenChange={setOpen}>
@@ -117,7 +112,6 @@ export const ToolGroup = memo(function ToolGroup({
   kids: ToolItem[];
   ctx: ToolCtx;
 }) {
-  const ap = ctx.approvals;
   return (
     <>
       {[tool, ...kids].map((item, i) => {
@@ -138,15 +132,7 @@ export const ToolGroup = memo(function ToolGroup({
                 childCount={i === 0 ? kids.length : 0}
               />
             )}
-            {approval && ap && (
-              <ApprovalCard
-                item={approval}
-                pending={ap.pending}
-                denying={ap.denying ?? null}
-                onApprove={ap.onApprove}
-                {...defined({ onDeny: ap.onDeny })}
-              />
-            )}
+            {approval && ctx.approvals && <ApprovalCard item={approval} ops={ctx.approvals} />}
           </div>
         );
       })}
@@ -170,7 +156,7 @@ export function assignApprovals(tools: ToolItem[], approvals: ApprovalRequest[])
 }
 
 export function stableTools(items: ChatItem[], prev: ToolItem[]) {
-  const tools = items.filter(isTool);
+  const tools = items.filter((i): i is ToolItem => i.kind === 'tool');
   return tools.length !== prev.length || tools.some((t, i) => t !== prev[i]) ? tools : prev;
 }
 
@@ -188,14 +174,17 @@ export function buildStructure(tools: ToolItem[]) {
     }
     if (!node) continue;
     root.set(item.toolUseId, node.toolUseId);
-    const list = kids.get(node.toolUseId);
-    if (list) list.push(item);
-    else kids.set(node.toolUseId, [item]);
+    kids.set(node.toolUseId, [...(kids.get(node.toolUseId) ?? []), item]);
   }
   return { root, kids };
 }
 
-const SEC_LBL = 'mb-1 text-2xs uppercase tracking-label text-muted-foreground';
+const Sec = ({ label, children }: { label: string; children: ReactNode }) => (
+  <div className="min-w-0">
+    <div className="mb-1 text-2xs uppercase tracking-label text-muted-foreground">{label}</div>
+    {children}
+  </div>
+);
 
 const ToolRow = memo(function ToolRow({
   item,
@@ -212,10 +201,16 @@ const ToolRow = memo(function ToolRow({
   const cited = knowledgeHitsFromTool(item.name, item.result)?.length ?? 0;
   const dd = dataDomainResultFromTool(item.name, item.result);
   const ddApproval = dataDomainPendingApprovalFromTool(item.name, item.result);
-  const shouldOpen = running || dd !== null || ddApproval !== null;
-  const [open, setOpen] = useState(shouldOpen);
-  useEffect(() => setOpen(shouldOpen), [shouldOpen]);
+  const [open, setOpen] = useAutoOpen(running || dd !== null || ddApproval !== null);
   const dur = item.startedAt !== undefined && item.endedAt !== undefined ? item.endedAt - item.startedAt : undefined;
+  const desc = [
+    running ? '运行中' : missing ? '未收到结果' : failed ? '失败' : ddApproval ? '等待审批' : '完成',
+    dur !== undefined && formatDuration(dur),
+    dd && `${dd.rowCount} 行`,
+    cited > 0 && `${cited} 来源`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <T.TraceCollapsible open={open} onOpenChange={setOpen} className={cn('min-w-0', nested && 'ml-4')}>
@@ -225,48 +220,39 @@ const ToolRow = memo(function ToolRow({
             {running ? <LoaderCircle className="animate-spin" /> : missing || failed ? <CircleAlert /> : <Wrench />}
           </T.TraceIcon>
           <T.TraceTitle variant="mono">{item.name}</T.TraceTitle>
-          <T.TraceDescription>
-            {running ? '运行中' : missing ? '未收到结果' : failed ? '失败' : ddApproval !== null ? '等待审批' : '完成'}
-            {dur !== undefined && ` · ${formatDuration(dur)}`}
-            {dd !== null && ` · ${dd.rowCount} 行`}
-            {cited > 0 && ` · ${cited} 来源`}
-          </T.TraceDescription>
+          <T.TraceDescription>{desc}</T.TraceDescription>
         </T.TraceLine>
       </T.TraceCollapsibleTrigger>
       <T.TraceCollapsibleContent>
         <div className="flex flex-col gap-2">
           {childCount > 0 && <p className="text-xs text-muted-foreground">子智能体 · {childCount} 次调用</p>}
-          <div className="min-w-0">
-            <div className={SEC_LBL}>参数</div>
+          <Sec label="参数">
             {item.input !== undefined ? (
               <JsonBlock value={item.input} maxHeight="16rem" />
             ) : (
               <p className="text-2xs text-muted-foreground">{running ? '等待参数…' : '未收到参数'}</p>
             )}
-          </div>
-          <div className="min-w-0">
-            <div className={SEC_LBL}>结果</div>
-            {item.result !== undefined ? (
-              ddApproval !== null ? (
-                <Suspense fallback={<Skeleton className="h-16 w-full" />}>
-                  <DataDomainPendingApprovalCard approval={ddApproval} />
-                </Suspense>
-              ) : dd === null ? (
-                <>
-                  <JsonBlock value={item.result} maxHeight="20rem" />
-                  <div className="mt-2">
-                    <KnowledgeCitations name={item.name} result={item.result} />
-                  </div>
-                </>
-              ) : (
-                <Suspense fallback={<Skeleton className="h-16 w-full" />}>
-                  <DataDomainResultView result={dd} />
-                </Suspense>
-              )
-            ) : (
+          </Sec>
+          <Sec label="结果">
+            {item.result === undefined ? (
               <p className="text-2xs text-muted-foreground">{running ? '等待结果…' : '未收到结果'}</p>
+            ) : ddApproval || dd ? (
+              <Suspense fallback={<Skeleton className="h-16 w-full" />}>
+                {ddApproval ? (
+                  <DataDomainPendingApprovalCard approval={ddApproval} />
+                ) : (
+                  <DataDomainResultView result={dd as NonNullable<typeof dd>} />
+                )}
+              </Suspense>
+            ) : (
+              <>
+                <JsonBlock value={item.result} maxHeight="20rem" />
+                <div className="mt-2">
+                  <KnowledgeCitations name={item.name} result={item.result} />
+                </div>
+              </>
             )}
-          </div>
+          </Sec>
         </div>
       </T.TraceCollapsibleContent>
     </T.TraceCollapsible>

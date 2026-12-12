@@ -10,16 +10,11 @@ import { domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import * as E from '../../http/errors.js';
 import { routerFor } from '../../http/orpc.js';
-import { pickIso } from '../../lib/iso.js';
 import { createPasswordCrypto } from './password.js';
 import { forwardSetCookie, normalizeSession, principalOf, readSession } from './session.js';
 
-const os = routerFor(authContract);
-const acc = repo.access;
-const audit = domainAudit('auth');
-const ACC_CFL = '业务 ID 或用户名已存在';
+const [os, acc, audit] = [routerFor(authContract), repo.access, domainAudit('auth')];
 const ROLE_REF = { code: 'INVALID_INPUT', message: ROLE_IDS_MISSING_MESSAGE } as const;
-const SESS_KS = ['id', 'createdAt', 'updatedAt', 'expiresAt'] as const;
 
 function rethrowAuth(err: unknown): never {
   if (err instanceof APIError) {
@@ -32,18 +27,17 @@ function rethrowAuth(err: unknown): never {
 }
 async function reqSession(c: Ctx) {
   const req = { headers: c.request.headers, query: { disableRefresh: true } };
-  const s = normalizeSession(await c.auth.api.getSession(req));
-  return s ?? fail('UNAUTHORIZED', E.NOT_LOGGED_IN_MESSAGE);
+  return normalizeSession(await c.auth.api.getSession(req)) ?? fail('UNAUTHORIZED', E.NOT_LOGGED_IN_MESSAGE);
 }
 async function activeSessions(c: Ctx) {
   const curId = (await reqSession(c)).session.id;
   const list = await c.auth.api.listSessions({ headers: c.request.headers }).catch(rethrowAuth);
-  const now = Date.now();
-  return { curId, items: list.filter((s) => s.expiresAt.getTime() > now) };
+  return { curId, items: list.filter((s) => s.expiresAt.getTime() > Date.now()) };
 }
 const mustAcc = <T>(v: T | null | undefined): T => v ?? fail('NOT_FOUND', ACCOUNT_NOT_FOUND_MESSAGE);
 const ok404 = (ok: boolean) => (ok ? { ok: true as const } : fail('NOT_FOUND', ACCOUNT_NOT_FOUND_MESSAGE));
-const withCfl = <T>(fn: () => Promise<T>) => fn().catch((e) => E.rethrowConflict(e, ACC_CFL, ROLE_REF));
+const withCfl = <T>(fn: () => Promise<T>) =>
+  fn().catch((e) => E.rethrowConflict(e, '业务 ID 或用户名已存在', ROLE_REF));
 const hashPw = (c: Ctx, pw: string) => createPasswordCrypto(c.config.FAST_TEST_PASSWORD_HASH).hash(pw);
 
 export const authRouter = os.router({
@@ -56,9 +50,8 @@ export const authRouter = os.router({
   }),
   changePassword: os.changePassword.handler(async ({ input: { body: b }, context: c }) => {
     const p = requireUser(c);
-    const { currentPassword, newPassword } = b;
     try {
-      const body = { currentPassword, newPassword, revokeOtherSessions: false };
+      const body = { currentPassword: b.currentPassword, newPassword: b.newPassword, revokeOtherSessions: false };
       await c.auth.api.changePassword({ body, headers: c.request.headers });
     } catch (err) {
       if (err instanceof APIError && err.statusCode === 400) fail('INVALID_INPUT', '当前密码不正确');
@@ -77,8 +70,7 @@ export const authRouter = os.router({
   profile: os.profile.handler(async ({ input: { body: b }, context: c }) => {
     const p = requireUser(c);
     const o = { body: { name: b.name }, headers: c.request.headers, returnHeaders: true as const };
-    const upd = await c.auth.api.updateUser(o).catch(rethrowAuth);
-    forwardSetCookie(upd.headers, c);
+    forwardSetCookie((await c.auth.api.updateUser(o).catch(rethrowAuth)).headers, c);
     const { user } = await reqSession(c);
     await audit(c, 'profile.updated', p.businessId);
     return { businessId: user.businessId, username: user.username ?? '', name: user.name };
@@ -86,42 +78,45 @@ export const authRouter = os.router({
   sessions: os.sessions.handler(async ({ context: c }) => {
     c.responseHeaders.set('cache-control', 'no-store');
     const { curId, items } = await activeSessions(c);
-    const mapS = (s: (typeof items)[number]) => {
-      const [ipAddress, userAgent] = [s.ipAddress ?? null, s.userAgent ?? null];
-      return pickIso(s, SESS_KS, { ipAddress, userAgent, current: s.id === curId });
-    };
-    const cmp = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) =>
-      b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id);
-    return { items: items.map(mapS).sort(cmp) };
+    const cmp = (a: (typeof items)[number], b: (typeof items)[number]) =>
+      b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id);
+    const mapS = ({ token: _t, ...s }: (typeof items)[number]) => ({
+      ...s,
+      ipAddress: s.ipAddress ?? null,
+      userAgent: s.userAgent ?? null,
+      current: s.id === curId,
+    });
+    return { items: items.sort(cmp).map(mapS) };
   }),
   revokeSession: os.revokeSession.handler(async ({ input: { params: p }, context: c }) => {
     requireUser(c);
     const { curId, items } = await activeSessions(c);
     const tgt = items.find((s) => s.id === p.id) ?? fail('NOT_FOUND', '会话不存在');
     if (tgt.id === curId) fail('CONFLICT', '不能撤销当前登录会话');
-    const o = {
-      body: { token: tgt.token },
-      headers: c.request.headers,
-      returnHeaders: true as const,
-    };
-    const rev = await c.auth.api.revokeSession(o).catch(rethrowAuth);
-    forwardSetCookie(rev.headers, c);
+    const o = { body: { token: tgt.token }, headers: c.request.headers, returnHeaders: true as const };
+    forwardSetCookie((await c.auth.api.revokeSession(o).catch(rethrowAuth)).headers, c);
     await audit(c, 'session.revoked', tgt.id);
   }),
   accounts: {
     list: os.accounts.list.handler(({ input: { query: q }, context: c }) => {
-      const a = q.q !== undefined ? { q: q.q } : {};
-      const b = q.status !== undefined ? { status: q.status } : {};
-      const r = q.roleId !== undefined ? { roleId: q.roleId } : {};
-      return acc.listAccounts(c.db, { limit: q.limit, offset: q.offset, ...a, ...b, ...r });
+      const f = {
+        ...(q.q !== undefined && { q: q.q }),
+        ...(q.status !== undefined && { status: q.status }),
+        ...(q.roleId !== undefined && { roleId: q.roleId }),
+      };
+      return acc.listAccounts(c.db, { limit: q.limit, offset: q.offset, ...f });
     }),
     create: os.accounts.create.handler(({ input: { body: b }, context: c }) =>
       withCfl(async () => {
         const { businessId, username, name, roleIds } = b;
-        const passwordHash = await hashPw(c, b.password);
-        const r = roleIds !== undefined ? { roleIds } : {};
-        const req = { businessId, username, name, passwordHash, restore: b.restore ?? false, ...r };
-        return acc.createAccount(c.db, req);
+        const base = {
+          businessId,
+          username,
+          name,
+          passwordHash: await hashPw(c, b.password),
+          restore: b.restore ?? false,
+        };
+        return acc.createAccount(c.db, { ...base, ...(roleIds !== undefined && { roleIds }) });
       }),
     ),
     status: os.accounts.status.handler(async ({ input: i, context: c }) =>
@@ -147,20 +142,12 @@ export const authRouter = os.router({
   roles: {
     list: os.roles.list.handler(({ context: c }) => acc.getRoleMatrix(c.db)),
     replace: os.roles.replace.handler(({ input: { body: b }, context: c }) => {
-      const roles = b.roles.map(({ name, grants, id }) => ({
-        name,
-        grants,
-        ...(id ? { id } : {}),
-      }));
+      const roles = b.roles.map(({ name, grants, id }) => ({ name, grants, ...(id && { id }) }));
       return withCfl(() => acc.replaceRoleMatrix(c.db, { expectedRevision: b.expectedRevision, roles }));
     }),
   },
   permissions: os.permissions.handler(() => ({
-    permissions: PERMISSIONS.map((p) => ({
-      ...p,
-      treePath: [...p.treePath],
-      scopes: [...p.scopes],
-    })),
+    permissions: PERMISSIONS.map((p) => ({ ...p, treePath: [...p.treePath], scopes: [...p.scopes] })),
     scopes: ACCESS_SCOPES.map((s) => ({ ...s })),
   })),
 });

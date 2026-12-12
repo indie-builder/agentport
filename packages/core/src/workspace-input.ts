@@ -1,107 +1,71 @@
-import {
-  type AgentInput,
-  type McpJsonArtifactEntry,
-  type MemoryPolicy,
-  type OpenUiToolDescriptor,
-  type PreviewMcpJsonArtifactEntry,
-  resolveMemoryPolicy,
-} from '@agentport/shared';
+import * as S from '@agentport/shared';
 
-import type { WorkspaceAgent, WorkspaceInput, WorkspacePlugin, WorkspaceSkill } from './workspace.js';
+import type { WorkspaceAgent, WorkspaceInput, WorkspaceSkill } from './workspace.js';
 
 export const WORKSPACE_FILE_MODE = 0o600;
 export const WORKSPACE_DIR_MODE = 0o700;
 
-export interface WorkspaceAgentRow {
-  slug: string;
-  name: string;
-  description: string;
-  model: string;
-  systemPromptMd: string;
+export type WorkspaceAgentRow = Record<'slug' | 'name' | 'description' | 'model' | 'systemPromptMd', string> & {
   maxTurns: number;
-  permissionMode: AgentInput['permissionMode'];
-  uiFormat: AgentInput['uiFormat'];
-  effort: NonNullable<AgentInput['effort']> | null;
+  permissionMode: S.AgentInput['permissionMode'];
+  uiFormat: S.AgentInput['uiFormat'];
+  effort: NonNullable<S.AgentInput['effort']> | null;
   allowedTools: string[];
   disallowedTools: string[];
   enabled: boolean;
   skills?: WorkspaceSkill[];
   serverNames?: string[];
-}
+};
+type OutputStyleEntry = { slug: string; description: string; keepCodingInstructions: boolean; body: string };
 
-export function toWorkspaceAgent(row: WorkspaceAgentRow): WorkspaceAgent {
-  const { systemPromptMd: systemPrompt, enabled: _e, serverNames, skills, ...rest } = row;
-  return {
-    ...rest,
-    systemPrompt,
-    ...(serverNames ? { serverNames } : {}),
-    ...(skills ? { skills } : {}),
-  };
-}
-
-export function resolveWorkspaceMemoryPolicy(
+export const toWorkspaceAgent = ({
+  systemPromptMd: systemPrompt,
+  enabled: _e,
+  serverNames,
+  skills,
+  ...rest
+}: WorkspaceAgentRow): WorkspaceAgent => ({
+  ...rest,
+  systemPrompt,
+  ...(serverNames && { serverNames }),
+  ...(skills && { skills }),
+});
+export const resolveWorkspaceMemoryPolicy = (
   value: unknown,
   context: { mode: 'preview' } | { mode: 'run'; channelId: string | null },
-): MemoryPolicy {
-  const policy = resolveMemoryPolicy(value);
+): S.MemoryPolicy => {
+  const policy = S.resolveMemoryPolicy(value);
   return context.mode === 'run' && context.channelId !== null ? { ...policy, writeMode: 'proposal_only' } : policy;
-}
-
-type OutputStyleEntry = {
-  slug: string;
-  description: string;
-  keepCodingInstructions: boolean;
-  body: string;
 };
-
 export function toWorkspaceInput<
-  TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArtifactEntry = McpJsonArtifactEntry,
->(params: {
-  agent: WorkspaceAgentRow;
-  servers: Array<{ name: string; kind?: string; entry: TEntry }>;
-  skills: WorkspaceSkill[];
-  subAgents: WorkspaceAgentRow[];
-  workflows?: Array<{ slug: string; content: string }>;
-  rules?: Array<{ slug: string; content: string; globs: string }>;
-  outputStyles?: OutputStyleEntry[];
-  selectedOutputStyle?: string | null;
-  hooks?: Record<string, unknown> | null;
-  hookFiles?: Array<{ path: string; content: string; executable: boolean }>;
-  openuiTools?: OpenUiToolDescriptor[];
-  plugins?: WorkspacePlugin[];
-  memoryPolicy?: MemoryPolicy;
-}): WorkspaceInput<TEntry> {
-  const { agent, memoryPolicy } = params;
+  TEntry extends S.McpJsonArtifactEntry | S.PreviewMcpJsonArtifactEntry = S.McpJsonArtifactEntry,
+>(
+  p: Omit<WorkspaceInput<TEntry>, 'agent' | 'subAgents' | 'skills' | 'toolsAllow' | 'toolsDeny' | 'openuiPrompt'> & {
+    agent: WorkspaceAgentRow;
+    skills: WorkspaceSkill[];
+    subAgents: WorkspaceAgentRow[];
+  },
+): WorkspaceInput<TEntry> {
+  const { agent, memoryPolicy } = p;
   return {
     agent: toWorkspaceAgent(agent),
-    servers: params.servers,
-    skills: params.skills,
-    subAgents: params.subAgents.filter((row) => row.enabled).map(toWorkspaceAgent),
-    ...(params.workflows?.length ? { workflows: params.workflows } : {}),
-    ...(memoryPolicy?.injectRules !== false && params.rules?.length ? { rules: params.rules } : {}),
-    ...(params.outputStyles?.length ? { outputStyles: params.outputStyles } : {}),
-    ...(params.selectedOutputStyle ? { selectedOutputStyle: params.selectedOutputStyle } : {}),
-    ...(params.hooks && Object.keys(params.hooks).length > 0 ? { hooks: params.hooks } : {}),
-    ...(params.hookFiles?.length ? { hookFiles: params.hookFiles } : {}),
-    ...(params.plugins?.length ? { plugins: params.plugins } : {}),
-    ...(agent.allowedTools.length > 0 ? { toolsAllow: agent.allowedTools } : {}),
-    ...(agent.disallowedTools.length > 0 ? { toolsDeny: agent.disallowedTools } : {}),
-    ...(params.openuiTools?.length ? { openuiTools: params.openuiTools } : {}),
-    ...(memoryPolicy ? { memoryPolicy } : {}),
+    servers: p.servers,
+    skills: p.skills,
+    subAgents: p.subAgents.filter((row) => row.enabled).map(toWorkspaceAgent),
+    ...(p.workflows?.length && { workflows: p.workflows }),
+    ...(memoryPolicy?.injectRules !== false && p.rules?.length && { rules: p.rules }),
+    ...(p.outputStyles?.length && { outputStyles: p.outputStyles }),
+    ...(p.selectedOutputStyle && { selectedOutputStyle: p.selectedOutputStyle }),
+    ...(p.hooks && Object.keys(p.hooks).length > 0 && { hooks: p.hooks }),
+    ...(p.hookFiles?.length && { hookFiles: p.hookFiles }),
+    ...(p.plugins?.length && { plugins: p.plugins }),
+    ...(agent.allowedTools.length && { toolsAllow: agent.allowedTools }),
+    ...(agent.disallowedTools.length && { toolsDeny: agent.disallowedTools }),
+    ...(p.openuiTools?.length && { openuiTools: p.openuiTools }),
+    ...(memoryPolicy && { memoryPolicy }),
   };
 }
-
-export function toOutputStyleSelection(rows: Array<OutputStyleEntry & { isSelected: boolean }>): {
-  outputStyles: OutputStyleEntry[];
-  selectedOutputStyle: string | null;
-} {
-  return {
-    outputStyles: rows.map(({ slug, description, keepCodingInstructions, body }) => ({
-      slug,
-      description,
-      keepCodingInstructions,
-      body,
-    })),
-    selectedOutputStyle: rows.find((r) => r.isSelected)?.slug ?? null,
-  };
-}
+export const toOutputStyleSelection = (rows: Array<OutputStyleEntry & { isSelected: boolean }>) => ({
+  outputStyles: rows.map(({ isSelected: _, ...rest }) => rest),
+  selectedOutputStyle: rows.find((r) => r.isSelected)?.slug ?? null,
+});

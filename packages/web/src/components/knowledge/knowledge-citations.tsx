@@ -1,5 +1,6 @@
-import { knowledgeSearchHitSchema, knowledgeSearchResultSchema } from '@agentport/shared';
+import { knowledgeSearchHitSchema, knowledgeSearchResultSchema, knowledgeTargetSchema } from '@agentport/shared';
 import { useEffect, useState } from 'react';
+import { z } from 'zod';
 
 import {
   api,
@@ -10,6 +11,7 @@ import {
   type KnowledgeSearchHit,
   type KnowledgeSearchScores,
 } from '../../lib/api.js';
+import { useDialogClose } from '../../lib/dialog-guard.js';
 import { fetchResponse, responseApiError } from '../../lib/orpc.js';
 import {
   useKnowledgeFaq,
@@ -19,93 +21,67 @@ import {
   useKnowledgeVersionDetails,
   useKnowledgeWikiCitationVersion,
 } from '../../lib/queries.js';
+import { DialogShell } from '../dialog-shell.js';
 import { Markdown } from '../markdown.js';
 import { BlobPdf } from '../media/blob-pdf.js';
 import { LoadingState } from '../states.js';
 import { Button } from '../ui/button.js';
-import {
-  contentKindLabel,
-  Disclosure,
-  ErrorText,
-  keyedEntries,
-  locatorLabel,
-  ModalDialog,
-  scoreKindLabel,
-} from './knowledge-shared.js';
+import { Dialog } from '../ui/dialog.js';
+import { contentKindLabel, Disclosure, keyedEntries, locatorLabel, scoreKindLabel } from './knowledge-common.js';
 
 const KNOWLEDGE_TOOL = /^mcp__.+__knowledge_(search|read|list|read_image)$/;
 
-export interface KnowledgeCitation {
+export type KnowledgeCitation = Pick<
+  KnowledgeSearchHit,
+  'chunkId' | 'versionId' | 'title' | 'heading' | 'quote' | 'pageFrom' | 'pageTo' | 'sourceUrl' | 'image' | 'score'
+> & {
   key: string;
-  chunkId: string;
   target: { kind: KnowledgeContentKind; id: string };
   targetVersionId: string;
-  versionId: string;
-  title: string;
-  heading: string | null;
-  quote: string;
   locator: KnowledgeLocator | null;
-  pageFrom: number | null;
-  pageTo: number | null;
-  sourceUrl: string | null;
-  image: KnowledgeSearchHit['image'];
   parentContent: string | null;
   scores: KnowledgeSearchScores | undefined;
   scoreKind: 'rrf' | 'rerank' | undefined;
-  score: number;
-}
-
-type ListItem = {
-  target: { kind: KnowledgeContentKind; id: string };
-  versionId: string;
-  title: string;
 };
-type ParsedTool =
-  | {
-      kind: 'search';
-      citations: KnowledgeCitation[];
-      directAnswer: KnowledgeSearchDirectAnswer | null;
-    }
-  | {
-      kind: 'read';
-      title: string;
-      citations: KnowledgeCitation[];
-      nextOffset: number | null;
-      totalCharacters: number | null;
-    }
-  | { kind: 'list'; items: ListItem[] }
-  | { kind: 'read_image'; citations: KnowledgeCitation[] };
+
+type ParsedTool = {
+  kind: 'search' | 'read' | 'list' | 'read_image';
+  citations: KnowledgeCitation[];
+  directAnswer?: KnowledgeSearchDirectAnswer | null;
+  title?: string;
+  nextOffset?: number | null;
+  totalCharacters?: number | null;
+};
 
 export function citationFromHit(hit: KnowledgeSearchHit): KnowledgeCitation {
   const target = hit.target ?? { kind: 'document' as const, id: hit.documentId };
   return {
+    ...hit,
     key: `${target.kind}:${target.id}:${hit.chunkId}`,
-    chunkId: hit.chunkId,
     target,
     targetVersionId: hit.targetVersionId ?? hit.versionId,
-    versionId: hit.versionId,
-    title: hit.title,
-    heading: hit.heading,
-    quote: hit.quote,
     locator: hit.locator ?? null,
-    pageFrom: hit.pageFrom,
-    pageTo: hit.pageTo,
-    sourceUrl: hit.sourceUrl,
     image: hit.image ?? null,
     parentContent: hit.parentContent ?? null,
-    scores: hit.scores,
-    scoreKind: hit.scoreKind,
-    score: hit.score,
   };
 }
 
-const fromListItem = (i: ListItem): KnowledgeCitation => ({
-  key: `${i.target.kind}:${i.target.id}`,
-  chunkId: i.target.id,
-  target: i.target,
-  targetVersionId: i.versionId,
-  versionId: i.versionId,
-  title: i.title,
+const targetRefSchema = z.object({ target: knowledgeTargetSchema, title: z.string(), versionId: z.string() });
+const readToolSchema = targetRefSchema.extend({
+  citations: z.array(z.unknown()).optional(),
+  nextOffset: z.number().nullable().optional(),
+  totalCharacters: z.number().nullable().optional(),
+});
+const listToolSchema = z.object({ items: z.array(z.unknown()).optional() });
+const readImageSchema = z.object({ hit: knowledgeSearchHitSchema });
+
+const fromListItem = ({ target, versionId, title }: z.infer<typeof targetRefSchema>): KnowledgeCitation => ({
+  key: `${target.kind}:${target.id}`,
+  chunkId: target.id,
+  target,
+  targetVersionId: versionId,
+  versionId,
+  title,
   heading: null,
   quote: '',
   locator: null,
@@ -119,14 +95,6 @@ const fromListItem = (i: ListItem): KnowledgeCitation => ({
   score: 0,
 });
 
-const asRec = (v: unknown) => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null);
-const parseTarget = (v: unknown): { kind: KnowledgeContentKind; id: string } | null => {
-  const r = asRec(v);
-  return (r?.kind === 'document' || r?.kind === 'faq' || r?.kind === 'wiki') && typeof r.id === 'string'
-    ? { kind: r.kind, id: r.id }
-    : null;
-};
-
 function parseTool(name: string, result: string | undefined): ParsedTool | null {
   const tool = result === undefined ? undefined : name.match(KNOWLEDGE_TOOL)?.[1];
   if (!tool) return null;
@@ -136,70 +104,45 @@ function parseTool(name: string, result: string | undefined): ParsedTool | null 
   } catch {
     return null;
   }
-  const rec = asRec(raw);
-  if (!rec) return null;
   if (tool === 'search') {
     const p = knowledgeSearchResultSchema.safeParse(raw);
     return p.success
-      ? {
-          kind: 'search',
-          citations: p.data.hits.map(citationFromHit),
-          directAnswer: p.data.directAnswer,
-        }
+      ? { kind: 'search', citations: p.data.hits.map(citationFromHit), directAnswer: p.data.directAnswer }
       : null;
   }
   if (tool === 'read_image') {
-    const p = knowledgeSearchHitSchema.safeParse(rec.hit);
-    return p.success ? { kind: 'read_image', citations: [citationFromHit(p.data)] } : null;
+    const p = readImageSchema.safeParse(raw);
+    return p.success ? { kind: 'read_image', citations: [citationFromHit(p.data.hit)] } : null;
   }
   if (tool === 'read') {
-    const target = parseTarget(rec.target);
-    if (!target || typeof rec.title !== 'string' || typeof rec.versionId !== 'string') return null;
-    const citations = Array.isArray(rec.citations)
-      ? rec.citations.flatMap((v) => {
-          const h = knowledgeSearchHitSchema.safeParse(v);
-          return h.success ? [citationFromHit(h.data)] : [];
-        })
-      : [];
+    const p = readToolSchema.safeParse(raw);
+    if (!p.success) return null;
+    const citations = (p.data.citations ?? []).flatMap((v) => {
+      const h = knowledgeSearchHitSchema.safeParse(v);
+      return h.success ? [citationFromHit(h.data)] : [];
+    });
     return {
       kind: 'read',
-      title: rec.title,
+      title: p.data.title,
       citations,
-      nextOffset: typeof rec.nextOffset === 'number' ? rec.nextOffset : null,
-      totalCharacters: typeof rec.totalCharacters === 'number' ? rec.totalCharacters : null,
+      nextOffset: p.data.nextOffset ?? null,
+      totalCharacters: p.data.totalCharacters ?? null,
     };
   }
-  const items = Array.isArray(rec.items)
-    ? rec.items.flatMap((v) => {
-        const it = asRec(v);
-        const target = parseTarget(it?.target);
-        return target && typeof it?.title === 'string' && typeof it?.versionId === 'string'
-          ? [{ target, title: it.title, versionId: it.versionId }]
-          : [];
-      })
-    : [];
-  return { kind: 'list', items };
+  const p = listToolSchema.safeParse(raw);
+  const citations = (p.success ? (p.data.items ?? []) : []).flatMap((v) => {
+    const it = targetRefSchema.safeParse(v);
+    return it.success ? [fromListItem(it.data)] : [];
+  });
+  return { kind: 'list', citations };
 }
 
 export function knowledgeHitsFromTool(name: string, result: string | undefined): KnowledgeSearchHit[] | null {
   const parsed = parseTool(name, result);
   if (!parsed) return null;
-  return (parsed.kind === 'list' ? parsed.items.map(fromListItem) : parsed.citations).map((c) => ({
-    chunkId: c.chunkId,
+  return parsed.citations.map(({ key: _, ...c }): KnowledgeSearchHit => ({
+    ...c,
     documentId: c.target.id,
-    versionId: c.versionId,
-    title: c.title,
-    heading: c.heading,
-    quote: c.quote,
-    pageFrom: c.pageFrom,
-    pageTo: c.pageTo,
-    sourceUrl: c.sourceUrl,
-    score: c.score,
-    image: c.image,
-    target: c.target,
-    targetVersionId: c.targetVersionId,
-    locator: c.locator,
-    parentContent: c.parentContent,
     scores: c.scores ?? { keyword: null, vector: null, rrf: 0, rerank: null },
     scoreKind: c.scoreKind ?? 'rrf',
     faq: null,
@@ -207,13 +150,9 @@ export function knowledgeHitsFromTool(name: string, result: string | undefined):
 }
 
 function safeUrl(v: string | null) {
-  if (!v) return null;
-  try {
-    const u = new URL(v);
-    return u.protocol === 'http:' || u.protocol === 'https:' ? u.toString() : null;
-  } catch {
-    return null;
-  }
+  if (!v || !URL.canParse(v)) return null;
+  const u = new URL(v);
+  return u.protocol === 'http:' || u.protocol === 'https:' ? u.toString() : null;
 }
 
 export const citationPageLabel = (c: KnowledgeCitation): string | null =>
@@ -228,7 +167,7 @@ export function KnowledgeCitations({ name, result }: { name: string; result: str
   const parsed = parseTool(name, result);
   const [cited, setCited] = useState<KnowledgeCitation | null>(null);
   if (!parsed) return null;
-  const list = parsed.kind === 'list' ? parsed.items.map(fromListItem) : parsed.citations;
+  const list = parsed.citations;
   if ((parsed.kind === 'list' || parsed.kind === 'search') && !list.length) return null;
   return (
     <div className="flex min-w-0 flex-col gap-1">
@@ -238,8 +177,8 @@ export function KnowledgeCitations({ name, result }: { name: string; result: str
       {parsed.kind === 'read' && (
         <p className="px-1 text-xs text-muted-foreground">
           已读取 {parsed.title}
-          {parsed.totalCharacters !== null && ` · 共 ${parsed.totalCharacters} 字`}
-          {parsed.nextOffset !== null && ` · 可继续读取 ${parsed.nextOffset}`}
+          {parsed.totalCharacters != null && ` · 共 ${parsed.totalCharacters} 字`}
+          {parsed.nextOffset != null && ` · 可继续读取 ${parsed.nextOffset}`}
         </p>
       )}
       {parsed.kind === 'search' && parsed.directAnswer && (
@@ -286,18 +225,18 @@ export function KnowledgeCitations({ name, result }: { name: string; result: str
   );
 }
 
+const alert = (msg: string) => (
+  <p role="alert" className="text-sm text-danger">
+    {msg}
+  </p>
+);
+const HTTP_ERR: Record<number, [string, string]> = {
+  401: ['登录已失效，请重新登录后再试。', '登录已失效，请重新登录后再试。'],
+  403: ['无权访问这个来源，或知识库已停用。', '无权读取这张图片，或知识库已停用。'],
+  404: ['来源已删除或尚未解析，无法查看原文。', '图片已删除或不存在，请重新解析该版本。'],
+};
 const httpMsg = (s: number, img: boolean) =>
-  s === 401
-    ? '登录已失效，请重新登录后再试。'
-    : s === 403
-      ? img
-        ? '无权读取这张图片，或知识库已停用。'
-        : '无权访问这个来源，或知识库已停用。'
-      : s === 404
-        ? img
-          ? '图片已删除或不存在，请重新解析该版本。'
-          : '来源已删除或尚未解析，无法查看原文。'
-        : `${img ? '图片' : '原文'}没有加载出来（HTTP ${s}）。`;
+  HTTP_ERR[s]?.[img ? 1 : 0] ?? `${img ? '图片' : '原文'}没有加载出来（HTTP ${s}）。`;
 
 export function KnowledgeImage({
   versionId,
@@ -310,30 +249,22 @@ export function KnowledgeImage({
   alt: string;
   className: string;
 }) {
-  const [img, setImg] = useState<
-    { status: 'loading' } | { status: 'ready'; url: string } | { status: 'error'; msg: string }
-  >({ status: 'loading' });
+  const [img, setImg] = useState<{ url?: string; err?: string }>({});
   useEffect(() => {
     const ac = new AbortController();
     let url: string | null = null;
-    setImg({ status: 'loading' });
-    fetchResponse(api.knowledgeVersionImageUrl(versionId, name), {
-      credentials: 'include',
-      signal: ac.signal,
-    })
+    setImg({});
+    fetchResponse(api.knowledgeVersionImageUrl(versionId, name), { credentials: 'include', signal: ac.signal })
       .then(async (res) => (res.ok ? res.blob() : Promise.reject(await responseApiError(res))))
       .then(
         (blob) => {
           if (ac.signal.aborted) return;
           url = URL.createObjectURL(blob);
-          setImg({ status: 'ready', url });
+          setImg({ url });
         },
         (e: unknown) => {
           if (!ac.signal.aborted)
-            setImg({
-              status: 'error',
-              msg: e instanceof ApiError && e.status ? httpMsg(e.status, true) : '连不上服务，请稍后重试。',
-            });
+            setImg({ err: e instanceof ApiError && e.status ? httpMsg(e.status, true) : '连不上服务，请稍后重试。' });
         },
       );
     return () => {
@@ -341,17 +272,17 @@ export function KnowledgeImage({
       if (url) URL.revokeObjectURL(url);
     };
   }, [versionId, name]);
-  if (img.status === 'ready')
+  if (img.url)
     return (
       <img
         src={img.url}
         alt={alt}
         loading="lazy"
         className={className}
-        onError={() => setImg({ status: 'error', msg: '图片已下载但无法显示，请下载原件。' })}
+        onError={() => setImg({ err: '图片已下载但无法显示，请下载原件。' })}
       />
     );
-  return img.status === 'error' ? <ErrorText>{img.msg}</ErrorText> : null;
+  return img.err ? alert(img.err) : null;
 }
 
 export const stripImageReferences = (md: string) => md.replace(/!\[[^\]]*\]\(images\/[^)\s]*\)\s*/g, '');
@@ -362,9 +293,9 @@ function DocumentBody({ c }: { c: KnowledgeCitation }) {
   const isPdf = det.data?.mimeType === 'application/pdf';
   const orig = useKnowledgeOriginalBlob(c.targetVersionId, isPdf);
   if (det.isPending) return <LoadingState rows={2} />;
-  if (det.isError) return <ErrorText>{httpMsg((det.error as ApiError).status, false)}</ErrorText>;
+  if (det.isError) return alert(httpMsg((det.error as ApiError).status, false));
   if (isPdf) {
-    if (orig.isError) return <ErrorText>PDF 没有加载出来，请下载原件。</ErrorText>;
+    if (orig.isError) return alert('PDF 没有加载出来，请下载原件。');
     if (orig.isPending) return <LoadingState rows={3} />;
     const page = c.locator?.pageFrom ?? c.pageFrom ?? undefined;
     return (
@@ -378,7 +309,7 @@ function DocumentBody({ c }: { c: KnowledgeCitation }) {
   }
   if (md.isPending) return <LoadingState rows={3} />;
   return md.isError ? (
-    <ErrorText>{httpMsg((md.error as ApiError).status, false)}</ErrorText>
+    alert(httpMsg((md.error as ApiError).status, false))
   ) : (
     <Markdown text={stripImageReferences(md.data)} />
   );
@@ -389,10 +320,11 @@ function FaqBody({ documentId, versionId }: { documentId: string; versionId: str
   const known = d.data ? [d.data.publishedVersion, d.data.draftVersion].find((v) => v?.id === versionId) : undefined;
   const ex = useKnowledgeFaqCitationVersion(documentId, versionId, Boolean(d.data) && !known);
   if (d.isPending || (!known && ex.isPending)) return <LoadingState rows={3} />;
-  if (d.isError || ex.isError) return <ErrorText>FAQ 没有加载出来。</ErrorText>;
-  const faq = (known ?? ex.data)?.faq;
-  if (!(known ?? ex.data)) return <ErrorText>该版本已不可读。</ErrorText>;
-  if (!faq) return <ErrorText>FAQ 尚未解析完成。</ErrorText>;
+  const ver = known ?? ex.data;
+  const faq = ver?.faq;
+  if (d.isError || ex.isError) return alert('FAQ 没有加载出来。');
+  if (!ver) return alert('该版本已不可读。');
+  if (!faq) return alert('FAQ 尚未解析完成。');
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <p className="text-sm font-medium text-fg">{faq.question}</p>
@@ -418,64 +350,79 @@ function FaqBody({ documentId, versionId }: { documentId: string; versionId: str
 function WikiBody({ pageId, versionId }: { pageId: string; versionId: string }) {
   const ex = useKnowledgeWikiCitationVersion(pageId, versionId);
   if (ex.isPending) return <LoadingState rows={3} />;
-  if (ex.isError) return <ErrorText>Wiki 页面没有加载出来。</ErrorText>;
-  return ex.data ? <Markdown text={ex.data.markdown} /> : <ErrorText>该版本已不可读。</ErrorText>;
+  return ex.data ? (
+    <Markdown text={ex.data.markdown} />
+  ) : (
+    alert(ex.isError ? 'Wiki 页面没有加载出来。' : '该版本已不可读。')
+  );
 }
 
 export function KnowledgeHitDialog({ citation: c, onClose }: { citation: KnowledgeCitation; onClose: () => void }) {
+  const dialog = useDialogClose(onClose);
   const page = citationPageLabel(c);
   const src = safeUrl(c.sourceUrl);
   return (
-    <ModalDialog title="引用原文" className="max-w-215 sm:max-w-215" onClose={onClose}>
-      <div className="flex min-w-0 flex-col gap-4">
-        <p className="text-sm font-medium text-fg">{c.title}</p>
-        <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs">
-          {page && <span className="text-muted-foreground">{page}</span>}
-          {c.target.kind !== 'document' && (
-            <span className="text-muted-foreground">{c.target.kind === 'faq' ? 'FAQ' : 'Wiki'}</span>
+    <Dialog
+      open={dialog.open}
+      onOpenChange={(n) => !n && dialog.close()}
+      onOpenChangeComplete={dialog.onOpenChangeComplete}
+    >
+      <DialogShell title="引用原文" className="max-w-215 sm:max-w-215">
+        <div className="flex min-w-0 flex-col gap-4">
+          <p className="text-sm font-medium text-fg">{c.title}</p>
+          <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs">
+            {page && <span className="text-muted-foreground">{page}</span>}
+            {c.target.kind !== 'document' && (
+              <span className="text-muted-foreground">{c.target.kind === 'faq' ? 'FAQ' : 'Wiki'}</span>
+            )}
+            {c.target.kind === 'document' && (
+              <a
+                href={api.knowledgeOriginalUrl(c.targetVersionId)}
+                className="text-link underline underline-offset-2"
+                download
+              >
+                下载原件
+              </a>
+            )}
+            {src && (
+              <a
+                href={src}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="text-link underline underline-offset-2"
+              >
+                查看来源
+              </a>
+            )}
+          </div>
+          {c.quote && (
+            <p className="border-l border-line pl-3 text-sm text-fg">
+              <mark className="bg-warning-soft text-fg">{c.quote}</mark>
+            </p>
           )}
-          {c.target.kind === 'document' && (
-            <a
-              href={api.knowledgeOriginalUrl(c.targetVersionId)}
-              className="text-link underline underline-offset-2"
-              download
-            >
-              下载原件
-            </a>
+          {c.parentContent && (
+            <Disclosure label="父块上下文" className="rounded-item border border-line px-3 py-2">
+              <p className="mt-2 text-sm text-muted-foreground">{c.parentContent}</p>
+            </Disclosure>
           )}
-          {src && (
-            <a href={src} target="_blank" rel="noreferrer noopener" className="text-link underline underline-offset-2">
-              查看来源
-            </a>
+          {c.target.kind === 'faq' ? (
+            <FaqBody documentId={c.target.id} versionId={c.targetVersionId} />
+          ) : c.target.kind === 'wiki' ? (
+            <WikiBody pageId={c.target.id} versionId={c.targetVersionId} />
+          ) : c.image ? (
+            <KnowledgeImage
+              versionId={c.targetVersionId}
+              name={c.image.name}
+              alt={c.quote || c.image.name}
+              className="max-h-96 w-full rounded-card border border-line object-contain"
+            />
+          ) : (
+            <DocumentBody c={c} />
           )}
+          <ScoreBreakdown scores={c.scores} scoreKind={c.scoreKind} score={c.score} />
         </div>
-        {c.quote && (
-          <p className="border-l border-line pl-3 text-sm text-fg">
-            <mark className="bg-warning-soft text-fg">{c.quote}</mark>
-          </p>
-        )}
-        {c.parentContent && (
-          <Disclosure label="父块上下文" className="rounded-item border border-line px-3 py-2">
-            <p className="mt-2 text-sm text-muted-foreground">{c.parentContent}</p>
-          </Disclosure>
-        )}
-        {c.target.kind === 'faq' ? (
-          <FaqBody documentId={c.target.id} versionId={c.targetVersionId} />
-        ) : c.target.kind === 'wiki' ? (
-          <WikiBody pageId={c.target.id} versionId={c.targetVersionId} />
-        ) : c.image ? (
-          <KnowledgeImage
-            versionId={c.targetVersionId}
-            name={c.image.name}
-            alt={c.quote || c.image.name}
-            className="max-h-96 w-full rounded-card border border-line object-contain"
-          />
-        ) : (
-          <DocumentBody c={c} />
-        )}
-        <ScoreBreakdown scores={c.scores} scoreKind={c.scoreKind} score={c.score} />
-      </div>
-    </ModalDialog>
+      </DialogShell>
+    </Dialog>
   );
 }
 

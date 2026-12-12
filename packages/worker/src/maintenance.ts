@@ -8,37 +8,29 @@ import { eq } from 'drizzle-orm';
 import { createWorkerLogger, loadConfig } from './config.js';
 import { createBullConnection, startRedisWorker, withQueue } from './queue-worker.js';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-const OPS_ALERT_MS = 5 * 60 * 1000;
+const [DAY_MS, OPS_ALERT_MS] = [86_400_000, 300_000];
 type Retention = { runDays: number; messageDays: number; agentVersions: number };
 
-async function runOpsAlerts({ db, logger, redisUrl }: { db: Database; logger: Logger; redisUrl: string }) {
+async function runOpsAlerts({ db, logger: log, redisUrl }: { db: Database; logger: Logger; redisUrl: string }) {
   const now = new Date();
-  const [settings, slo] = await Promise.all([repo.governance.getAlertSettings(db), repo.governance.getSloSettings(db)]);
-  const failedRuns = settings.runFailures.enabled
-    ? await repo.governance.countRecentFailedRuns(
-        db,
-        new Date(now.getTime() - settings.runFailures.windowMinutes * 60_000),
-      )
+  const [G, O, P] = [repo.governance, repo.ops, repo.platform];
+  const [st, slo] = await Promise.all([G.getAlertSettings(db), G.getSloSettings(db)]);
+  const failedRuns = st.runFailures.enabled
+    ? await G.countRecentFailedRuns(db, new Date(now.getTime() - st.runFailures.windowMinutes * 60_000))
     : 0;
-  let queueCounts: Array<{
-    name: string;
-    failed: number;
-    waiting: number;
-    oldestWaitingMs: number | null;
-  }> = [];
-  if (settings.queueFailed.enabled || settings.queueWaiting.enabled || slo.enabled) {
+  let qCounts: Array<{ name: string; failed: number; waiting: number; oldestWaitingMs: number | null }> = [];
+  if (st.queueFailed.enabled || st.queueWaiting.enabled || slo.enabled) {
     const conn = createBullConnection(redisUrl);
-    const queues = S.QUEUE_REGISTRY.map((q) => {
-      const queue = new Queue(q.name, { connection: conn.connection });
-      queue.on('error', (err) => logEvent(logger, 'queue error', { queue: q.name }, 'error', { err }));
-      return queue;
+    const queues = S.QUEUE_REGISTRY.map(({ name }) => {
+      const q = new Queue(name, { connection: conn.connection });
+      q.on('error', (err) => logEvent(log, 'queue error', { queue: name }, 'error', { err }));
+      return q;
     });
     try {
       await Promise.all(queues.map((q) => q.waitUntilReady()));
-      queueCounts = await Promise.all(
+      qCounts = await Promise.all(
         queues.map(async (q) => {
-          const [c, oldest] = await Promise.all([
+          const [c, [old]] = await Promise.all([
             q.getJobCounts('failed', 'waiting').catch(() => null),
             q.getWaiting(0, 0).catch(() => []),
           ]);
@@ -46,57 +38,54 @@ async function runOpsAlerts({ db, logger, redisUrl }: { db: Database; logger: Lo
             name: q.name,
             failed: c?.failed ?? 0,
             waiting: c?.waiting ?? 0,
-            oldestWaitingMs: oldest[0] ? Math.max(0, now.getTime() - oldest[0].timestamp) : null,
+            oldestWaitingMs: old ? Math.max(0, now.getTime() - old.timestamp) : null,
           };
         }),
       );
     } catch (err) {
-      logger.error({ err }, 'ops alert queue counts failed');
+      log.error({ err }, 'ops alert queue counts failed');
     } finally {
       await Promise.all(queues.map((q) => q.close())).finally(() => conn.close());
     }
   }
 
-  const failed = queueCounts.reduce((n, q) => n + q.failed, 0);
-  const waiting = queueCounts.reduce((n, q) => n + q.waiting, 0);
+  const [failed, waiting] = [qCounts.reduce((n, q) => n + q.failed, 0), qCounts.reduce((n, q) => n + q.waiting, 0)];
   const bucket = Math.floor(now.getTime() / OPS_ALERT_MS);
-  const fmt = (pick: (q: (typeof queueCounts)[number]) => number) =>
-    queueCounts
-      .filter((q) => pick(q) > 0)
-      .map((q) => `${q.name}: ${pick(q)}`)
+  const fmt = (k: 'failed' | 'waiting') =>
+    qCounts
+      .filter((q) => q[k] > 0)
+      .map((q) => `${q.name}: ${q[k]}`)
       .join('；');
   const alerts: Array<{ title: string; body: string; link: string; sourceId: string }> = [];
-  if (settings.runFailures.enabled && failedRuns >= settings.runFailures.threshold) {
-    alerts.push({
-      title: '运行失败告警',
-      body: `最近 ${settings.runFailures.windowMinutes} 分钟有 ${failedRuns} 次运行失败，达到 ${settings.runFailures.threshold} 次阈值`,
-      link: '/operations',
-      sourceId: `ops-alert:run_failures:${bucket}`,
-    });
+  const push = (title: string, body: string, sourceId: string, link = '/operations') =>
+    alerts.push({ title, body, link, sourceId });
+
+  if (st.runFailures.enabled && failedRuns >= st.runFailures.threshold) {
+    push(
+      '运行失败告警',
+      `最近 ${st.runFailures.windowMinutes} 分钟有 ${failedRuns} 次运行失败，达到 ${st.runFailures.threshold} 次阈值`,
+      `ops-alert:run_failures:${bucket}`,
+    );
   }
-  if (settings.queueFailed.enabled && failed >= settings.queueFailed.threshold) {
-    alerts.push({
-      title: '队列失败告警',
-      body: `队列共有 ${failed} 个失败任务，达到 ${settings.queueFailed.threshold} 个阈值。${fmt((q) => q.failed)}`,
-      link: '/operations',
-      sourceId: `ops-alert:queue_failed:${bucket}`,
-    });
+  if (st.queueFailed.enabled && failed >= st.queueFailed.threshold) {
+    push(
+      '队列失败告警',
+      `队列共有 ${failed} 个失败任务，达到 ${st.queueFailed.threshold} 个阈值。${fmt('failed')}`,
+      `ops-alert:queue_failed:${bucket}`,
+    );
   }
-  if (settings.queueWaiting.enabled && waiting >= settings.queueWaiting.threshold) {
-    alerts.push({
-      title: '队列积压告警',
-      body: `队列共有 ${waiting} 个等待任务，达到 ${settings.queueWaiting.threshold} 个阈值。${fmt((q) => q.waiting)}`,
-      link: '/operations',
-      sourceId: `ops-alert:queue_waiting:${bucket}`,
-    });
+  if (st.queueWaiting.enabled && waiting >= st.queueWaiting.threshold) {
+    push(
+      '队列积压告警',
+      `队列共有 ${waiting} 个等待任务，达到 ${st.queueWaiting.threshold} 个阈值。${fmt('waiting')}`,
+      `ops-alert:queue_waiting:${bucket}`,
+    );
   }
   if (slo.enabled) {
     const since = new Date(now.getTime() - slo.windowMinutes * 60_000);
-    const [runs, pStats] = await Promise.all([
-      repo.ops.runWindowStats(db, since),
-      repo.ops.providerWindowStats(db, since),
-    ]);
-    const waits = queueCounts.flatMap((q) => (q.oldestWaitingMs === null ? [] : [q.oldestWaitingMs]));
+    const [runs, ps] = await Promise.all([O.runWindowStats(db, since), O.providerWindowStats(db, since)]);
+    const waits = qCounts.flatMap((q) => (q.oldestWaitingMs === null ? [] : [q.oldestWaitingMs]));
+    const sloBucket = Math.floor(now.getTime() / (slo.windowMinutes * 60_000));
     const statuses = S.evaluateSloStatuses({
       settings: slo,
       finishedRuns: runs.finished,
@@ -105,35 +94,36 @@ async function runOpsAlerts({ db, logger, redisUrl }: { db: Database; logger: Lo
       latencySamples: runs.latencySamples,
       queueOldestWaitMs: waits.length ? Math.max(...waits) : null,
       queueSamples: waits.length,
-      providerRequests: pStats.reduce((n, r) => n + r.requests, 0),
-      providerErrors: pStats.reduce((n, r) => n + r.errors, 0),
+      providerRequests: ps.reduce((n, r) => n + r.requests, 0),
+      providerErrors: ps.reduce((n, r) => n + r.errors, 0),
     });
-    const sloBucket = Math.floor(now.getTime() / (slo.windowMinutes * 60_000));
     for (const s of statuses) {
-      if (s.ok !== false) continue;
-      alerts.push({
-        title: `SLO 未达标：${s.label}`,
-        body: `目标 ${s.target}，实际 ${s.actual}（样本 ${s.sampleSize}）`,
-        link: '/operations?section=observability',
-        sourceId: `slo:${s.key}:${sloBucket}`,
-      });
+      if (s.ok === false) {
+        push(
+          `SLO 未达标：${s.label}`,
+          `目标 ${s.target}，实际 ${s.actual}（样本 ${s.sampleSize}）`,
+          `slo:${s.key}:${sloBucket}`,
+          '/operations?section=observability',
+        );
+      }
     }
   }
-  for (const p of await repo.platform.listModelProviders(db)) {
+  for (const p of await P.listModelProviders(db)) {
     if (!p.enabled || p.monthlyBudgetUsd === null) continue;
     const [budget, ratio] = [Number(p.monthlyBudgetUsd), Number(p.alertRatio)];
-    if (budget <= 0 || p.usage.costUsd < budget * ratio) continue;
-    alerts.push({
-      title: `模型供应商预算告警：${p.name}`,
-      body: `当月成本 $${p.usage.costUsd.toFixed(2)}，达到月预算 $${budget.toFixed(2)} 的 ${Math.round(ratio * 100)}%。`,
-      link: '/models',
-      sourceId: `provider-budget:${p.id}:${now.toISOString().slice(0, 7)}`,
-    });
+    if (budget > 0 && p.usage.costUsd >= budget * ratio) {
+      push(
+        `模型供应商预算告警：${p.name}`,
+        `当月成本 $${p.usage.costUsd.toFixed(2)}，达到月预算 $${budget.toFixed(2)} 的 ${Math.round(ratio * 100)}%。`,
+        `provider-budget:${p.id}:${now.toISOString().slice(0, 7)}`,
+        '/models',
+      );
+    }
   }
-  await (async () => {
+  try {
     for (const r of await repo.runs.expireStaleApprovals(db, now)) {
       const target = r.runId ?? r.conversationId ?? undefined;
-      await repo.audit.writeAudit(db, logger, {
+      await repo.audit.writeAudit(db, log, {
         actor: 'worker',
         actorKind: 'service',
         action: r.runId === null ? 'openui.tool.approval.expired' : 'agent.run.approval.expired',
@@ -142,14 +132,16 @@ async function runOpsAlerts({ db, logger, redisUrl }: { db: Database; logger: Lo
         status: 'ok',
       });
       if (r.runId === null) continue;
-      const sourceId = r.channelId === null ? `approval:${r.runId}:${r.id}` : `channel-approval:${r.id}`;
+      const src = r.channelId === null ? `approval:${r.runId}:${r.id}` : `channel-approval:${r.id}`;
       await repo.notifications
-        .markBySource(db, 'approval', sourceId)
-        .catch((err: unknown) => logger.warn({ err, approvalId: r.id }, 'approval notification cleanup failed'));
+        .markBySource(db, 'approval', src)
+        .catch((err: unknown) => log.warn({ err, approvalId: r.id }, 'approval notification cleanup failed'));
     }
-  })().catch((err) => logger.warn({ err }, 'approval expiry reconcile failed'));
+  } catch (err) {
+    log.warn({ err }, 'approval expiry reconcile failed');
+  }
   if (!alerts.length) return;
-  const recipients = await repo.governance.listAlertRecipientBusinessIds(db);
+  const recipients = await G.listAlertRecipientBusinessIds(db);
   await Promise.all(
     alerts.flatMap((a) =>
       recipients.map((businessId) =>
@@ -157,41 +149,42 @@ async function runOpsAlerts({ db, logger, redisUrl }: { db: Database; logger: Lo
       ),
     ),
   );
-  logger.info({ failedRuns, failed, waiting, alerts: alerts.length }, 'operations alerts checked');
+  log.info({ failedRuns, failed, waiting, alerts: alerts.length }, 'operations alerts checked');
 }
 
-async function runMaintenance(db: Database, logger: Logger, retain: Retention, workspacesDir: string) {
-  const startedAt = Date.now();
-  const s = await repo.ops.getRetentionSettings(db);
+async function runMaintenance(db: Database, log: Logger, retain: Retention, workspacesDir: string) {
+  const [startedAt, O] = [Date.now(), repo.ops];
+  const s = await O.getRetentionSettings(db);
   const eff: Retention = {
     runDays: s?.runDays ?? retain.runDays,
     messageDays: s?.messageDays ?? retain.messageDays,
     agentVersions: s?.agentVersions ?? retain.agentVersions,
   };
-  const agentVersionsDeleted = await repo.ops.pruneAgentVersions(db, eff.agentVersions);
-  const providerLogsDeleted = await repo.platform.pruneProviderRequestLogs(
-    db,
-    new Date(Date.now() - eff.runDays * DAY_MS),
-  );
-  const expiredExternalKeysDeleted = await repo.security.pruneExpiredExternalRequestKeys(db);
-  const convs = await db
-    .select({ slug: schema.agents.slug, conversationId: schema.conversations.id })
-    .from(schema.conversations)
-    .innerJoin(schema.agents, eq(schema.agents.id, schema.conversations.agentId));
+  const [agentVersionsDeleted, providerLogsDeleted, expiredExternalKeysDeleted, convs] = await Promise.all([
+    O.pruneAgentVersions(db, eff.agentVersions),
+    repo.platform.pruneProviderRequestLogs(db, new Date(Date.now() - eff.runDays * DAY_MS)),
+    repo.security.pruneExpiredExternalRequestKeys(db),
+    db
+      .select({ slug: schema.agents.slug, conversationId: schema.conversations.id })
+      .from(schema.conversations)
+      .innerJoin(schema.agents, eq(schema.agents.id, schema.conversations.agentId)),
+  ]);
   const retained = new Set<string>();
   for (const c of convs) for (const id of await outputMessageAnchors({ root: workspacesDir, ...c })) retained.add(id);
   const pruneOpts = { retainedMessageIds: [...retained] };
-  const runs = await repo.ops.pruneRuns(db, eff.runDays, pruneOpts);
-  const openuiApprovalsDeleted = await repo.ops.pruneOpenUiApprovals(db, eff.runDays);
-  const orphanMessagesDeleted = await repo.ops.pruneOrphanMessages(db, eff.messageDays, pruneOpts);
-  const prunedChannel = await repo.ops.pruneChannelMessages(db, eff.messageDays);
+  const runs = await O.pruneRuns(db, eff.runDays, pruneOpts);
+  const [openuiApprovalsDeleted, orphanMessagesDeleted, prunedChannel] = await Promise.all([
+    O.pruneOpenUiApprovals(db, eff.runDays),
+    O.pruneOrphanMessages(db, eff.messageDays, pruneOpts),
+    O.pruneChannelMessages(db, eff.messageDays),
+  ]);
   let channelInputsCleaned = 0;
   for (const m of prunedChannel) {
     try {
       await removeChannelInputs({ root: workspacesDir, channelId: m.channelId, messageId: m.id });
       channelInputsCleaned += 1;
     } catch (err) {
-      logger.warn({ err, channelId: m.channelId, messageId: m.id }, 'channel inputs cleanup failed');
+      log.warn({ err, channelId: m.channelId, messageId: m.id }, 'channel inputs cleanup failed');
     }
   }
   const summary = {
@@ -207,7 +200,7 @@ async function runMaintenance(db: Database, logger: Logger, retain: Retention, w
     expiredExternalKeysDeleted,
     durationMs: Date.now() - startedAt,
   };
-  await repo.audit.writeAudit(db, logger, {
+  await repo.audit.writeAudit(db, log, {
     actor: 'worker',
     actorKind: 'service',
     action: 'maintenance.pruned',
@@ -215,10 +208,10 @@ async function runMaintenance(db: Database, logger: Logger, retain: Retention, w
     status: 'ok',
     durationMs: summary.durationMs,
   });
-  logger.info(summary, 'maintenance pruned');
+  log.info(summary, 'maintenance pruned');
 }
 
-export async function startMaintenanceWorker(input: {
+export async function startMaintenanceWorker(i: {
   db: Database;
   logger: Logger;
   redisUrl: string;
@@ -226,28 +219,26 @@ export async function startMaintenanceWorker(input: {
   workspacesDir: string;
 }) {
   await withQueue(
-    input.redisUrl,
+    i.redisUrl,
     S.MAINTENANCE_QUEUE,
-    (queue) =>
+    (q) =>
       Promise.all([
-        queue.upsertJobScheduler('daily', { every: DAY_MS }, { name: 'daily' }),
-        queue.upsertJobScheduler(
+        q.upsertJobScheduler('daily', { every: DAY_MS }, { name: 'daily' }),
+        q.upsertJobScheduler(
           'ops-alerts',
           { every: OPS_ALERT_MS },
           { name: 'ops-alerts', opts: S.DEFAULT_JOB_RETENTION },
         ),
       ]),
-    (err) => logEvent(input.logger, 'queue error', { queue: S.MAINTENANCE_QUEUE }, 'error', { err }),
+    (err) => logEvent(i.logger, 'queue error', { queue: S.MAINTENANCE_QUEUE }, 'error', { err }),
   );
   const worker = startRedisWorker({
     queue: S.MAINTENANCE_QUEUE,
-    redisUrl: input.redisUrl,
-    logger: input.logger,
-    onFailed: (job, err) => input.logger.error({ jobId: job?.id, err }, 'maintenance job failed'),
+    redisUrl: i.redisUrl,
+    logger: i.logger,
+    onFailed: (job, err) => i.logger.error({ jobId: job?.id, err }, 'maintenance job failed'),
     processor: () => (job) =>
-      job.name === 'ops-alerts'
-        ? runOpsAlerts(input)
-        : runMaintenance(input.db, input.logger, input.retain, input.workspacesDir),
+      job.name === 'ops-alerts' ? runOpsAlerts(i) : runMaintenance(i.db, i.logger, i.retain, i.workspacesDir),
   });
   try {
     await worker.waitUntilReady();
@@ -259,18 +250,14 @@ export async function startMaintenanceWorker(input: {
 }
 
 if (process.argv[1] && import.meta.url === Bun.pathToFileURL(process.argv[1]).href) {
-  const cfg = loadConfig();
-  const { db, client } = createDb(cfg.DATABASE_URL, { max: cfg.DB_POOL_MAX });
+  const c = loadConfig();
+  const { db, client } = createDb(c.DATABASE_URL, { max: c.DB_POOL_MAX });
   try {
     await runMaintenance(
       db,
-      createWorkerLogger(cfg),
-      {
-        runDays: cfg.RETAIN_RUN_DAYS,
-        messageDays: cfg.RETAIN_MESSAGE_DAYS,
-        agentVersions: cfg.RETAIN_AGENT_VERSIONS,
-      },
-      cfg.WORKSPACES_DIR,
+      createWorkerLogger(c),
+      { runDays: c.RETAIN_RUN_DAYS, messageDays: c.RETAIN_MESSAGE_DAYS, agentVersions: c.RETAIN_AGENT_VERSIONS },
+      c.WORKSPACES_DIR,
     );
   } finally {
     await client.close();

@@ -41,29 +41,19 @@ export function buildHistoryTimeline(
         ...(m.authorBusinessId ? { authorBusinessId: m.authorBusinessId } : {}),
         ...(attachments.length ? { attachments } : {}),
       });
-    } else if (m.kind === 'agent') {
-      if (m.runId) persisted.add(m.runId);
-      const item: ChatItem = {
-        kind: 'text',
-        id: m.id,
-        text: m.body,
-        ...(m.runId ? { runId: m.runId } : {}),
-      };
-      items.push(item);
-      if (m.agentId || m.runId)
-        meta.set(item, {
-          ...(m.agentId ? { headerAgentId: m.agentId } : {}),
-          ...(m.runId ? { detailRunId: m.runId } : {}),
-        });
-    } else {
-      const notice: ChatItem = { kind: 'notice', id: m.id, text: m.body, tone: 'muted' };
-      items.push(notice);
-      if (m.runId)
-        meta.set(notice, {
-          detailRunId: m.runId,
-          ...(m.agentId ? { headerAgentId: m.agentId } : {}),
-        });
+      continue;
     }
+    if (m.kind === 'agent' && m.runId) persisted.add(m.runId);
+    const item: ChatItem =
+      m.kind === 'agent'
+        ? { kind: 'text', id: m.id, text: m.body, ...(m.runId ? { runId: m.runId } : {}) }
+        : { kind: 'notice', id: m.id, text: m.body, tone: 'muted' };
+    items.push(item);
+    if (m.runId || (m.kind === 'agent' && m.agentId))
+      meta.set(item, {
+        ...(m.agentId ? { headerAgentId: m.agentId } : {}),
+        ...(m.runId ? { detailRunId: m.runId } : {}),
+      });
   }
   return { items, meta, persisted };
 }
@@ -73,7 +63,7 @@ export function appendStreamsToTimeline(
   streams: Record<string, { runId: string; agentId: string; status: 'running' | 'done'; items: ChatItem[] }>,
 ) {
   const values = Object.values(streams);
-  if (values.length === 0) return { items: history.items, streamMeta: EMPTY_STREAM_META };
+  if (!values.length) return { items: history.items, streamMeta: EMPTY_STREAM_META };
   const streamItems: ChatItem[] = [];
   const streamMeta = new Map<ChatItem, TimelineEntry>();
   for (const s of values) {
@@ -94,8 +84,9 @@ export function appendStreamsToTimeline(
     });
     for (const [idx, part] of s.items.entries()) streamItems.push({ ...part, id: `${s.runId}:${idx}` } as ChatItem);
   }
-  if (streamItems.length === 0) return { items: history.items, streamMeta: EMPTY_STREAM_META };
-  return { items: [...history.items, ...streamItems], streamMeta };
+  return streamItems.length
+    ? { items: [...history.items, ...streamItems], streamMeta }
+    : { items: history.items, streamMeta: EMPTY_STREAM_META };
 }
 
 export function mergeChannelMessages(
@@ -119,10 +110,7 @@ export function applyMention(text: string, caret: number, name: string): { text:
   const tok = mentionQueryAt(text, caret);
   if (!tok) return { text, caret };
   const ins = `@${name} `;
-  return {
-    text: text.slice(0, tok.start) + ins + text.slice(caret),
-    caret: tok.start + ins.length,
-  };
+  return { text: text.slice(0, tok.start) + ins + text.slice(caret), caret: tok.start + ins.length };
 }
 
 export function pruneMentions(text: string, selected: readonly { agentId: string; name: string }[]): string[] {
@@ -132,10 +120,9 @@ export function pruneMentions(text: string, selected: readonly { agentId: string
     const rest = text.slice(i + 1);
     let longest = 0;
     for (const s of selected) {
-      if (s.name.length > longest && rest.startsWith(s.name)) {
-        const after = rest[s.name.length] ?? '';
-        if (!after || !/[\p{L}\p{N}_]/u.test(after)) longest = s.name.length;
-      }
+      const after = rest[s.name.length] ?? '';
+      if (s.name.length > longest && rest.startsWith(s.name) && (!after || !/[\p{L}\p{N}_]/u.test(after)))
+        longest = s.name.length;
     }
     if (longest)
       for (const s of selected) if (s.name.length === longest && rest.startsWith(s.name)) mentioned.add(s.agentId);

@@ -108,7 +108,6 @@ export type PolicySourceKind = Inf<typeof policySourceKindSchema>;
 export const policyEventSchema = T(
   'id,policyId:sn,policyName,policyVersion:i,sourceId,runId:sn,channelId:sn,actor:sn,snippet,destination:sn,createdAt,direction:e:inbound|outbound,action:e:block|redact|require_approval,sourceKind:e:run_prompt|channel_message|model_request|assistant_output',
 );
-export type PolicyEvent = Inf<typeof policyEventSchema>;
 export const policyApprovalStatusSchema = E('pending,approved,rejected,expired');
 export type PolicyApprovalStatus = Inf<typeof policyApprovalStatusSchema>;
 export const policyApprovalSchema = T(
@@ -116,7 +115,6 @@ export const policyApprovalSchema = T(
 );
 export type PolicyApproval = Inf<typeof policyApprovalSchema>;
 export const policyApprovalDecisionSchema = T('decision:e:approve|reject,note:so:500');
-export type PolicyApprovalDecision = Inf<typeof policyApprovalDecisionSchema>;
 
 export const violationCaseStatusSchema = E('open,investigating,resolved,dismissed');
 export type ViolationCaseStatus = Inf<typeof violationCaseStatusSchema>;
@@ -141,18 +139,11 @@ export const toolApprovalMethodSchema = E('GET,POST,PUT,PATCH,DELETE');
 export type ToolApprovalMethod = Inf<typeof toolApprovalMethodSchema>;
 export const toolApprovalPolicySchema = T(
   'id,createdAt,updatedAt,agentId:sn,serverId:sn,toolId:sn,pathTemplate:sn,enabled:b,version:i,createdBy,updatedBy,httpMethod:e!:GET|POST|PUT|PATCH|DELETE',
-  {
-    role: toolApprovalRoleSchema.nullable(),
-    approvalMode: apiToolApprovalModeSchema,
-  },
+  { role: toolApprovalRoleSchema.nullable(), approvalMode: apiToolApprovalModeSchema },
 );
-export type ToolApprovalPolicy = Inf<typeof toolApprovalPolicySchema>;
 export const toolApprovalPolicyCreateSchema = T(
   'agentId:nen0,serverId:nen0,toolId:nen0,pathTemplate:nen0:500,enabled:b1,httpMethod:e!0:GET|POST|PUT|PATCH|DELETE',
-  {
-    role: toolApprovalRoleSchema.nullable().default(null),
-    approvalMode: apiToolApprovalModeSchema,
-  },
+  { role: toolApprovalRoleSchema.nullable().default(null), approvalMode: apiToolApprovalModeSchema },
 );
 export type ToolApprovalPolicyCreate = Inf<typeof toolApprovalPolicyCreateSchema>;
 export const toolApprovalPolicyUpdateSchema = patchOf(toolApprovalPolicyCreateSchema);
@@ -164,7 +155,6 @@ export type AuditActorKind = Inf<typeof auditActorKindSchema>;
 export const auditStatusSchema = E('ok,error,denied');
 export type AuditStatus = Inf<typeof auditStatusSchema>;
 export const scheduleMissedPolicySchema = E('skip,run_once');
-export type ScheduleMissedPolicy = Inf<typeof scheduleMissedPolicySchema>;
 const ianaTz = new Set(Intl.supportedValuesOf('timeZone'));
 const scheduleTzSchema = tr.min(1, '无效的时区').refine((tz) => tz === 'UTC' || ianaTz.has(tz), '无效的时区');
 export const DEFAULT_TIMEZONE = 'Asia/Shanghai';
@@ -183,7 +173,6 @@ export type Schedule = Inf<typeof scheduleSchema>;
 export const schedulePatchSchema = patchOf(scheduleInputSchema.omit({ agentId: true })).extend({
   expectedUpdatedAt: s.optional(),
 });
-export type SchedulePatch = Inf<typeof schedulePatchSchema>;
 export const scheduleRunSchema = T('id,createdAt,startedAt:sn,endedAt:sn,latencyMs:nn,error:sn,costUsd:sn', {
   status: runStatusSchema,
   errorKind: runErrorKindSchema.nullable(),
@@ -195,16 +184,12 @@ export type MemoryFile = Inf<typeof memoryFileSchema>;
 export const memoryFileListSchema = T('initialized:b', { files: arr(memoryFileSchema) });
 export type MemoryFileList = Inf<typeof memoryFileListSchema>;
 export const memoryFileContentSchema = T('name,content,updatedAt:sn');
-export type MemoryFileContent = Inf<typeof memoryFileContentSchema>;
 
 const attentionItemSchema = du('kind', [
   T('kind:l:approval,runId,agentId,agentName:sn,serverId,toolName,createdAt,expiresAt:sn'),
   T('kind:l:failed_run,runId,agentId,agentName:sn,error:sn,endedAt:sn'),
 ]);
-export const attentionSchema = T('total:n', {
-  ...F('approvals,failedRuns', arr(attentionItemSchema)),
-});
-export type Attention = Inf<typeof attentionSchema>;
+export const attentionSchema = T('total:n', { ...F('approvals,failedRuns', arr(attentionItemSchema)) });
 export const utcWindowStart = (days: number, now = new Date()): Date =>
   new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - (days - 1) * 86_400_000);
 export const utcMonthStart = (now = new Date()): Date => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
@@ -221,9 +206,7 @@ export type RetentionSettings = Inf<typeof retentionSettingsSchema>;
 export type RetentionUpdate = Inf<typeof retentionUpdateSchema>;
 export const agentStatsSchema = T(
   'agentId,runCount:n,running:n,failed:n,succeeded:n,totalCost:n,totalTokens:n,errorRate:n,latencyP50:nn,latencyP99:nn,lastRunStartTime:sn',
-  {
-    daily: arr(T('day,runs:n,cost:n')),
-  },
+  { daily: arr(T('day,runs:n,cost:n')) },
 );
 
 export const sloSettingsSchema = T(
@@ -291,7 +274,6 @@ export const observabilitySnapshotSchema = T('sloWindowMinutes:i,sloEnabled:b,ge
   slo: arr(sloStatusSchema),
   alerts: T('openViolations:i,pendingApprovals:i,recentOpsAlerts:i'),
 });
-export type ObservabilitySnapshot = Inf<typeof observabilitySnapshotSchema>;
 
 export const QUEUE_REGISTRY = [
   { name: RUNS_QUEUE, apiMonitored: null },

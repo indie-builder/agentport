@@ -31,12 +31,11 @@ export function AttentionPanel({
   for (const item of failedRuns) {
     const k = item.error ?? '';
     const g = groups.get(k);
-    if (g) {
+    if (!g) groups.set(k, { sample: item, count: 1, latestEndedAt: item.endedAt });
+    else {
       g.count += 1;
       if (item.endedAt !== null && (g.latestEndedAt === null || Date.parse(item.endedAt) > Date.parse(g.latestEndedAt)))
         g.latestEndedAt = item.endedAt;
-    } else {
-      groups.set(k, { sample: item, count: 1, latestEndedAt: item.endedAt });
     }
   }
   const groupedFailures = [...groups.values()].sort(
@@ -45,12 +44,8 @@ export function AttentionPanel({
       (b.latestEndedAt ? Date.parse(b.latestEndedAt) : 0) - (a.latestEndedAt ? Date.parse(a.latestEndedAt) : 0),
   );
 
-  const rowCls =
-    layout === 'card'
-      ? 'flex min-w-0 items-start gap-3 rounded-item px-2 py-2.5'
-      : '-mx-2 flex min-w-0 items-start gap-3 rounded-item px-2 py-2.5';
+  const rowCls = `${layout === 'card' ? '' : '-mx-2 '}flex min-w-0 items-start gap-3 rounded-item px-2 py-2.5`;
   const linkCls = `${rowCls} transition-colors duration-150 ease-out-soft hover:bg-hover`;
-
   const body = (
     <>
       {attention.isPending && <LoadingState rows={2} />}
@@ -129,11 +124,7 @@ export function AttentionPanel({
                   {canOpenRuns ? (
                     <Link
                       {...(count === 1
-                        ? {
-                            to: '/runs/$runId',
-                            params: { runId: sample.runId },
-                            search: { backTo: location.href },
-                          }
+                        ? { to: '/runs/$runId', params: { runId: sample.runId }, search: { backTo: location.href } }
                         : { to: '/runs', search: { status: 'failed' } })}
                       className={linkCls}
                     >
@@ -151,24 +142,21 @@ export function AttentionPanel({
     </>
   );
 
-  if (layout === 'card') {
-    return (
-      <Card hover="static" className="flex min-h-0 min-w-0 flex-col">
-        <CardHeader>
-          <CardTitle>
-            <h2 className="text-base font-medium text-fg">需要处理</h2>
-          </CardTitle>
-          {data && data.total > 0 && (
-            <CardAction>
-              <StatusBadge tone="danger">{data.total} 项</StatusBadge>
-            </CardAction>
-          )}
-        </CardHeader>
-        <CardContent className="flex min-h-0 flex-1 flex-col">{body}</CardContent>
-      </Card>
-    );
-  }
-  return (
+  return layout === 'card' ? (
+    <Card hover="static" className="flex min-h-0 min-w-0 flex-col">
+      <CardHeader>
+        <CardTitle>
+          <h2 className="text-base font-medium text-fg">需要处理</h2>
+        </CardTitle>
+        {data && data.total > 0 && (
+          <CardAction>
+            <StatusBadge tone="danger">{data.total} 项</StatusBadge>
+          </CardAction>
+        )}
+      </CardHeader>
+      <CardContent className="flex min-h-0 flex-1 flex-col">{body}</CardContent>
+    </Card>
+  ) : (
     <PageSection
       title="需要处理"
       divided={false}

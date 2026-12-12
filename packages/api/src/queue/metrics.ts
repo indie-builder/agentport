@@ -15,8 +15,8 @@ export async function jobCounts(queue: QueueLike, options: { waitingTimeoutMs?: 
       ? queue.getWaiting(0, 0)
       : Promise.race([
           queue.getWaiting(0, 0),
-          new Promise<{ timestamp: number }[]>((resolve) => {
-            timer = setTimeout(() => resolve([]), options.waitingTimeoutMs).unref();
+          new Promise<{ timestamp: number }[]>((r) => {
+            timer = setTimeout(() => r([]), options.waitingTimeoutMs).unref();
           }),
         ])
     )

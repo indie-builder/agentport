@@ -47,10 +47,7 @@ export const TraceCollapsible = ({
 }: Omit<OptClass<React.ComponentProps<typeof Collapsible>>, 'open'> &
   (
     | { open?: undefined }
-    | {
-        open: boolean;
-        onOpenChange: NonNullable<React.ComponentProps<typeof Collapsible>['onOpenChange']>;
-      }
+    | { open: boolean; onOpenChange: NonNullable<React.ComponentProps<typeof Collapsible>['onOpenChange']> }
   )) => (
   <Collapsible
     className={mergeClassName('flex w-full min-w-0 flex-col', className)}
@@ -62,36 +59,24 @@ export const TraceCollapsibleTrigger = ({
   className,
   children,
   ...props
-}: OptClass<React.ComponentProps<typeof CollapsibleTrigger>>) => {
-  const icon = (
-    <TraceIcon className="transition-transform group-aria-expanded/trace-collapsible-trigger:rotate-90">
-      <ChevronRightIcon />
-    </TraceIcon>
-  );
-  return (
-    <CollapsibleTrigger
-      className={mergeClassName(
-        'group/trace-collapsible-trigger flex w-fit max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md text-start text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 has-[[data-status=error]]:text-destructive',
-        className,
-      )}
-      {...props}
-    >
-      {typeof children === 'function' ? (
-        (s) => (
-          <>
-            {children(s)}
-            {icon}
-          </>
-        )
-      ) : (
-        <>
-          {children}
-          {icon}
-        </>
-      )}
-    </CollapsibleTrigger>
-  );
-};
+}: OptClass<React.ComponentProps<typeof CollapsibleTrigger>>) => (
+  <CollapsibleTrigger
+    className={mergeClassName(
+      'group/trace-collapsible-trigger flex w-fit max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md text-start text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 has-[[data-status=error]]:text-destructive',
+      className,
+    )}
+    {...props}
+  >
+    {(s) => (
+      <>
+        {typeof children === 'function' ? children(s) : children}
+        <TraceIcon className="transition-transform group-aria-expanded/trace-collapsible-trigger:rotate-90">
+          <ChevronRightIcon />
+        </TraceIcon>
+      </>
+    )}
+  </CollapsibleTrigger>
+);
 export const TraceCollapsibleContent = ({
   className,
   children,

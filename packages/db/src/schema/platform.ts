@@ -1,67 +1,30 @@
-import type { ResolvedRuntimeEnvironment } from '@agentport/shared';
-import {
-  apiToolApprovalModeSchema,
-  apiToolParamsInSchema,
-  dataDomainDatasourceSchema,
-  dataDomainEnrichmentStatusSchema,
-  dataDomainQueryApprovalModeSchema,
-  dataDomainQueryApprovalStatusSchema,
-  dataDomainQueryLogStatusSchema,
-  dataDomainVersionStatusSchema,
-  DEFAULT_RUNTIME_DOCKERFILE,
-  modelProviderProtocolSchema,
-  providerErrorKindSchema,
-  runtimeEnvironmentVersionStatusSchema,
-  serverKindSchema,
-} from '@agentport/shared';
+import * as S from '@agentport/shared';
 import { sql } from 'drizzle-orm';
-import {
-  type AnyPgColumn,
-  boolean,
-  check,
-  foreignKey,
-  index,
-  integer,
-  jsonb,
-  numeric,
-  pgTable,
-  text,
-  unique,
-  uniqueIndex,
-} from 'drizzle-orm/pg-core';
+import { type AnyPgColumn, boolean, check, foreignKey, integer, pgTable, text, unique } from 'drizzle-orm/pg-core';
 
-import {
-  createdAtCol,
-  enumCol,
-  fk,
-  idPk,
-  inCheck,
-  jsonArr,
-  nullInCheck,
-  ownerCols,
-  sqlList,
-  timestamps,
-  ts,
-  tsNow,
-} from './helpers.js';
+import * as H from './helpers.js';
+
+const { boolDef, createdAtCol, enumCol, enumDef, enumReq, fk, idPk, idx, inCheck, intDef, intReq } = H;
+const { jsonArr, jsonCol, jsonReq, nTxts, nullInCheck, num, numDef, ownerCols, ratioCheck, sqlList } = H;
+const { timestamps, ts, tsCols, tsNow, txt, txtDef, txtDefs, txts, uidx } = H;
 
 export const servers = pgTable(
   'servers',
   {
     id: idPk(),
-    name: text('name').notNull(),
-    kind: enumCol('kind', serverKindSchema.options).notNull(),
-    description: text('description').notNull().default(''),
-    config: jsonb('config').$type<Record<string, unknown>>().notNull(),
+    name: txt('name'),
+    kind: enumReq('kind', S.serverKindSchema),
+    description: txtDef('description'),
+    config: jsonReq<Record<string, unknown>>('config'),
     secretsEncrypted: text('secrets_encrypted'),
     ...ownerCols(),
     lastTestedAt: ts('last_tested_at'),
     lastTestOk: boolean('last_test_ok'),
     lastToolCount: integer('last_tool_count'),
-    lastTestRuntimeEnvironment: jsonb('last_test_runtime_environment').$type<ResolvedRuntimeEnvironment>(),
+    lastTestRuntimeEnvironment: jsonCol<S.ResolvedRuntimeEnvironment>('last_test_runtime_environment'),
     ...timestamps(),
   },
-  (t) => [uniqueIndex('servers_name_idx').on(t.name), inCheck('servers_kind_check', t.kind, serverKindSchema.options)],
+  (t) => [uidx('servers_name_idx', t.name), inCheck('servers_kind_check', t.kind, S.serverKindSchema)],
 );
 
 export const apiTools = pgTable(
@@ -69,48 +32,43 @@ export const apiTools = pgTable(
   {
     id: idPk(),
     serverId: fk('server_id', () => servers.id),
-    name: text('name').notNull(),
-    description: text('description').notNull().default(''),
-    method: text('method').notNull(),
-    pathTemplate: text('path_template').notNull(),
-    inputSchema: jsonb('input_schema').$type<Record<string, unknown>>().notNull(),
-    outputSchema: jsonb('output_schema').$type<Record<string, unknown>>(),
-    paramsIn: enumCol('params_in', apiToolParamsInSchema.options).notNull().default('query'),
-    enabled: boolean('enabled').notNull().default(true),
-    approvalMode: enumCol('approval_mode', apiToolApprovalModeSchema.options).notNull().default('allow'),
+    ...txts('name method pathTemplate'),
+    description: txtDef('description'),
+    inputSchema: jsonReq<Record<string, unknown>>('input_schema'),
+    outputSchema: jsonCol<Record<string, unknown>>('output_schema'),
+    paramsIn: enumDef('params_in', S.apiToolParamsInSchema, 'query'),
+    enabled: boolDef('enabled', true),
+    approvalMode: enumDef('approval_mode', S.apiToolApprovalModeSchema, 'allow'),
     ...createdAtCol(),
   },
-  (t) => [uniqueIndex('api_tools_server_name_idx').on(t.serverId, t.name)],
+  (t) => [uidx('api_tools_server_name_idx', [t.serverId, t.name])],
 );
 
 export const modelProviders = pgTable(
   'model_providers',
   {
     id: idPk(),
-    name: text('name').notNull(),
-    protocol: enumCol('protocol', [modelProviderProtocolSchema.value]).notNull().default('anthropic'),
-    baseUrl: text('base_url').notNull(),
-    credentialEncrypted: text('credential_encrypted').notNull(),
-    models: jsonb('models')
-      .$type<string[]>()
-      .notNull()
-      .default(sql`'[]'::jsonb`),
-    priority: integer('priority').notNull().default(100),
-    enabled: boolean('enabled').notNull().default(true),
-    monthlyBudgetUsd: numeric('monthly_budget_usd', { precision: 14, scale: 4 }),
-    alertRatio: numeric('alert_ratio', { precision: 4, scale: 3 }).notNull().default('0.800'),
+    ...txts('name baseUrl credentialEncrypted'),
+    protocol: enumDef('protocol', [S.modelProviderProtocolSchema.value], 'anthropic'),
+    models: jsonArr('models'),
+    priority: intDef('priority', 100),
+    enabled: boolDef('enabled', true),
+    monthlyBudgetUsd: num('monthly_budget_usd', 14, 4),
+    alertRatio: numDef('alert_ratio', 4, 3, '0.800'),
     lastError: text('last_error'),
-    lastErrorAt: ts('last_error_at'),
-    lastSuccessAt: ts('last_success_at'),
+    ...tsCols('lastErrorAt lastSuccessAt'),
     ...timestamps(),
   },
   (t) => [
-    uniqueIndex('model_providers_name_idx').on(t.name),
-    index('model_providers_enabled_priority_idx').on(t.enabled, t.priority),
+    uidx('model_providers_name_idx', t.name),
+    idx('model_providers_enabled_priority_idx', [t.enabled, t.priority]),
     check('model_providers_priority_check', sql`${t.priority} >= 0`),
-    check('model_providers_alert_ratio_check', sql`${t.alertRatio} >= 0 and ${t.alertRatio} <= 1`),
+    ratioCheck('model_providers_alert_ratio_check', t.alertRatio),
     check('model_providers_budget_check', sql`${t.monthlyBudgetUsd} is null or ${t.monthlyBudgetUsd} >= 0`),
-    check('model_providers_protocol_check', sql`${t.protocol} = ${sql.raw(`'${modelProviderProtocolSchema.value}'`)}`),
+    check(
+      'model_providers_protocol_check',
+      sql`${t.protocol} = ${sql.raw(`'${S.modelProviderProtocolSchema.value}'`)}`,
+    ),
   ],
 );
 
@@ -118,24 +76,23 @@ export const providerRequestLogs = pgTable(
   'provider_request_logs',
   {
     id: idPk(),
-    runId: text('run_id'),
+    ...nTxts('runId model upstreamRequestId failoverFromProviderId'),
     providerId: fk('provider_id', () => modelProviders.id, 'restrict'),
-    model: text('model'),
     statusCode: integer('status_code'),
-    errorKind: enumCol('error_kind', providerErrorKindSchema.options),
-    durationMs: integer('duration_ms').notNull(),
-    upstreamRequestId: text('upstream_request_id'),
-    failoverFromProviderId: text('failover_from_provider_id'),
+    errorKind: enumCol('error_kind', S.providerErrorKindSchema),
+    durationMs: intReq('duration_ms'),
     ...createdAtCol(),
   },
   (t) => [
-    index('provider_request_logs_provider_created_idx').on(t.providerId, t.createdAt),
-    index('provider_request_logs_run_idx').on(t.runId),
-    index('provider_request_logs_run_ok_idx')
-      .on(t.runId, t.providerId)
-      .where(sql`${t.statusCode} >= 200 and ${t.statusCode} < 300 and ${t.errorKind} is null`),
-    index('provider_request_logs_created_idx').on(t.createdAt),
-    nullInCheck('provider_request_logs_error_kind_check', t.errorKind, providerErrorKindSchema.options),
+    idx('provider_request_logs_provider_created_idx', [t.providerId, t.createdAt]),
+    idx('provider_request_logs_run_idx', t.runId),
+    idx(
+      'provider_request_logs_run_ok_idx',
+      [t.runId, t.providerId],
+      sql`${t.statusCode} >= 200 and ${t.statusCode} < 300 and ${t.errorKind} is null`,
+    ),
+    idx('provider_request_logs_created_idx', t.createdAt),
+    nullInCheck('provider_request_logs_error_kind_check', t.errorKind, S.providerErrorKindSchema),
   ],
 );
 
@@ -144,22 +101,18 @@ export const runtimeEnvironmentVersions = pgTable(
   {
     id: idPk(),
     environmentId: fk('environment_id', (): AnyPgColumn => runtimeEnvironments.id, 'restrict'),
-    dockerfile: text('dockerfile').notNull(),
-    baseImageId: text('base_image_id').notNull(),
-    status: enumCol('status', runtimeEnvironmentVersionStatusSchema.options).notNull().default('queued'),
-    imageTag: text('image_tag'),
-    imageId: text('image_id'),
-    buildLog: text('build_log').notNull().default(''),
-    logTruncated: boolean('log_truncated').notNull().default(false),
-    error: text('error'),
-    startedAt: ts('started_at'),
-    finishedAt: ts('finished_at'),
+    ...txts('dockerfile baseImageId'),
+    status: enumDef('status', S.runtimeEnvironmentVersionStatusSchema, 'queued'),
+    ...nTxts('imageTag imageId error'),
+    buildLog: txtDef('build_log'),
+    logTruncated: boolDef('log_truncated'),
+    ...tsCols('startedAt finishedAt'),
     ...createdAtCol(),
   },
   (t) => [
     unique('runtime_environment_versions_id_environment_idx').on(t.id, t.environmentId),
-    index('runtime_environment_versions_environment_created_idx').on(t.environmentId, t.createdAt, t.id),
-    inCheck('runtime_environment_versions_status_check', t.status, runtimeEnvironmentVersionStatusSchema.options),
+    idx('runtime_environment_versions_environment_created_idx', [t.environmentId, t.createdAt, t.id]),
+    inCheck('runtime_environment_versions_status_check', t.status, S.runtimeEnvironmentVersionStatusSchema),
     check('runtime_environment_versions_ready_image_check', sql`${t.status} <> 'ready' or ${t.imageId} is not null`),
   ],
 );
@@ -168,18 +121,16 @@ export const runtimeEnvironments = pgTable(
   'runtime_environments',
   {
     id: idPk(),
-    name: text('name').notNull(),
-    dockerfile: text('dockerfile').notNull().default(DEFAULT_RUNTIME_DOCKERFILE),
-    isDefault: boolean('is_default').notNull().default(false),
+    name: txt('name'),
+    dockerfile: txtDef('dockerfile', S.DEFAULT_RUNTIME_DOCKERFILE),
+    isDefault: boolDef('is_default'),
     onlineVersionId: text('online_version_id'),
     ...ownerCols(),
     ...timestamps(),
   },
   (t) => [
-    uniqueIndex('runtime_environments_name_idx').on(t.name),
-    uniqueIndex('runtime_environments_default_idx')
-      .on(t.isDefault)
-      .where(sql`${t.isDefault} = true`),
+    uidx('runtime_environments_name_idx', t.name),
+    uidx('runtime_environments_default_idx', t.isDefault, sql`${t.isDefault} = true`),
     foreignKey({
       columns: [t.onlineVersionId, t.id],
       foreignColumns: [runtimeEnvironmentVersions.id, runtimeEnvironmentVersions.environmentId],
@@ -193,20 +144,18 @@ export const dataDomainVersions = pgTable(
   {
     id: idPk(),
     dataDomainId: fk('data_domain_id', (): AnyPgColumn => dataDomains.id),
-    status: enumCol('status', dataDomainVersionStatusSchema.options).notNull().default('queued'),
-    projectFiles: jsonb('project_files').$type<Record<string, string>>().notNull(),
+    status: enumDef('status', S.dataDomainVersionStatusSchema, 'queued'),
+    projectFiles: jsonReq<Record<string, string>>('project_files'),
     mdlManifest: text('mdl_manifest'),
-    logTail: text('log_tail').notNull().default(''),
-    logTruncated: boolean('log_truncated').notNull().default(false),
+    logTail: txtDef('log_tail'),
+    logTruncated: boolDef('log_truncated'),
     ...timestamps(),
   },
   (t) => [
     unique('data_domain_versions_id_domain_idx').on(t.id, t.dataDomainId),
-    index('data_domain_versions_domain_created_idx').on(t.dataDomainId, t.createdAt, t.id),
-    index('data_domain_versions_building_updated_idx')
-      .on(t.updatedAt)
-      .where(sql`${t.status} = 'building'`),
-    inCheck('data_domain_versions_status_check', t.status, dataDomainVersionStatusSchema.options),
+    idx('data_domain_versions_domain_created_idx', [t.dataDomainId, t.createdAt, t.id]),
+    idx('data_domain_versions_building_updated_idx', t.updatedAt, sql`${t.status} = 'building'`),
+    inCheck('data_domain_versions_status_check', t.status, S.dataDomainVersionStatusSchema),
     check('data_domain_versions_ready_manifest_check', sql`${t.status} <> 'ready' or ${t.mdlManifest} is not null`),
   ],
 );
@@ -215,23 +164,18 @@ export const dataDomains = pgTable(
   'data_domains',
   {
     id: idPk(),
-    name: text('name').notNull(),
-    slug: text('slug').notNull(),
-    description: text('description').notNull().default(''),
-    datasource: enumCol('datasource', dataDomainDatasourceSchema.options).notNull(),
-    connectionEncrypted: text('connection_encrypted').notNull(),
+    ...txts('name slug connectionEncrypted createdBy'),
+    description: txtDef('description'),
+    datasource: enumReq('datasource', S.dataDomainDatasourceSchema),
     onlineVersionId: text('online_version_id'),
-    queryApprovalMode: enumCol('query_approval_mode', dataDomainQueryApprovalModeSchema.options)
-      .notNull()
-      .default('off'),
-    createdBy: text('created_by').notNull(),
+    queryApprovalMode: enumDef('query_approval_mode', S.dataDomainQueryApprovalModeSchema, 'off'),
     ...ownerCols(),
     ...timestamps(),
   },
   (t) => [
-    uniqueIndex('data_domains_slug_idx').on(t.slug),
-    inCheck('data_domains_datasource_check', t.datasource, dataDomainDatasourceSchema.options),
-    inCheck('data_domains_query_approval_mode_check', t.queryApprovalMode, dataDomainQueryApprovalModeSchema.options),
+    uidx('data_domains_slug_idx', t.slug),
+    inCheck('data_domains_datasource_check', t.datasource, S.dataDomainDatasourceSchema),
+    inCheck('data_domains_query_approval_mode_check', t.queryApprovalMode, S.dataDomainQueryApprovalModeSchema),
     foreignKey({
       columns: [t.onlineVersionId, t.id],
       foreignColumns: [dataDomainVersions.id, dataDomainVersions.dataDomainId],
@@ -245,12 +189,12 @@ export const dataDomainIdentities = pgTable(
   {
     id: idPk(),
     dataDomainId: fk('data_domain_id', (): AnyPgColumn => dataDomains.id),
-    businessId: text('business_id').notNull(),
-    properties: jsonb('properties').$type<Record<string, string>>().notNull(),
+    businessId: txt('business_id'),
+    properties: jsonReq<Record<string, string>>('properties'),
     ...timestamps(),
   },
   (t) => [
-    uniqueIndex('data_domain_identities_domain_business_idx').on(t.dataDomainId, t.businessId),
+    uidx('data_domain_identities_domain_business_idx', [t.dataDomainId, t.businessId]),
     check('data_domain_identities_business_check', sql`length(${t.businessId}) > 0`),
   ],
 );
@@ -260,21 +204,18 @@ export const dataDomainQueryLogs = pgTable(
   {
     id: idPk(),
     dataDomainId: fk('data_domain_id', (): AnyPgColumn => dataDomains.id),
-    versionId: text('version_id'),
-    serverId: text('server_id').notNull(),
-    runId: text('run_id').notNull(),
-    actorBusinessId: text('actor_business_id'),
-    sqlSummary: text('sql_summary').notNull().default(''),
+    ...nTxts('versionId actorBusinessId'),
+    ...txts('serverId runId'),
+    ...txtDefs('sqlSummary errorMessage'),
     rowCount: integer('row_count'),
-    status: enumCol('status', dataDomainQueryLogStatusSchema.options).notNull(),
-    errorMessage: text('error_message').notNull().default(''),
-    durationMs: integer('duration_ms').notNull(),
+    status: enumReq('status', S.dataDomainQueryLogStatusSchema),
+    durationMs: intReq('duration_ms'),
     ...createdAtCol(),
   },
   (t) => [
-    index('data_domain_query_logs_domain_created_idx').on(t.dataDomainId, t.createdAt, t.id),
-    index('data_domain_query_logs_run_idx').on(t.runId),
-    inCheck('data_domain_query_logs_status_check', t.status, dataDomainQueryLogStatusSchema.options),
+    idx('data_domain_query_logs_domain_created_idx', [t.dataDomainId, t.createdAt, t.id]),
+    idx('data_domain_query_logs_run_idx', t.runId),
+    inCheck('data_domain_query_logs_status_check', t.status, S.dataDomainQueryLogStatusSchema),
   ],
 );
 
@@ -283,23 +224,21 @@ export const dataDomainQueryApprovals = pgTable(
   {
     id: idPk(),
     dataDomainId: fk('data_domain_id', (): AnyPgColumn => dataDomains.id),
-    serverId: text('server_id').notNull(),
-    runId: text('run_id').notNull(),
-    actorBusinessId: text('actor_business_id'),
-    sqlText: text('sql_text').notNull(),
-    sqlHash: text('sql_hash').notNull(),
-    status: enumCol('status', dataDomainQueryApprovalStatusSchema.options).notNull().default('pending'),
-    decisionNote: text('decision_note').notNull().default(''),
+    ...txts('serverId runId sqlText sqlHash'),
+    ...nTxts('actorBusinessId decidedByBusinessId'),
+    status: enumDef('status', S.dataDomainQueryApprovalStatusSchema, 'pending'),
+    decisionNote: txtDef('decision_note'),
     requestedAt: tsNow('requested_at'),
     decidedAt: ts('decided_at'),
-    decidedByBusinessId: text('decided_by_business_id'),
   },
   (t) => [
-    index('data_domain_query_approvals_domain_created_idx').on(t.dataDomainId, t.requestedAt, t.id),
-    uniqueIndex('data_domain_query_approvals_pending_uniq')
-      .on(t.dataDomainId, t.runId, t.sqlHash)
-      .where(sql`${t.status} = 'pending'`),
-    inCheck('data_domain_query_approvals_status_check', t.status, dataDomainQueryApprovalStatusSchema.options),
+    idx('data_domain_query_approvals_domain_created_idx', [t.dataDomainId, t.requestedAt, t.id]),
+    uidx(
+      'data_domain_query_approvals_pending_uniq',
+      [t.dataDomainId, t.runId, t.sqlHash],
+      sql`${t.status} = 'pending'`,
+    ),
+    inCheck('data_domain_query_approvals_status_check', t.status, S.dataDomainQueryApprovalStatusSchema),
     check('data_domain_query_approvals_decision_check', sql`(${t.status} = 'pending') = (${t.decidedAt} is null)`),
   ],
 );
@@ -309,31 +248,26 @@ export const dataDomainEnrichmentProposals = pgTable(
   {
     id: idPk(),
     dataDomainId: fk('data_domain_id', (): AnyPgColumn => dataDomains.id),
-    sourceVersionId: text('source_version_id').notNull(),
-    status: enumCol('status', dataDomainEnrichmentStatusSchema.options).notNull().default('queued'),
-    instruction: text('instruction').notNull(),
+    ...txts('sourceVersionId instruction createdBy'),
+    status: enumDef('status', S.dataDomainEnrichmentStatusSchema, 'queued'),
     knowledgeBaseIds: jsonArr('knowledge_base_ids'),
-    summary: text('summary').notNull().default(''),
-    projectFiles: jsonb('project_files').$type<Record<string, string>>(),
-    error: text('error').notNull().default(''),
-    createdBy: text('created_by').notNull(),
+    ...txtDefs('summary error'),
+    projectFiles: jsonCol<Record<string, string>>('project_files'),
     ...timestamps(),
     decidedAt: ts('decided_at'),
     decidedByBusinessId: text('decided_by_business_id'),
   },
   (t) => [
-    index('data_domain_enrichment_proposals_domain_created_idx').on(t.dataDomainId, t.createdAt, t.id),
-    index('data_domain_enrichment_proposals_generating_updated_idx')
-      .on(t.updatedAt)
-      .where(sql`${t.status} = 'generating'`),
-    inCheck('data_domain_enrichment_proposals_status_check', t.status, dataDomainEnrichmentStatusSchema.options),
+    idx('data_domain_enrichment_proposals_domain_created_idx', [t.dataDomainId, t.createdAt, t.id]),
+    idx('data_domain_enrichment_proposals_generating_updated_idx', t.updatedAt, sql`${t.status} = 'generating'`),
+    inCheck('data_domain_enrichment_proposals_status_check', t.status, S.dataDomainEnrichmentStatusSchema),
     check(
       'data_domain_enrichment_proposals_ready_files_check',
       sql`${t.status} <> 'ready' or ${t.projectFiles} is not null`,
     ),
     check(
       'data_domain_enrichment_proposals_decision_check',
-      sql`(${t.status} in (${sqlList(dataDomainEnrichmentStatusSchema.extract(['approved', 'rejected']).options)})) = (${t.decidedAt} is not null)`,
+      sql`(${t.status} in (${sqlList(S.dataDomainEnrichmentStatusSchema.extract(['approved', 'rejected']).options)})) = (${t.decidedAt} is not null)`,
     ),
     foreignKey({
       columns: [t.sourceVersionId, t.dataDomainId],

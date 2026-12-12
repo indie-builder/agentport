@@ -53,10 +53,7 @@ export function PublicSharePage() {
   const titleName = share.isInvalid ? '链接无效或已撤销' : ready ? share.data.file.name : '共享文件';
 
   useEffect(() => {
-    const meta = Object.assign(document.createElement('meta'), {
-      name: 'referrer',
-      content: 'no-referrer',
-    });
+    const meta = Object.assign(document.createElement('meta'), { name: 'referrer', content: 'no-referrer' });
     document.head.append(meta);
     return () => meta.remove();
   }, []);

@@ -24,19 +24,15 @@ const refList = (raw: unknown) =>
 
 function itemLoc(it: Record<string, unknown>) {
   const first = recArr(it.prov)[0];
-  const b = isRecord(first?.bbox) ? first.bbox : undefined;
+  const b = K.rec(first?.bbox);
+  const pageNo = K.optNum(first?.page_no);
+  const selfRef = K.optStr(it.self_ref);
   const co = K.optStr(b?.coord_origin);
   const bbox =
     b && num(b.l) && num(b.t) && num(b.r) && num(b.b)
       ? { l: b.l, t: b.t, r: b.r, b: b.b, ...(co ? { coord_origin: co } : {}) }
       : undefined;
-  const pageNo = K.optNum(first?.page_no);
-  const selfRef = K.optStr(it.self_ref);
-  return {
-    ...(selfRef ? { ref: selfRef } : {}),
-    page: num(pageNo) ? pageNo : 'unknown',
-    ...(bbox ? { bbox } : {}),
-  };
+  return { ...(selfRef ? { ref: selfRef } : {}), page: num(pageNo) ? pageNo : 'unknown', ...(bbox ? { bbox } : {}) };
 }
 
 function orderedRefs(raw: Record<string, unknown>, includeUnref = true): string[] {
@@ -51,17 +47,20 @@ function orderedRefs(raw: Record<string, unknown>, includeUnref = true): string[
       else if (!g) refs.push(ref);
     }
   };
-  visit(isRecord(raw.body) ? refList(raw.body.children) : []);
+  visit(refList(K.rec(raw.body)?.children));
   if (!includeUnref) return refs;
   const seen = new Set(refs);
-  const [tl, tbl] = [recArr(raw.texts).length, recArr(raw.tables).length];
-  for (let i = 0; i < tl; i += 1) if (!seen.has(`#/texts/${i}`)) refs.push(`#/texts/${i}`);
-  for (let i = 0; i < tbl; i += 1) if (!seen.has(`#/tables/${i}`)) refs.push(`#/tables/${i}`);
+  for (const [k, len] of [
+    ['texts', recArr(raw.texts).length],
+    ['tables', recArr(raw.tables).length],
+  ] as const)
+    for (let i = 0; i < len; i += 1) if (!seen.has(`#/${k}/${i}`)) refs.push(`#/${k}/${i}`);
   return refs;
 }
 
 function doclingBlocks(raw: Record<string, unknown>): core.ParsedBlock[] {
-  const [texts, tables] = [recArr(raw.texts), recArr(raw.tables)];
+  const texts = recArr(raw.texts);
+  const tables = recArr(raw.tables);
   const blocks: core.ParsedBlock[] = [];
   const headings: string[] = [];
   let pending: Array<{ level: number; block: core.ParsedBlock }> = [];
@@ -74,7 +73,8 @@ function doclingBlocks(raw: Record<string, unknown>): core.ParsedBlock[] {
     const tm = /^#\/texts\/(\d+)$/.exec(ref);
     if (tm) {
       const it = texts[Number(tm[1])];
-      const [lbl, val] = [K.str(it?.label), K.str(it?.text).trim()];
+      const lbl = K.str(it?.label);
+      const val = K.str(it?.text).trim();
       if (!it || lbl === 'page_header' || lbl === 'page_footer' || !val) continue;
       if (lbl === 'section_header' || lbl === 'title') {
         const lv = lbl === 'title' ? 1 : Math.max(1, Math.min(6, K.optNum(it.level) ?? 1));
@@ -89,14 +89,13 @@ function doclingBlocks(raw: Record<string, unknown>): core.ParsedBlock[] {
       }
       pending = [];
       const cl = K.optStr(it.code_language);
-      const lang = cl && cl !== 'unknown' ? cl : '';
-      const content = lbl === 'code' ? `\`\`\`${lang}\n${val}\n\`\`\`` : val;
+      const content = lbl === 'code' ? `\`\`\`${cl && cl !== 'unknown' ? cl : ''}\n${val}\n\`\`\`` : val;
       blocks.push({ content, heading: core.emptyHeading(headings), locator: itemLoc(it) });
       continue;
     }
     const tblm = /^#\/tables\/(\d+)$/.exec(ref);
     const tbl = tblm ? tables[Number(tblm[1])] : undefined;
-    const data = isRecord(tbl?.data) ? tbl.data : undefined;
+    const data = K.rec(tbl?.data);
     const cells = recArr(data?.table_cells).flatMap((c) =>
       typeof c.text === 'string' && num(c.start_row_offset_idx) && num(c.start_col_offset_idx)
         ? [{ text: c.text, row: c.start_row_offset_idx, col: c.start_col_offset_idx }]
@@ -106,10 +105,7 @@ function doclingBlocks(raw: Record<string, unknown>): core.ParsedBlock[] {
     const rows = K.optNum(data?.num_rows) ?? Math.max(...cells.map((c) => c.row)) + 1;
     const cols = K.optNum(data?.num_cols) ?? Math.max(...cells.map((c) => c.col)) + 1;
     const grid = Array.from({ length: rows }, () => Array.from({ length: cols }, () => ''));
-    for (const c of cells) {
-      const row = grid[c.row];
-      if (row) row[c.col] = c.text;
-    }
+    for (const c of cells) if (grid[c.row]) (grid[c.row] as string[])[c.col] = c.text;
     const content = K.renderMarkdownTable(grid);
     if (!content) continue;
     pending = [];
@@ -160,31 +156,20 @@ function markdownDisplaySource(content: string, srcStart = 0) {
           const ent = content[at] === '&' ? /^&(?:#\d+|#x[\da-f]+|[a-z]+);/i.exec(content.slice(at)) : null;
           const p = ent ? fromMarkdown(ent[0]).children[0] : undefined;
           const t = p?.type === 'paragraph' ? p.children[0] : undefined;
-          if (ent && t?.type === 'text') {
-            dec = t.value;
-            at += ent[0].length;
-          } else at += 1;
+          if (ent && t?.type === 'text') [dec, at] = [t.value, at + ent[0].length];
+          else at += 1;
         }
         if (s === undefined || e === undefined || at > e || !val.startsWith(dec, i) || !dec) {
           for (let r = i; r < val.length; r += 1) rs.push({ start: null, end: null });
           break;
         }
         for (let p = 0; p < dec.length; p += 1)
-          rs.push({
-            start: p === 0 ? srcStart + from : null,
-            end: p === dec.length - 1 ? srcStart + at : null,
-          });
+          rs.push({ start: p === 0 ? srcStart + from : null, end: p === dec.length - 1 ? srcStart + at : null });
         i += dec.length;
       }
       append(val, node.type === 'inlineCode' ? [] : rs);
-    } else if (node.type === 'break') {
-      append('\n', [
-        {
-          start: s === undefined ? null : srcStart + s,
-          end: e === undefined ? null : srcStart + e,
-        },
-      ]);
-    }
+    } else if (node.type === 'break')
+      append('\n', [{ start: s === undefined ? null : srcStart + s, end: e === undefined ? null : srcStart + e }]);
     if (text.length > before && s !== undefined && e !== undefined) {
       if (ranges[before]) ranges[before].start = srcStart + s;
       const last = ranges.at(-1);
@@ -201,7 +186,6 @@ function markdownDisplaySource(content: string, srcStart = 0) {
 
 function fingerprint(content: string): string {
   if (core.isTableBlock(content)) {
-    const cell = (c: string) => norm(markdownDisplaySource(c).text);
     const rows = content
       .split('\n')
       .filter((l) => !core.isTableDelimiterLine(l))
@@ -210,14 +194,15 @@ function fingerprint(content: string): string {
           .trim()
           .replace(/^\||(?<!\\)\|$/g, '')
           .split(/(?<!\\)\|/)
-          .map(cell),
+          .map((c) => norm(markdownDisplaySource(c).text)),
       );
     return JSON.stringify(rows);
   }
   const lines = content.split('\n');
   const op = core.fenceStartMarker(lines[0] ?? '');
-  const fenced = op && lines.length > 1 && core.fenceCloser(op).test(lines.at(-1) ?? '');
-  return fenced ? norm(lines.slice(1, -1).join(' ')) : norm(content);
+  return op && lines.length > 1 && core.fenceCloser(op).test(lines.at(-1) ?? '')
+    ? norm(lines.slice(1, -1).join(' '))
+    : norm(content);
 }
 
 function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: string[]) {
@@ -270,9 +255,8 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
             break;
           }
         }
-      } else if (!r.claims.length && fingerprint(r.content) === fingerprint(b.content)) {
+      } else if (!r.claims.length && fingerprint(r.content) === fingerprint(b.content))
         range = { start: r.start, end: r.end };
-      }
       if (!range) continue;
       r.claims.push({ ...range, locator: b.locator });
       if (typeof b.locator.ref === 'string') matches.set(b.locator.ref, range);
@@ -293,17 +277,8 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
     const raw = md.slice(s, e);
     const [from, to] = [s + raw.length - raw.trimStart().length, s + raw.trimEnd().length];
     if (from >= to) return;
-    const locator = {
-      ...meta,
-      startOffset: from,
-      endOffset: to,
-      line: core.lineAtOffset(lineStarts, from),
-    };
-    anchored.push({
-      content: md.slice(from, to).replace(/\r\n?/g, '\n'),
-      heading: r.heading,
-      locator,
-    });
+    const locator = { ...meta, startOffset: from, endOffset: to, line: core.lineAtOffset(lineStarts, from) };
+    anchored.push({ content: md.slice(from, to).replace(/\r\n?/g, '\n'), heading: r.heading, locator });
     if (num(meta.page)) pageMap.push({ page: meta.page, startOffset: from, endOffset: to });
   };
   for (const r of regions) {
@@ -329,14 +304,21 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
       between.set(after, list);
     } else trailing.push(b);
   }
-  const out = [
-    ...anchored.flatMap((b) => [...(typeof b.locator.ref === 'string' ? (between.get(b.locator.ref) ?? []) : []), b]),
-    ...trailing,
-  ];
-  return { blocks: out, pageMap };
+  const placed = anchored.flatMap((b) => [
+    ...(typeof b.locator.ref === 'string' ? (between.get(b.locator.ref) ?? []) : []),
+    b,
+  ]);
+  return { blocks: [...placed, ...trailing], pageMap };
 }
 
-export async function parseWithDocling(input: {
+export async function parseWithDocling({
+  bytes,
+  filename,
+  mimeType,
+  parserUrl,
+  parserKey,
+  signal,
+}: {
   bytes: Uint8Array;
   filename: string;
   mimeType: string;
@@ -344,26 +326,24 @@ export async function parseWithDocling(input: {
   parserKey?: string;
   signal?: AbortSignal;
 }): Promise<core.ParsedDocument> {
-  const endpoint = `${input.parserUrl.replace(/\/+$/, '')}/v1/convert/file`;
+  const endpoint = `${K.trimSlash(parserUrl)}/v1/convert/file`;
   const form = new FormData();
-  form.append('files', new Blob([input.bytes], { type: input.mimeType }), input.filename);
+  form.append('files', new Blob([bytes], { type: mimeType }), filename);
   const fields =
     'to_formats=md,to_formats=json,do_ocr=true,do_table_structure=true,target_type=inbody,image_export_mode=embedded,include_images=true';
   for (const p of fields.split(',')) form.append(...(p.split('=') as [string, string]));
   const timeout = AbortSignal.timeout(DOCLING_TIMEOUT_MS);
   let res: Response;
   try {
-    const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
-    const headers = input.parserKey ? { 'X-Api-Key': input.parserKey } : undefined;
     res = await fetch(endpoint, {
       method: 'POST',
       body: form,
       redirect: 'manual',
-      signal,
-      ...(headers ? { headers } : {}),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      ...(parserKey ? { headers: { 'X-Api-Key': parserKey } } : {}),
     });
   } catch (err) {
-    if (input.signal?.aborted) throw pErr('aborted', 'Docling 解析已取消');
+    if (signal?.aborted) throw pErr('aborted', 'Docling 解析已取消');
     if (timeout.aborted) throw pErr('upstream_http', `Docling 超过 ${DOCLING_TIMEOUT_MS}ms 未响应`);
     throw pErr('upstream_http', `请求 Docling 失败: ${errorText(err)}`);
   }
@@ -384,30 +364,29 @@ export async function parseWithDocling(input: {
     .map((e) => K.str(e.error_message))
     .filter(Boolean)
     .join('; ');
-  const suffix = detail ? `: ${detail}` : '';
   if (raw.status in STATUS_ERR) {
     const [code, msg] = STATUS_ERR[raw.status as keyof typeof STATUS_ERR];
-    throw pErr(code, `${msg}${suffix}`);
+    throw pErr(code, `${msg}${detail ? `: ${detail}` : ''}`);
   }
   if (raw.status !== 'success') throw pErr('invalid_response', `Docling 响应状态未知: ${raw.status}`);
 
-  const doc = isRecord(raw.document) ? raw.document : undefined;
+  const doc = K.rec(raw.document);
   if (!doc?.json_content) throw pErr('invalid_response', 'Docling 成功响应缺少 document.json_content');
   if (!isRecord(doc.json_content)) throw pErr('invalid_response', 'Docling json_content 无效');
   const json = doc.json_content;
   const embedded: Array<{ image: core.ParsedImage; payload: string }> = [];
   for (const [i, pic] of recArr(json.pictures).entries()) {
-    const img = isRecord(pic.image) ? pic.image : undefined;
+    const img = K.rec(pic.image);
     const m = DATA_URI.exec(K.str(img?.uri));
     const page = K.optNum(recArr(pic.prov)[0]?.page_no);
     if (!m || !num(page)) continue;
     const payload = m[2] ?? '';
-    const bytes = Buffer.from(payload, 'base64');
-    if (!bytes.length) continue;
-    const mimeType = m[1] ?? K.optStr(img?.mimetype) ?? 'application/octet-stream';
-    const ext = mimeType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'bin';
+    const imgBytes = Buffer.from(payload, 'base64');
+    if (!imgBytes.length) continue;
+    const imgMime = m[1] ?? K.optStr(img?.mimetype) ?? 'application/octet-stream';
+    const ext = imgMime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'bin';
     embedded.push({
-      image: { name: `image-${i + 1}.${ext}`, data: bytes, mimeType, page },
+      image: { name: `image-${i + 1}.${ext}`, data: imgBytes, mimeType: imgMime, page },
       payload: payload.replace(/\s+/g, ''),
     });
   }
@@ -428,18 +407,9 @@ export async function parseWithDocling(input: {
       const [s, e] = [cur, cur + b.content.length];
       cur = e + 2;
       if (num(b.locator.page)) pageMap.push({ page: b.locator.page, startOffset: s, endOffset: e });
-      return {
-        ...b,
-        locator: {
-          ...b.locator,
-          startOffset: s,
-          endOffset: e,
-          line: core.lineAtOffset(lineStarts, s),
-        },
-      };
+      return { ...b, locator: { ...b.locator, startOffset: s, endOffset: e, line: core.lineAtOffset(lineStarts, s) } };
     });
     return { markdown: finalMd, blocks: located, images, pageMap };
   }
-  const anchored = anchorParsedBlocks(blocks, markdown, orderedRefs(json, false));
-  return { markdown, blocks: anchored.blocks, images, pageMap: anchored.pageMap };
+  return { markdown, images, ...anchorParsedBlocks(blocks, markdown, orderedRefs(json, false)) };
 }

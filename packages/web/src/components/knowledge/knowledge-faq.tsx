@@ -17,29 +17,45 @@ import {
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 import { ConfirmDialog } from '../confirm-dialog.js';
+import { CursorListFooter } from '../cursor-list-footer.js';
 import { FilterSelect } from '../filter-select.js';
 import { PageSection, PageToolbar } from '../page.js';
 import { SearchInput } from '../search-input.js';
+import { EmptyState, ErrorState, LoadingState, mkChip } from '../states.js';
 import { StatusBadge } from '../status-badge.js';
 import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
-import { FaqDialog, FaqHistoryDialog, FaqPublishDialog } from './knowledge-faq-dialogs.js';
-import { FaqImportDialog } from './knowledge-faq-import.js';
-import { FaqRetrievalControls, KnowledgeSearchResults } from './knowledge-search.js';
 import {
   BatchBar,
   documentStatusLabel,
   InlineSwitch,
   NumericStepField,
   parseKnowledgeDocumentStatusFilter,
-  QueryView,
-  SimpleSelect,
   toastMut,
   treeFolders,
   useSelection,
-} from './knowledge-shared.js';
+} from './knowledge-common.js';
+import { FaqDialog, FaqHistoryDialog, FaqPublishDialog } from './knowledge-faq-dialogs.js';
+import { FaqImportDialog } from './knowledge-faq-import.js';
+import { FaqRetrievalControls, KnowledgeSearchResults } from './knowledge-search.js';
 
 const FAQ_BATCH_LIMIT = 100;
+const STATUS_OPTS = [
+  { value: 'all', label: '全部状态' },
+  { value: 'ready', label: '可召回' },
+  { value: 'pending', label: '未发布草稿' },
+  { value: 'disabled', label: '已停用' },
+] as const;
+const REC_OPTS = [
+  { value: 'all', label: '全部推荐状态' },
+  { value: 'true', label: '推荐' },
+  { value: 'false', label: '不推荐' },
+] as const;
+const EXPORT_OPTS = [
+  { value: 'published', label: '已发布' },
+  { value: 'draft', label: '草稿' },
+] as const;
+
 const faqStatus = (i: KnowledgeFaqSummary) =>
   i.status === 'failed' || i.status === 'processing' || i.status === 'disabled'
     ? i.status
@@ -126,28 +142,19 @@ export function FaqTab({
               const v = parseKnowledgeDocumentStatusFilter(n);
               if (v) setStatus(v);
             }}
-            options={[
-              { value: 'all', label: '全部状态' },
-              { value: 'ready', label: '可召回' },
-              { value: 'pending', label: '未发布草稿' },
-              { value: 'disabled', label: '已停用' },
-            ]}
+            options={STATUS_OPTS}
             className="w-36"
           />
           <FilterSelect
             label="按推荐筛选"
             value={recommended}
             onValueChange={setRecommended}
-            options={[
-              { value: 'all', label: '全部推荐状态' },
-              { value: 'true', label: '推荐' },
-              { value: 'false', label: '不推荐' },
-            ]}
+            options={REC_OPTS}
             className="w-36"
           />
           {(folders.data?.length ?? 0) > 0 && (
-            <SimpleSelect
-              ariaLabel="按 FAQ 目录筛选"
+            <FilterSelect
+              label="按 FAQ 目录筛选"
               value={folder}
               onValueChange={setFolder}
               className="w-36"
@@ -176,15 +183,12 @@ export function FaqTab({
           )}
           {caps.export && (
             <>
-              <SimpleSelect
-                ariaLabel="导出 FAQ 版本"
+              <FilterSelect
+                label="导出 FAQ 版本"
                 value={exportVersion}
                 onValueChange={(v) => (v === 'published' || v === 'draft') && setExportVersion(v)}
                 className="w-28"
-                options={[
-                  { value: 'published', label: '已发布' },
-                  { value: 'draft', label: '草稿' },
-                ]}
+                options={EXPORT_OPTS}
               />
               {(['json', 'csv'] as const).map((fmt) => (
                 <Button
@@ -195,10 +199,7 @@ export function FaqTab({
                   onClick={() =>
                     exporter.mutate(
                       { baseId, format: fmt, version: exportVersion },
-                      {
-                        onSuccess: (b) => downloadBlob(b, `faqs-${exportVersion}.${fmt}`),
-                        onError: toastError,
-                      },
+                      { onSuccess: (b) => downloadBlob(b, `faqs-${exportVersion}.${fmt}`), onError: toastError },
                     )
                   }
                 >
@@ -221,16 +222,8 @@ export function FaqTab({
           count={sel.selected.length}
           onClear={sel.clear}
           actions={[
-            {
-              label: '启用',
-              disabled: batch.isPending,
-              onClick: () => void runBatch('enable', 'FAQ 已批量启用'),
-            },
-            {
-              label: '停用',
-              disabled: batch.isPending,
-              onClick: () => void runBatch('disable', 'FAQ 已批量停用'),
-            },
+            { label: '启用', disabled: batch.isPending, onClick: () => void runBatch('enable', 'FAQ 已批量启用') },
+            { label: '停用', disabled: batch.isPending, onClick: () => void runBatch('disable', 'FAQ 已批量停用') },
             {
               label: '删除',
               variant: 'destructive',
@@ -241,44 +234,48 @@ export function FaqTab({
         />
       )}
 
-      <QueryView
-        pending={faqs.isPending}
-        error={faqs.isError ? faqs.error : null}
-        onRetry={() => void faqs.refetch()}
-        rows={4}
-        empty={faqs.isSuccess && items.length === 0}
-        emptyProps={
-          settled === ''
-            ? {
-                variant: 'stage',
-                scale: 'section',
-                icon: <MessageCircleQuestion aria-hidden="true" />,
-                title: '整理高频问答 FAQ',
-                description: '新建或导入 FAQ，发布后可被专家精准召回。',
-                action: caps.content ? (
-                  <Button onClick={() => setModal({ kind: 'create' })}>
-                    <Plus data-icon="inline-start" aria-hidden="true" /> 新建 FAQ
-                  </Button>
-                ) : undefined,
-                footer: caps.content ? undefined : '当前账户没有维护 FAQ 的权限。',
-              }
-            : {
-                variant: 'filter',
-                scale: 'section',
-                title: '没有匹配的 FAQ',
-                activeFilters: [{ key: 'q', label: '关键词', value: settled, onRemove: () => setQuery('') }],
-                action: (
-                  <Button variant="outline" size="sm" onClick={() => setQuery('')}>
-                    清除搜索
-                  </Button>
-                ),
-              }
-        }
-      >
+      {faqs.isPending ? (
+        <LoadingState rows={4} />
+      ) : faqs.isError ? (
+        <ErrorState error={faqs.error} onRetry={() => void faqs.refetch()} />
+      ) : !items.length ? (
+        settled === '' ? (
+          <EmptyState
+            variant="stage"
+            scale="section"
+            icon={<MessageCircleQuestion aria-hidden="true" />}
+            title="整理高频问答 FAQ"
+            description="新建或导入 FAQ，发布后可被专家精准召回。"
+            {...(caps.content
+              ? {
+                  action: (
+                    <Button onClick={() => setModal({ kind: 'create' })}>
+                      <Plus data-icon="inline-start" aria-hidden="true" /> 新建 FAQ
+                    </Button>
+                  ),
+                }
+              : { footer: '当前账户没有维护 FAQ 的权限。' })}
+          />
+        ) : (
+          <EmptyState
+            variant="filter"
+            scale="section"
+            title="没有匹配的 FAQ"
+            activeFilters={mkChip('q', '关键词', settled, () => setQuery(''))}
+            action={
+              <Button variant="outline" size="sm" onClick={() => setQuery('')}>
+                清除搜索
+              </Button>
+            }
+          />
+        )
+      ) : (
         <ul className="flex flex-col">
           {items.map((it) => {
             const st = faqStatusMeta[faqStatus(it)];
+            const title = it.faq?.question ?? it.title;
             const locked = it.disabledReason !== null && it.disabledReason !== 'manual';
+            const disabled = it.status === 'disabled';
             return (
               <li key={it.id} className="flex flex-col gap-1 border-b py-3 last:border-b-0">
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -287,10 +284,10 @@ export function FaqTab({
                       className="self-center"
                       checked={sel.ids.has(it.id)}
                       onCheckedChange={() => sel.toggle(it.id)}
-                      aria-label={`选择 ${it.faq?.question ?? it.title}`}
+                      aria-label={`选择 ${title}`}
                     />
                   )}
-                  <span className="min-w-0 truncate text-sm font-medium text-fg">{it.faq?.question ?? it.title}</span>
+                  <span className="min-w-0 truncate text-sm font-medium text-fg">{title}</span>
                   <StatusBadge tone={st.tone}>{st.label}</StatusBadge>
                   {it.faq && it.faq.answers.length > 1 && (
                     <span className="text-xs text-muted-foreground">{it.faq.answers.length} 个答案</span>
@@ -341,12 +338,12 @@ export function FaqTab({
                         title={locked ? '来源失效导致的停用需先恢复来源' : undefined}
                         onClick={() =>
                           setStatusMut.mutate(
-                            { documentId: it.id, enabled: it.status === 'disabled' },
-                            toastMut(it.status === 'disabled' ? 'FAQ 已启用' : 'FAQ 已停用'),
+                            { documentId: it.id, enabled: disabled },
+                            toastMut(disabled ? 'FAQ 已启用' : 'FAQ 已停用'),
                           )
                         }
                       >
-                        {it.status === 'disabled' ? '启用' : '停用'}
+                        {disabled ? '启用' : '停用'}
                       </Button>
                       <Button
                         variant="destructive"
@@ -363,19 +360,8 @@ export function FaqTab({
             );
           })}
         </ul>
-      </QueryView>
-      {faqs.hasNextPage && (
-        <Button
-          variant="outline"
-          size="sm"
-          className="self-start"
-          disabled={faqs.isFetchingNextPage}
-          aria-busy={faqs.isFetchingNextPage}
-          onClick={() => void faqs.fetchNextPage()}
-        >
-          {faqs.isFetchingNextPage ? '加载中…' : '加载更多 FAQ'}
-        </Button>
       )}
+      <CursorListFooter query={faqs} label=" FAQ" className="justify-start" />
       {caps.execute && <FaqTest baseId={baseId} />}
       {(modal?.kind === 'create' || modal?.kind === 'edit') && (
         <FaqDialog
@@ -474,14 +460,13 @@ function FaqTest({ baseId }: { baseId: string }) {
           <Search data-icon="inline-start" aria-hidden="true" /> 测试
         </Button>
       </form>
-      <QueryView
-        pending={term !== '' && result.isPending}
-        error={term !== '' && result.isError ? result.error : null}
-        onRetry={() => void result.refetch()}
-        rows={2}
-      >
-        {result.data && <KnowledgeSearchResults result={result.data} emptyTitle="没有命中 FAQ" />}
-      </QueryView>
+      {term !== '' && result.isPending ? (
+        <LoadingState rows={2} />
+      ) : term !== '' && result.isError ? (
+        <ErrorState error={result.error} onRetry={() => void result.refetch()} />
+      ) : (
+        result.data && <KnowledgeSearchResults result={result.data} emptyTitle="没有命中 FAQ" />
+      )}
     </PageSection>
   );
 }

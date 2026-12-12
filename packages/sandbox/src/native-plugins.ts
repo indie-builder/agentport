@@ -5,21 +5,13 @@ import { join, sep } from 'node:path';
 import * as S from '@agentport/shared';
 import * as Bun from 'bun';
 
-import { isEntry, readTask } from './ndjson.js';
+import { isEntry, readTask, writeJson } from './ndjson.js';
 
 const TMP_DIR = (Bun.env.TMPDIR || '/tmp').replace(/\/+$/, '');
-const require = createRequire(import.meta.url);
 const sanitize = (msg: string) => msg.replace(/\s+/g, ' ').trim().slice(0, 500);
-class ActionFailure extends Error {
-  constructor(
-    readonly phase: string,
-    msg: string,
-  ) {
-    super(sanitize(msg));
-  }
-}
+class ActionFailure extends Error {}
 const fail = (phase: string, msg: string): never => {
-  throw new ActionFailure(phase, msg);
+  throw new ActionFailure(`${phase}失败：${sanitize(msg)}`);
 };
 const parseJson = (text: string, phase: string, msg: string): unknown => {
   try {
@@ -30,7 +22,7 @@ const parseJson = (text: string, phase: string, msg: string): unknown => {
 };
 
 export function resolveNativeCli(): string {
-  const fromSdk = createRequire(require.resolve('@anthropic-ai/claude-agent-sdk'));
+  const fromSdk = createRequire(createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk'));
   const base = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
   const rep = process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined;
   const musl = process.platform === 'linux' && rep?.header?.glibcVersionRuntime === undefined;
@@ -44,7 +36,6 @@ export function resolveNativeCli(): string {
   return fail('启动', `沙盒缺少 ${process.platform}-${process.arch} 的官方 CLI 依赖`);
 }
 
-type Opts = { cliPath?: string; cacheRoot?: string };
 type Paths = { cliPath: string; configDir: string; pluginCacheDir: string };
 
 async function runCli(p: Paths, args: string[]) {
@@ -61,17 +52,18 @@ async function runCli(p: Paths, args: string[]) {
       DISABLE_AUTOUPDATER: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     };
-    let proc: Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
-    try {
-      proc = Bun.spawn([p.cliPath, ...args], {
-        cwd,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        maxBuffer: 8 * 1024 * 1024,
-      });
-    } catch (err) {
-      return fail('执行 CLI', S.errorText(err));
-    }
+    const proc = (() => {
+      try {
+        return Bun.spawn([p.cliPath, ...args], {
+          cwd,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          maxBuffer: 8 * 1024 * 1024,
+        });
+      } catch (err) {
+        return fail('执行 CLI', S.errorText(err));
+      }
+    })();
     const [stdout, stderr, code] = await Promise.all([
       new Response(proc.stdout).text().catch(() => ''),
       new Response(proc.stderr).text().catch(() => ''),
@@ -95,10 +87,8 @@ async function listRaw(p: Paths) {
     if (typeof id === 'string' && id.endsWith('@builtin') && installPath === undefined) return [];
     if (typeof id !== 'string' || typeof installPath !== 'string')
       return fail('列表', '插件条目缺少 id 或 installPath');
-    const parsed = S.nativeInstalledPluginSchema.safeParse({
-      pluginId: id,
-      version: typeof version === 'string' ? version : '',
-    });
+    const ver = typeof version === 'string' ? version : '';
+    const parsed = S.nativeInstalledPluginSchema.safeParse({ pluginId: id, version: ver });
     return parsed.success ? [{ ...parsed.data, installPath }] : fail('列表', `插件标识无效：${id}`);
   });
 }
@@ -116,8 +106,7 @@ async function snapshotPlugin(cacheDir: string, installPath: string): Promise<S.
     const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (entry.name === '.git' || entry.name === '.orphaned_at') continue;
-      const abs = join(dir, entry.name);
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const [abs, rel] = [join(dir, entry.name), prefix ? `${prefix}/${entry.name}` : entry.name];
       const info = await lstat(abs);
       if (info.isSymbolicLink()) rf(`插件包含符号链接：${rel}`);
       if (entry.name === 'node_modules') rf(`插件包含 node_modules，文本快照不支持：${rel}`);
@@ -128,23 +117,18 @@ async function snapshotPlugin(cacheDir: string, installPath: string): Promise<S.
       if (!info.isFile()) rf(`插件包含非普通文件：${rel}`);
       if (files.length >= S.AGENT_PACKAGE_MAX_ENTRIES) rf(`插件文件数超过 ${S.AGENT_PACKAGE_MAX_ENTRIES} 个`);
       const buf = await Bun.file(abs).bytes();
-      totalBytes += buf.byteLength;
-      if (totalBytes > S.AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES)
+      if ((totalBytes += buf.byteLength) > S.AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES)
         rf(`插件文件总大小超过 ${S.AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES} 字节`);
-      let content: string;
+      let content = '';
       try {
         content = dec.decode(buf);
       } catch {
-        return rf(`插件文件不是有效 UTF-8 文本：${rel}`);
+        rf(`插件文件不是有效 UTF-8 文本：${rel}`);
       }
       if (content.includes('\0')) rf(`插件文件是二进制：${rel}`);
       if (content.length > S.PLUGIN_FILE_MAX_CODE_UNITS)
         rf(`插件文件超过 ${S.PLUGIN_FILE_MAX_CODE_UNITS} 字符：${rel}`);
-      const parsed = S.pluginFileInputSchema.safeParse({
-        path: rel,
-        content,
-        executable: (info.mode & 0o111) !== 0,
-      });
+      const parsed = S.pluginFileInputSchema.safeParse({ path: rel, content, executable: (info.mode & 0o111) !== 0 });
       if (!parsed.success) return rf(`插件路径或内容不合法：${rel}`);
       files.push(parsed.data);
     }
@@ -153,34 +137,25 @@ async function snapshotPlugin(cacheDir: string, installPath: string): Promise<S.
   return files;
 }
 
-export async function runNativePluginAction(
-  action: S.NativePluginAction,
-  opts: Opts = {},
-): Promise<S.NativePluginOutput> {
+export async function runNativePluginAction(action: S.NativePluginAction): Promise<S.NativePluginOutput> {
   try {
-    const root = opts.cacheRoot ?? S.PLUGIN_CACHE_CONTAINER_DIR;
+    const root = S.PLUGIN_CACHE_CONTAINER_DIR;
     const p: Paths = {
-      cliPath: opts.cliPath ?? resolveNativeCli(),
+      cliPath: resolveNativeCli(),
       configDir: join(root, 'config'),
       pluginCacheDir: join(root, 'plugins'),
     };
     if (action.action === 'list') {
-      const map = new Map((await listRaw(p)).map((e) => [e.pluginId, e]));
-      const installed = [...map.values()].map(({ pluginId, version }) => ({ pluginId, version }));
-      return { ok: true, installed };
+      const uniq = new Map((await listRaw(p)).map((e) => [e.pluginId, { pluginId: e.pluginId, version: e.version }]));
+      return { ok: true, installed: [...uniq.values()] };
     }
+    const phase = action.action === 'install' ? '安装' : '读取';
     let pluginId: string;
-    let phase = '读取';
     if (action.action === 'install') {
-      phase = '安装';
-      const args = ['plugin', 'install', action.plugin, '--marketplace', action.marketplace];
-      args.push('--scope', 'user', '--json');
+      const { plugin, marketplace } = action;
+      const args = ['plugin', 'install', plugin, '--marketplace', marketplace, '--scope', 'user', '--json'];
       const res = await runCli(p, args);
-      const line = res.stdout
-        .trim()
-        .split('\n')
-        .filter((v) => v.trim())
-        .at(-1);
+      const line = res.stdout.split('\n').findLast((v) => v.trim());
       const raw = line === undefined ? null : parseJson(line, '安装', 'CLI 安装结果不是合法 JSON');
       if (typeof raw !== 'object' || raw === null) return fail('安装', 'CLI 安装结果格式无效');
       const { outcome, pluginId: pid, message, failureCode, shownCommand } = raw as Record<string, unknown>;
@@ -199,25 +174,16 @@ export async function runNativePluginAction(
     const files = await snapshotPlugin(p.pluginCacheDir, entry.installPath);
     return { ok: true, plugin: { pluginId: entry.pluginId, version: entry.version }, files };
   } catch (err) {
-    return err instanceof ActionFailure
-      ? { ok: false, error: `${err.phase}失败：${err.message}` }
-      : { ok: false, error: `执行失败：${sanitize(S.errorText(err))}` };
+    const error = err instanceof ActionFailure ? err.message : `执行失败：${sanitize(S.errorText(err))}`;
+    return { ok: false, error };
   }
 }
 
-export const listNativePlugins = (o?: Opts) => runNativePluginAction({ action: 'list' }, o);
-export const readPlugin = (pluginId: string, o?: Opts) => runNativePluginAction({ action: 'read', pluginId }, o);
-export const installPlugin = (i: { marketplace: string; plugin: string }, o?: Opts) =>
-  runNativePluginAction({ action: 'install', ...i }, o);
-
 if (isEntry(import.meta.url)) {
-  let output: S.NativePluginOutput;
   try {
-    const parsed = S.nativePluginActionSchema.safeParse(await readTask('native plugin task'));
-    if (!parsed.success) throw new Error('原生插件任务格式无效');
-    output = await runNativePluginAction(parsed.data);
+    const act = await readTask('native plugin task', S.nativePluginActionSchema, '原生插件任务格式无效');
+    writeJson(await runNativePluginAction(act));
   } catch (err) {
-    output = { ok: false, error: `任务失败：${sanitize(S.errorText(err))}` };
+    writeJson({ ok: false, error: `任务失败：${sanitize(S.errorText(err))}` });
   }
-  process.stdout.write(`${JSON.stringify(output)}\n`);
 }

@@ -10,35 +10,30 @@ export const DropdownMenuRadioGroup = P.MenuRadioGroup;
 export const DropdownMenuTrigger = P.MenuTrigger;
 export const DropdownMenuSeparator = styled(P.MenuSeparator, '-mx-1 my-1 h-px bg-border');
 
-export function DropdownMenuContent<Payload = unknown>({
+export const DropdownMenuContent = <Payload = unknown,>({
   align = 'start',
   alignOffset = 0,
   side = 'bottom',
   sideOffset = 4,
   className,
   ...props
-}: ComponentProps<typeof P.MenuContent<Payload>>) {
-  return (
-    <P.MenuContent<Payload>
-      {...{ align, alignOffset, side, sideOffset }}
-      className={mergeClassName(
-        'max-h-(--available-height) min-w-32 max-w-(--available-width) overflow-x-hidden overflow-y-auto overscroll-contain rounded-popover bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-line cds-overlay-enter outline-none',
-        className,
-      )}
-      {...props}
-    />
-  );
-}
+}: ComponentProps<typeof P.MenuContent<Payload>>) => (
+  <P.MenuContent<Payload>
+    {...{ align, alignOffset, side, sideOffset }}
+    className={mergeClassName(
+      'max-h-(--available-height) min-w-32 max-w-(--available-width) overflow-x-hidden overflow-y-auto overscroll-contain rounded-popover bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-line cds-overlay-enter outline-none',
+      className,
+    )}
+    {...props}
+  />
+);
 
 export const DropdownMenuItem = ({
   className,
   inset,
   variant = 'default',
   ...props
-}: ComponentProps<typeof P.MenuItem> & {
-  inset?: boolean;
-  variant?: 'default' | 'destructive';
-}) => (
+}: ComponentProps<typeof P.MenuItem> & { inset?: boolean; variant?: 'default' | 'destructive' }) => (
   <P.MenuItem
     data-inset={inset}
     destructive={variant === 'destructive'}

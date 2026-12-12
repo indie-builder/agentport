@@ -1,8 +1,7 @@
-import { AppError, ASR_PROFILE_INVALID_MESSAGE, diffLines } from '@agentport/core';
+import { ASR_PROFILE_INVALID_MESSAGE, diffLines, fail } from '@agentport/core';
 import {
   ADMIN_PAGE_LIMIT_MAX,
   KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS,
-  type KnowledgeBaseSettings,
   PAGE_LIMIT_DEFAULT,
   type ResourceAccessFilter,
 } from '@agentport/shared';
@@ -32,42 +31,33 @@ const {
   knowledgeWikiVersions: kwv,
 } = S;
 
-export type KnowledgeBaseRow = typeof kb.$inferSelect;
-export type KnowledgeFolderRow = typeof kf.$inferSelect;
-export type KnowledgeTagRow = typeof kt.$inferSelect;
-export type KnowledgeDocumentRow = typeof kd.$inferSelect;
-export type KnowledgeVersionRow = typeof S.knowledgeDocumentVersions.$inferSelect;
-export type KnowledgeChunkRow = typeof kc.$inferSelect;
-export type KnowledgeJobRow = typeof S.knowledgeJobs.$inferSelect;
-export type KnowledgeSourceRow = typeof ks.$inferSelect;
-export type KnowledgeSourceRangeRow = typeof ksr.$inferSelect;
-export type KnowledgeSyncRunRow = typeof S.knowledgeSyncRuns.$inferSelect;
-export type KnowledgeSyncItemRow = typeof S.knowledgeSyncItems.$inferSelect;
-export type KnowledgeWikiPageRow = typeof kwp.$inferSelect;
-export type KnowledgeWikiVersionRow = typeof kwv.$inferSelect;
-export type KnowledgeModelProfileRow = typeof kmp.$inferSelect;
+const bases = C.entityCrud(kb);
+const folders = C.childCrud(kf, kf.baseId, [asc(kf.id)]);
+const tags = C.childCrud(kt, kt.baseId, [asc(kt.name)]);
+const wikiPages = C.childCrud(kwp, kwp.baseId);
+const wikiVers = C.childCrud(kwv, kwv.pageId);
+
+type BaseRow = typeof kb.$inferSelect;
+type DocRow = typeof kd.$inferSelect;
+type JobStatus = (typeof S.knowledgeJobs.$inferSelect)['status'];
+type RangeRow = typeof ksr.$inferSelect;
+type WikiPageRow = typeof kwp.$inferSelect;
+type WikiVerRow = typeof kwv.$inferSelect;
+type WikiStructure = C.PatchOf<{ title: string; slug: string; parentId: string | null; position: number }>;
 
 export type SourceReadSnapshot = {
   sourceId: string;
   baseId: string;
-  type: KnowledgeSourceRow['type'];
+  type: (typeof ks.$inferSelect)['type'];
   config: Record<string, unknown>;
   secretsEncrypted: string | null;
-  ranges: Array<Pick<KnowledgeSourceRangeRow, 'id' | 'kind' | 'externalId' | 'ref' | 'paths' | 'enabled'>>;
+  ranges: Array<Pick<RangeRow, 'id' | 'kind' | 'externalId' | 'ref' | 'paths' | 'enabled'>>;
 };
 export type SourceDocumentPatch = Pick<
-  KnowledgeDocumentRow,
+  DocRow,
   'title' | 'sourceUrl' | 'sourcePath' | 'mimeType' | 'sizeBytes' | 'metadata'
 >;
-export type Page<T> = C.CursorPage<T>;
 export type PageOptions = { cursor?: string | null; limit?: number };
-
-export const INSERT_CHUNK = 500;
-export const clampDocumentTitle = (title: string) =>
-  Array.from(title).slice(0, KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS).join('');
-export const pageLimit = (o: PageOptions) => Math.min(Math.max(o.limit ?? PAGE_LIMIT_DEFAULT, 1), ADMIN_PAGE_LIMIT_MAX);
-const toDate = (v: Date | string) => (v instanceof Date ? v : new Date(v));
-
 export type KnowledgeAuditEntry = {
   actor: string;
   action: string;
@@ -76,31 +66,53 @@ export type KnowledgeAuditEntry = {
   requestId?: string | undefined;
 };
 
-export const auditInTx = (tx: Transaction, entry?: KnowledgeAuditEntry) =>
-  entry
-    ? writeAuditInTx(tx, {
-        actor: entry.actor,
-        action: entry.action,
-        ...(entry.target === undefined ? {} : { target: entry.target }),
-        ...(entry.input === undefined ? {} : { input: entry.input }),
-        status: 'ok',
-        ...(entry.requestId === undefined ? {} : { requestId: entry.requestId }),
-      })
-    : Promise.resolve();
+export const clampDocumentTitle = (title: string) =>
+  Array.from(title).slice(0, KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS).join('');
+export const pageLimit = (o: PageOptions = {}) =>
+  Math.min(Math.max(o.limit ?? PAGE_LIMIT_DEFAULT, 1), ADMIN_PAGE_LIMIT_MAX);
+export const pageOpts = (o: PageOptions = {}) => ({ cursor: o.cursor, limit: pageLimit(o) });
+export const toDate = (v: Date | string) => (v instanceof Date ? v : new Date(v));
 
-export const runWithAudit = <T>(
+export function auditInTx(tx: Transaction, entry?: KnowledgeAuditEntry, target?: string, defaultInput?: unknown) {
+  if (!entry) return Promise.resolve();
+  const [t, inp] = [entry.target ?? target, entry.input ?? defaultInput];
+  return writeAuditInTx(tx, {
+    actor: entry.actor,
+    action: entry.action,
+    status: 'ok',
+    ...(t !== undefined && { target: t }),
+    ...(inp !== undefined && { input: inp }),
+    ...(entry.requestId !== undefined && { requestId: entry.requestId }),
+  });
+}
+
+const audited = <T>(
   db: DbHandle,
   audit: KnowledgeAuditEntry | undefined,
   fn: (h: DbHandle) => Promise<T>,
-  entryOf?: (res: T) => KnowledgeAuditEntry | undefined,
+  targetOf: (res: T) => string | false | undefined,
 ): Promise<T> =>
   audit
     ? db.transaction(async (tx) => {
         const res = await fn(tx);
-        await auditInTx(tx, entryOf ? entryOf(res) : audit);
+        const t = targetOf(res);
+        if (t !== false) await auditInTx(tx, audit, t);
         return res;
       })
     : fn(db);
+
+export const auditedRow = <T extends { id: string } | null>(
+  db: DbHandle,
+  audit: KnowledgeAuditEntry | undefined,
+  fn: (h: DbHandle) => Promise<T>,
+) => audited(db, audit, fn, (r) => r?.id ?? false);
+
+export const auditedDel = (
+  db: DbHandle,
+  audit: KnowledgeAuditEntry | undefined,
+  id: string,
+  fn: (h: DbHandle) => Promise<boolean>,
+) => audited(db, audit, fn, (ok) => (ok ? id : false));
 
 export const rangeCoversPathSql = (sourcePath: SQL, paths: SQL = sql`r.paths`) =>
   sql`(jsonb_array_length(${paths}) = 0 or (${sourcePath} is not null and exists (
@@ -108,39 +120,36 @@ export const rangeCoversPathSql = (sourcePath: SQL, paths: SQL = sql`r.paths`) =
     where ${sourcePath} = p or left(${sourcePath}, char_length(p) + 1) = p || '/'
   )))`;
 
-const sourceScopeSql = (doc: { id: SQL; baseId: SQL; sourceConnectionId: SQL; sourcePath: SQL }) =>
+const sourceScopeSql = (id: SQL, baseId: SQL, srcId: SQL, path: SQL) =>
   sql`exists (
     select 1 from knowledge_sources s
-    where s.id = ${doc.sourceConnectionId} and s.base_id = ${doc.baseId} and s.status in ('active', 'paused')
+    where s.id = ${srcId} and s.base_id = ${baseId} and s.status in ('active', 'paused')
       and exists (
         select 1 from knowledge_document_source_ranges dsr join knowledge_source_ranges r on r.id = dsr.range_id
-        where dsr.document_id = ${doc.id} and r.source_id = s.id and r.enabled and ${rangeCoversPathSql(doc.sourcePath)}
+        where dsr.document_id = ${id} and r.source_id = s.id and r.enabled and ${rangeCoversPathSql(path)}
       )
   )`;
 
 export function readableDocumentSql(alias: string): SQL {
   const d = sql.raw(alias);
   return sql`${d}.status = 'ready' and ${d}.current_version_id is not null and ${d}.disabled_reason is null
-    and (${d}.source_connection_id is null or ${sourceScopeSql({
-      id: sql`${d}.id`,
-      baseId: sql`${d}.base_id`,
-      sourceConnectionId: sql`${d}.source_connection_id`,
-      sourcePath: sql`${d}.source_path`,
-    })})`;
+    and (${d}.source_connection_id is null or ${sourceScopeSql(sql`${d}.id`, sql`${d}.base_id`, sql`${d}.source_connection_id`, sql`${d}.source_path`)})`;
 }
 
-export async function sourceScopeAllowsDocument(db: DbHandle, doc: KnowledgeDocumentRow) {
+export async function sourceScopeAllowsDocument(db: DbHandle, doc: DocRow) {
   if (doc.sourceConnectionId === null) return true;
   const [r] = await db.execute<{ ok: boolean }>(
-    sql`select ${sourceScopeSql({
-      id: sql`${doc.id}`,
-      baseId: sql`${doc.baseId}`,
-      sourceConnectionId: sql`${doc.sourceConnectionId}`,
-      sourcePath: sql`${doc.sourcePath}::text`,
-    })} as ok`,
+    sql`select ${sourceScopeSql(sql`${doc.id}`, sql`${doc.baseId}`, sql`${doc.sourceConnectionId}`, sql`${doc.sourcePath}::text`)} as ok`,
   );
   return r?.ok === true;
 }
+
+export const loadSourceRanges = (db: DbHandle, sourceId: string) =>
+  db
+    .select(C.pickCols(ksr, 'id', 'kind', 'externalId', 'ref', 'paths', 'enabled'))
+    .from(ksr)
+    .where(eq(ksr.sourceId, sourceId))
+    .orderBy(asc(ksr.id));
 
 export async function sourceSnapshotMatchesTx(tx: Transaction, snap: SourceReadSnapshot) {
   const src = await C.forShare(
@@ -153,29 +162,19 @@ export async function sourceSnapshotMatchesTx(tx: Transaction, snap: SourceReadS
     sql`${ks.config} = ${JSON.stringify(snap.config)}::jsonb`,
     sql`${ks.secretsEncrypted} is not distinct from ${snap.secretsEncrypted}`,
   );
-  if (!src) return false;
-  const ranges = await tx
-    .select(C.pickCols(ksr, 'id', 'kind', 'externalId', 'ref', 'paths', 'enabled'))
-    .from(ksr)
-    .where(eq(ksr.sourceId, snap.sourceId))
-    .orderBy(asc(ksr.id));
-  return Bun.deepEquals(ranges, snap.ranges, true);
+  return src !== null && Bun.deepEquals(await loadSourceRanges(tx, snap.sourceId), snap.ranges, true);
 }
 
 export const disableDocumentsBySourceTx = (tx: Transaction, sourceId: string) =>
   tx
     .update(kd)
-    .set({
-      status: 'disabled',
-      disabledReason: sql`coalesce(${kd.disabledReason}, 'source')`,
-      updatedAt: new Date(),
-    })
+    .set({ status: 'disabled', disabledReason: sql`coalesce(${kd.disabledReason}, 'source')`, updatedAt: new Date() })
     .where(eq(kd.sourceConnectionId, sourceId))
     .returning();
 
-export async function usableSourceChunks(tx: DbHandle, page: KnowledgeWikiPageRow, chunkIds: string[]) {
+export async function usableSourceChunks(tx: DbHandle, page: WikiPageRow, chunkIds: string[]) {
   const wanted = new Set(chunkIds);
-  if (wanted.size === 0) return { usable: [], unusable: 0 };
+  if (!wanted.size) return { usable: [], unusable: 0 };
   const rows = await tx
     .select({ chunkId: kc.id, documentId: kc.documentId, versionId: kc.versionId })
     .from(kc)
@@ -193,6 +192,11 @@ export async function usableSourceChunks(tx: DbHandle, page: KnowledgeWikiPageRo
   return { usable: rows, unusable: wanted.size - rows.length };
 }
 
+const shareLockIds = (tx: Transaction, table: C.KeysetTable, ids: string[]) =>
+  ids.length
+    ? tx.select({ id: table.id }).from(table).where(inArray(table.id, ids)).orderBy(asc(table.id)).for('share')
+    : undefined;
+
 export async function lockWikiSourceScope(tx: Transaction, baseId: string, chunkIds: string[]) {
   const wanted = [...new Set(chunkIds)];
   if (!wanted.length) return;
@@ -201,20 +205,17 @@ export async function lockWikiSourceScope(tx: Transaction, baseId: string, chunk
     .from(kc)
     .innerJoin(kd, eq(kd.id, kc.documentId))
     .where(and(eq(kc.baseId, baseId), inArray(kc.id, wanted)));
-  const srcIds = [...new Set(rows.map((r) => r.sourceConnectionId).filter((id): id is string => id != null))].sort();
-  if (srcIds.length) {
-    await tx.select({ id: ks.id }).from(ks).where(inArray(ks.id, srcIds)).orderBy(asc(ks.id)).for('share');
-  }
-  const docIds = [...new Set(rows.map((r) => r.documentId))].sort();
-  if (docIds.length) {
-    await tx.select({ id: kd.id }).from(kd).where(inArray(kd.id, docIds)).orderBy(asc(kd.id)).for('share');
-  }
+  await shareLockIds(
+    tx,
+    ks,
+    [...new Set(rows.map((r) => r.sourceConnectionId).filter((x): x is string => x != null))].sort(),
+  );
+  await shareLockIds(tx, kd, [...new Set(rows.map((r) => r.documentId))].sort());
 }
 
 export async function markWikiStaleByDocumentsTx(tx: Transaction, docIds: string[]) {
   if (!docIds.length) return 0;
-  const linked = await C.pluck(tx, kws, kws.pageId, { where: [inArray(kws.documentId, docIds)] });
-  const pageIds = [...new Set(linked)].sort();
+  const pageIds = [...new Set(await C.pluck(tx, kws, kws.pageId, { where: [inArray(kws.documentId, docIds)] }))].sort();
   if (!pageIds.length) return 0;
   const locked = await tx
     .select(C.pickCols(kwp, 'id', 'status'))
@@ -224,21 +225,17 @@ export async function markWikiStaleByDocumentsTx(tx: Transaction, docIds: string
     .for('update');
   await tx.update(kws).set({ stale: true }).where(inArray(kws.documentId, docIds));
   const staleIds = locked.filter((p) => p.status === 'published' || p.status === 'stale').map((p) => p.id);
-  if (staleIds.length) {
+  if (staleIds.length)
     await tx.update(kwp).set({ status: 'stale', updatedAt: new Date() }).where(inArray(kwp.id, staleIds));
-  }
   return pageIds.length;
 }
 
 // ── Bases ──
 
-async function assertUsableAsrProfile(db: DbHandle, id: string) {
-  const [p] = await db
-    .select(C.pickCols(kmp, 'kind', 'enabled'))
-    .from(kmp)
-    .where(eq(kmp.id, id))
-    .limit(1);
-  if (p?.kind !== 'asr' || !p.enabled) throw new AppError('INVALID_INPUT', ASR_PROFILE_INVALID_MESSAGE);
+async function assertUsableAsrProfile(db: DbHandle, id: string | null | undefined) {
+  if (id == null) return;
+  const p = await C.getById(db, kmp, id);
+  if (p?.kind !== 'asr' || !p.enabled) fail('INVALID_INPUT', ASR_PROFILE_INVALID_MESSAGE);
 }
 
 export async function createBase(
@@ -246,186 +243,109 @@ export async function createBase(
   { id, ...rest }: Omit<typeof kb.$inferInsert, 'id' | 'createdAt' | 'updatedAt'> & { id?: string | undefined },
   audit?: KnowledgeAuditEntry,
 ) {
-  if (rest.asrProfileId != null) await assertUsableAsrProfile(db, rest.asrProfileId);
-  return runWithAudit(
-    db,
-    audit,
-    (h) => C.insertOne(h, kb, { id: id ?? newId('knowledgeBase'), ...rest }),
-    (row) => audit && { target: row.id, ...audit },
-  );
+  await assertUsableAsrProfile(db, rest.asrProfileId);
+  return auditedRow(db, audit, (h) => bases.insert(h, { id: id ?? newId('knowledgeBase'), ...rest }));
 }
 
-export const getBase = (db: Database, id: string) => C.getById(db, kb, id);
-export const deleteBase = (db: Database, id: string, audit?: KnowledgeAuditEntry) =>
-  runWithAudit(
-    db,
-    audit,
-    (h) => C.deleteById(h, kb, id),
-    (ok) => (ok && audit ? { target: id, ...audit } : undefined),
-  );
+export const getBase = bases.get;
 export const baseSlugExists = (db: DbHandle, slug: string) => C.existsWhere(db, kb, eq(kb.slug, slug));
-export const listBases = (db: Database, o: PageOptions = {}, access?: ResourceAccessFilter) =>
-  C.listKeyset(db, kb, {
-    cursor: o.cursor,
-    limit: pageLimit(o),
+export const listBases = (db: Database, o?: PageOptions, access?: ResourceAccessFilter) =>
+  bases.page(db, {
+    ...pageOpts(o),
     where: [access ? C.resourceScopeWhere(access, kb.id, kb.ownerBusinessId) : undefined],
   });
 
-export async function updateBase(
-  db: Database,
-  id: string,
-  patch: C.PatchOf<{
-    name: string;
-    description: string;
-    status: 'active' | 'disabled';
-    embeddingProfileId: string;
-    rerankProfileId: string | null;
-    asrProfileId: string | null;
-    settings: KnowledgeBaseSettings;
-  }>,
-  audit?: KnowledgeAuditEntry,
-) {
-  if (patch.asrProfileId != null) await assertUsableAsrProfile(db, patch.asrProfileId);
-  return runWithAudit(
-    db,
-    audit,
-    (h) => C.updateById(h, kb, id, C.patchFields(patch, { updatedAt: new Date() })),
-    (row) => (row && audit ? { target: row.id, ...audit } : undefined),
-  );
+type BasePatch = C.PatchOf<Omit<BaseRow, 'id' | 'slug' | 'serverId' | 'ownerBusinessId' | 'createdAt' | 'updatedAt'>>;
+
+export async function updateBase(db: Database, id: string, patch: BasePatch, audit?: KnowledgeAuditEntry) {
+  await assertUsableAsrProfile(db, patch.asrProfileId);
+  return auditedRow(db, audit, (h) => bases.update(h, id, C.patchFields(patch, { updatedAt: new Date() })));
 }
 
 export const listPinnedBaseIds = (db: Database, businessId: string) =>
-  C.pluck(db, kbp, kbp.baseId, {
-    where: [eq(kbp.businessId, businessId)],
-    orderBy: [desc(kbp.pinnedAt)],
-  });
+  C.pluck(db, kbp, kbp.baseId, { where: [eq(kbp.businessId, businessId)], orderBy: [desc(kbp.pinnedAt)] });
 
 export async function setBasePin(db: Database, businessId: string, baseId: string, pinned: boolean) {
   if (pinned) await db.insert(kbp).values({ businessId, baseId }).onConflictDoNothing();
   else await C.deleteWhere(db, kbp, eq(kbp.businessId, businessId), eq(kbp.baseId, baseId));
 }
 
+type BaseSummaryRow = {
+  documents: number;
+  faqs: number;
+  wikiPages: number;
+  sources: number;
+  folders: number;
+  tags: number;
+  lastJob: { id: string; type: string; status: JobStatus; createdAt: string; updatedAt: string } | null;
+};
+
 export async function getBaseSummary(db: Database, baseId: string) {
-  const [r] = await db.execute<{
-    documents: number;
-    faqs: number;
-    wiki_pages: number;
-    sources: number;
-    folders: number;
-    tags: number;
-    last_job_id: string | null;
-    last_job_type: string | null;
-    last_job_status: string | null;
-    last_job_created_at: Date | string | null;
-    last_job_updated_at: Date | string | null;
-  }>(sql`
+  const [r] = (await db.execute(sql`
     select
       (select count(*)::int from knowledge_documents d where d.base_id = b.id and d.content_kind = 'document') as documents,
       (select count(*)::int from knowledge_documents d where d.base_id = b.id and d.content_kind = 'faq') as faqs,
-      (select count(*)::int from knowledge_wiki_pages p where p.base_id = b.id) as wiki_pages,
+      (select count(*)::int from knowledge_wiki_pages p where p.base_id = b.id) as "wikiPages",
       (select count(*)::int from knowledge_sources s where s.base_id = b.id) as sources,
       (select count(*)::int from knowledge_folders f where f.base_id = b.id) as folders,
       (select count(*)::int from knowledge_tags t where t.base_id = b.id) as tags,
-      lj.id as last_job_id, lj.type as last_job_type, lj.status as last_job_status,
-      lj.created_at as last_job_created_at, lj.updated_at as last_job_updated_at
+      case when lj.id is not null then jsonb_build_object(
+        'id', lj.id, 'type', lj.type, 'status', lj.status, 'createdAt', lj.created_at, 'updatedAt', lj.updated_at
+      ) end as "lastJob"
     from knowledge_bases b
     left join lateral (
       select j.id, j.type, j.status, j.created_at, coalesce(j.ended_at, j.started_at, j.created_at) as updated_at
       from knowledge_jobs j where j.base_id = b.id order by j.created_at desc, j.id desc limit 1
-    ) as lj on true where b.id = ${baseId}
-  `);
+    ) lj on true where b.id = ${baseId}
+  `)) as BaseSummaryRow[];
   if (!r) return null;
-  return {
-    documents: r.documents,
-    faqs: r.faqs,
-    wikiPages: r.wiki_pages,
-    sources: r.sources,
-    folders: r.folders,
-    tags: r.tags,
-    lastJob:
-      r.last_job_id && r.last_job_type && r.last_job_status && r.last_job_created_at && r.last_job_updated_at
-        ? {
-            id: r.last_job_id,
-            type: r.last_job_type,
-            status: r.last_job_status as KnowledgeJobRow['status'],
-            createdAt: toDate(r.last_job_created_at),
-            updatedAt: toDate(r.last_job_updated_at),
-          }
-        : null,
-  };
+  const lj = r.lastJob;
+  return { ...r, lastJob: lj && { ...lj, createdAt: toDate(lj.createdAt), updatedAt: toDate(lj.updatedAt) } };
 }
 
-export const listBaseActivity = (db: Database, baseId: string, o: PageOptions = {}) =>
-  C.keysetPage(db, {
+export function listBaseActivity(db: Database, baseId: string, o?: PageOptions) {
+  const isDoc = sql`exists (select 1 from knowledge_documents d where d.id = ${al.target} and d.base_id = ${baseId})`;
+  const isTag = sql`exists (select 1 from knowledge_tags t where t.id = ${al.target} and t.base_id = ${baseId})`;
+  return C.keysetPage(db, {
     table: al,
-    cursor: o.cursor,
-    limit: pageLimit(o),
-    where: [
-      sql`(${al.target} = ${baseId}
-        or exists (select 1 from knowledge_documents d where d.id = ${al.target} and d.base_id = ${baseId})
-        or exists (select 1 from knowledge_tags t where t.id = ${al.target} and t.base_id = ${baseId}))`,
-    ],
-    load: async ({ where, limit }) =>
-      (
-        await db.execute<{
-          id: string;
-          action: string;
-          actor: string;
-          status: string;
-          target_kind: 'base' | 'document' | 'tag';
-          created_at: Date | string;
-        }>(sql`
-          select ${al.id}, ${al.action}, ${al.actor}, ${al.status},
-            case
-              when ${al.target} = ${baseId} then 'base'
-              when exists (select 1 from knowledge_documents d where d.id = ${al.target} and d.base_id = ${baseId}) then 'document'
-              else 'tag'
-            end as target_kind, ${al.createdAt}
-          from ${al} where ${where} order by ${al.createdAt} desc, ${al.id} desc limit ${limit}
-        `)
-      ).map((r) => ({
-        id: r.id,
-        action: r.action,
-        actor: r.actor,
-        status: r.status,
-        targetKind: r.target_kind,
-        createdAt: toDate(r.created_at),
-      })),
+    ...pageOpts(o),
+    where: [sql`(${al.target} = ${baseId} or ${isDoc} or ${isTag})`],
+    load: ({ where, limit }) =>
+      db
+        .select({
+          ...C.pickCols(al, 'id', 'action', 'actor', 'status', 'createdAt'),
+          targetKind: sql<
+            'base' | 'document' | 'tag'
+          >`case when ${al.target} = ${baseId} then 'base' when ${isDoc} then 'document' else 'tag' end`,
+        })
+        .from(al)
+        .where(where)
+        .orderBy(...C.orderPair(al.createdAt, al.id))
+        .limit(limit),
   });
+}
 
-// ── Folders ──
+// ── Folders & Tags ──
 
 export const createFolder = (
   db: Database,
   i: { baseId: string; parentId: string | null; name: string; path: string },
   audit?: KnowledgeAuditEntry,
-) =>
-  runWithAudit(
-    db,
-    audit,
-    (h) => C.insertOne(h, kf, { id: newId('knowledgeFolder'), ...i }),
-    (row) => audit && { target: row.id, ...audit },
-  );
-export const listFolders = (db: Database, baseId: string, o: PageOptions = {}) =>
-  C.listKeyset(db, kf, {
-    where: [eq(kf.baseId, baseId)],
-    column: kf.id,
-    direction: 'asc',
-    cursor: o.cursor,
-    limit: pageLimit(o),
-  });
-export const listAllFolders = (db: Database, baseId: string) =>
-  C.listRows(db, kf, { where: [eq(kf.baseId, baseId)], orderBy: [asc(kf.id)] });
-export const getFolder = (db: DbHandle, id: string) => C.getById(db, kf, id);
+) => auditedRow(db, audit, (h) => folders.insert(h, { id: newId('knowledgeFolder'), ...i }));
+
+export const listFolders = (db: Database, baseId: string, o?: PageOptions) =>
+  folders.page(db, { where: [eq(kf.baseId, baseId)], column: kf.id, direction: 'asc', ...pageOpts(o) });
+export const listAllFolders = folders.listByParent;
+export const getFolder = folders.get;
+
 export const deleteFolder = (db: Database, id: string, audit?: KnowledgeAuditEntry) =>
-  runWithAudit(
-    db,
-    audit,
-    (h) => C.deleteOne(h, kf, eq(kf.id, id)),
-    (row) =>
-      row && audit
-        ? { ...audit, target: row.id, input: audit.input ?? { baseId: row.baseId, path: row.path } }
-        : undefined,
+  (audit
+    ? db.transaction(async (tx) => {
+        const row = await C.deleteOne(tx, kf, eq(kf.id, id));
+        if (row) await auditInTx(tx, audit, row.id, { baseId: row.baseId, path: row.path });
+        return row;
+      })
+    : C.deleteOne(db, kf, eq(kf.id, id))
   ).then(Boolean);
 
 export const updateFolder = (
@@ -435,58 +355,38 @@ export const updateFolder = (
   audit?: KnowledgeAuditEntry,
 ) =>
   db.transaction(async (tx) => {
-    const f = await getFolder(tx, id);
+    const f = await folders.get(tx, id);
     if (!f) return null;
-    const nextParentId = p.parentId === undefined ? f.parentId : p.parentId;
-    const nextName = p.name ?? f.name;
+    const [nextParentId, nextName] = [p.parentId === undefined ? f.parentId : p.parentId, p.name ?? f.name];
     let nextPath = `/${nextName}`;
     if (nextParentId) {
-      const parent = await getFolder(tx, nextParentId);
-      if (!parent) throw new AppError('NOT_FOUND', '父文件夹不存在');
-      if (parent.baseId !== f.baseId) throw new AppError('INVALID_INPUT', '父文件夹属于其他知识库');
-      if (parent.path === f.path || parent.path.startsWith(`${f.path}/`)) {
-        throw new AppError('INVALID_INPUT', '不能移动到自身或子孙文件夹下');
-      }
+      const parent = (await folders.get(tx, nextParentId)) ?? fail('NOT_FOUND', '父文件夹不存在');
+      if (parent.baseId !== f.baseId) fail('INVALID_INPUT', '父文件夹属于其他知识库');
+      if (parent.path === f.path || parent.path.startsWith(`${f.path}/`))
+        fail('INVALID_INPUT', '不能移动到自身或子孙文件夹下');
       nextPath = `${parent.path}/${nextName}`;
     }
-    const row = await C.updateById(tx, kf, f.id, {
-      parentId: nextParentId,
-      name: nextName,
-      path: nextPath,
-    });
+    const row = await folders.update(tx, f.id, { parentId: nextParentId, name: nextName, path: nextPath });
     if (!row) throw new Error('knowledge folder update returned no row');
     await tx.execute(sql`
       update ${kf} set path = ${nextPath} || substr(path, char_length(${f.path}::text) + 1)
       where base_id = ${f.baseId} and path like ${prefixPattern(`${f.path}/`)}
     `);
-    await auditInTx(tx, audit && { target: row.id, ...audit });
+    await auditInTx(tx, audit, row.id);
     return row;
   });
 
-// ── Tags ──
-
 export const findTagByName = (db: DbHandle, baseId: string, name: string) =>
   C.getOne(db, kt, eq(kt.baseId, baseId), eq(kt.name, name));
-export const getTag = (db: Database, id: string) => C.getById(db, kt, id);
-export const listTags = (db: Database, baseId: string) =>
-  C.listRows(db, kt, { where: [eq(kt.baseId, baseId)], orderBy: [asc(kt.name)] });
+export const getTag = tags.get;
+export const listTags = tags.listByParent;
 export const updateTag = (db: Database, id: string, name: string, audit?: KnowledgeAuditEntry) =>
-  runWithAudit(
-    db,
-    audit,
-    (h) => C.updateById(h, kt, id, { name }),
-    (row) => (row && audit ? { target: row.id, ...audit } : undefined),
-  );
+  auditedRow(db, audit, (h) => tags.update(h, id, { name }));
 export const deleteTag = (db: Database, id: string, audit?: KnowledgeAuditEntry) =>
-  runWithAudit(
-    db,
-    audit,
-    (h) => C.deleteById(h, kt, id),
-    (ok) => (ok && audit ? { target: id, ...audit } : undefined),
-  );
+  auditedDel(db, audit, id, (h) => tags.del(h, id));
 
-export async function upsertTag(db: Database, baseId: string, name: string, audit?: KnowledgeAuditEntry) {
-  const res = await runWithAudit(
+export const upsertTag = (db: Database, baseId: string, name: string, audit?: KnowledgeAuditEntry) =>
+  audited(
     db,
     audit,
     async (h) => {
@@ -496,29 +396,19 @@ export async function upsertTag(db: Database, baseId: string, name: string, audi
       if (!row) throw new Error('knowledge tag upsert lost its row');
       return { row, created: false };
     },
-    (r) => (r.created && audit ? { target: r.row.id, ...audit } : undefined),
-  );
-  return res.row;
-}
+    (r) => (r.created ? r.row.id : false),
+  ).then((r) => r.row);
 
 export async function upsertTags(db: DbHandle, baseId: string, names: string[]) {
-  if (!names.length) return [];
   const unique = [...new Set(names)];
-  const rows: KnowledgeTagRow[] = [];
-  for (let i = 0; i < unique.length; i += INSERT_CHUNK) {
-    rows.push(
-      ...(await db
-        .insert(kt)
-        .values(unique.slice(i, i + INSERT_CHUNK).map((name) => ({ id: newId('knowledgeTag'), baseId, name })))
-        .onConflictDoNothing()
-        .returning()),
-    );
+  if (!unique.length) return [];
+  for (let i = 0; i < unique.length; i += 500) {
+    await db
+      .insert(kt)
+      .values(unique.slice(i, i + 500).map((name) => ({ id: newId('knowledgeTag'), baseId, name })))
+      .onConflictDoNothing();
   }
-  const got = new Set(rows.map((r) => r.name));
-  const missing = unique.filter((n) => !got.has(n));
-  if (missing.length)
-    rows.push(...(await C.listRows(db, kt, { where: [eq(kt.baseId, baseId), inArray(kt.name, missing)] })));
-  const byName = new Map(rows.map((r) => [r.name, r]));
+  const byName = new Map((await tags.listByParent(db, baseId, inArray(kt.name, unique))).map((r) => [r.name, r]));
   return unique.map((n) => {
     const r = byName.get(n);
     if (!r) throw new Error('knowledge tag upsert lost its row');
@@ -526,18 +416,24 @@ export async function upsertTags(db: DbHandle, baseId: string, names: string[]) 
   });
 }
 
-export async function setDocumentTags(db: DbHandle, docId: string, tagIds: string[]) {
-  const unique = [...new Set(tagIds)];
-  await db.transaction((tx) =>
+const insertDocTagsTx = (tx: Transaction, docId: string, tagIds: string[], origin: 'manual' | 'auto') =>
+  tagIds.length
+    ? tx
+        .insert(kdt)
+        .values(tagIds.map((tagId) => ({ documentId: docId, tagId, origin })))
+        .onConflictDoNothing()
+    : Promise.resolve();
+
+export const setDocumentTags = (db: DbHandle, docId: string, tagIds: string[]) =>
+  db.transaction((tx) =>
     C.replaceChild(
       tx,
       kdt,
       kdt.documentId,
       docId,
-      unique.map((tagId) => ({ documentId: docId, tagId, origin: 'manual' as const })),
+      [...new Set(tagIds)].map((tagId) => ({ documentId: docId, tagId, origin: 'manual' as const })),
     ),
   );
-}
 
 export async function reconcileDocumentTags(db: DbHandle, docId: string, baseId: string, names: string[]) {
   const targetIds = new Set((await upsertTags(db, baseId, names)).map((r) => r.id));
@@ -545,28 +441,20 @@ export async function reconcileDocumentTags(db: DbHandle, docId: string, baseId:
     const curIds = new Set(await C.pluck(tx, kdt, kdt.tagId, { where: [eq(kdt.documentId, docId)] }));
     const removed = [...curIds].filter((id) => !targetIds.has(id));
     if (removed.length) await tx.delete(kdt).where(and(eq(kdt.documentId, docId), inArray(kdt.tagId, removed)));
-    const added = [...targetIds].filter((id) => !curIds.has(id));
-    if (added.length) {
-      await tx
-        .insert(kdt)
-        .values(added.map((tagId) => ({ documentId: docId, tagId, origin: 'manual' as const })))
-        .onConflictDoNothing();
-    }
+    await insertDocTagsTx(
+      tx,
+      docId,
+      [...targetIds].filter((id) => !curIds.has(id)),
+      'manual',
+    );
   });
 }
 
-export async function replaceAutoTags(db: Database, docId: string, tagIds: string[]) {
-  const unique = [...new Set(tagIds)];
-  await db.transaction(async (tx) => {
+export const replaceAutoTags = (db: Database, docId: string, tagIds: string[]) =>
+  db.transaction(async (tx) => {
     await tx.delete(kdt).where(and(eq(kdt.documentId, docId), eq(kdt.origin, 'auto')));
-    if (unique.length) {
-      await tx
-        .insert(kdt)
-        .values(unique.map((tagId) => ({ documentId: docId, tagId, origin: 'auto' as const })))
-        .onConflictDoNothing();
-    }
+    await insertDocTagsTx(tx, docId, [...new Set(tagIds)], 'auto');
   });
-}
 
 export async function getDocumentTagNames(db: Database, docIds: string[]) {
   const out = new Map<string, string[]>(docIds.map((id) => [id, []]));
@@ -583,68 +471,60 @@ export async function getDocumentTagNames(db: Database, docIds: string[]) {
 
 // ── Wiki ──
 
-type WikiStructure = { title?: string; slug?: string; parentId?: string | null; position?: number };
-
-async function applyWikiStructureTx(tx: Transaction, page: KnowledgeWikiPageRow, p: WikiStructure) {
+async function applyWikiStructureTx(tx: Transaction, page: WikiPageRow, p: WikiStructure) {
   if (p.parentId != null) {
-    const parentBase = await C.val(tx, kwp, kwp.baseId, eq(kwp.id, p.parentId));
-    if (!parentBase) throw new AppError('NOT_FOUND', '父 Wiki 页面不存在');
-    if (parentBase !== page.baseId) throw new AppError('INVALID_INPUT', '父 Wiki 页面属于其他知识库');
+    const parentBase =
+      (await C.val(tx, kwp, kwp.baseId, eq(kwp.id, p.parentId))) ?? fail('NOT_FOUND', '父 Wiki 页面不存在');
+    if (parentBase !== page.baseId) fail('INVALID_INPUT', '父 Wiki 页面属于其他知识库');
     const cycle = await tx.execute<{ id: string }>(sql`
       with recursive ancestors as (
         select id, parent_id from knowledge_wiki_pages where id = ${p.parentId}
         union all select p.id, p.parent_id from knowledge_wiki_pages p join ancestors a on p.id = a.parent_id
       ) select id from ancestors where id = ${page.id} limit 1
     `);
-    if (cycle.length) throw new AppError('INVALID_INPUT', '不能把 Wiki 页面移动到自身或子孙页面下');
+    if (cycle.length) fail('INVALID_INPUT', '不能把 Wiki 页面移动到自身或子孙页面下');
   }
-  const row = await C.updateById(tx, kwp, page.id, C.patchFields(p, { updatedAt: new Date() }));
+  const row = await wikiPages.update(tx, page.id, C.patchFields(p, { updatedAt: new Date() }));
   if (!row) throw new Error('knowledge wiki page update returned no row');
   return row;
 }
 
-export async function createWikiPage(
+async function lockWikiPageTx(tx: Transaction, pageId: string, expectedVersionId?: string | null) {
+  const page = await wikiPages.lock(tx, pageId);
+  if (!page) return null;
+  if (expectedVersionId !== undefined) {
+    const [latestId] = await C.pluck(tx, kwv, kwv.id, {
+      where: [eq(kwv.pageId, pageId)],
+      orderBy: [desc(kwv.version)],
+      limit: 1,
+    });
+    if ((latestId ?? null) !== expectedVersionId) fail('CONFLICT_STALE', 'Wiki 页面已被修改，请刷新后重试');
+  }
+  return page;
+}
+
+export function createWikiPage(
   db: Database,
-  i: {
-    baseId: string;
-    slug: string;
-    title: string;
-    parentId?: string | null | undefined;
-    position?: number | undefined;
-  },
+  i: { baseId: string; slug: string; title: string; parentId?: string | null; position?: number },
   audit?: KnowledgeAuditEntry,
 ) {
   const create = (h: DbHandle) =>
-    C.insertOne(h, kwp, {
-      id: newId('knowledgeWikiPage'),
-      baseId: i.baseId,
-      slug: i.slug,
-      title: i.title,
-    });
-  const needStruct = i.parentId !== undefined || i.position !== undefined;
-  if (!needStruct && !audit) return create(db);
+    wikiPages.insert(h, { id: newId('knowledgeWikiPage'), baseId: i.baseId, slug: i.slug, title: i.title });
+  const hasStruct = i.parentId !== undefined || i.position !== undefined;
+  if (!hasStruct && !audit) return create(db);
   return db.transaction(async (tx) => {
     let row = await create(tx);
-    if (needStruct) {
-      row = await applyWikiStructureTx(tx, row, {
-        ...(i.parentId === undefined ? {} : { parentId: i.parentId }),
-        ...(i.position === undefined ? {} : { position: i.position }),
-      });
-    }
-    await auditInTx(tx, audit && { target: row.id, ...audit });
+    if (hasStruct) row = await applyWikiStructureTx(tx, row, { parentId: i.parentId, position: i.position });
+    await auditInTx(tx, audit, row.id);
     return row;
   });
 }
 
 export const listWikiSourcesByPageIds = (db: DbHandle, pageIds: string[]) =>
   pageIds.length ? C.listRows(db, kws, { where: [inArray(kws.pageId, pageIds)] }) : Promise.resolve([]);
-export const getWikiPage = (db: DbHandle, id: string) => C.getById(db, kwp, id);
-export const listWikiPages = (db: Database, baseId: string, o: PageOptions = {}) =>
-  C.listKeyset(db, kwp, { where: [eq(kwp.baseId, baseId)], cursor: o.cursor, limit: pageLimit(o) });
-
-const latestWikiVerId = async (db: DbHandle, pageId: string) =>
-  (await db.select({ id: kwv.id }).from(kwv).where(eq(kwv.pageId, pageId)).orderBy(desc(kwv.version)).limit(1))[0]
-    ?.id ?? null;
+export const getWikiPage = wikiPages.get;
+export const listWikiPages = (db: Database, baseId: string, o?: PageOptions) =>
+  wikiPages.page(db, { where: [eq(kwp.baseId, baseId)], ...pageOpts(o) });
 
 export const saveWikiDraft = (
   db: Database,
@@ -653,51 +533,38 @@ export const saveWikiDraft = (
     markdown: string;
     sourceChunkIds: string[];
     model: string;
-    generatedBy: KnowledgeWikiVersionRow['generatedBy'];
+    generatedBy: WikiVerRow['generatedBy'];
     expectedVersion?: string | null;
     structure?: WikiStructure;
-    sources?: Array<{
-      documentId: string | null;
-      versionId: string | null;
-      chunkId: string | null;
-    }>;
+    sources?: Array<{ documentId: string | null; versionId: string | null; chunkId: string | null }>;
   },
   audit?: KnowledgeAuditEntry,
 ) =>
   db.transaction(async (tx) => {
-    const page = await C.forUpd(tx, kwp, eq(kwp.id, pageId));
+    const page = await lockWikiPageTx(tx, pageId, i.expectedVersion);
     if (!page) return null;
-    if (i.expectedVersion !== undefined && (await latestWikiVerId(tx, pageId)) !== i.expectedVersion) {
-      throw new AppError('CONFLICT_STALE', 'Wiki 页面已被修改，请刷新后重试');
-    }
     if (i.structure) await applyWikiStructureTx(tx, page, i.structure);
-    const ver = await C.insertOne(tx, kwv, {
+    const ver = await wikiVers.insert(tx, {
       id: newId('knowledgeWikiVersion'),
       pageId,
       version: sql`(select coalesce(max(${kwv.version}), 0) + 1 from ${kwv} where ${kwv.pageId} = ${pageId})`,
-      markdown: i.markdown,
-      sourceChunkIds: i.sourceChunkIds,
-      model: i.model,
-      generatedBy: i.generatedBy,
+      ...C.pickCols(i, 'markdown', 'sourceChunkIds', 'model', 'generatedBy'),
     });
-    await auditInTx(tx, audit && { target: pageId, ...audit });
+    await auditInTx(tx, audit, pageId);
     return ver;
   });
 
 export async function publishWikiVersionTx(tx: Transaction, pageId: string, verId: string) {
-  const preview = await C.getById(tx, kwp, pageId);
-  if (!preview) return null;
-  const ver = await C.getOne(tx, kwv, eq(kwv.id, verId), eq(kwv.pageId, pageId));
-  if (!ver) return null;
-  if (ver.generatedBy === 'sdk' && !ver.sourceChunkIds.length) {
-    throw new AppError('CONFLICT', '模型生成的 Wiki 没有来源，不能发布');
-  }
+  const preview = await wikiPages.get(tx, pageId);
+  const ver = preview && (await wikiVers.getByParent(tx, pageId, verId));
+  if (!preview || !ver) return null;
+  if (ver.generatedBy === 'sdk' && !ver.sourceChunkIds.length) fail('CONFLICT', '模型生成的 Wiki 没有来源，不能发布');
   await lockWikiSourceScope(tx, preview.baseId, ver.sourceChunkIds);
-  const page = await C.forUpd(tx, kwp, eq(kwp.id, pageId));
+  const page = await wikiPages.lock(tx, pageId);
   if (!page) return null;
   const checked = await usableSourceChunks(tx, page, ver.sourceChunkIds);
-  if (checked.unusable > 0) throw new AppError('CONFLICT', '草稿引用的来源已删除或禁用，请重新生成后再发布');
-  const row = await C.updateById(tx, kwp, pageId, {
+  if (checked.unusable > 0) fail('CONFLICT', '草稿引用的来源已删除或禁用，请重新生成后再发布');
+  const row = await wikiPages.update(tx, pageId, {
     currentVersionId: ver.id,
     status: 'published',
     updatedAt: new Date(),
@@ -712,13 +579,8 @@ export async function publishWikiVersionTx(tx: Transaction, pageId: string, verI
   return row;
 }
 
-export const listWikiVersions = (db: Database, pageId: string, o: PageOptions = {}) =>
-  C.listKeyset(db, kwv, {
-    where: [eq(kwv.pageId, pageId)],
-    column: kwv.version,
-    cursor: o.cursor,
-    limit: pageLimit(o),
-  });
+export const listWikiVersions = (db: Database, pageId: string, o?: PageOptions) =>
+  wikiVers.page(db, { where: [eq(kwv.pageId, pageId)], column: kwv.version, ...pageOpts(o) });
 
 export function readableWikiPageSql(alias: string, baseId: string): SQL {
   const p = sql.raw(alias);
@@ -750,26 +612,19 @@ export const updateWikiPageStructure = (
   audit?: KnowledgeAuditEntry,
 ) =>
   db.transaction(async (tx) => {
-    const page = await C.forUpd(tx, kwp, eq(kwp.id, pageId));
+    const page = await lockWikiPageTx(tx, pageId, expectedVersionId);
     if (!page) return null;
-    if (expectedVersionId !== undefined && (await latestWikiVerId(tx, pageId)) !== expectedVersionId) {
-      throw new AppError('CONFLICT_STALE', 'Wiki 页面已被修改，请刷新后重试');
-    }
     const row = await applyWikiStructureTx(tx, page, rest);
-    await auditInTx(tx, audit && { target: row.id, ...audit });
+    await auditInTx(tx, audit, row.id);
     return row;
   });
 
 export async function getWikiVersionDiff(db: Database, pageId: string, fromId: string, toId: string) {
-  const vers = await C.listRows(db, kwv, {
-    where: [eq(kwv.pageId, pageId), inArray(kwv.id, [fromId, toId])],
-  });
-  const from = vers.find((v) => v.id === fromId);
-  const to = vers.find((v) => v.id === toId);
+  const vers = await wikiVers.listByParent(db, pageId, inArray(kwv.id, [fromId, toId]));
+  const [from, to] = [vers.find((v) => v.id === fromId), vers.find((v) => v.id === toId)];
   if (!from || !to) return null;
   const { added: addedLines, removed: removedLines } = diffLines(from.markdown, to.markdown);
-  const fromS = new Set(from.sourceChunkIds);
-  const toS = new Set(to.sourceChunkIds);
+  const [fromS, toS] = [new Set(from.sourceChunkIds), new Set(to.sourceChunkIds)];
   return {
     fromVersionId: fromId,
     toVersionId: toId,

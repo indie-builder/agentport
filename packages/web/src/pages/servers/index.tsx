@@ -1,11 +1,10 @@
 import type * as S from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
-import { createMenuController } from '@ui-sdk/react/menu';
 import * as I from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { type ReactNode, useMemo, useRef, useState } from 'react';
 
-import { CrudCollection } from '../../components/crud-collection.js';
+import * as CC from '../../components/crud-collection.js';
 import type { DataColumn } from '../../components/data-table.js';
 import { useInspector } from '../../components/detail-inspector.js';
 import { FilterSelect } from '../../components/filter-select.js';
@@ -17,6 +16,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/pop
 import type { ListView } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
 import { cn } from '../../lib/cn.js';
+import { focusOf, useTriggerFocus } from '../../lib/dialog-guard.js';
 import { formatDateTime, formatRelative, shortId } from '../../lib/format.js';
 import { errorMessage } from '../../lib/orpc.js';
 import * as Q from '../../lib/queries.js';
@@ -38,65 +38,70 @@ type Modal =
   | { k: 'form'; server: S.Server | null; initial?: S.ConnectorCatalogItem | null }
   | { k: 'catalog' }
   | { k: 'tools' | 'toolCatalog' | 'conn' | 'del' | 'testEnv'; server: S.Server };
+type ColSpec = [string, string, (s: S.Server) => ReactNode, string, string?];
 
-const KIND_OPTS = [
-  { value: 'all', label: '全部来源' },
-  ...(['stdio', 'http', 'generated', 'data_domain'] as const).map((v) => ({
-    value: v,
-    label: KIND_META[v].label,
-  })),
-];
+const KIND_OPTS = CC.toOpts<ListedKind>(
+  {
+    stdio: KIND_META.stdio.label,
+    http: KIND_META.http.label,
+    generated: KIND_META.generated.label,
+    data_domain: KIND_META.data_domain.label,
+  },
+  '全部来源',
+);
 const toolCountOf = (s: S.Server, t: LastTest | null) =>
   t?.result ? (t.result.ok ? t.result.tools.length : null) : (s.lastToolCount ?? null);
-const col = (
-  id: string,
-  header: string,
-  width: string,
-  cell: NonNullable<DataColumn<S.Server>['cell']>,
-  extra?: Pick<DataColumn<S.Server>, 'locked' | 'numeric' | 'align'>,
-): DataColumn<S.Server> => ({ id, header, width, cell, ...extra });
+const mkCols = (xs: ColSpec[]): DataColumn<S.Server>[] =>
+  xs.map(([id, header, cell, w, f = '']) => ({
+    id,
+    header,
+    cell,
+    width: w.includes('/') ? `minmax(${w.split('/')[0]}px,${w.split('/')[1]}fr)` : `${w}px`,
+    ...(f.includes('L') && { locked: true }),
+    ...(f.includes('N') && { numeric: true }),
+    ...(f.includes('E') && { align: 'end' as const }),
+  }));
 
 export function ServersPage() {
-  const me = useQuery(Q.meQuery);
-  const allow = (p: Parameters<typeof can>[1]) => can(me.data, p);
-  const canCreate = allow('servers.create');
-  const canImport = allow('servers.import');
-  const canUpdate = allow('servers.update');
-  const canTest = allow('servers.test');
-  const servers = Q.useServers();
-  const catalog = useQuery(Q.connectorCatalogQuery);
-  const agents = Q.useAgents();
-  const envs = Q.useRuntimeEnvironments();
+  const me = useQuery(Q.meQuery).data;
+  const allow = (p: Parameters<typeof can>[1]) => can(me, p);
+  const [canCreate, canImport, canUpdate, canTest] = [
+    allow('servers.create'),
+    allow('servers.import'),
+    allow('servers.update'),
+    allow('servers.test'),
+  ];
+  const [servers, catalog, agents, envs, test, importMcp] = [
+    Q.useServers(),
+    useQuery(Q.connectorCatalogQuery),
+    Q.useAgents(),
+    Q.useRuntimeEnvironments(),
+    Q.useTestServer(),
+    Q.useImportMcpFile(),
+  ];
   Q.useDrainPages(envs);
-  const test = Q.useTestServer();
-  const importMcp = Q.useImportMcpFile();
-  const search = useSearch({ from: '/_shell/servers' });
-  const location = useLocation();
-  const navigate = useNavigate({ from: '/servers' });
-  const query = search.q ?? '';
-  const kind = search.kind ?? 'all';
-  const sort = search.sort ?? 'newest';
-  const view: ListView = search.view ?? 'cards';
-  const setFilter = (
-    patch: {
-      q?: string | undefined;
-      kind?: ListedKind | undefined;
-      sort?: 'newest' | 'name' | undefined;
-      view?: ListView | undefined;
-    },
-    replace = false,
-  ) => void navigate({ to: '/servers', search: (prev) => ({ ...prev, ...patch }), replace });
+  const [search, location, navigate] = [
+    useSearch({ from: '/_shell/servers' }),
+    useLocation(),
+    useNavigate({ from: '/servers' }),
+  ];
+  const [query, kind, sort, view] = [
+    search.q ?? '',
+    search.kind ?? ('all' as const),
+    search.sort ?? ('newest' as const),
+    (search.view ?? 'cards') as ListView,
+  ];
+  const setFilter = (patch: Partial<typeof search>, replace = false) =>
+    void navigate({ to: '/servers', search: (prev) => ({ ...prev, ...patch }), replace });
 
   const inspector = useInspector<S.Server>();
   const [modal, setModal] = useState<Modal>(null);
   const [tested, setTested] = useState<Map<string, LastTest>>(() => new Map());
-  const createBtnRef = useRef<HTMLButtonElement>(null);
-  const moreRef = useRef<HTMLButtonElement>(null);
-  const triggerRef = useRef<HTMLElement | null>(null);
+  const [createBtnRef, moreRef] = [useRef<HTMLButtonElement>(null), useRef<HTMLButtonElement>(null)];
+  const trigger = useTriggerFocus(createBtnRef);
+  const focusBack = () => trigger.finalFocus() ?? focusOf(moreRef)();
   const [importCtrl] = useState(createFileInputController);
-  const [rowMenu] = useState(() => createMenuController<S.Server>());
-  const focusBack = () =>
-    triggerRef.current?.isConnected ? triggerRef.current : (createBtnRef.current ?? moreRef.current);
+  const rowMenu = CC.useRowActionsMenu<S.Server>();
 
   const all = useMemo(() => servers.data ?? [], [servers.data]);
   const fullyLoaded = servers.data !== undefined && !servers.hasNextPage;
@@ -124,13 +129,8 @@ export function ServersPage() {
 
   const agentNames = useMemo(() => {
     const map = new Map<string, string[]>();
-    for (const a of agents.data ?? []) {
-      for (const sid of a.serverIds ?? []) {
-        const list = map.get(sid);
-        if (list) list.push(a.name);
-        else map.set(sid, [a.name]);
-      }
-    }
+    for (const a of agents.data ?? [])
+      for (const sid of a.serverIds ?? []) map.set(sid, [...(map.get(sid) ?? []), a.name]);
     return map;
   }, [agents.data]);
 
@@ -140,7 +140,6 @@ export function ServersPage() {
       n.delete(id);
       return n;
     });
-
   const runTest = (s: S.Server, envId: string | null = null) => {
     if (test.isPending) return;
     test.mutate(
@@ -163,13 +162,11 @@ export function ServersPage() {
       },
     );
   };
-
   const startTest = (s: S.Server, el: HTMLElement | null) => {
-    triggerRef.current = el;
+    trigger.capture(el);
     if (s.kind === 'stdio') setModal({ k: 'testEnv', server: s });
     else runTest(s);
   };
-
   const importFile = async (file: File) => {
     if (file.size > 1_048_576) return toastError(new Error('导入文件不能超过 1 MB，请精简后重试。'));
     try {
@@ -181,18 +178,15 @@ export function ServersPage() {
     }
   };
 
-  const renderStatus = (s: S.Server, alignEnd = false) => {
+  const renderStatus = (s: S.Server) => {
     if (s.kind === 'data_domain') return <span className="text-sm text-muted-foreground">平台托管</span>;
-    const last = tested.get(s.id) ?? null;
-    if (test.isPending && test.variables?.id === s.id) {
+    if (test.isPending && test.variables?.id === s.id)
       return (
-        <span
-          className={cn('inline-flex items-center gap-1.5 text-sm text-muted-foreground', alignEnd && 'justify-end')}
-        >
+        <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
           <I.LoaderCircle className="size-3.5 shrink-0 animate-spin" /> 测试中…
         </span>
       );
-    }
+    const last = tested.get(s.id) ?? null;
     const res = last?.result ?? null;
     const at = last?.at ?? s.lastTestedAt ?? null;
     if (!at) return <span className="text-sm text-muted-foreground">未测试</span>;
@@ -200,7 +194,7 @@ export function ServersPage() {
     const env = res ? (res.runtimeEnvironment ?? null) : (s.lastTestRuntimeEnvironment ?? null);
     const Icon = ok ? I.CircleCheck : I.CircleAlert;
     return (
-      <div className={cn('flex min-w-0 flex-col gap-0.5', alignEnd && 'items-end')}>
+      <span className="inline-flex max-w-full flex-col gap-0.5">
         <span className={cn('inline-flex items-center gap-1.5 text-sm', ok ? 'text-success' : 'text-danger')}>
           <Icon className="size-3.5 shrink-0" /> {ok ? '试连成功' : '未能连接'}
         </span>
@@ -215,7 +209,7 @@ export function ServersPage() {
             环境 {env.environmentName} · {shortId(env.versionId)}
           </span>
         )}
-      </div>
+      </span>
     );
   };
 
@@ -224,16 +218,14 @@ export function ServersPage() {
     if (agents.isPending) return '加载中…';
     const names = agentNames.get(s.id) ?? [];
     if (!names.length) return 0;
+    const trig = (
+      <Button variant="ghost" size="none" aria-label={`查看使用该连接器的 ${names.length} 个专家`}>
+        <span className="px-1.5 font-normal tabular-nums">{names.length}</span>
+      </Button>
+    );
     return (
       <Popover>
-        <PopoverTrigger
-          onClick={(e) => e.stopPropagation()}
-          render={
-            <Button variant="ghost" size="none" aria-label={`查看使用该连接器的 ${names.length} 个专家`}>
-              <span className="px-1.5 font-normal tabular-nums">{names.length}</span>
-            </Button>
-          }
-        />
+        <PopoverTrigger onClick={(e) => e.stopPropagation()} render={trig} />
         <PopoverContent align="end" className="w-64" onClick={(e) => e.stopPropagation()}>
           <p className="text-xs text-muted-foreground">使用该连接器的专家</p>
           <ul className="flex flex-col gap-1">
@@ -247,38 +239,6 @@ export function ServersPage() {
       </Popover>
     );
   };
-
-  const renderActions = (s: S.Server) =>
-    s.kind === 'data_domain' ? (
-      allow('data_domains.read') && s.config.dataDomainId ? (
-        <Link
-          to="/data-domains/$dataDomainId"
-          params={{ dataDomainId: s.config.dataDomainId }}
-          search={{ backTo: location.href }}
-          className={buttonVariants({ variant: 'outline', size: 'sm' })}
-        >
-          前往数据域
-        </Link>
-      ) : null
-    ) : (
-      <DM.DropdownMenuTrigger
-        controller={rowMenu}
-        payload={s}
-        render={
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`操作 ${displayName(s)}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              triggerRef.current = e.currentTarget;
-            }}
-          >
-            <I.EllipsisVertical />
-          </Button>
-        }
-      />
-    );
 
   const renderName = (s: S.Server, cardMode = false) => {
     const label = displayName(s);
@@ -296,7 +256,7 @@ export function ServersPage() {
             className={cn('w-full min-w-0 justify-start text-left', !cardMode && 'whitespace-normal')}
             onClick={(e) => {
               e.stopPropagation();
-              triggerRef.current = e.currentTarget;
+              trigger.track(e);
               setModal({ k: 'form', server: s });
             }}
           >
@@ -317,255 +277,102 @@ export function ServersPage() {
     );
   };
 
-  const serverRows = (s: S.Server) => {
-    const d = detailOf(s);
-    return [
-      { label: '来源', value: KIND_META[s.kind].label },
-      {
-        label: '地址',
-        value: <span className="block truncate">{d || '—'}</span>,
-        mono: true,
-        title: d,
-      },
-      { label: '连通状态', value: renderStatus(s, true) },
-      { label: '工具', value: toolCountOf(s, tested.get(s.id) ?? null) ?? '—' },
-      { label: '专家', value: renderAgents(s) },
-    ];
-  };
+  const renderAct = (s: S.Server) =>
+    s.kind === 'data_domain' ? (
+      allow('data_domains.read') && s.config.dataDomainId ? (
+        <Link
+          to="/data-domains/$dataDomainId"
+          params={{ dataDomainId: s.config.dataDomainId }}
+          search={{ backTo: location.href }}
+          className={buttonVariants({ variant: 'outline', size: 'sm' })}
+        >
+          前往数据域
+        </Link>
+      ) : null
+    ) : (
+      <CC.RowActionTrigger menu={rowMenu} row={s} label={`操作 ${displayName(s)}`} onTrigger={trigger.capture} />
+    );
 
-  const columns = [
-    col('name', '名称', 'minmax(160px,1.4fr)', (s) => renderName(s), { locked: true }),
-    col('kind', '来源', '140px', (s) => (
-      <span className="text-sm text-muted-foreground">{KIND_META[s.kind].label}</span>
-    )),
-    col('address', '地址', 'minmax(180px,1.8fr)', (s) => (
-      <code
-        className="block overflow-hidden text-ellipsis whitespace-nowrap font-mono text-sm text-muted-foreground"
-        title={detailOf(s)}
-      >
-        {detailOf(s) || '—'}
-      </code>
-    )),
-    col('status', '连通状态', '150px', (s) => renderStatus(s)),
-    col('tools', '工具', '72px', (s) => toolCountOf(s, tested.get(s.id) ?? null) ?? '—', {
-      numeric: true,
-    }),
-    col('agents', '专家', '72px', renderAgents, { numeric: true }),
-    col('actions', '操作', '112px', renderActions, { align: 'end' }),
-  ];
+  const columns = mkCols([
+    ['name', '名称', (s) => renderName(s), '160/1.4', 'L'],
+    ['kind', '来源', (s) => <span className="text-sm text-muted-foreground">{KIND_META[s.kind].label}</span>, '140'],
+    [
+      'address',
+      '地址',
+      (s) => (
+        <code
+          className="block overflow-hidden text-ellipsis whitespace-nowrap font-mono text-sm text-muted-foreground"
+          title={detailOf(s)}
+        >
+          {detailOf(s) || '—'}
+        </code>
+      ),
+      '180/1.8',
+    ],
+    ['status', '连通状态', renderStatus, '150'],
+    ['tools', '工具', (s) => toolCountOf(s, tested.get(s.id) ?? null) ?? '—', '72', 'N'],
+    ['agents', '专家', renderAgents, '72', 'N'],
+    ['actions', '操作', renderAct, '112', 'E'],
+  ]);
 
   const createBtn = (ref?: typeof createBtnRef) => (
     <Button
       ref={ref}
       onClick={(e) => {
-        triggerRef.current = e.currentTarget;
+        trigger.track(e);
         setModal({ k: 'form', server: null });
       }}
     >
       <I.Plus data-icon="inline-start" /> 新建连接器
     </Button>
   );
+  const closeModal = () => setModal(null);
+  const dlg = { finalFocus: focusBack, onClose: closeModal };
+  const clearFilters = () => setFilter({ q: undefined, kind: undefined });
 
-  const headerActions = (
-    <>
-      <FileInput
-        controller={importCtrl}
-        aria-label="导入连接器配置"
-        accept="application/json,.json"
-        disabled={importMcp.isPending}
-        className="contents"
-        onValueChange={(fs, d) => {
-          d.cancel();
-          if (fs[0]) void importFile(fs[0]);
-        }}
-      />
-      {canCreate && !(servers.data && all.length === 0) && createBtn(createBtnRef)}
-      {(canCreate || canImport) && (
-        <DM.DropdownMenu>
-          <DM.DropdownMenuTrigger
-            render={
-              <Button ref={moreRef} variant="ghost" size="icon" aria-label="更多操作">
-                <I.EllipsisVertical />
-              </Button>
-            }
-          />
-          <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
-            <DM.DropdownMenuGroup>
-              {canCreate && (
-                <DM.DropdownMenuItem
-                  onSelect={() => {
-                    triggerRef.current = moreRef.current;
-                    setModal({ k: 'catalog' });
-                  }}
-                >
-                  <I.LibraryBig /> 浏览目录
-                </DM.DropdownMenuItem>
-              )}
-              {canImport && (
-                <DM.DropdownMenuItem
-                  disabled={importMcp.isPending}
-                  aria-busy={importMcp.isPending}
-                  onSelect={() => {
-                    triggerRef.current = moreRef.current;
-                    importCtrl.open();
-                  }}
-                >
-                  <I.Upload /> {importMcp.isPending ? '导入中…' : '导入 .mcp.json'}
-                </DM.DropdownMenuItem>
-              )}
-            </DM.DropdownMenuGroup>
-          </DM.DropdownMenuContent>
-        </DM.DropdownMenu>
-      )}
-    </>
-  );
-
-  const chips: ST.EmptyFilterChip[] = [
-    ...(query.trim()
-      ? [
-          {
-            key: 'q',
-            label: '关键词',
-            value: query.trim(),
-            onRemove: () => setFilter({ q: undefined }, true),
-          },
-        ]
-      : []),
-    ...(kind !== 'all'
-      ? [
-          {
-            key: 'kind',
-            label: '来源',
-            value: KIND_META[kind].label,
-            onRemove: () => setFilter({ kind: undefined }),
-          },
-        ]
-      : []),
-  ];
-
-  const extra = (
-    <>
-      <DM.DropdownMenu controller={rowMenu}>
-        <DM.DropdownMenuContent align="end" sideOffset={4} className="w-40" onClick={(e) => e.stopPropagation()}>
-          {(state) => {
-            const s = state.payload as S.Server | undefined;
-            if (!s) return null;
-            const testing = test.isPending && test.variables?.id === s.id;
-            return (
-              <>
-                <DM.DropdownMenuGroup>
-                  {canTest && (
-                    <DM.DropdownMenuItem disabled={test.isPending} onSelect={() => startTest(s, triggerRef.current)}>
-                      <I.Plug /> {testing ? '测试中…' : '测试连接'}
-                    </DM.DropdownMenuItem>
-                  )}
-                  <DM.DropdownMenuItem onSelect={() => setModal({ k: 'toolCatalog', server: s })}>
-                    <I.Wrench /> 工具与测试
-                  </DM.DropdownMenuItem>
-                  {s.kind === 'generated' && allow('servers.tools.manage') && (
-                    <DM.DropdownMenuItem onSelect={() => setModal({ k: 'tools', server: s })}>
-                      <I.Wrench /> 工具定义
-                    </DM.DropdownMenuItem>
-                  )}
-                  {s.kind === 'generated' && allow('servers.tokens.read') && (
-                    <DM.DropdownMenuItem onSelect={() => setModal({ k: 'conn', server: s })}>
-                      <I.KeyRound /> 连接信息
-                    </DM.DropdownMenuItem>
-                  )}
-                </DM.DropdownMenuGroup>
-                {allow('servers.delete') && (
-                  <>
-                    <DM.DropdownMenuSeparator />
-                    <DM.DropdownMenuGroup>
-                      <DM.DropdownMenuItem variant="destructive" onSelect={() => setModal({ k: 'del', server: s })}>
-                        <I.Trash2 /> 删除
-                      </DM.DropdownMenuItem>
-                    </DM.DropdownMenuGroup>
-                  </>
-                )}
-              </>
-            );
-          }}
-        </DM.DropdownMenuContent>
-      </DM.DropdownMenu>
-      {modal?.k === 'catalog' && (
-        <ConnectorCatalogDialog
-          getReturnFocus={focusBack}
-          onClose={() => setModal(null)}
-          onPick={(item) => setModal({ k: 'form', server: null, initial: item })}
-        />
-      )}
-      {modal?.k === 'form' && (
-        <ServerFormDialog
-          key={modal.server?.id ?? (modal.initial ? `catalog-${modal.initial.slug}` : 'new')}
-          getReturnFocus={focusBack}
-          server={modal.server}
-          initial={modal.initial ?? null}
-          readOnly={modal.server !== null && !canUpdate}
-          onClose={() => setModal(null)}
-          onSaved={(saved, created) => {
-            clearTested(saved.id);
-            setModal(created && saved.kind === 'generated' ? { k: 'tools', server: saved } : null);
-          }}
-        />
-      )}
-      {modal?.k === 'toolCatalog' && (
-        <ToolCatalogDialog
-          server={modal.server}
-          lastTest={tested.get(modal.server.id) ?? null}
-          pending={test.isPending}
-          testing={test.isPending && test.variables?.id === modal.server.id}
-          canTest={canTest}
-          onRetest={(el) => startTest(modal.server, el)}
-          getReturnFocus={focusBack}
-          onClose={() => setModal(null)}
-        />
-      )}
-      {modal?.k === 'tools' && (
-        <ToolEditorDialog
-          server={modal.server}
-          getReturnFocus={focusBack}
-          onClose={() => {
-            clearTested(modal.server.id);
-            setModal(null);
-          }}
-        />
-      )}
-      {modal?.k === 'testEnv' && (
-        <TestEnvironmentDialog
-          server={modal.server}
-          lastTest={tested.get(modal.server.id) ?? null}
-          environments={envs.data ?? []}
-          loading={envs.isFetching && envs.data === undefined}
-          error={envs.isError ? envs.error : null}
-          onRetry={() => void envs.refetch()}
-          getReturnFocus={focusBack}
-          onClose={() => setModal(null)}
-          onConfirm={(envId) => {
-            const srv = modal.server;
-            setModal(null);
-            runTest(srv, envId === 'default' ? null : envId);
-          }}
-        />
-      )}
-      {modal?.k === 'conn' && (
-        <ConnectionDialog server={modal.server} getReturnFocus={focusBack} onClose={() => setModal(null)} />
-      )}
-      {modal?.k === 'del' && (
-        <DeleteServerDialog server={modal.server} getReturnFocus={focusBack} onClose={() => setModal(null)} />
-      )}
-    </>
-  );
+  const inspFooter = (s: S.Server) => {
+    if (s.kind === 'data_domain') return null;
+    const btns = [
+      { label: canUpdate ? '编辑' : '查看', onClick: () => setModal({ k: 'form', server: s }) },
+      canTest && {
+        label: '测试连接',
+        Icon: I.Plug,
+        disabled: test.isPending,
+        onClick: (el: HTMLElement) => startTest(s, el),
+      },
+      { label: '工具与测试', Icon: I.Wrench, onClick: () => setModal({ k: 'toolCatalog', server: s }) },
+      s.kind === 'generated' &&
+        allow('servers.tools.manage') && { label: '工具定义', onClick: () => setModal({ k: 'tools', server: s }) },
+    ].filter((x): x is Exclude<typeof x, false> => Boolean(x));
+    return (
+      <div className="flex flex-wrap justify-end gap-2">
+        {btns.map(({ label, Icon, disabled, onClick }) => (
+          <Button
+            key={label}
+            variant="outline"
+            size="sm"
+            disabled={Boolean(disabled)}
+            onClick={(e) => {
+              inspector.close();
+              onClick(e.currentTarget);
+            }}
+          >
+            {Icon && <Icon data-icon="inline-start" />} {label}
+          </Button>
+        ))}
+      </div>
+    );
+  };
 
   return (
-    <CrudCollection
+    <CC.CrudCollection
       section="servers"
       search={query}
       onSearchChange={(q) => setFilter({ q: q || undefined }, true)}
       sort={sort}
       onSortChange={(next) => setFilter({ sort: next === 'newest' ? undefined : next })}
       view={view}
-      onViewChange={filtered.length > 0 ? (v) => setFilter({ view: v === 'cards' ? undefined : v }) : undefined}
+      onViewChange={filtered.length ? (v) => setFilter({ view: v === 'cards' ? undefined : v }) : undefined}
       menuFilters={
         <FilterSelect
           value={kind}
@@ -576,8 +383,13 @@ export function ServersPage() {
         />
       }
       activeFilterCount={kind === 'all' ? 0 : 1}
-      filterChips={chips}
-      onClearFilters={() => setFilter({ q: undefined, kind: undefined })}
+      filterChips={[
+        ...CC.mkChip('q', '关键词', query.trim(), () => setFilter({ q: undefined }, true)),
+        ...CC.mkChip('kind', '来源', kind !== 'all' ? KIND_META[kind].label : undefined, () =>
+          setFilter({ kind: undefined }),
+        ),
+      ]}
+      onClearFilters={clearFilters}
       rows={filtered}
       rowKey={(s) => s.id}
       rowLabel={displayName}
@@ -586,7 +398,7 @@ export function ServersPage() {
       rowInteractive={(s) => s.kind !== 'data_domain'}
       onRowClick={inspector.open}
       cardGridClassName="grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))]"
-      card={{ title: (s) => renderName(s, true), actions: renderActions, rows: serverRows }}
+      card={{ title: (s) => renderName(s, true) }}
       status={servers.status}
       error={servers.error}
       onRetry={() => void servers.refetch()}
@@ -594,7 +406,57 @@ export function ServersPage() {
       beforeContent={
         agents.isError ? <ST.ErrorState error={agents.error} onRetry={() => void agents.refetch()} /> : undefined
       }
-      headerActions={headerActions}
+      headerActions={
+        <>
+          <FileInput
+            controller={importCtrl}
+            aria-label="导入连接器配置"
+            accept="application/json,.json"
+            disabled={importMcp.isPending}
+            className="contents"
+            onValueChange={(fs, d) => {
+              d.cancel();
+              if (fs[0]) void importFile(fs[0]);
+            }}
+          />
+          {canCreate && !(servers.data && !all.length) && createBtn(createBtnRef)}
+          {(canCreate || canImport) && (
+            <DM.DropdownMenu>
+              <DM.DropdownMenuTrigger
+                render={
+                  <Button ref={moreRef} variant="ghost" size="icon" aria-label="更多操作">
+                    <I.EllipsisVertical />
+                  </Button>
+                }
+              />
+              <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
+                {canCreate && (
+                  <DM.DropdownMenuItem
+                    onSelect={() => {
+                      trigger.capture(moreRef.current);
+                      setModal({ k: 'catalog' });
+                    }}
+                  >
+                    <I.LibraryBig /> 浏览目录
+                  </DM.DropdownMenuItem>
+                )}
+                {canImport && (
+                  <DM.DropdownMenuItem
+                    disabled={importMcp.isPending}
+                    aria-busy={importMcp.isPending}
+                    onSelect={() => {
+                      trigger.capture(moreRef.current);
+                      importCtrl.open();
+                    }}
+                  >
+                    <I.Upload /> {importMcp.isPending ? '导入中…' : '导入 .mcp.json'}
+                  </DM.DropdownMenuItem>
+                )}
+              </DM.DropdownMenuContent>
+            </DM.DropdownMenu>
+          )}
+        </>
+      }
       empty={{
         variant: 'stage',
         scale: 'page',
@@ -606,7 +468,7 @@ export function ServersPage() {
           <Button
             variant="outline"
             onClick={(e) => {
-              triggerRef.current = e.currentTarget;
+              trigger.track(e);
               setModal({ k: 'catalog' });
             }}
           >
@@ -616,13 +478,13 @@ export function ServersPage() {
         footer: canCreate ? undefined : '当前账户没有创建连接器的权限。',
       }}
       filteredEmpty={
-        all.length > 0
+        all.length
           ? {
               variant: 'filter',
               scale: 'section',
               title: '没有匹配的连接器',
               action: (
-                <Button variant="outline" size="sm" onClick={() => setFilter({ q: undefined, kind: undefined })}>
+                <Button variant="outline" size="sm" onClick={clearFilters}>
                   清除全部筛选
                 </Button>
               ),
@@ -636,59 +498,100 @@ export function ServersPage() {
         triggerRef: inspector.triggerRef,
         title: displayName,
         description: (s) => s.description || s.name,
-        rows: serverRows,
-        footer: (s) =>
-          s.kind === 'data_domain' ? null : (
-            <div className="flex flex-wrap justify-end gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  inspector.close();
-                  setModal({ k: 'form', server: s });
-                }}
-              >
-                {canUpdate ? '编辑' : '查看'}
-              </Button>
-              {canTest && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={test.isPending}
-                  onClick={(e) => {
-                    inspector.close();
-                    startTest(s, e.currentTarget);
-                  }}
-                >
-                  <I.Plug data-icon="inline-start" /> 测试连接
-                </Button>
-              )}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  inspector.close();
-                  setModal({ k: 'toolCatalog', server: s });
-                }}
-              >
-                <I.Wrench data-icon="inline-start" /> 工具与测试
-              </Button>
-              {s.kind === 'generated' && allow('servers.tools.manage') && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    inspector.close();
-                    setModal({ k: 'tools', server: s });
-                  }}
-                >
-                  工具定义
-                </Button>
-              )}
-            </div>
-          ),
+        rows: (s) =>
+          columns.slice(1, -1).map((c) => ({ label: c.header, value: c.cell?.(s) ?? '—', mono: Boolean(c.numeric) })),
+        footer: inspFooter,
       }}
-      extra={extra}
+      extra={
+        <>
+          <CC.RowActionsMenu
+            menu={rowMenu}
+            items={(s) => [
+              canTest && {
+                label: test.isPending && test.variables?.id === s.id ? '测试中…' : '测试连接',
+                icon: I.Plug,
+                disabled: test.isPending,
+                onSelect: () => startTest(s, trigger.ref.current),
+              },
+              { label: '工具与测试', icon: I.Wrench, onSelect: () => setModal({ k: 'toolCatalog', server: s }) },
+              s.kind === 'generated' &&
+                allow('servers.tools.manage') && {
+                  label: '工具定义',
+                  icon: I.Wrench,
+                  onSelect: () => setModal({ k: 'tools', server: s }),
+                },
+              s.kind === 'generated' &&
+                allow('servers.tokens.read') && {
+                  label: '连接信息',
+                  icon: I.KeyRound,
+                  onSelect: () => setModal({ k: 'conn', server: s }),
+                },
+              allow('servers.delete') && {
+                label: '删除',
+                icon: I.Trash2,
+                danger: true,
+                separatorBefore: true,
+                onSelect: () => setModal({ k: 'del', server: s }),
+              },
+            ]}
+          />
+          {modal?.k === 'catalog' && (
+            <ConnectorCatalogDialog {...dlg} onPick={(item) => setModal({ k: 'form', server: null, initial: item })} />
+          )}
+          {modal?.k === 'form' && (
+            <ServerFormDialog
+              {...dlg}
+              key={modal.server?.id ?? (modal.initial ? `catalog-${modal.initial.slug}` : 'new')}
+              server={modal.server}
+              initial={modal.initial ?? null}
+              readOnly={modal.server !== null && !canUpdate}
+              onSaved={(saved, created) => {
+                clearTested(saved.id);
+                setModal(created && saved.kind === 'generated' ? { k: 'tools', server: saved } : null);
+              }}
+            />
+          )}
+          {modal?.k === 'toolCatalog' && (
+            <ToolCatalogDialog
+              {...dlg}
+              server={modal.server}
+              lastTest={tested.get(modal.server.id) ?? null}
+              pending={test.isPending}
+              testing={test.isPending && test.variables?.id === modal.server.id}
+              canTest={canTest}
+              onRetest={(el) => startTest(modal.server, el)}
+            />
+          )}
+          {modal?.k === 'tools' && (
+            <ToolEditorDialog
+              server={modal.server}
+              finalFocus={focusBack}
+              onClose={() => {
+                clearTested(modal.server.id);
+                closeModal();
+              }}
+            />
+          )}
+          {modal?.k === 'testEnv' && (
+            <TestEnvironmentDialog
+              {...dlg}
+              server={modal.server}
+              lastTest={tested.get(modal.server.id) ?? null}
+              environments={envs.data ?? []}
+              loading={envs.isFetching && envs.data === undefined}
+              error={envs.isError ? envs.error : null}
+              onRetry={() => void envs.refetch()}
+              onConfirm={(envId) => {
+                const srv = modal.server;
+                closeModal();
+                runTest(srv, envId === 'default' ? null : envId);
+              }}
+            />
+          )}
+          {modal?.k === 'conn' && <ConnectionDialog {...dlg} server={modal.server} />}
+          {modal?.k === 'del' && <DeleteServerDialog {...dlg} server={modal.server} />}
+        </>
+      }
     />
   );
 }

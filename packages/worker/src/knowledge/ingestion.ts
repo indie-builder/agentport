@@ -3,51 +3,37 @@ import { mkdir } from 'node:fs/promises';
 import * as core from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
 import { type Database, repo, schema } from '@agentport/db';
-import * as shared from '@agentport/shared';
+import * as S from '@agentport/shared';
 import { and, eq, isNull, ne } from 'drizzle-orm';
 
 import type { Config } from '../config.js';
-import { KnowledgeCancelled, type KnowledgeConnector, sleepAborted } from './connector-kit.js';
-import { type ChunkDraft, KnowledgeParseError, type ParsedDocument, type ParsedImage } from './parsing.js';
-import { describeKnowledgeImage, type ImageQueryFn, triggerPostIngestSdkJobs } from './sdk-jobs.js';
-
-export { KnowledgeCancelled } from './connector-kit.js';
+import { KnowledgeCancelled } from './connector-kit.js';
+import {
+  type ChunkDraft,
+  chunkMarkdown,
+  KnowledgeParseError,
+  type ParsedDocument,
+  type ParsedImage,
+  parseKnowledgeFile,
+} from './parsing.js';
+import { describeKnowledgeImage, triggerPostIngestSdkJobs } from './sdk-jobs.js';
 
 const kr = repo.knowledge;
 const { knowledgeDocuments: tDocs, knowledgeJobs: tJobs } = schema;
 
 export type DocRow = typeof tDocs.$inferSelect;
 export type JobRow = typeof tJobs.$inferSelect;
-type IngestionDoc = Omit<ParsedDocument, 'blocks'> & Partial<Pick<ParsedDocument, 'blocks'>>;
 export type KnowledgeJobResult = Pick<repo.knowledge.FinishJobInput, 'result' | 'probeResult'>;
-
 export interface KnowledgeDeps {
   db: Database;
   logger: Logger;
   knowledgeDir: string;
-  parse: (input: {
-    filename: string;
-    mimeType: string;
-    data: Buffer;
-    signal?: AbortSignal;
-    asr?: core.AsrProfile;
-    asrProfileName?: string;
-  }) => Promise<IngestionDoc>;
-  chunkMarkdown: (
-    markdown: string,
-    pageMap: IngestionDoc['pageMap'],
-    options: { chunkTokens: number; overlap: number },
-    blocks?: IngestionDoc['blocks'],
-  ) => ChunkDraft[];
-  connectors: Partial<Record<(typeof schema.knowledgeSources.$inferSelect)['type'], KnowledgeConnector>>;
   decrypt: (payload: string) => Record<string, string> | Promise<Record<string, string>>;
-  onWikiUpdate?: (input: { baseId: string; jobIds: string[] }) => Promise<void>;
+  enqueue: (jobIds: string[]) => Promise<void>;
   summaryModel?: string | undefined;
-  onSummaryJobs?: (input: { baseId: string; jobIds: string[] }) => Promise<void>;
+  parser?: { url?: string | undefined; key?: string | undefined } | undefined;
   trustedHosts?: readonly string[];
-  allowLoopback?: boolean;
   nodeEnv?: Config['NODE_ENV'] | undefined;
-  imageQueryFn?: ImageQueryFn;
   anthropicBaseUrl: string | undefined;
 }
 
@@ -59,21 +45,19 @@ export const isRetryableKnowledgeError = (err: unknown): boolean =>
   (err instanceof KnowledgeParseError && RETRY_PARSE.has(err.code));
 
 export const describeKnowledgeError = (err: unknown): string => {
-  const pre =
+  const p =
     err instanceof core.KnowledgeModelError
       ? `${err.kind}: `
       : err instanceof KnowledgeParseError
         ? `parse_${err.code}: `
         : '';
-  return `${pre}${shared.errorText(err)}`.slice(0, 500);
+  return `${p}${S.errorText(err)}`.slice(0, 500);
 };
-
 export const checkAborted = (signal: AbortSignal): void => {
   if (signal.aborted) throw new KnowledgeCancelled();
 };
-
 export function requirePayload(job: JobRow) {
-  const p = shared.knowledgeJobPayloadSchema.safeParse(job.payload);
+  const p = S.knowledgeJobPayloadSchema.safeParse(job.payload);
   if (!p.success) throw new Error(`job payload 不合法: ${p.error.message}`);
   return p.data;
 }
@@ -82,25 +66,22 @@ export async function listAllPages<T>(
   fetchPage: (cursor: string | null) => Promise<{ items: T[]; nextCursor: string | null } | null>,
 ): Promise<T[]> {
   const items: T[] = [];
-  let cursor: string | null = null;
-  do {
+  for (let cursor: string | null = null; ;) {
     const page = await fetchPage(cursor);
     if (!page) throw new Error('知识库分页游标已失效');
     items.push(...page.items);
-    cursor = page.nextCursor;
-  } while (cursor !== null);
-  return items;
+    if ((cursor = page.nextCursor) === null) return items;
+  }
 }
 
-export const settleDocumentStatus = (deps: KnowledgeDeps, doc: DocRow, status: DocRow['status']) => {
-  const vid = doc.currentVersionId;
-  const verMatch = vid === null ? isNull(tDocs.currentVersionId) : eq(tDocs.currentVersionId, vid);
-  const w = and(eq(tDocs.id, doc.id), verMatch, ne(tDocs.status, 'disabled'), isNull(tDocs.disabledReason));
-  return deps.db.update(tDocs).set({ status, updatedAt: new Date() }).where(w);
+export const settleDocumentStatus = ({ db }: KnowledgeDeps, doc: DocRow, status: DocRow['status']) => {
+  const verMatch =
+    doc.currentVersionId === null ? isNull(tDocs.currentVersionId) : eq(tDocs.currentVersionId, doc.currentVersionId);
+  const where = and(eq(tDocs.id, doc.id), verMatch, ne(tDocs.status, 'disabled'), isNull(tDocs.disabledReason));
+  return db.update(tDocs).set({ status, updatedAt: new Date() }).where(where);
 };
-
-export const hasManualEdits = async (deps: KnowledgeDeps, doc: DocRow) =>
-  doc.currentVersionId ? (await kr.countEditedChunks(deps.db, doc.currentVersionId)) > 0 : false;
+export const hasManualEdits = async ({ db }: KnowledgeDeps, doc: DocRow) =>
+  doc.currentVersionId ? (await kr.countEditedChunks(db, doc.currentVersionId)) > 0 : false;
 export const filenameOf = (d: DocRow) =>
   typeof d.metadata.originalFilename === 'string' ? d.metadata.originalFilename : d.title;
 export const originOf = (d: DocRow): 'source' | 'manual' | 'faq' | 'wiki' =>
@@ -111,14 +92,12 @@ export const originOf = (d: DocRow): 'source' | 'manual' | 'faq' | 'wiki' =>
       : d.sourceConnectionId === null
         ? 'manual'
         : 'source';
-
-export const ensureRunning = async (deps: KnowledgeDeps, jobId: string, signal: AbortSignal) => {
+export const ensureRunning = async ({ db }: KnowledgeDeps, jobId: string, signal: AbortSignal) => {
   checkAborted(signal);
-  if ((await kr.getJob(deps.db, jobId))?.status !== 'running') throw new KnowledgeCancelled();
+  if ((await kr.getJob(db, jobId))?.status !== 'running') throw new KnowledgeCancelled();
 };
-
-export const setStep = (deps: KnowledgeDeps, jobId: string, step: string, progress: number) =>
-  deps.db
+export const setStep = ({ db }: KnowledgeDeps, jobId: string, step: string, progress: number) =>
+  db
     .update(tJobs)
     .set({ step, progress })
     .where(and(eq(tJobs.id, jobId), eq(tJobs.status, 'running')));
@@ -129,7 +108,7 @@ async function withModelRetry<T>(call: () => Promise<T>, signal?: AbortSignal): 
       return await call();
     } catch (err) {
       if (i + 1 >= 3 || !isRetryableKnowledgeError(err)) throw err;
-      await sleepAborted(1_000 * 2 ** i + Math.random() * 100, signal);
+      await S.sleepAborted(1_000 * 2 ** i + Math.random() * 100, signal);
     }
   }
 }
@@ -144,8 +123,8 @@ export async function runBounded<T, R>(
   const limit = core.createConcurrencyLimit(concurrency);
   const ac = new AbortController();
   const ts = AbortSignal.any([signal, ac.signal]);
-  let firstErr: unknown;
   let failed = false;
+  let firstErr: unknown;
   const res = await Promise.allSettled(
     items.map((item) =>
       limit(async () => {
@@ -171,19 +150,18 @@ export async function embeddingClient(deps: KnowledgeDeps, profileId: string) {
   const s = {
     endpointUrl: p.endpointUrl,
     model: p.model,
-    dimensions: shared.KNOWLEDGE_EMBEDDING_DIMENSIONS,
+    dimensions: S.KNOWLEDGE_EMBEDDING_DIMENSIONS,
     ...(apiKey ? { apiKey } : {}),
     embeddingProtocol: p.embeddingProtocol,
     imageInputEnabled: p.imageInputEnabled,
   };
-  const imgVecs = shared.supportsKnowledgeImageVectors({
-    protocol: p.embeddingProtocol,
-    model: p.model,
-    supportsImageInput: p.imageInputEnabled,
-  });
   return {
     profileId: p.id,
-    imageVectors: imgVecs,
+    imageVectors: S.supportsKnowledgeImageVectors({
+      protocol: p.embeddingProtocol,
+      model: p.model,
+      supportsImageInput: p.imageInputEnabled,
+    }),
     embed: (texts: string[], sig?: AbortSignal) => withModelRetry(() => core.embedTexts(s, texts, sig), sig),
     embedImage: (img: { mimeType: string; dataBase64: string }, sig?: AbortSignal) =>
       withModelRetry(async () => {
@@ -197,17 +175,7 @@ type EmbedClient = Awaited<ReturnType<typeof embeddingClient>>;
 
 export async function embedAll(client: EmbedClient, texts: string[], signal: AbortSignal) {
   const batches = Array.from({ length: Math.ceil(texts.length / 32) }, (_, i) => texts.slice(i * 32, (i + 1) * 32));
-  return (
-    await runBounded(
-      batches,
-      signal,
-      (b, ts) => {
-        checkAborted(ts);
-        return client.embed(b, ts);
-      },
-      6,
-    )
-  ).flat();
+  return (await runBounded(batches, signal, (b, ts) => (checkAborted(ts), client.embed(b, ts)), 6)).flat();
 }
 
 const toNewChunks = (drafts: ChunkDraft[], vecs?: Array<number[] | null>): repo.knowledge.NewChunk[] =>
@@ -231,7 +199,7 @@ async function imageDrafts(
   deps: KnowledgeDeps,
   client: EmbedClient,
   images: ParsedImage[],
-  settings: shared.KnowledgeImageProcessing,
+  settings: S.KnowledgeImageProcessing,
   signal: AbortSignal,
 ) {
   const vecOn = settings.imageVectorEnabled && client.imageVectors;
@@ -239,16 +207,9 @@ async function imageDrafts(
     settings.imageVectorEnabled && !client.imageVectors
       ? '图片向量已跳过：当前 embedding profile 不是 cohere_v2/embed-v4.0 或未开启图片输入'
       : null;
-  const qDeps = {
-    ...(deps.imageQueryFn ? { queryFn: deps.imageQueryFn } : {}),
-    anthropicBaseUrl: deps.anthropicBaseUrl,
-  };
   const results = await runBounded(images, signal, async (img, ts) => {
     checkAborted(ts);
-    const desc = await describeKnowledgeImage(
-      { image: { mimeType: img.mimeType, data: img.data }, settings, signal: ts },
-      qDeps,
-    );
+    const desc = await describeKnowledgeImage({ image: img, settings, signal: ts }, deps.anthropicBaseUrl);
     checkAborted(ts);
     const own = [...desc.warnings, ...(vecWarn ? [vecWarn] : [])];
     if (desc.ocr === null && desc.caption === null)
@@ -261,19 +222,18 @@ async function imageDrafts(
       pageFrom: img.page,
       pageTo: img.page,
       locator: { pageFrom: img.page, pageTo: img.page },
-      metadata: shared.knowledgeImageChunkMetadataSchema.parse({ image: meta, imageRole: role }),
+      metadata: S.knowledgeImageChunkMetadataSchema.parse({ image: meta, imageRole: role }),
       ...extra,
     });
-    const list: ChunkDraft[] = [];
-    if (desc.ocr !== null) list.push(mk('ocr', desc.ocr));
-    if (desc.caption !== null) list.push(mk('caption', desc.caption));
+    const list: ChunkDraft[] = [
+      ...(desc.ocr !== null ? [mk('ocr', desc.ocr)] : []),
+      ...(desc.caption !== null ? [mk('caption', desc.caption)] : []),
+    ];
     if (vecOn) {
       let embedding: number[] | null = null;
       try {
-        embedding = await client.embedImage(
-          { mimeType: img.mimeType, dataBase64: Buffer.from(img.data).toString('base64') },
-          ts,
-        );
+        const dataBase64 = Buffer.from(img.data).toString('base64');
+        embedding = await client.embedImage({ mimeType: img.mimeType, dataBase64 }, ts);
       } catch (err) {
         if (ts.aborted) throw err;
         own.push(`图片向量失败，已降级为描述检索：${describeKnowledgeError(err)}`);
@@ -282,12 +242,8 @@ async function imageDrafts(
     }
     return { name: img.name, drafts: list, warnings: own };
   });
-  const warnings = new Map<string, string[]>();
-  const drafts = results.flatMap((r) => {
-    if (r.warnings.length) warnings.set(r.name, r.warnings);
-    return r.drafts;
-  });
-  return { drafts, warnings };
+  const warnings = new Map(results.filter((r) => r.warnings.length).map((r) => [r.name, r.warnings]));
+  return { drafts: results.flatMap((r) => r.drafts), warnings };
 }
 
 function withParentChunks(drafts: ChunkDraft[]): ChunkDraft[] {
@@ -307,10 +263,11 @@ function withParentChunks(drafts: ChunkDraft[]): ChunkDraft[] {
     const pages = g.items.flatMap((m) => [m.pageFrom, m.pageTo]).filter((p): p is number => typeof p === 'number');
     const parentOrdinal = out.length;
     const [pageFrom, pageTo] = pages.length ? [Math.min(...pages), Math.max(...pages)] : [null, null];
+    const content = g.items.map((m) => m.content).join('\n\n');
     out.push({
       kind: 'text',
       heading: g.heading,
-      content: g.items.map((m) => m.content).join('\n\n'),
+      content,
       pageFrom,
       pageTo,
       indexRole: 'parent',
@@ -391,15 +348,16 @@ export async function ingestContent(
     jobId: string;
   },
 ): Promise<string> {
-  const { db, knowledgeDir } = deps;
+  const { db, knowledgeDir, parser } = deps;
+  const { filename, mimeType, data, signal, jobId, expectedCurrentVersionId: expVid } = input;
   const draft = (input.publish ?? 'automatic') === 'draft';
   const base = await kr.getBase(db, doc.baseId);
   if (!base) throw new Error('知识库不存在，文档可能已删除');
   const client = await embeddingClient(deps, base.embeddingProfileId);
-  const settings = shared.knowledgeBaseSettingsSchema.parse(base.settings);
-  const blobSha = core.sha256Hex(input.data);
-  await core.ensureKnowledgeBlob(knowledgeDir, blobSha, input.data);
-  await setStep(deps, input.jobId, 'parsing', 10);
+  const settings = S.knowledgeBaseSettingsSchema.parse(base.settings);
+  const blobSha = core.sha256Hex(data);
+  await core.ensureKnowledgeBlob(knowledgeDir, blobSha, data);
+  await setStep(deps, jobId, 'parsing', 10);
 
   let audio: { asr: core.AsrProfile; asrProfileName: string } | undefined;
   if (input.markdown === undefined && base.asrProfileId) {
@@ -412,25 +370,18 @@ export async function ingestContent(
       };
     }
   }
-  const pArgs = {
-    filename: input.filename,
-    mimeType: input.mimeType,
-    data: input.data,
-    signal: input.signal,
-    ...audio,
-  };
-  const parsed: IngestionDoc =
+  const parsed: ParsedDocument =
     input.markdown === undefined
-      ? await deps.parse(pArgs).catch((err: unknown) => {
-          if (input.signal.aborted) throw new KnowledgeCancelled();
+      ? await parseKnowledgeFile({ filename, mimeType, data, parser, signal, ...audio }).catch((err: unknown) => {
+          if (signal.aborted) throw new KnowledgeCancelled();
           throw err;
         })
-      : { markdown: input.markdown, images: [], pageMap: [] };
-  checkAborted(input.signal);
+      : { markdown: input.markdown, images: [], pageMap: [], blocks: [] };
+  checkAborted(signal);
   if (!parsed.markdown.trim()) throw new Error('解析结果为空');
 
   const cOpts = { chunkTokens: base.settings.chunkTokens, overlap: base.settings.chunkOverlap };
-  const drafts = withParentChunks(deps.chunkMarkdown(parsed.markdown, parsed.pageMap, cOpts, parsed.blocks));
+  const drafts = withParentChunks(chunkMarkdown(parsed.markdown, parsed.pageMap, cOpts, parsed.blocks));
   if (!drafts.length) throw new Error('分块结果为空');
 
   let imageWarnings = new Map<string, string[]>();
@@ -440,63 +391,61 @@ export async function ingestContent(
       if (doc.mimeType.startsWith('image/'))
         throw new Error('图片处理未启用：请先在知识库设置中开启图片处理并选择视觉模型');
     } else {
-      await setStep(deps, input.jobId, 'image_processing', 20);
-      const proc = await imageDrafts(deps, client, parsed.images, settings.imageProcessing, input.signal);
+      await setStep(deps, jobId, 'image_processing', 20);
+      const proc = await imageDrafts(deps, client, parsed.images, settings.imageProcessing, signal);
       imgDrafts.push(...proc.drafts);
       imageWarnings = proc.warnings;
     }
   }
 
   const allDrafts = [...drafts, ...imgDrafts];
-  await setStep(deps, input.jobId, 'embedding', 30);
+  await setStep(deps, jobId, 'embedding', 30);
   const isVec = (d: ChunkDraft) =>
-    shared.knowledgeImageChunkMetadataSchema.safeParse(d.metadata).data?.imageRole === 'vector';
+    S.knowledgeImageChunkMetadataSchema.safeParse(d.metadata).data?.imageRole === 'vector';
   const textual = allDrafts.map((d, index) => ({ d, index })).filter(({ d }) => d.indexRole !== 'parent' && !isVec(d));
   const vecs = await embedAll(
     client,
     textual.map(({ d }) => d.content),
-    input.signal,
+    signal,
   );
   const embeddings = allDrafts.map((d) => d.embedding ?? null);
   for (const [pos, { index }] of textual.entries()) embeddings[index] = vecs[pos] ?? null;
 
-  checkAborted(input.signal);
+  checkAborted(signal);
   const latest = await kr.getBase(db, doc.baseId);
   if (latest?.status !== 'active') throw new Error('知识库已停用，未发布本次结果');
   const imgCfgJson = JSON.stringify(settings.imageProcessing);
-  const latestImgJson = JSON.stringify(shared.knowledgeBaseSettingsSchema.parse(latest.settings).imageProcessing);
+  const latestImgJson = JSON.stringify(S.knowledgeBaseSettingsSchema.parse(latest.settings).imageProcessing);
   if (latest.embeddingProfileId !== client.profileId || latestImgJson !== imgCfgJson)
     throw new Error('知识库配置已变化，请重试本次摄取');
   if (parsed.audio && (latest.asrProfileId ?? null) !== (base.asrProfileId ?? null))
     throw new Error('知识库音频转录配置已变化，请重试本次摄取');
 
-  const verMeta = {
-    ...input.versionMetadata,
-    ...(parsed.audio ? { audio: parsed.audio } : {}),
-    ...(draft ? { publication: 'draft' as const, indexingJobId: input.jobId } : {}),
-  };
-  const images = parsed.images.map((img) => ({
-    name: img.name,
-    sha256: core.sha256Hex(Buffer.from(img.data)),
-    mimeType: img.mimeType,
-    page: img.page,
-    warnings: imageWarnings.get(img.name) ?? [],
-  }));
   const ver = await kr.createVersion(db, {
     documentId: doc.id,
     blobSha256: blobSha,
     markdownSha256: core.sha256Hex(parsed.markdown),
-    originalFilename: input.filename,
-    mimeType: input.mimeType,
-    sizeBytes: input.data.length,
+    originalFilename: filename,
+    mimeType,
+    sizeBytes: data.length,
     sourceRevision: input.sourceRevision,
     origin: input.origin,
-    parentVersionId: input.expectedCurrentVersionId,
-    metadata: verMeta,
+    parentVersionId: expVid,
+    metadata: {
+      ...input.versionMetadata,
+      ...(parsed.audio ? { audio: parsed.audio } : {}),
+      ...(draft ? { publication: 'draft' as const, indexingJobId: jobId } : {}),
+    },
     parseStatus: 'parsed',
     pageMap: parsed.pageMap,
     embeddingProfileId: client.profileId,
-    images,
+    images: parsed.images.map((img) => ({
+      name: img.name,
+      sha256: core.sha256Hex(Buffer.from(img.data)),
+      mimeType: img.mimeType,
+      page: img.page,
+      warnings: imageWarnings.get(img.name) ?? [],
+    })),
   });
 
   await mkdir(core.knowledgeVersionDir(knowledgeDir, doc.id, ver.id), { recursive: true });
@@ -505,7 +454,7 @@ export async function ingestContent(
     await mkdir(core.knowledgeVersionImagesDir(knowledgeDir, doc.id, ver.id), { recursive: true });
     await runBounded(
       parsed.images,
-      input.signal,
+      signal,
       async (img, ts) => {
         checkAborted(ts);
         await Bun.write(core.knowledgeVersionImagePath(knowledgeDir, doc.id, ver.id, img.name), img.data);
@@ -513,37 +462,38 @@ export async function ingestContent(
       8,
     );
   }
-  await setStep(deps, input.jobId, 'indexing', 80);
-  checkAborted(input.signal);
-  const chunks = toNewChunks(allDrafts, embeddings);
+  await setStep(deps, jobId, 'indexing', 80);
+  checkAborted(signal);
   await kr.insertChunks(db, {
     baseId: doc.baseId,
     documentId: doc.id,
     versionId: ver.id,
     folderId: doc.folderId,
-    chunks,
+    chunks: toNewChunks(allDrafts, embeddings),
   });
-  await ensureRunning(deps, input.jobId, input.signal);
+  await ensureRunning(deps, jobId, signal);
 
   if (draft) {
     await settleDocumentStatus(deps, doc, doc.currentVersionId ? 'ready' : 'pending');
-    checkAborted(input.signal);
+    checkAborted(signal);
     return ver.id;
   }
-  const guard = {
-    jobId: input.jobId,
-    baseId: doc.baseId,
-    embeddingProfileId: client.profileId,
-    imageProcessingJson: imgCfgJson,
-    expectedCurrentVersionId: input.expectedCurrentVersionId,
-    isAborted: () => input.signal.aborted,
-    ...(parsed.audio ? { asrProfileId: base.asrProfileId } : {}),
-    ...(input.sourceSnapshot ? { sourceSnapshot: input.sourceSnapshot } : {}),
-  };
-  const pubOpts = input.forbidUnpublishedDraft
-    ? { expectedCurrentVersionId: input.expectedCurrentVersionId, forbidUnpublishedDraft: true }
-    : undefined;
-  const pub = await kr.setCurrentVersion(db, doc.id, ver.id, guard, pubOpts);
+  const pub = await kr.setCurrentVersion(
+    db,
+    doc.id,
+    ver.id,
+    {
+      jobId,
+      baseId: doc.baseId,
+      embeddingProfileId: client.profileId,
+      imageProcessingJson: imgCfgJson,
+      expectedCurrentVersionId: expVid,
+      isAborted: () => signal.aborted,
+      ...(parsed.audio ? { asrProfileId: base.asrProfileId } : {}),
+      ...(input.sourceSnapshot ? { sourceSnapshot: input.sourceSnapshot } : {}),
+    },
+    input.forbidUnpublishedDraft ? { expectedCurrentVersionId: expVid, forbidUnpublishedDraft: true } : undefined,
+  );
   if (!pub) throw new Error('知识库配置已变化或已停用，未发布本次结果');
   await kr.updateDocument(db, doc.id, { lastSyncedAt: new Date() });
   await triggerPostIngestSdkJobs(deps, base, doc, pub);
@@ -559,19 +509,20 @@ export async function runIngest(deps: KnowledgeDeps, job: JobRow, signal: AbortS
     try {
       if (!p.versionId) throw new Error('FAQ ingest job 缺少 versionId');
       const chunks = await buildFaqChunks(deps, doc, job.id, p.versionId, signal);
-      const rep = {
-        baseId: doc.baseId,
-        documentId: doc.id,
-        versionId: p.versionId,
-        folderId: doc.folderId,
-        jobId: job.id,
-        isAborted: () => signal.aborted,
-        chunks,
-      };
-      await kr.replaceChunks(deps.db, rep).catch(async (err: unknown) => {
-        await ensureRunning(deps, job.id, signal);
-        throw err;
-      });
+      await kr
+        .replaceChunks(deps.db, {
+          baseId: doc.baseId,
+          documentId: doc.id,
+          versionId: p.versionId,
+          folderId: doc.folderId,
+          jobId: job.id,
+          isAborted: () => signal.aborted,
+          chunks,
+        })
+        .catch(async (err: unknown) => {
+          await ensureRunning(deps, job.id, signal);
+          throw err;
+        });
       await ensureRunning(deps, job.id, signal);
     } catch (err) {
       await settleDocumentStatus(deps, doc, doc.currentVersionId ? 'ready' : 'pending');
@@ -583,19 +534,20 @@ export async function runIngest(deps: KnowledgeDeps, job: JobRow, signal: AbortS
   const snap = p.input;
   const blobSha = snap?.blobSha256 ?? doc.contentHash;
   if (!blobSha) throw new Error('文档没有已上传的原件');
-  const expectedCurrentVersionId =
+  const expVid =
     doc.contentKind === 'wiki' ? doc.currentVersionId : snap ? snap.expectedCurrentVersionId : doc.currentVersionId;
   if (!doc.currentVersionId) await kr.updateDocument(deps.db, doc.id, { status: 'processing' });
   try {
+    const data = Buffer.from(await Bun.file(core.knowledgeBlobPath(deps.knowledgeDir, blobSha)).arrayBuffer());
     await ingestContent(deps, doc, {
       filename: snap?.filename ?? filenameOf(doc),
       mimeType: snap?.mimeType ?? doc.mimeType,
-      data: Buffer.from(await Bun.file(core.knowledgeBlobPath(deps.knowledgeDir, blobSha)).arrayBuffer()),
+      data,
       sourceRevision: null,
       origin: originOf(doc),
       versionMetadata: p.versionMetadata ?? {},
       publish: p.publish,
-      expectedCurrentVersionId,
+      expectedCurrentVersionId: expVid,
       signal,
       jobId: job.id,
     });

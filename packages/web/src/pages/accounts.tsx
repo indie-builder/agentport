@@ -1,164 +1,214 @@
 import { accountNameSchema, isValidBusinessId, passwordSchema, usernameSchema } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
-import { createMenuController, type MenuController } from '@ui-sdk/react/menu';
-import {
-  CirclePause,
-  CirclePlay,
-  EllipsisVertical,
-  KeyRound,
-  Pencil,
-  Plus,
-  Shield,
-  ShieldCheck,
-  Trash2,
-} from 'lucide-react';
-import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as I from 'lucide-react';
+import { type FormEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import type { Control, FieldPath, FieldValues } from 'react-hook-form';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../components/confirm-dialog.js';
 import { CopyButton } from '../components/copy-button.js';
-import { CrudCollection } from '../components/crud-collection.js';
-import type { DataColumn } from '../components/data-table.js';
-import { DialogShell } from '../components/dialog-shell.js';
+import * as CC from '../components/crud-collection.js';
 import { DraftGuardDialogs, useDraftGuard } from '../components/draft-guard.js';
 import { FilterSelect } from '../components/filter-select.js';
-import { FormField } from '../components/form-dialog.js';
+import { FormDialog, FormField } from '../components/form-dialog.js';
 import { InspectorSheet } from '../components/inspector-sheet.js';
-import { RecordRows } from '../components/record-rows.js';
-import { type EmptyFilterChip, EmptyState, ErrorState, LoadingState } from '../components/states.js';
+import { type RecordRow, RecordRows } from '../components/record-rows.js';
+import { EmptyState, ErrorState, LoadingState } from '../components/states.js';
 import { StatusBadge } from '../components/status-badge.js';
 import { Avatar, AvatarFallback } from '../components/ui/avatar.js';
 import { Badge } from '../components/ui/badge.js';
 import { Button, buttonVariants } from '../components/ui/button.js';
 import { Checkbox } from '../components/ui/checkbox.js';
-import { Dialog } from '../components/ui/dialog.js';
-import * as DM from '../components/ui/dropdown-menu.js';
 import * as F from '../components/ui/field.js';
 import { Input } from '../components/ui/input.js';
 import * as Pwd from '../components/ui/password-input.js';
 import * as Tabs from '../components/ui/tabs.js';
 import { can } from '../lib/access.js';
 import { type Account, ApiError, errorMessage } from '../lib/api.js';
-import { cn } from '../lib/cn.js';
-import { guardedOpenChange, useDialogClose } from '../lib/dialog-guard.js';
-import { applyProblemToForm, withFieldMessages } from '../lib/form.js';
-import { formatDate, formatDateTime, formatRelative } from '../lib/format.js';
+import { focusOf, useDialogClose, useTriggerFocus } from '../lib/dialog-guard.js';
+import { applyProblemToForm } from '../lib/form.js';
+import { formatDate, formatDateTime } from '../lib/format.js';
 import * as q from '../lib/queries.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
 import { useDebouncedValue } from '../lib/use-debounced-value.js';
 import { useZodForm } from '../lib/use-zod-form.js';
 
 const PAGE_SIZE = 50;
-type InspectorTab = 'profile' | 'roles' | 'security';
-type StatusFilter = 'all' | Account['status'];
+type Tab = 'profile' | 'roles' | 'security';
 type RoleDir = {
-  roles: Array<{ id: string; name: string }> | undefined;
+  roles?: { id: string; name: string }[] | undefined;
   loading: boolean;
   error: unknown;
   refetch: () => void;
 };
 
 const STATUS_LABEL: Record<Account['status'], string> = { active: '启用', disabled: '停用' };
-const STATUS_OPTS: ReadonlyArray<{ value: StatusFilter; label: string }> = [
-  { value: 'all', label: '全部状态' },
-  { value: 'active', label: '启用' },
-  { value: 'disabled', label: '停用' },
-];
-
-const initialOf = (name: string, username: string) =>
-  Array.from(name.trim() || username.trim())[0]?.toLocaleUpperCase() ?? '?';
+const STATUS_OPTS = CC.toOpts(STATUS_LABEL, '全部状态');
+const MSG = {
+  disable: '停用会立即撤销全部会话；业务数据、角色与授权保留。重新启用后需要重新登录。',
+  enable: '重新启用后该账户可再次登录，原有角色与业务授权继续生效。',
+  del: '只删除登录资料，业务内容、角色、专家归属与个人记忆都会保留；之后可用同一业务 ID 恢复原身份和授权。',
+};
+const initialOf = (n: string, u: string) => Array.from(n.trim() || u.trim())[0]?.toLocaleUpperCase() ?? '?';
 const sortedKey = (ids: readonly string[]) => [...ids].sort().join('\u0000');
-
-const usernameField = withFieldMessages(z.string(), usernameSchema, { tooSmall: '请填写用户名。' });
-const passwordField = withFieldMessages(z.string(), passwordSchema, {
-  tooSmall: '密码至少 8 个字符。',
-});
-const nameField = z.string().superRefine((v, ctx) => {
-  const res = accountNameSchema.safeParse(v.trim().length === 0 ? '' : v);
-  if (res.success) return;
-  for (const i of res.error.issues) {
-    ctx.addIssue({ code: 'custom', message: i.code === 'too_small' ? '请填写姓名。' : i.message });
-  }
-});
-
+const toggleId = (ids: readonly string[], id: string) =>
+  ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+const onSub = (fn: () => void) => (e: FormEvent) => {
+  e.preventDefault();
+  fn();
+};
+const stBadge = (st: Account['status']) => (
+  <StatusBadge tone={st === 'active' ? 'success' : 'default'}>{STATUS_LABEL[st]}</StatusBadge>
+);
+const checkBid = (v: string) => {
+  const n = Array.from(v).length;
+  return !n
+    ? '请填写业务 ID。'
+    : n > 160
+      ? '业务 ID 最多 160 个字符。'
+      : /\s/u.test(v)
+        ? '业务 ID 不能包含空白字符。'
+        : isValidBusinessId(v)
+          ? null
+          : '业务 ID 不能包含控制字符。';
+};
+const nameField = z
+  .string()
+  .refine((v) => v.trim().length > 0, '请填写姓名。')
+  .pipe(accountNameSchema);
 const createSchema = z.object({
   businessId: z.string().superRefine((v, ctx) => {
-    const n = Array.from(v).length;
-    const msg =
-      n === 0
-        ? '请填写业务 ID。'
-        : n > 160
-          ? '业务 ID 最多 160 个字符。'
-          : /\s/u.test(v)
-            ? '业务 ID 不能包含空白字符。'
-            : isValidBusinessId(v)
-              ? null
-              : '业务 ID 不能包含控制字符。';
-    if (msg) ctx.addIssue({ code: 'custom', message: msg });
+    const m = checkBid(v);
+    if (m) ctx.addIssue({ code: 'custom', message: m });
   }),
-  username: usernameField,
+  username: usernameSchema,
   name: nameField,
-  password: passwordField,
+  password: passwordSchema,
   roleIds: z.array(z.string()),
 });
-const editSchema = z.object({ username: usernameField, name: nameField });
+const editSchema = z.object({ username: usernameSchema, name: nameField });
 const resetPwdSchema = z
-  .object({ password: passwordField, confirm: z.string() })
-  .refine((v) => v.confirm === v.password, {
-    message: '两次输入的密码不一致。',
-    path: ['confirm'],
-  });
+  .object({ password: passwordSchema, confirm: z.string() })
+  .refine((v) => v.confirm === v.password, { message: '两次输入的密码不一致。', path: ['confirm'] });
 
-function PwdField<T extends FieldValues>(p: {
+const PwdField = <T extends FieldValues>(p: {
   control: Control<T>;
   name: FieldPath<T>;
   label: string;
   required?: boolean;
   disabled: boolean;
-}) {
+}) => (
+  <FormField control={p.control} name={p.name} label={p.label} required={p.required} disabled={p.disabled}>
+    {(f, { id, invalid }) => (
+      <Pwd.PasswordInput
+        name={f.name}
+        autoComplete="new-password"
+        value={f.value ?? ''}
+        onValueChange={f.onChange}
+        disabled={p.disabled}
+      >
+        <Pwd.PasswordInputControl id={id} ref={f.ref} onBlur={f.onBlur} aria-invalid={invalid} />
+        <Pwd.PasswordInputToggle />
+      </Pwd.PasswordInput>
+    )}
+  </FormField>
+);
+
+const roleBadges = (roles: Account['roles']) => {
+  if (!roles.length) return <span className="text-muted-foreground">—</span>;
+  const rest = roles.length - 2;
   return (
-    <FormField control={p.control} name={p.name} label={p.label} required={p.required} disabled={p.disabled}>
-      {(field, { id, invalid }) => (
-        <Pwd.PasswordInput
-          name={field.name}
-          autoComplete="new-password"
-          value={field.value ?? ''}
-          onValueChange={field.onChange}
-          disabled={p.disabled}
-        >
-          <Pwd.PasswordInputControl id={id} ref={field.ref} onBlur={field.onBlur} aria-invalid={invalid} />
-          <Pwd.PasswordInputToggle />
-        </Pwd.PasswordInput>
+    <div className="flex min-w-0 flex-wrap items-center gap-1" title={roles.map((r) => r.name).join('、')}>
+      {roles.slice(0, 2).map((r) => (
+        <Badge key={r.id} variant="secondary" className="h-auto max-w-full">
+          <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{r.name}</span>
+        </Badge>
+      ))}
+      {rest > 0 && (
+        <Badge variant="outline" className="shrink-0">
+          <span className="font-mono tabular-nums">+{rest}</span>
+        </Badge>
       )}
-    </FormField>
+    </div>
+  );
+};
+
+function RoleFieldSet(p: {
+  dir: RoleDir;
+  selected: readonly string[];
+  onToggle: (id: string) => void;
+  disabled: boolean;
+}) {
+  const { dir } = p;
+  let body: ReactNode = null;
+  if (dir.error) body = <ErrorState error={dir.error} title="角色目录没有加载出来" onRetry={dir.refetch} />;
+  else if (dir.loading && !dir.roles) body = <LoadingState rows={2} />;
+  else if (dir.roles && !dir.roles.length) {
+    body = (
+      <EmptyState
+        variant="idle"
+        scale="inline"
+        icon={<I.Shield aria-hidden="true" />}
+        title="还没有可分配的角色"
+        action={
+          <Link to="/roles" className={buttonVariants({ variant: 'link', size: 'sm' })}>
+            前往角色管理
+          </Link>
+        }
+      />
+    );
+  } else if (dir.roles) {
+    body = (
+      <div className="flex flex-wrap gap-x-5 gap-y-2.5">
+        {dir.roles.map((r) => (
+          <label key={r.id} htmlFor={`role-${r.id}`} className="flex items-center gap-2 text-sm">
+            <Checkbox
+              id={`role-${r.id}`}
+              checked={p.selected.includes(r.id)}
+              disabled={p.disabled}
+              onCheckedChange={() => p.onToggle(r.id)}
+            />
+            {r.name}
+          </label>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <F.FieldSet className="gap-2" disabled={p.disabled}>
+      <F.FieldLegend variant="label" className="mb-2">
+        角色
+      </F.FieldLegend>
+      {body}
+    </F.FieldSet>
   );
 }
 
 export function AccountsPage() {
-  const me = useQuery(q.meQuery);
+  const me = useQuery(q.meQuery).data;
   const s = useSearch({ from: '/_shell/accounts' });
   const navigate = useNavigate({ from: '/accounts' });
-  const query = s.q ?? '';
-  const statusFilter: StatusFilter = s.status ?? 'all';
-  const roleFilter = s.role ?? 'all';
-  const page = s.page;
-  const view = s.view ?? 'table';
+  const [query, statusFilter, roleFilter, page, view] = [
+    s.q ?? '',
+    s.status ?? ('all' as const),
+    s.role ?? 'all',
+    s.page,
+    s.view ?? ('table' as const),
+  ];
   const settled = useDebouncedValue(query.trim(), 300);
   const searchPending = query.trim() !== settled;
 
   const accounts = q.useAccounts({
     q: settled,
-    ...(statusFilter === 'all' ? {} : { status: statusFilter }),
-    ...(roleFilter === 'all' ? {} : { roleId: roleFilter }),
+    ...(statusFilter !== 'all' && { status: statusFilter }),
+    ...(roleFilter !== 'all' && { roleId: roleFilter }),
     limit: PAGE_SIZE,
     offset: (page - 1) * PAGE_SIZE,
   });
-  const canManage = can(me.data, 'accounts.manage');
-  const canManageRoles = can(me.data, 'roles.manage');
-  const selfId = me.data?.authenticated ? me.data.user.businessId : null;
-  const roles = q.useRoleMatrix(can(me.data, 'roles.read'));
+  const [canManage, canManageRoles] = [can(me, 'accounts.manage'), can(me, 'roles.manage')];
+  const selfId = me?.authenticated ? me.user.businessId : null;
+  const roles = q.useRoleMatrix(can(me, 'roles.read'));
   const roleDir: RoleDir = {
     roles: roles.data?.roles,
     loading: roles.isPending,
@@ -167,237 +217,180 @@ export function AccountsPage() {
   };
 
   const [creating, setCreating] = useState(false);
-  const [inspected, setInspected] = useState<{ businessId: string; snapshot: Account; tab: InspectorTab } | null>(null);
+  const [inspected, setInspected] = useState<{ businessId: string; snapshot: Account; tab: Tab } | null>(null);
   const [confirmAct, setConfirmAct] = useState<{ kind: 'disable' | 'delete'; account: Account } | null>(null);
-  const remove = q.useDeleteAccount();
-  const setStatus = q.useSetAccountStatus();
-  const [rowMenu] = useState(() => createMenuController<Account>());
-  const createRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLElement | null>(null);
-  const inspRef = useRef<HTMLElement | null>(null);
-  const inspCloseRef = useRef<(() => void) | null>(null);
-  const confirmRef = useRef<HTMLElement | null>(null);
+  const [remove, setStatus, rowMenu] = [q.useDeleteAccount(), q.useSetAccountStatus(), CC.useRowActionsMenu<Account>()];
+  const [createRef, inspCloseRef] = [useRef<HTMLButtonElement | null>(null), useRef<(() => void) | null>(null)];
+  const [menuFocus, inspFocus, confirmFocus] = [useTriggerFocus(), useTriggerFocus(), useTriggerFocus()];
 
   const total = accounts.data?.total ?? 0;
   const items = useMemo(() => accounts.data?.items ?? [], [accounts.data?.items]);
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-
-  const patch = useCallback(
-    (next: Partial<typeof s>) =>
-      void navigate({ to: '/accounts', search: (cur) => ({ ...cur, ...next }), replace: true }),
-    [navigate],
-  );
+  const patch = (next: Partial<typeof s>) =>
+    void navigate({ to: '/accounts', search: (cur) => ({ ...cur, ...next }), replace: true });
   useEffect(() => {
-    if (accounts.data && page > pages) patch({ page: pages });
-  }, [accounts.data, page, pages, patch]);
+    if (accounts.data && page > pages)
+      void navigate({ to: '/accounts', search: (cur) => ({ ...cur, page: pages }), replace: true });
+  }, [accounts.data, page, pages, navigate]);
 
   const roleMap = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const r of roles.data?.roles ?? []) m.set(r.id, r.name);
+    const m = new Map<string, string>((roles.data?.roles ?? []).map((r) => [r.id, r.name]));
     for (const a of items) for (const r of a.roles) if (!m.has(r.id)) m.set(r.id, r.name);
     return m;
   }, [roles.data?.roles, items]);
-
-  const roleOpts = useMemo(() => {
-    const list = [...roleMap.entries()].map(([value, label]) => ({ value, label }));
-    if (roleFilter !== 'all' && !roleMap.has(roleFilter)) list.push({ value: roleFilter, label: roleFilter });
-    return [{ value: 'all', label: '全部角色' }, ...list];
-  }, [roleMap, roleFilter]);
-
-  const hasFilter = Boolean(settled) || statusFilter !== 'all' || roleFilter !== 'all';
+  const roleOpts = [
+    { value: 'all', label: '全部角色' },
+    ...[...roleMap.entries()].map(([value, label]) => ({ value, label })),
+    ...(roleFilter !== 'all' && !roleMap.has(roleFilter) ? [{ value: roleFilter, label: roleFilter }] : []),
+  ];
   const clear = () => patch({ q: undefined, status: undefined, role: undefined, page: 1 });
-  const chips: EmptyFilterChip[] = (
-    [
-      ['q', '关键词', query.trim() || false],
-      ['status', '状态', statusFilter !== 'all' && STATUS_LABEL[statusFilter]],
-      ['role', '角色', roleFilter !== 'all' && (roleMap.get(roleFilter) ?? roleFilter)],
-    ] as const
-  ).flatMap(([key, label, value]) =>
-    value ? [{ key, label, value, onRemove: () => patch({ [key]: undefined, page: 1 }) }] : [],
-  );
+  const chips = [
+    ...CC.mkChip('q', '关键词', query.trim() || false, () => patch({ q: undefined, page: 1 })),
+    ...CC.mkChip('status', '状态', statusFilter !== 'all' && STATUS_LABEL[statusFilter], () =>
+      patch({ status: undefined, page: 1 }),
+    ),
+    ...CC.mkChip('role', '角色', roleFilter !== 'all' && (roleMap.get(roleFilter) ?? roleFilter), () =>
+      patch({ role: undefined, page: 1 }),
+    ),
+  ];
+  const isStageEmpty =
+    Boolean(accounts.data) &&
+    !searchPending &&
+    !items.length &&
+    !settled &&
+    statusFilter === 'all' &&
+    roleFilter === 'all';
 
-  const isStageEmpty = Boolean(accounts.data) && !searchPending && items.length === 0 && !hasFilter;
-  const openInspector = useCallback((a: Account, tab: InspectorTab, el?: HTMLElement | null) => {
-    if (el) inspRef.current = el;
+  const openInsp = (a: Account, tab: Tab, el?: HTMLElement | null) => {
+    if (el) inspFocus.capture(el);
     setInspected({ businessId: a.businessId, snapshot: a, tab });
-  }, []);
-
-  const toggleStatus = useCallback(
-    (a: Account, el?: HTMLElement | null) => {
-      if (a.status === 'active') {
-        confirmRef.current = el ?? menuRef.current;
-        setConfirmAct({ kind: 'disable', account: a });
-        return;
-      }
-      setStatus.mutate(
+  };
+  const onAccountAct = (kind: 'toggle' | 'delete', a: Account, el?: HTMLElement | null) => {
+    if (kind === 'toggle' && a.status !== 'active')
+      return setStatus.mutate(
         { businessId: a.businessId, status: 'active' },
         { onSuccess: () => toastSuccess(`已启用 ${a.name}`), onError: toastError },
       );
-    },
-    [setStatus],
-  );
-
-  const requestDelete = useCallback((a: Account, el?: HTMLElement | null) => {
-    confirmRef.current = el ?? menuRef.current;
-    setConfirmAct({ kind: 'delete', account: a });
-  }, []);
+    confirmFocus.capture(el ?? menuFocus.ref.current);
+    setConfirmAct({ kind: kind === 'toggle' ? 'disable' : 'delete', account: a });
+  };
 
   const liveInspected = inspected
     ? (items.find((a) => a.businessId === inspected.businessId) ?? inspected.snapshot)
     : null;
-
-  const columns = useMemo<DataColumn<Account>[]>(
-    () => [
-      {
-        id: 'account',
-        header: '账户',
-        locked: true,
-        width: 'minmax(164px,1.5fr)',
-        sortValue: (r) => r.name,
-        cell: (r) => (
-          <div className="flex min-w-0 items-center gap-2.5">
-            <Avatar aria-hidden="true" className="size-7 shrink-0">
-              <AvatarFallback>{initialOf(r.name, r.username)}</AvatarFallback>
-            </Avatar>
-            <div className="flex min-w-0 flex-col">
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <span className="min-w-0 [overflow-wrap:anywhere] font-medium text-fg" title={r.name}>
-                  {r.name}
-                </span>
-                {selfId === r.businessId && (
-                  <StatusBadge tone="brand" className="shrink-0">
-                    当前账户
-                  </StatusBadge>
-                )}
-              </div>
-              <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">@{r.username}</span>
-            </div>
-          </div>
-        ),
-      },
-      {
-        id: 'businessId',
-        header: '业务 ID',
-        hiddenByDefault: true,
-        width: 'minmax(120px,1fr)',
-        sortValue: (r) => r.businessId,
-        cell: (r) => (
-          <span className="block min-w-0 [overflow-wrap:anywhere] font-mono text-xs text-muted-foreground">
-            {r.businessId}
+  const createBtn = canManage ? (
+    <Button ref={createRef} onClick={() => setCreating(true)}>
+      <I.Plus data-icon="inline-start" aria-hidden="true" /> 新建账户
+    </Button>
+  ) : undefined;
+  const cellAcct = (r: Account) => (
+    <div className="flex min-w-0 items-center gap-2.5">
+      <Avatar aria-hidden="true" className="size-7 shrink-0">
+        <AvatarFallback>{initialOf(r.name, r.username)}</AvatarFallback>
+      </Avatar>
+      <div className="flex min-w-0 flex-col">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="min-w-0 [overflow-wrap:anywhere] font-medium text-fg" title={r.name}>
+            {r.name}
           </span>
-        ),
-      },
-      {
-        id: 'roles',
-        header: '角色',
-        width: 'minmax(112px,1fr)',
-        sortValue: (r) => r.roles.map((x) => x.name).join('、') || null,
-        cell: (r) => <RoleBadges roles={r.roles} limit={2} inTable />,
-      },
-      {
-        id: 'status',
-        header: '状态',
-        width: '72px',
-        sortValue: (r) => r.status,
-        cell: (r) => (
-          <StatusBadge tone={r.status === 'active' ? 'success' : 'default'}>{STATUS_LABEL[r.status]}</StatusBadge>
-        ),
-      },
-      {
-        id: 'createdAt',
-        header: '创建时间',
-        width: '100px',
-        sortValue: (r) => Date.parse(r.createdAt),
-        cell: (r) => (
-          <span className="font-mono tabular-nums text-muted-foreground" title={formatDateTime(r.createdAt)}>
-            {formatDate(r.createdAt)}
-          </span>
-        ),
-      },
-      {
-        id: 'actions',
-        header: '操作',
-        locked: true,
-        align: 'end',
-        width: '96px',
-        cell: (r) => (
-          <RowActions
-            account={r}
-            canMenu={canManage || canManageRoles}
-            menu={rowMenu}
-            onMenu={(el) => {
-              menuRef.current = el;
-            }}
-            className="justify-end"
-            onInspect={(a, el) => openInspector(a, 'profile', el)}
-          />
-        ),
-      },
-    ],
-    [canManage, canManageRoles, openInspector, rowMenu, selfId],
+          {selfId === r.businessId && (
+            <StatusBadge tone="brand" className="shrink-0">
+              当前账户
+            </StatusBadge>
+          )}
+        </div>
+        <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">@{r.username}</span>
+      </div>
+    </div>
   );
+  const cellAct = (r: Account) => (
+    <div className="flex items-center justify-end gap-1">
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={`查看 ${r.name} 详情`}
+        onClick={(e) => {
+          e.stopPropagation();
+          openInsp(r, 'profile', e.currentTarget);
+        }}
+      >
+        详情
+      </Button>
+      {(canManage || canManageRoles) && (
+        <CC.RowActionTrigger menu={rowMenu} row={r} label={`操作 ${r.name}`} onTrigger={menuFocus.capture} />
+      )}
+    </div>
+  );
+  const columns = [
+    CC.col<Account>('account', '账户', cellAcct, {
+      locked: true,
+      width: 'minmax(164px,1.5fr)',
+      sortValue: (r) => r.name,
+    }),
+    CC.col<Account>(
+      'businessId',
+      '业务 ID',
+      (r) => (
+        <span className="block min-w-0 [overflow-wrap:anywhere] font-mono text-xs text-muted-foreground">
+          {r.businessId}
+        </span>
+      ),
+      { hiddenByDefault: true, width: 'minmax(120px,1fr)', sortValue: (r) => r.businessId },
+    ),
+    CC.col<Account>('roles', '角色', (r) => roleBadges(r.roles), {
+      width: 'minmax(112px,1fr)',
+      sortValue: (r) => r.roles.map((x) => x.name).join('、') || null,
+    }),
+    CC.col<Account>('status', '状态', (r) => stBadge(r.status), { width: '72px', sortValue: (r) => r.status }),
+    CC.col<Account>(
+      'createdAt',
+      '创建时间',
+      (r) => (
+        <span className="font-mono tabular-nums text-muted-foreground" title={formatDateTime(r.createdAt)}>
+          {formatDate(r.createdAt)}
+        </span>
+      ),
+      { width: '100px', sortValue: (r) => Date.parse(r.createdAt) },
+    ),
+    CC.col<Account>('actions', '操作', cellAct, { locked: true, align: 'end', width: '96px' }),
+  ];
+
+  const confirm = confirmAct && {
+    open: true,
+    triggerRef: confirmFocus.ref,
+    onClose: () => setConfirmAct(null),
+    title:
+      confirmAct.kind === 'disable'
+        ? `停用账户「${confirmAct.account.name}」`
+        : `删除「${confirmAct.account.name}」的登录认证`,
+    description: confirmAct.kind === 'disable' ? MSG.disable : MSG.del,
+    confirmLabel: confirmAct.kind === 'disable' ? '停用' : '删除',
+    onConfirm: async () => {
+      const { kind, account } = confirmAct;
+      if (kind === 'disable') {
+        await setStatus.mutateAsync({ businessId: account.businessId, status: 'disabled' });
+        return toastSuccess(`已停用 ${account.name}`);
+      }
+      await remove.mutateAsync(account.businessId);
+      toastSuccess('已删除登录认证，业务授权仍保留');
+      if (inspected?.businessId === account.businessId) (inspCloseRef.current ?? (() => setInspected(null)))();
+    },
+  };
 
   return (
-    <CrudCollection
+    <CC.CrudCollection
       title="账户"
-      headerActions={
-        canManage && !isStageEmpty ? (
-          <Button ref={createRef} onClick={() => setCreating(true)}>
-            <Plus data-icon="inline-start" aria-hidden="true" /> 新建账户
-          </Button>
-        ) : undefined
-      }
+      headerActions={!isStageEmpty ? createBtn : undefined}
       rows={items}
       rowKey={(a) => a.businessId}
       rowLabel={(a) => a.name}
       columns={columns}
       tableLabel="账户列表"
       storageKey="pace.accounts.columns"
-      onRowClick={(a, el) => openInspector(a, 'profile', el)}
+      onRowClick={(a, el) => openInsp(a, 'profile', el)}
       view={view}
       onViewChange={(next) => patch({ view: next })}
-      card={{
-        hover: 'shadow',
-        title: (a) => (
-          <span className="inline-flex min-w-0 items-center gap-2">
-            <Avatar aria-hidden="true" className="size-7 shrink-0">
-              <AvatarFallback>{initialOf(a.name, a.username)}</AvatarFallback>
-            </Avatar>
-            <span className="truncate" title={a.name}>
-              {a.name}
-            </span>
-          </span>
-        ),
-        badge: (a) => (selfId === a.businessId ? <StatusBadge tone="brand">当前账户</StatusBadge> : null),
-        subtitle: (a) => `@${a.username}`,
-        actions: (a) => (
-          <StatusBadge tone={a.status === 'active' ? 'success' : 'default'}>{STATUS_LABEL[a.status]}</StatusBadge>
-        ),
-        rows: (a) => [
-          { label: '角色', value: <RoleBadges roles={a.roles} limit={3} /> },
-          {
-            label: '创建于',
-            value: formatRelative(a.createdAt),
-            title: formatDateTime(a.createdAt),
-          },
-        ],
-        footer: (a) => (
-          <div className="flex w-full items-center justify-between gap-2">
-            <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={a.businessId}>
-              {a.businessId}
-            </span>
-            <RowActions
-              account={a}
-              canMenu={canManage || canManageRoles}
-              menu={rowMenu}
-              onMenu={(el) => {
-                menuRef.current = el;
-              }}
-              onInspect={(item, el) => openInspector(item, 'profile', el)}
-            />
-          </div>
-        ),
-      }}
+      card={{ hover: 'shadow' }}
       search={query}
       onSearchChange={(v) => patch({ q: v || undefined, page: 1 })}
       searchPlaceholder="搜索业务 ID、用户名或姓名…"
@@ -432,11 +425,7 @@ export function AccountsPage() {
         specimen: 'accounts',
         title: '创建工作区账户',
         description: '添加成员并分配角色，按权限控制对专家与资源的访问。',
-        action: canManage ? (
-          <Button ref={createRef} onClick={() => setCreating(true)}>
-            <Plus data-icon="inline-start" aria-hidden="true" /> 新建账户
-          </Button>
-        ) : undefined,
+        action: createBtn,
       }}
       filteredEmpty={{
         variant: 'filter',
@@ -448,36 +437,7 @@ export function AccountsPage() {
           </Button>
         ),
       }}
-      confirm={
-        confirmAct
-          ? {
-              open: true,
-              triggerRef: confirmRef,
-              onClose: () => setConfirmAct(null),
-              title:
-                confirmAct.kind === 'disable'
-                  ? `停用账户「${confirmAct.account.name}」`
-                  : `删除「${confirmAct.account.name}」的登录认证`,
-              description:
-                confirmAct.kind === 'disable'
-                  ? '停用会立即撤销全部会话；业务数据、角色与授权保留。重新启用后需要重新登录。'
-                  : '只删除登录资料，业务内容、角色、专家归属与个人记忆都会保留；之后可用同一业务 ID 恢复原身份和授权。',
-              confirmLabel: confirmAct.kind === 'disable' ? '停用' : '删除',
-              onConfirm: async () => {
-                const { kind, account } = confirmAct;
-                if (kind === 'disable') {
-                  await setStatus.mutateAsync({ businessId: account.businessId, status: 'disabled' });
-                  toastSuccess(`已停用 ${account.name}`);
-                } else {
-                  await remove.mutateAsync(account.businessId);
-                  toastSuccess('已删除登录认证，业务授权仍保留');
-                  if (inspected?.businessId === account.businessId)
-                    (inspCloseRef.current ?? (() => setInspected(null)))();
-                }
-              },
-            }
-          : null
-      }
+      confirm={confirm}
       extra={
         <>
           {pages > 1 && (
@@ -507,7 +467,7 @@ export function AccountsPage() {
             <CreateAccountDialog
               canAssignRoles={canManageRoles}
               roleDir={roleDir}
-              finalFocus={() => (createRef.current?.isConnected ? createRef.current : null)}
+              finalFocus={focusOf(createRef)}
               onClose={() => setCreating(false)}
             />
           )}
@@ -520,9 +480,8 @@ export function AccountsPage() {
               canManage={canManage}
               canManageRoles={canManageRoles}
               roleDir={roleDir}
-              finalFocus={() => (inspRef.current?.isConnected ? inspRef.current : null)}
-              onToggleStatus={toggleStatus}
-              onDelete={requestDelete}
+              finalFocus={inspFocus.finalFocus}
+              onAct={onAccountAct}
               closeRef={inspCloseRef}
               onClosed={() => {
                 inspCloseRef.current = null;
@@ -530,217 +489,70 @@ export function AccountsPage() {
               }}
             />
           )}
-          <DM.DropdownMenu controller={rowMenu}>
-            <DM.DropdownMenuContent align="end" sideOffset={4} className="w-40">
-              {(st) => {
-                const a = st.payload as Account | undefined;
-                if (!a) return null;
-                const item = (show: boolean, Icon: typeof Pencil, label: string, onSelect: () => void) =>
-                  show ? (
-                    <DM.DropdownMenuItem onSelect={onSelect}>
-                      <Icon aria-hidden="true" /> {label}
-                    </DM.DropdownMenuItem>
-                  ) : null;
-                return (
-                  <>
-                    <DM.DropdownMenuGroup>
-                      {item(canManage, Pencil, '编辑资料', () => openInspector(a, 'profile', menuRef.current))}
-                      {item(canManageRoles, ShieldCheck, '分配角色', () => openInspector(a, 'roles', menuRef.current))}
-                      {item(canManage, KeyRound, '重置密码', () => openInspector(a, 'security', menuRef.current))}
-                      {item(
-                        canManage,
-                        a.status === 'active' ? CirclePause : CirclePlay,
-                        a.status === 'active' ? '停用' : '启用',
-                        () => toggleStatus(a, menuRef.current),
-                      )}
-                    </DM.DropdownMenuGroup>
-                    {canManage && (
-                      <>
-                        <DM.DropdownMenuSeparator />
-                        <DM.DropdownMenuItem variant="destructive" onSelect={() => requestDelete(a, menuRef.current)}>
-                          <Trash2 aria-hidden="true" /> 删除认证
-                        </DM.DropdownMenuItem>
-                      </>
-                    )}
-                  </>
-                );
-              }}
-            </DM.DropdownMenuContent>
-          </DM.DropdownMenu>
+          <CC.RowActionsMenu
+            menu={rowMenu}
+            items={(a) => {
+              const el = menuFocus.ref.current;
+              return [
+                canManage && { label: '编辑资料', icon: I.Pencil, onSelect: () => openInsp(a, 'profile', el) },
+                canManageRoles && { label: '分配角色', icon: I.ShieldCheck, onSelect: () => openInsp(a, 'roles', el) },
+                canManage && { label: '重置密码', icon: I.KeyRound, onSelect: () => openInsp(a, 'security', el) },
+                canManage && {
+                  label: a.status === 'active' ? '停用' : '启用',
+                  icon: a.status === 'active' ? I.CirclePause : I.CirclePlay,
+                  onSelect: () => onAccountAct('toggle', a, el),
+                },
+                canManage && {
+                  label: '删除认证',
+                  icon: I.Trash2,
+                  danger: true,
+                  separatorBefore: true,
+                  onSelect: () => onAccountAct('delete', a, el),
+                },
+              ];
+            }}
+          />
         </>
       }
     />
   );
 }
 
-function RoleBadges(p: { roles: Account['roles']; limit: number; inTable?: boolean }) {
-  if (p.roles.length === 0) {
-    return (
-      <span className={cn('text-muted-foreground', !p.inTable && 'text-xs')}>{p.inTable ? '—' : '未分配角色'}</span>
-    );
-  }
-  const rest = p.roles.length - p.limit;
-  return (
-    <div
-      className={cn('flex min-w-0 flex-wrap items-center', p.inTable ? 'gap-1' : 'gap-1.5')}
-      title={p.roles.map((r) => r.name).join('、')}
-    >
-      {p.roles.slice(0, p.limit).map((r) => (
-        <Badge key={r.id} variant="secondary" className={p.inTable ? 'h-auto max-w-full' : 'max-w-[120px]'}>
-          <span className={p.inTable ? 'min-w-0 whitespace-normal [overflow-wrap:anywhere]' : 'truncate'}>
-            {r.name}
-          </span>
-        </Badge>
-      ))}
-      {rest > 0 && (
-        <Badge variant="outline" className="shrink-0">
-          <span className="font-mono tabular-nums">+{rest}</span>
-        </Badge>
-      )}
-    </div>
-  );
-}
-
-function RowActions(p: {
+type InspProps = {
   account: Account;
-  canMenu: boolean;
-  menu: MenuController<Account>;
-  onMenu: (el: HTMLElement) => void;
-  className?: string;
-  onInspect: (a: Account, el: HTMLElement) => void;
-}) {
-  return (
-    <div className={cn('flex items-center gap-1', p.className)}>
-      <Button
-        variant="ghost"
-        size="sm"
-        aria-label={`查看 ${p.account.name} 详情`}
-        onClick={(e) => {
-          e.stopPropagation();
-          p.onInspect(p.account, e.currentTarget);
-        }}
-      >
-        详情
-      </Button>
-      {p.canMenu && (
-        <DM.DropdownMenuTrigger
-          controller={p.menu}
-          payload={p.account}
-          render={
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`操作 ${p.account.name}`}
-              onFocus={(e) => p.onMenu(e.currentTarget)}
-              onPointerDown={(e) => p.onMenu(e.currentTarget)}
-              onClick={(e) => {
-                e.stopPropagation();
-                p.onMenu(e.currentTarget);
-              }}
-            >
-              <EllipsisVertical aria-hidden="true" />
-            </Button>
-          }
-        />
-      )}
-    </div>
-  );
-}
-
-function RoleChecks(p: {
-  dir: RoleDir;
-  selected: readonly string[];
-  onToggle: (id: string) => void;
-  disabled?: boolean;
-}) {
-  if (p.dir.error) return <ErrorState error={p.dir.error} title="角色目录没有加载出来" onRetry={p.dir.refetch} />;
-  if (p.dir.loading && !p.dir.roles) return <LoadingState rows={2} />;
-  if (!p.dir.roles) return null;
-  if (p.dir.roles.length === 0) {
-    return (
-      <EmptyState
-        variant="idle"
-        scale="inline"
-        icon={<Shield aria-hidden="true" />}
-        title="还没有可分配的角色"
-        action={
-          <Link to="/roles" className={buttonVariants({ variant: 'link', size: 'sm' })}>
-            前往角色管理
-          </Link>
-        }
-      />
-    );
-  }
-  return (
-    <div className="flex flex-wrap gap-x-5 gap-y-2.5">
-      {p.dir.roles.map((r) => (
-        <label key={r.id} htmlFor={`role-${r.id}`} className="flex items-center gap-2 text-sm">
-          <Checkbox
-            id={`role-${r.id}`}
-            checked={p.selected.includes(r.id)}
-            disabled={Boolean(p.disabled)}
-            onCheckedChange={() => p.onToggle(r.id)}
-          />
-          {r.name}
-        </label>
-      ))}
-    </div>
-  );
-}
-
-const SecurityAction = (p: { title: string; description: string; action: ReactNode }) => (
-  <section className="flex items-start justify-between gap-4 border-t border-line pt-5">
-    <div className="flex min-w-0 flex-col gap-1">
-      <h3 className="text-sm font-medium text-fg">{p.title}</h3>
-      <p className="text-xs text-muted-foreground">{p.description}</p>
-    </div>
-    {p.action}
-  </section>
-);
-
-function AccountInspectorSheet(p: {
-  account: Account;
-  initialTab: InspectorTab;
+  initialTab: Tab;
   isSelf: boolean;
   canManage: boolean;
   canManageRoles: boolean;
   roleDir: RoleDir;
   finalFocus?: () => HTMLElement | null;
-  onToggleStatus: (a: Account, el: HTMLElement) => void;
-  onDelete: (a: Account, el: HTMLElement) => void;
+  onAct: (k: 'toggle' | 'delete', a: Account, el: HTMLElement) => void;
   closeRef: RefObject<(() => void) | null>;
   onClosed: () => void;
-}) {
-  const { account, closeRef } = p;
-  const [tab, setTab] = useState<InspectorTab>(p.initialTab === 'security' && !p.canManage ? 'profile' : p.initialTab);
-  const [pendingTab, setPendingTab] = useState<InspectorTab | null>(null);
+};
+
+function AccountInspectorSheet(p: InspProps) {
+  const { account, closeRef, canManage, canManageRoles, roleDir } = p;
+  const [tab, setTab] = useState<Tab>(p.initialTab === 'security' && !canManage ? 'profile' : p.initialTab);
+  const [pendingTab, setPendingTab] = useState<Tab | null>(null);
   const dialog = useDialogClose(p.onClosed);
   useEffect(() => {
     closeRef.current = dialog.close;
   }, [closeRef, dialog.close]);
-  const update = q.useUpdateAccount();
-  const saveRoles = q.useSetAccountRoles();
-  const resetPwd = q.useResetAccountPassword();
-
-  const profileForm = useZodForm(editSchema, {
-    defaultValues: { username: account.username, name: account.name },
-  });
+  const [update, saveRoles, resetPwd] = [q.useUpdateAccount(), q.useSetAccountRoles(), q.useResetAccountPassword()];
+  const profileForm = useZodForm(editSchema, { defaultValues: { username: account.username, name: account.name } });
   const pwdForm = useZodForm(resetPwdSchema, { defaultValues: { password: '', confirm: '' } });
   const initialRoles = useMemo(() => account.roles.map((r) => r.id), [account.roles]);
-  const [roleIds, setRoleIds] = useState<string[]>(initialRoles);
-  const [errs, setErrs] = useState<Partial<Record<InspectorTab, string>>>({});
-  const [savedTab, setSavedTab] = useState<InspectorTab | null>(null);
+  const [roleIds, setRoleIds] = useState(initialRoles);
+  const [errs, setErrs] = useState<Partial<Record<Tab, string>>>({});
+  const [savedTab, setSavedTab] = useState<Tab | null>(null);
 
   const dirty =
-    tab === 'profile'
-      ? p.canManage && savedTab !== 'profile' && profileForm.formState.isDirty
-      : tab === 'roles'
-        ? p.canManageRoles && savedTab !== 'roles' && sortedKey(roleIds) !== sortedKey(initialRoles)
-        : p.canManage && savedTab !== 'security' && pwdForm.formState.isDirty;
+    (tab === 'profile' && canManage && profileForm.formState.isDirty) ||
+    (tab === 'roles' && canManageRoles && sortedKey(roleIds) !== sortedKey(initialRoles)) ||
+    (tab === 'security' && canManage && pwdForm.formState.isDirty);
   const pending = (update.isPending || saveRoles.isPending || resetPwd.isPending) && !savedTab;
-  const guard = useDraftGuard(dirty, pending, dialog.close);
-  const applyProfErr = (err: unknown) => applyProblemToForm(profileForm, err);
-  const applyPwdErr = (err: unknown) => applyProblemToForm(pwdForm, err);
+  const guard = useDraftGuard(savedTab !== tab && dirty, pending, dialog.close);
 
   const prevRef = useRef(account);
   useEffect(() => {
@@ -749,17 +561,11 @@ function AccountInspectorSheet(p: {
     prevRef.current = account;
     if (!profileForm.formState.isDirty) profileForm.reset({ username: account.username, name: account.name });
     const prevKey = sortedKey(prev.roles.map((r) => r.id));
-    if (prevKey !== sortedKey(account.roles.map((r) => r.id))) {
-      setRoleIds((cur) => (sortedKey(cur) === prevKey ? account.roles.map((r) => r.id) : cur));
-    }
+    if (prevKey !== sortedKey(account.roles.map((r) => r.id)))
+      setRoleIds((c) => (sortedKey(c) === prevKey ? account.roles.map((r) => r.id) : c));
   }, [account, profileForm]);
 
-  const runSave = async (
-    kind: InspectorTab,
-    fn: () => Promise<void>,
-    msg: string,
-    onFieldErr?: (err: unknown) => boolean,
-  ) => {
+  const runSave = async (kind: Tab, fn: () => Promise<unknown>, msg: string, onFieldErr?: (e: unknown) => boolean) => {
     if (pending) return;
     setErrs((e) => ({ ...e, [kind]: undefined }));
     try {
@@ -772,41 +578,103 @@ function AccountInspectorSheet(p: {
     }
   };
 
-  const rolesUnavailable = p.roleDir.roles === undefined;
-  const footerFormId =
-    tab === 'profile' && p.canManage ? 'acct-prof' : tab === 'roles' && p.canManageRoles ? 'acct-roles' : null;
+  const rolesUnavail = roleDir.roles === undefined;
+  const footerForm =
+    tab === 'profile' && canManage ? 'acct-prof' : tab === 'roles' && canManageRoles ? 'acct-roles' : null;
+  const isAct = account.status === 'active';
+  const tabs: [Tab, string][] = [
+    ['profile', '资料'],
+    ['roles', '角色'],
+    ...(canManage ? ([['security', '安全']] as [Tab, string][]) : []),
+  ];
+  const profileRows: RecordRow[] = [
+    {
+      label: '业务 ID',
+      mono: true,
+      value: (
+        <span className="inline-flex max-w-full items-center justify-end gap-1.5">
+          <span className="min-w-0 [overflow-wrap:anywhere]">{account.businessId}</span>
+          <CopyButton value={account.businessId} label="复制业务 ID" className="-my-1 -mr-1.5 shrink-0" />
+        </span>
+      ),
+    },
+    { label: '创建时间', value: formatDateTime(account.createdAt), mono: true },
+    ...(!canManage
+      ? [
+          { label: '用户名', value: `@${account.username}`, mono: true },
+          { label: '姓名', value: account.name },
+        ]
+      : []),
+  ];
+  const secActions = [
+    [
+      isAct ? '停用账户' : '启用账户',
+      isAct ? MSG.disable : MSG.enable,
+      'outline' as const,
+      isAct ? I.CirclePause : I.CirclePlay,
+      isAct ? '停用' : '启用',
+      'toggle' as const,
+    ],
+    ['删除登录认证', MSG.del, 'destructive' as const, I.Trash2, '删除认证', 'delete' as const],
+  ] as const;
+  const cancelBtn = (
+    <Button type="button" variant="outline" disabled={pending} onClick={guard.close}>
+      取消
+    </Button>
+  );
+  const saveProfile = profileForm.handleSubmit((v) =>
+    runSave(
+      'profile',
+      () =>
+        update.mutateAsync({
+          businessId: account.businessId,
+          input: {
+            ...(v.username !== account.username && { username: v.username }),
+            ...(v.name !== account.name && { name: v.name }),
+          },
+        }),
+      '账户资料已更新',
+      (e) => applyProblemToForm(profileForm, e),
+    ),
+  );
+  const savePwd = pwdForm.handleSubmit((v) =>
+    runSave(
+      'security',
+      () => resetPwd.mutateAsync({ businessId: account.businessId, password: v.password }),
+      '密码已重置',
+      (e) => applyProblemToForm(pwdForm, e),
+    ),
+  );
+  const saveRoleList = () =>
+    rolesUnavail
+      ? setErrs((e) => ({ ...e, roles: '角色目录没有加载出来，请重试后再保存。' }))
+      : void runSave('roles', () => saveRoles.mutateAsync({ businessId: account.businessId, roleIds }), '角色已更新');
 
   return (
     <>
       <InspectorSheet
         size="md"
         open={dialog.open}
-        onOpenChange={(next) => {
-          if (!next) guard.close();
-        }}
+        onOpenChange={(n) => !n && guard.close()}
         onOpenChangeComplete={dialog.onOpenChangeComplete}
         title={account.name}
-        eyebrow={
-          <div className="flex items-center gap-1.5">
-            <StatusBadge tone={account.status === 'active' ? 'success' : 'default'}>
-              {STATUS_LABEL[account.status]}
-            </StatusBadge>
-            {p.isSelf && <StatusBadge tone="brand">当前账户</StatusBadge>}
-          </div>
-        }
         description={`@${account.username} · ${account.businessId}`}
         closeDisabled={pending}
         finalFocus={p.finalFocus}
+        eyebrow={
+          <div className="flex items-center gap-1.5">
+            {stBadge(account.status)}
+            {p.isSelf && <StatusBadge tone="brand">当前账户</StatusBadge>}
+          </div>
+        }
         footer={
-          footerFormId ? (
+          footerForm ? (
             <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" disabled={pending} onClick={guard.close}>
-                取消
-              </Button>
+              {cancelBtn}
               <Button
                 type="submit"
-                form={footerFormId}
-                disabled={pending || (tab === 'roles' && rolesUnavailable)}
+                form={footerForm}
+                disabled={pending || (tab === 'roles' && rolesUnavail)}
                 aria-busy={pending}
               >
                 {pending ? '正在保存…' : '保存'}
@@ -817,77 +685,29 @@ function AccountInspectorSheet(p: {
       >
         <Tabs.Tabs
           value={tab}
-          onValueChange={(next: InspectorTab) => {
-            if (pending || next === tab) return;
-            if (dirty) setPendingTab(next);
-            else setTab(next);
-          }}
+          onValueChange={(n: Tab) =>
+            !pending && n !== tab && (savedTab !== tab && dirty ? setPendingTab(n) : setTab(n))
+          }
           className="gap-5"
         >
           <div className="border-b border-line pb-1">
             <Tabs.TabsList variant="line" aria-label="账户详情分区">
-              <Tabs.TabsTrigger value="profile" disabled={pending}>
-                资料
-              </Tabs.TabsTrigger>
-              <Tabs.TabsTrigger value="roles" disabled={pending}>
-                角色
-              </Tabs.TabsTrigger>
-              {p.canManage && (
-                <Tabs.TabsTrigger value="security" disabled={pending}>
-                  安全
+              {tabs.map(([val, lbl]) => (
+                <Tabs.TabsTrigger key={val} value={val} disabled={pending}>
+                  {lbl}
                 </Tabs.TabsTrigger>
-              )}
+              ))}
             </Tabs.TabsList>
           </div>
-
           <Tabs.TabsContent value="profile" className="flex flex-col gap-5">
-            <RecordRows
-              rows={[
-                {
-                  label: '业务 ID',
-                  mono: true,
-                  value: (
-                    <span className="inline-flex max-w-full items-center justify-end gap-1.5">
-                      <span className="min-w-0 [overflow-wrap:anywhere]">{account.businessId}</span>
-                      <CopyButton value={account.businessId} label="复制业务 ID" className="-my-1 -mr-1.5 shrink-0" />
-                    </span>
-                  ),
-                },
-                { label: '创建时间', value: formatDateTime(account.createdAt), mono: true },
-                ...(!p.canManage
-                  ? [
-                      { label: '用户名', value: `@${account.username}`, mono: true },
-                      { label: '姓名', value: account.name },
-                    ]
-                  : []),
-              ]}
-            />
-            {p.canManage && (
+            <RecordRows rows={profileRows} />
+            {canManage && (
               <form
                 id="acct-prof"
                 aria-label="编辑账户"
                 noValidate
                 className="border-t border-line pt-5"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void profileForm.handleSubmit((v) =>
-                    runSave(
-                      'profile',
-                      () =>
-                        update
-                          .mutateAsync({
-                            businessId: account.businessId,
-                            input: {
-                              ...(v.username === account.username ? {} : { username: v.username }),
-                              ...(v.name === account.name ? {} : { name: v.name }),
-                            },
-                          })
-                          .then(() => undefined),
-                      '账户资料已更新',
-                      applyProfErr,
-                    ),
-                  )();
-                }}
+                onSubmit={onSub(() => void saveProfile())}
               >
                 <F.FieldGroup className="gap-4">
                   <F.Field>
@@ -901,41 +721,21 @@ function AccountInspectorSheet(p: {
               </form>
             )}
           </Tabs.TabsContent>
-
           <Tabs.TabsContent value="roles" className="flex flex-col gap-4">
             <p className="text-xs text-muted-foreground">角色决定该账户的页面与操作权限。</p>
-            {p.canManageRoles ? (
-              <form
-                id="acct-roles"
-                aria-label="分配角色"
-                noValidate
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (rolesUnavailable)
-                    return setErrs((er) => ({ ...er, roles: '角色目录没有加载出来，请重试后再保存。' }));
-                  void runSave(
-                    'roles',
-                    () => saveRoles.mutateAsync({ businessId: account.businessId, roleIds }).then(() => undefined),
-                    '角色已更新',
-                  );
-                }}
-              >
+            {canManageRoles ? (
+              <form id="acct-roles" aria-label="分配角色" noValidate onSubmit={onSub(saveRoleList)}>
                 <F.FieldGroup className="gap-4">
-                  <F.FieldSet className="gap-2" disabled={pending}>
-                    <F.FieldLegend variant="label" className="mb-2">
-                      角色
-                    </F.FieldLegend>
-                    <RoleChecks
-                      dir={p.roleDir}
-                      selected={roleIds}
-                      disabled={pending}
-                      onToggle={(id) => setRoleIds((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]))}
-                    />
-                  </F.FieldSet>
+                  <RoleFieldSet
+                    dir={roleDir}
+                    selected={roleIds}
+                    disabled={pending}
+                    onToggle={(id) => setRoleIds((c) => toggleId(c, id))}
+                  />
                   <F.FieldError>{errs.roles}</F.FieldError>
                 </F.FieldGroup>
               </form>
-            ) : account.roles.length > 0 ? (
+            ) : account.roles.length ? (
               <div className="flex flex-wrap gap-1.5">
                 {account.roles.map((r) => (
                   <Badge key={r.id} variant="secondary">
@@ -944,43 +744,23 @@ function AccountInspectorSheet(p: {
                 ))}
               </div>
             ) : (
-              <EmptyState variant="idle" scale="inline" icon={<Shield aria-hidden="true" />} title="暂未分配角色" />
+              <EmptyState variant="idle" scale="inline" icon={<I.Shield aria-hidden="true" />} title="暂未分配角色" />
             )}
           </Tabs.TabsContent>
-
-          {p.canManage && (
+          {canManage && (
             <Tabs.TabsContent value="security" className="flex flex-col gap-6">
               <section className="flex flex-col gap-4">
                 <div>
                   <h3 className="text-sm font-medium text-fg">重置密码</h3>
                   <p className="text-xs text-muted-foreground">重置会立即撤销该账户的全部旧会话。</p>
                 </div>
-                <form
-                  aria-label="重置密码"
-                  noValidate
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void pwdForm.handleSubmit((v) =>
-                      runSave(
-                        'security',
-                        () =>
-                          resetPwd
-                            .mutateAsync({ businessId: account.businessId, password: v.password })
-                            .then(() => undefined),
-                        '密码已重置',
-                        applyPwdErr,
-                      ),
-                    )();
-                  }}
-                >
+                <form aria-label="重置密码" noValidate onSubmit={onSub(() => void savePwd())}>
                   <F.FieldGroup className="gap-4">
                     <PwdField control={pwdForm.control} name="password" label="新密码" disabled={pending} />
                     <PwdField control={pwdForm.control} name="confirm" label="确认新密码" disabled={pending} />
                     <F.FieldError>{errs.security}</F.FieldError>
                     <div className="flex justify-end gap-2">
-                      <Button type="button" variant="outline" disabled={pending} onClick={guard.close}>
-                        取消
-                      </Button>
+                      {cancelBtn}
                       <Button
                         type="submit"
                         disabled={pending}
@@ -993,47 +773,24 @@ function AccountInspectorSheet(p: {
                   </F.FieldGroup>
                 </form>
               </section>
-              <SecurityAction
-                title={account.status === 'active' ? '停用账户' : '启用账户'}
-                description={
-                  account.status === 'active'
-                    ? '停用会立即撤销全部会话；业务数据、角色与授权保留。重新启用后需要重新登录。'
-                    : '重新启用后该账户可再次登录，原有角色与业务授权继续生效。'
-                }
-                action={
+              {secActions.map(([title, desc, variant, Icon, label, kind]) => (
+                <section key={title} className="flex items-start justify-between gap-4 border-t border-line pt-5">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <h3 className="text-sm font-medium text-fg">{title}</h3>
+                    <p className="text-xs text-muted-foreground">{desc}</p>
+                  </div>
                   <Button
                     type="button"
-                    variant="outline"
+                    variant={variant}
                     size="sm"
                     disabled={pending}
                     className="shrink-0"
-                    onClick={(e) => p.onToggleStatus(account, e.currentTarget)}
+                    onClick={(e) => p.onAct(kind, account, e.currentTarget)}
                   >
-                    {account.status === 'active' ? (
-                      <CirclePause data-icon="inline-start" aria-hidden="true" />
-                    ) : (
-                      <CirclePlay data-icon="inline-start" aria-hidden="true" />
-                    )}
-                    {account.status === 'active' ? '停用' : '启用'}
+                    <Icon data-icon="inline-start" aria-hidden="true" /> {label}
                   </Button>
-                }
-              />
-              <SecurityAction
-                title="删除登录认证"
-                description="只删除登录资料，业务内容、角色、专家归属与个人记忆都会保留；之后可用同一业务 ID 恢复原身份和授权。"
-                action={
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    size="sm"
-                    disabled={pending}
-                    className="shrink-0"
-                    onClick={(e) => p.onDelete(account, e.currentTarget)}
-                  >
-                    <Trash2 data-icon="inline-start" aria-hidden="true" /> 删除认证
-                  </Button>
-                }
-              />
+                </section>
+              ))}
             </Tabs.TabsContent>
           )}
         </Tabs.Tabs>
@@ -1066,94 +823,61 @@ function CreateAccountDialog(p: {
   finalFocus?: () => HTMLElement | null;
   onClose: () => void;
 }) {
-  const dialog = useDialogClose(p.onClose);
   const create = q.useCreateAccount();
-  const form = useZodForm(createSchema, {
-    defaultValues: { businessId: '', username: '', name: '', password: '', roleIds: [] },
-  });
-  const roleIds = form.watch('roleIds');
   const [restoreMsg, setRestoreMsg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  const pending = create.isPending && !saved;
-  const guard = useDraftGuard(!saved && form.formState.isDirty, pending, dialog.close);
-  const rolesUnavailable = p.canAssignRoles && p.roleDir.roles === undefined;
-
-  const submit = async (v: z.infer<typeof createSchema>, restore: boolean) => {
-    if (pending) return;
-    setError(null);
-    if (!restore) setRestoreMsg(null);
-    if (rolesUnavailable) return setError('角色目录没有加载出来，请重试后再创建。');
-    try {
-      await create.mutateAsync({
-        businessId: v.businessId,
-        username: v.username,
-        name: v.name,
-        password: v.password,
-        restore,
-        ...(p.canAssignRoles && v.roleIds.length > 0 ? { roleIds: v.roleIds } : {}),
-      });
-      setSaved(true);
-      toastSuccess(`已创建账户 ${v.name}`);
-      guard.finish();
-    } catch (err) {
-      if (!restore && err instanceof ApiError && err.status === 409) {
-        setRestoreMsg(err.message || '该业务 ID 存在历史记录。');
-        return;
-      }
-      if (!applyProblemToForm(form, err)) setError(errorMessage(err));
-    }
-  };
+  const restoreRef = useRef(false);
+  const rolesUnavail = p.canAssignRoles && p.roleDir.roles === undefined;
 
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(pending, guard.close)}
+    <FormDialog
+      onClose={p.onClose}
+      finalFocus={p.finalFocus}
+      title="新建账户"
+      description="业务 ID 创建后不可修改，也不会回收给其他人。"
+      className="max-w-lg sm:max-w-lg"
+      schema={createSchema}
+      defaultValues={{ businessId: '', username: '', name: '', password: '', roleIds: [] }}
+      submitLabel="创建账户"
+      pendingLabel="正在创建…"
+      submitDisabled={rolesUnavail}
+      draft="填写的内容会丢失。"
+      onSubmit={async (v) => {
+        const restore = restoreRef.current;
+        restoreRef.current = false;
+        if (!restore) setRestoreMsg(null);
+        if (rolesUnavail) throw new Error('角色目录没有加载出来，请重试后再创建。');
+        try {
+          await create.mutateAsync({
+            ...v,
+            restore,
+            ...(p.canAssignRoles && v.roleIds.length ? { roleIds: v.roleIds } : {}),
+          });
+          toastSuccess(`已创建账户 ${v.name}`);
+        } catch (err) {
+          if (!restore && err instanceof ApiError && err.status === 409)
+            setRestoreMsg(err.message || '该业务 ID 存在历史记录。');
+          throw err;
+        }
+      }}
     >
-      <DialogShell
-        title="新建账户"
-        description="业务 ID 创建后不可修改，也不会回收给其他人。"
-        className="max-w-lg sm:max-w-lg"
-        closeDisabled={pending}
-        finalFocus={p.finalFocus}
-      >
-        <form
-          aria-label="新建账户"
-          noValidate
-          onSubmit={(e) => {
-            e.preventDefault();
-            void form.handleSubmit(
-              (v) => submit(v, false),
-              () => setError(null),
-            )();
-          }}
-        >
-          <F.FieldGroup className="gap-4">
-            <FormField control={form.control} name="businessId" label="业务 ID" required disabled={pending} />
+      {(form, { pending }) => {
+        const roleIds = form.watch('roleIds');
+        const fp = { control: form.control, disabled: pending, required: true };
+        return (
+          <>
+            <FormField {...fp} name="businessId" label="业务 ID" />
             <div className="grid gap-4 sm:grid-cols-2">
-              <FormField control={form.control} name="username" label="用户名" required disabled={pending} />
-              <FormField control={form.control} name="name" label="姓名" required disabled={pending} />
+              <FormField {...fp} name="username" label="用户名" />
+              <FormField {...fp} name="name" label="姓名" />
             </div>
-            <PwdField control={form.control} name="password" label="初始密码" required disabled={pending} />
+            <PwdField {...fp} name="password" label="初始密码" />
             {p.canAssignRoles && (
-              <F.FieldSet className="gap-2" disabled={pending}>
-                <F.FieldLegend variant="label" className="mb-2">
-                  角色
-                </F.FieldLegend>
-                <RoleChecks
-                  dir={p.roleDir}
-                  selected={roleIds}
-                  disabled={pending}
-                  onToggle={(id) =>
-                    form.setValue(
-                      'roleIds',
-                      roleIds.includes(id) ? roleIds.filter((x) => x !== id) : [...roleIds, id],
-                      { shouldDirty: true },
-                    )
-                  }
-                />
-              </F.FieldSet>
+              <RoleFieldSet
+                dir={p.roleDir}
+                selected={roleIds}
+                disabled={pending}
+                onToggle={(id) => form.setValue('roleIds', toggleId(roleIds, id), { shouldDirty: true })}
+              />
             )}
             {restoreMsg && (
               <div className="flex flex-col gap-3 rounded-card border p-3 text-sm">
@@ -1165,32 +889,20 @@ function CreateAccountDialog(p: {
                   </Button>
                   <Button
                     type="button"
-                    disabled={pending || rolesUnavailable}
-                    onClick={() =>
-                      void form.handleSubmit(
-                        (v) => submit(v, true),
-                        () => setError(null),
-                      )()
-                    }
+                    disabled={pending || rolesUnavail}
+                    onClick={(e) => {
+                      restoreRef.current = true;
+                      e.currentTarget.closest('form')?.requestSubmit();
+                    }}
                   >
-                    <ShieldCheck data-icon="inline-start" aria-hidden="true" /> 恢复原身份和授权
+                    <I.ShieldCheck data-icon="inline-start" aria-hidden="true" /> 恢复原身份和授权
                   </Button>
                 </div>
               </div>
             )}
-            <F.FieldError>{error ?? undefined}</F.FieldError>
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" disabled={pending} onClick={guard.close}>
-                取消
-              </Button>
-              <Button type="submit" disabled={pending || rolesUnavailable} aria-busy={pending}>
-                {pending ? '正在创建…' : '创建账户'}
-              </Button>
-            </div>
-          </F.FieldGroup>
-        </form>
-        <DraftGuardDialogs guard={guard} draft="填写的内容会丢失。" pending={pending} />
-      </DialogShell>
-    </Dialog>
+          </>
+        );
+      }}
+    </FormDialog>
   );
 }

@@ -10,23 +10,8 @@ import { type CSSProperties, type ReactNode, useEffect, useState } from 'react';
 
 import { errorMessage } from '../../lib/api.js';
 import type { AgentInstruction, AgentSection, AgentTab, MemoryView } from '../../lib/detail-tabs.js';
-import {
-  formatCost,
-  formatDateTime,
-  formatDuration,
-  formatPercent,
-  formatTokens,
-  runTriggerLabel,
-} from '../../lib/format.js';
-import {
-  agentMemoryOverviewQuery,
-  agentOutputStylesQuery,
-  agentRulesQuery,
-  agentStatsQuery,
-  useAgentBudget,
-  useKnowledgeBases,
-  useRuns,
-} from '../../lib/queries.js';
+import * as F from '../../lib/format.js';
+import * as Q from '../../lib/queries.js';
 import { PageSection } from '../page.js';
 import { RecordRows } from '../record-rows.js';
 import { RunStatusBadge } from '../run/run-status-badge.js';
@@ -36,14 +21,11 @@ import { Button, buttonVariants } from '../ui/button.js';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible.js';
 import { Meter, MeterIndicator, MeterTrack } from '../ui/meter.js';
 import { Skeleton } from '../ui/skeleton.js';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table.js';
+import * as T from '../ui/table.js';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip.js';
 import { SegmentedToggle } from '../view-toggle.js';
 
-type OverviewSummary = Pick<AgentSummary, 'description' | 'enabled'> & {
-  updatedAt?: string | undefined;
-};
-export type AgentOverviewTarget = {
+type OverviewTarget = {
   tab?: AgentTab | undefined;
   usageDays?: 7 | 30 | 90 | undefined;
   instruction?: AgentInstruction | undefined;
@@ -70,13 +52,7 @@ const LINK_CLS =
 const dailyChart = definePrimitive({
   name: 'daily-chart',
   state: () => ({ focused: null as string | null }),
-  api: (ctx) => ({
-    roving: createRovingFocus(ctx, {
-      slot: 'bar',
-      key: 'focused',
-      orientation: () => 'horizontal',
-    }),
-  }),
+  api: (ctx) => ({ roving: createRovingFocus(ctx, { slot: 'bar', key: 'focused', orientation: () => 'horizontal' }) }),
   slots: (slot) => ({
     root: slot({ role: 'group' }),
     bar: slot<{ value: string }>({
@@ -90,22 +66,25 @@ const dailyChart = definePrimitive({
     }),
   }),
 });
-const { Root: DailyChart, Bar: DailyChartBar } = createParts(dailyChart, {
-  root: 'div',
-  bar: 'div',
-});
+const { Root: DailyChart, Bar: DailyChartBar } = createParts(dailyChart, { root: 'div', bar: 'div' });
 
 function fillDailyGaps(daily: DailyPoint[]) {
   const [first, last] = [daily[0], daily.at(-1)];
   if (!first || !last) return [];
-  const start = Date.parse(`${first.day}T00:00:00Z`);
-  const end = Date.parse(`${last.day}T00:00:00Z`);
+  const [start, end] = [Date.parse(`${first.day}T00:00:00Z`), Date.parse(`${last.day}T00:00:00Z`)];
   const map = new Map(daily.map((d) => [d.day, d]));
   return Array.from({ length: (end - start) / 86_400_000 + 1 }, (_, i) => {
     const day = new Date(start + i * 86_400_000).toISOString().slice(0, 10);
     return map.get(day) ?? { day, runs: 0, cost: 0 };
   });
 }
+
+const SkeletonRow = ({ label }: { label: string }) => (
+  <div className="flex items-center gap-3 py-2.5" role="status" aria-label={`${label}加载中`}>
+    <span className="w-20 shrink-0 text-sm text-fg">{label}</span>
+    <Skeleton className="h-4 w-40" />
+  </div>
+);
 
 const FailedRow = ({ label, error, onRetry }: { label: string; error: unknown; onRetry: () => void }) => (
   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2.5 text-sm">
@@ -119,87 +98,79 @@ const FailedRow = ({ label, error, onRetry }: { label: string; error: unknown; o
 );
 
 const SimpleTable = ({ headers, rows }: { headers: string[]; rows: Array<{ key: string; cells: ReactNode[] }> }) => (
-  <Table>
-    <TableHeader>
-      <TableRow hover="none">
+  <T.Table>
+    <T.TableHeader>
+      <T.TableRow hover="none">
         {headers.map((h) => (
-          <TableHead key={h}>{h}</TableHead>
+          <T.TableHead key={h}>{h}</T.TableHead>
         ))}
-      </TableRow>
-    </TableHeader>
-    <TableBody>
+      </T.TableRow>
+    </T.TableHeader>
+    <T.TableBody>
       {rows.map((r) => (
-        <TableRow key={r.key} hover="none">
+        <T.TableRow key={r.key} hover="none">
           {r.cells.map((c, i) => (
-            <TableCell key={headers[i]}>{c}</TableCell>
+            <T.TableCell key={headers[i]}>{c}</T.TableCell>
           ))}
-        </TableRow>
+        </T.TableRow>
       ))}
-    </TableBody>
-  </Table>
+    </T.TableBody>
+  </T.Table>
 );
 
-export function AgentOverview({
-  agentId,
-  agent,
-  config,
-  permissions,
-  canReadKnowledge = false,
-  canViewRuns,
-  usageDays,
-  onNavigate,
-}: {
+export function AgentOverview(p: {
   agentId: string;
-  agent: OverviewSummary;
+  agent: Pick<AgentSummary, 'description' | 'enabled'> & { updatedAt?: string | undefined };
   config: Agent | null;
   permissions: readonly PermissionId[];
   canReadKnowledge?: boolean;
   canViewRuns: boolean;
   usageDays?: number | undefined;
-  onNavigate: (next: AgentOverviewTarget) => void;
+  onNavigate: (next: OverviewTarget) => void;
 }) {
-  const allow = (p: PermissionId) => permissions.includes(p);
-  const [canCfg, canMem, canRules, canStyles] = [
-    allow('agents.config.read'),
-    allow('agents.memory.read'),
-    allow('agents.rules.read'),
-    allow('agents.styles.read'),
-  ];
+  const { agentId, agent, config, permissions, canReadKnowledge = false, canViewRuns, onNavigate } = p;
+  const allow = (id: PermissionId) => permissions.includes(id);
+  const [canCfg, canMem, canRules, canStyles] = (
+    ['agents.config.read', 'agents.memory.read', 'agents.rules.read', 'agents.styles.read'] as const
+  ).map(allow) as [boolean, boolean, boolean, boolean];
   const hasRead = canCfg || canMem || canRules || canStyles || allow('agents.files.read');
-  const knowledge = useKnowledgeBases(canCfg && canReadKnowledge);
-  const memory = useQuery({ ...agentMemoryOverviewQuery(agentId), enabled: canMem });
-  const rules = useQuery({ ...agentRulesQuery(agentId), enabled: canRules });
-  const styles = useQuery({ ...agentOutputStylesQuery(agentId), enabled: canStyles });
+  const knowledge = Q.useKnowledgeBases(canCfg && canReadKnowledge);
+  const memory = useQuery({ ...Q.agentMemoryOverviewQuery(agentId), enabled: canMem });
+  const rules = useQuery({ ...Q.agentRulesQuery(agentId), enabled: canRules });
+  const styles = useQuery({ ...Q.agentOutputStylesQuery(agentId), enabled: canStyles });
   const [tooltip] = useState(() => createTooltipController<DailyPoint>());
-  const validDays = (n?: number): 7 | 30 | 90 => (n === 7 || n === 30 || n === 90 ? n : 30);
-  const [days, setDays] = useState<7 | 30 | 90>(() => validDays(usageDays));
+  const [days, setDays] = useState<7 | 30 | 90>(() => (p.usageDays === 7 || p.usageDays === 90 ? p.usageDays : 30));
   useEffect(() => {
-    if (usageDays === 7 || usageDays === 30 || usageDays === 90) setDays(usageDays);
-  }, [usageDays]);
+    if (p.usageDays === 7 || p.usageDays === 30 || p.usageDays === 90) setDays(p.usageDays);
+  }, [p.usageDays]);
 
-  const stats = useQuery({ ...agentStatsQuery(agentId, days), enabled: canViewRuns });
-  const budget = useAgentBudget(canCfg ? agentId : null);
-  const runs = useRuns({ agentId, limit: 5 }, canViewRuns);
+  const stats = useQuery({ ...Q.agentStatsQuery(agentId, days), enabled: canViewRuns });
+  const budget = Q.useAgentBudget(canCfg ? agentId : null);
+  const runs = Q.useRuns({ agentId, limit: 5 }, canViewRuns);
   const daily = fillDailyGaps(stats.data?.daily ?? []);
   const maxDailyRuns = Math.max(1, ...daily.map((d) => d.runs));
-  const recentRuns = runs.data?.pages.flatMap((p) => p.items) ?? [];
+  const recentRuns = runs.data?.pages.flatMap((pg) => pg.items) ?? [];
 
   const kbIds = new Set((knowledge.data ?? []).map((b) => b.serverId));
   const kbBound = config ? config.serverIds.filter((id) => kbIds.has(id)).length : 0;
   const connectors = config ? (canReadKnowledge ? config.serverIds.length - kbBound : config.serverIds.length) : 0;
-  const capRows = config
-    ? (
-        [
-          config.model && ['模型', config.model],
-          ['推理强度', config.effort ?? '默认'],
-          connectors > 0 && ['连接器', `${connectors} 个`],
-          canReadKnowledge && kbBound > 0 && ['知识库', `${kbBound} 个`],
-          config.skillIds.length > 0 && ['技能', `${config.skillIds.length} 个`],
-          config.subAgentIds.length > 0 && ['子智能体', `${config.subAgentIds.length} 个`],
-          config.pluginBindings.length > 0 && ['插件', `${config.pluginBindings.length} 个`],
-        ].filter(Boolean) as [string, string][]
-      ).map(([label, value]) => ({ label, value, mono: true }))
-    : [];
+  const capRows = (
+    config
+      ? [
+          ...(config.model ? ([['模型', config.model]] as [string, string][]) : []),
+          ['推理强度', config.effort ?? '默认'] as [string, string],
+          ...(connectors > 0 ? ([['连接器', `${connectors} 个`]] as [string, string][]) : []),
+          ...(canReadKnowledge && kbBound > 0 ? ([['知识库', `${kbBound} 个`]] as [string, string][]) : []),
+          ...(config.skillIds.length > 0 ? ([['技能', `${config.skillIds.length} 个`]] as [string, string][]) : []),
+          ...(config.subAgentIds.length > 0
+            ? ([['子智能体', `${config.subAgentIds.length} 个`]] as [string, string][])
+            : []),
+          ...(config.pluginBindings.length > 0
+            ? ([['插件', `${config.pluginBindings.length} 个`]] as [string, string][])
+            : []),
+        ]
+      : []
+  ).map(([label, value]) => ({ label, value, mono: true }));
 
   const memHealth = memory.data?.health;
   const memLevel = memHealth?.some((i) => i.level === 'danger')
@@ -209,14 +180,14 @@ export function AgentOverview({
       : memHealth?.length
         ? 'ok'
         : null;
-  type KnowledgeRow = {
+  type KRow = {
     label: string;
     q: { isPending: boolean; data: unknown; error: unknown; refetch: () => Promise<unknown> };
     detail: string;
     badge?: ReactNode;
-    target: AgentOverviewTarget;
+    target: OverviewTarget;
   };
-  const knowledgeRows: KnowledgeRow[] = [
+  const knowledgeRows: KRow[] = [
     ...(canMem
       ? [
           {
@@ -228,7 +199,7 @@ export function AgentOverview({
             badge: memLevel ? (
               <StatusBadge tone={HEALTH_META[memLevel].tone}>{HEALTH_META[memLevel].label}</StatusBadge>
             ) : null,
-            target: { tab: 'memory', view: 'overview' } as AgentOverviewTarget,
+            target: { tab: 'memory', view: 'overview' } as OverviewTarget,
           },
         ]
       : []),
@@ -238,7 +209,7 @@ export function AgentOverview({
             label: '项目规则',
             q: rules,
             detail: `${rules.data?.length ?? 0} 条`,
-            target: { tab: 'instructions', instruction: 'rules' } as AgentOverviewTarget,
+            target: { tab: 'instructions', instruction: 'rules' } as OverviewTarget,
           },
         ]
       : []),
@@ -248,14 +219,13 @@ export function AgentOverview({
             label: '输出风格',
             q: styles,
             detail: `${styles.data?.length ?? 0} 个 · 已启用 ${styles.data?.filter((s) => s.isSelected).length ?? 0} 个`,
-            target: { tab: 'instructions', instruction: 'styles' } as AgentOverviewTarget,
+            target: { tab: 'instructions', instruction: 'styles' } as OverviewTarget,
           },
         ]
       : []),
   ];
 
   const budgetState = budget.data ? BUDGET_STATE[budget.data.state] : null;
-  const btnOutlineSm = buttonVariants({ variant: 'outline', size: 'sm' });
 
   return (
     <div className="flex min-w-0 flex-col gap-5 cds-card-surface rounded-card bg-surface px-6 py-5">
@@ -289,7 +259,7 @@ export function AgentOverview({
               <div className="flex items-center gap-1.5">
                 <dt className="text-muted-foreground">更新于</dt>
                 <dd className="text-fg">
-                  <time dateTime={agent.updatedAt}>{formatDateTime(agent.updatedAt)}</time>
+                  <time dateTime={agent.updatedAt}>{F.formatDateTime(agent.updatedAt)}</time>
                 </dd>
               </div>
             )}
@@ -305,10 +275,7 @@ export function AgentOverview({
       {canCfg && (
         <PageSection title="本月预算">
           {budget.isPending ? (
-            <div className="flex items-center gap-3 py-2.5" role="status" aria-label="本月预算加载中">
-              <span className="w-20 shrink-0 text-sm text-fg">本月预算</span>
-              <Skeleton className="h-4 w-40" />
-            </div>
+            <SkeletonRow label="本月预算" />
           ) : budget.isError ? (
             <FailedRow label="本月预算" error={budget.error} onRetry={() => void budget.refetch()} />
           ) : budget.data ? (
@@ -318,8 +285,8 @@ export function AgentOverview({
               <div className="flex min-w-0 flex-col gap-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
                   {budgetState && <StatusBadge tone={budgetState.tone}>{budgetState.label}</StatusBadge>}
-                  <span className="text-fg">本月已花费 {formatCost(budget.data.spentUsd)}</span>
-                  <span className="text-muted-foreground">/ 上限 {formatCost(budget.data.monthlyBudgetUsd)}</span>
+                  <span className="text-fg">本月已花费 {F.formatCost(budget.data.spentUsd)}</span>
+                  <span className="text-muted-foreground">/ 上限 {F.formatCost(budget.data.monthlyBudgetUsd)}</span>
                   <span className="text-muted-foreground">
                     告警阈值 {Math.round(budget.data.budgetAlertRatio * 100)}%
                   </span>
@@ -359,10 +326,7 @@ export function AgentOverview({
             {knowledgeRows.map(({ label, q, detail, badge, target }) => (
               <li key={label}>
                 {q.isPending ? (
-                  <div className="flex items-center gap-3 py-2.5" role="status" aria-label={`${label}加载中`}>
-                    <span className="w-20 shrink-0 text-sm text-fg">{label}</span>
-                    <Skeleton className="h-4 w-40" />
-                  </div>
+                  <SkeletonRow label={label} />
                 ) : q.data === undefined ? (
                   <FailedRow label={label} error={q.error} onRetry={() => void q.refetch()} />
                 ) : (
@@ -410,11 +374,11 @@ export function AgentOverview({
                   <dl className="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-4">
                     {[
                       ['运行数', stats.data.runCount.toLocaleString()],
-                      ['错误率', formatPercent(stats.data.errorRate)],
-                      ['累计成本', formatCost(stats.data.totalCost)],
-                      ['累计 Token', formatTokens(stats.data.totalTokens)],
-                      ['P50 延迟', formatDuration(stats.data.latencyP50)],
-                      ['P99 延迟', formatDuration(stats.data.latencyP99)],
+                      ['错误率', F.formatPercent(stats.data.errorRate)],
+                      ['累计成本', F.formatCost(stats.data.totalCost)],
+                      ['累计 Token', F.formatTokens(stats.data.totalTokens)],
+                      ['P50 延迟', F.formatDuration(stats.data.latencyP50)],
+                      ['P99 延迟', F.formatDuration(stats.data.latencyP99)],
                     ].map(([l, v]) => (
                       <div key={l} className="flex flex-col gap-1">
                         <dt className="text-xs text-muted-foreground">{l}</dt>
@@ -443,16 +407,12 @@ export function AgentOverview({
                               controller={tooltip}
                               payload={day}
                               render={<DailyChartBar value={day.day} />}
-                              aria-label={`${day.day}：${day.runs} 次运行，成本 ${formatCost(day.cost)}`}
+                              aria-label={`${day.day}：${day.runs} 次运行，成本 ${F.formatCost(day.cost)}`}
                               className="group flex h-full min-w-0 flex-1 items-end justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                               <div
                                 className="h-(--bar-h) w-full max-w-6 rounded-t-sm bg-chart-runs group-hover:opacity-80 group-focus-visible:opacity-80 forced-colors:bg-[CanvasText]"
-                                style={
-                                  {
-                                    '--bar-h': `${(day.runs / maxDailyRuns) * 100}%`,
-                                  } as CSSProperties
-                                }
+                                style={{ '--bar-h': `${(day.runs / maxDailyRuns) * 100}%` } as CSSProperties}
                               />
                             </TooltipTrigger>
                           ))}
@@ -461,7 +421,7 @@ export function AgentOverview({
                           <TooltipContent<DailyPoint>>
                             {(s) =>
                               s.payload
-                                ? `${s.payload.day} · ${s.payload.runs} 次运行 · ${formatCost(s.payload.cost)}`
+                                ? `${s.payload.day} · ${s.payload.runs} 次运行 · ${F.formatCost(s.payload.cost)}`
                                 : null
                             }
                           </TooltipContent>
@@ -479,10 +439,7 @@ export function AgentOverview({
                         <CollapsibleContent className="pt-2">
                           <SimpleTable
                             headers={['日期', '运行数', '成本']}
-                            rows={daily.map((d) => ({
-                              key: d.day,
-                              cells: [d.day, d.runs, formatCost(d.cost)],
-                            }))}
+                            rows={daily.map((d) => ({ key: d.day, cells: [d.day, d.runs, F.formatCost(d.cost)] }))}
                           />
                         </CollapsibleContent>
                       </Collapsible>
@@ -510,19 +467,23 @@ export function AgentOverview({
                       <span
                         key="t"
                         className="text-muted-foreground"
-                        title={r.startedAt ? formatDateTime(r.startedAt) : undefined}
+                        title={r.startedAt ? F.formatDateTime(r.startedAt) : undefined}
                       >
-                        {formatDateTime(r.startedAt)}
+                        {F.formatDateTime(r.startedAt)}
                       </span>,
                       <span key="tr" className="text-muted-foreground">
-                        {r.trigger ? runTriggerLabel[r.trigger] : '—'}
+                        {r.trigger ? F.runTriggerLabel[r.trigger] : '—'}
                       </span>,
                       <RunStatusBadge key="s" status={r.status} />,
                     ],
                   }))}
                 />
                 <div className="flex justify-end">
-                  <Link to="/runs" search={{ agent: agentId }} className={btnOutlineSm}>
+                  <Link
+                    to="/runs"
+                    search={{ agent: agentId }}
+                    className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                  >
                     查看全部运行
                   </Link>
                 </div>

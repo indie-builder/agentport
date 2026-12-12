@@ -1,11 +1,11 @@
-import type { KnowledgeBase, KnowledgeBaseSettings } from '@agentport/shared';
+import type { KnowledgeBase } from '@agentport/shared';
 import { knowledgeBaseInputSchema, knowledgeImageProcessingSchema, slugSchema } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { type Control, Controller, type FieldPath, type FieldValues } from 'react-hook-form';
 import { z } from 'zod';
 
 import { can } from '../../lib/access.js';
-import { withFieldMessages } from '../../lib/form.js';
 import {
   meQuery,
   useDuplicateKnowledgeBase,
@@ -14,80 +14,76 @@ import {
   useRebuildKnowledgeBase,
   useUpdateKnowledgeBase,
 } from '../../lib/queries.js';
-import { toastError, toastSuccess } from '../../lib/toast.js';
+import { toastSuccess } from '../../lib/toast.js';
 import { ConfirmDialog } from '../confirm-dialog.js';
-import { FormDialog, FormField, TextareaField } from '../form-dialog.js';
+import { FormDialog, FormField, SelectField, SwitchField, TextareaField } from '../form-dialog.js';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../motion-collapsible.js';
+import { ErrorState, LoadingState } from '../states.js';
 import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '../ui/field.js';
-import { Input } from '../ui/input.js';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Switch } from '../ui/switch.js';
 import { Textarea } from '../ui/textarea.js';
-import { DialogActions, LField, ModalDialog, QueryView, SimpleSelect } from './knowledge-shared.js';
 
 const DESC_MAX = 500;
 const NAME_MAX = 120;
 const SLUG_MAX = 64;
-const SLUG_MSG = slugSchema.safeParse('-').error?.issues[0]?.message ?? '仅允许小写字母、数字、- 和 _';
+const PREVIEW_SAMPLE =
+  '# 发布流程\n\n上线前需要完成以下检查，确认无误后再通知值班同学执行发布。\n\n## 上线检查\n\n- 确认变更单已审批通过\n- 回滚方案已同步给值班\n- 监控与告警在看板上可见\n\n## 值班分工\n\n| 角色 | 职责 | 时间 |\n| --- | --- | --- |\n| 发布负责人 | 执行发布与回滚 | 20:00 |\n| 观察员 | 跟踪错误率与延迟 | 20:10 |\n| 记录员 | 记录关键时间点 | 全程 |\n\n发布完成后观察 30 分钟，错误率与延迟回到基线视为发布成功；出现异常时按回滚方案处理，并在处理记录里补齐原因。';
+
 const baseInfoSchema = z.object({
-  name: withFieldMessages(z.string().trim(), knowledgeBaseInputSchema.shape.name, {
-    tooSmall: '不能为空，请填写后再保存',
-    tooBig: '最多 120 个字符',
-  }),
-  description: withFieldMessages(z.string(), knowledgeBaseInputSchema.shape.description.unwrap(), {
-    tooBig: `最多 ${DESC_MAX} 个字符`,
-  }),
-});
-const duplicateSchema = z.object({
-  name: z.string().trim().min(1, '不能为空，请填写后再保存').max(NAME_MAX, `最多 ${NAME_MAX} 个字符`),
-  slug: z
-    .string()
-    .trim()
-    .refine((v) => v === '' || slugSchema.safeParse(v).success, SLUG_MSG),
-  description: z.string().max(DESC_MAX, `最多 ${DESC_MAX} 个字符`),
+  name: knowledgeBaseInputSchema.shape.name,
+  description: knowledgeBaseInputSchema.shape.description.unwrap(),
 });
 
-export function BaseInfoDialog({
-  base,
-  onClose,
-  finalFocus,
-}: {
-  base: KnowledgeBase;
-  onClose: () => void;
-  finalFocus: () => HTMLElement | null;
-}) {
+const duplicateSchema = baseInfoSchema.extend({
+  slug: z.union([z.literal(''), slugSchema]),
+});
+
+const DescField = <T extends FieldValues>(p: {
+  control: Control<T>;
+  name: FieldPath<T>;
+  len: number;
+  disabled: boolean;
+}) => (
+  <TextareaField
+    control={p.control}
+    name={p.name}
+    label="描述"
+    rows={3}
+    disabled={p.disabled}
+    description={
+      <span className="block text-right tabular-nums">
+        {p.len}/{DESC_MAX}
+      </span>
+    }
+  />
+);
+
+export function BaseInfoDialog(p: { base: KnowledgeBase; onClose: () => void; finalFocus: () => HTMLElement | null }) {
   const update = useUpdateKnowledgeBase();
   return (
     <FormDialog
       title="编辑信息"
-      onClose={onClose}
-      finalFocus={finalFocus}
+      onClose={p.onClose}
+      finalFocus={p.finalFocus}
       schema={baseInfoSchema}
-      defaultValues={{ name: base.name, description: base.description }}
+      defaultValues={{ name: p.base.name, description: p.base.description }}
       draft="知识库信息草稿会丢失。"
       onSubmit={async (v) => {
-        await update.mutateAsync({
-          baseId: base.id,
-          patch: { name: v.name, description: v.description },
-        });
+        await update.mutateAsync({ baseId: p.base.id, patch: { name: v.name, description: v.description } });
         toastSuccess('已保存知识库信息');
       }}
     >
       {(form, { pending }) => (
         <>
           <FormField control={form.control} name="name" label="名称" required disabled={pending} />
-          <TextareaField
+          <DescField
             control={form.control}
             name="description"
-            label="描述"
-            rows={3}
+            len={form.watch('description').length}
             disabled={pending}
-            description={
-              <span className="block text-right tabular-nums">
-                {form.watch('description').length}/{DESC_MAX}
-              </span>
-            }
           />
         </>
       )}
@@ -95,12 +91,7 @@ export function BaseInfoDialog({
   );
 }
 
-export function DuplicateBaseDialog({
-  base,
-  onClose,
-  finalFocus,
-  onDuplicated,
-}: {
+export function DuplicateBaseDialog(p: {
   base: KnowledgeBase;
   onClose: () => void;
   finalFocus: () => HTMLElement | null;
@@ -110,24 +101,20 @@ export function DuplicateBaseDialog({
   return (
     <FormDialog
       title="复制知识库"
-      onClose={onClose}
-      finalFocus={finalFocus}
+      onClose={p.onClose}
+      finalFocus={p.finalFocus}
       schema={duplicateSchema}
-      defaultValues={{
-        name: `${base.name.slice(0, NAME_MAX - 3)} 副本`,
-        slug: '',
-        description: base.description,
-      }}
+      defaultValues={{ name: `${p.base.name.slice(0, NAME_MAX - 3)} 副本`, slug: '', description: p.base.description }}
       draft="复制草稿会丢失。"
       submitLabel="复制"
       pendingLabel="复制中…"
       onSubmit={async (v) => {
         const created = await duplicate.mutateAsync({
-          baseId: base.id,
+          baseId: p.base.id,
           body: { name: v.name, description: v.description, ...(v.slug ? { slug: v.slug } : {}) },
         });
         toastSuccess(`已复制为「${created.name}」`);
-        onDuplicated(created.id);
+        p.onDuplicated(created.id);
       }}
     >
       {(form, { pending }) => (
@@ -139,20 +126,14 @@ export function DuplicateBaseDialog({
             label="Slug"
             mono
             disabled={pending}
-            placeholder={`${base.slug.slice(0, SLUG_MAX - 5)}-copy`}
+            placeholder={`${p.base.slug.slice(0, SLUG_MAX - 5)}-copy`}
             description="留空自动生成（-copy、-2…）"
           />
-          <TextareaField
+          <DescField
             control={form.control}
             name="description"
-            label="描述"
-            rows={3}
+            len={form.watch('description').length}
             disabled={pending}
-            description={
-              <span className="block text-right tabular-nums">
-                {form.watch('description').length}/{DESC_MAX}
-              </span>
-            }
           />
         </>
       )}
@@ -160,18 +141,133 @@ export function DuplicateBaseDialog({
   );
 }
 
-const PREVIEW_SAMPLE =
-  '# 发布流程\n\n上线前需要完成以下检查，确认无误后再通知值班同学执行发布。\n\n## 上线检查\n\n- 确认变更单已审批通过\n- 回滚方案已同步给值班\n- 监控与告警在看板上可见\n\n## 值班分工\n\n| 角色 | 职责 | 时间 |\n| --- | --- | --- |\n| 发布负责人 | 执行发布与回滚 | 20:00 |\n| 观察员 | 跟踪错误率与延迟 | 20:10 |\n| 记录员 | 记录关键时间点 | 全程 |\n\n发布完成后观察 30 分钟，错误率与延迟回到基线视为发布成功；出现异常时按回滚方案处理，并在处理记录里补齐原因。';
+const makeSettingsSchema = (allowedImgVec: Set<string> | null) =>
+  z
+    .object({
+      embeddingProfileId: z.string(),
+      rerankProfileId: z.string(),
+      asrProfileId: z.string(),
+      chunkTokens: z.string(),
+      chunkOverlap: z.string(),
+      wikiAutoUpdate: z.boolean(),
+      autoSummary: z.boolean(),
+      autoTag: z.boolean(),
+      imgEnabled: z.boolean(),
+      imgModel: z.string().max(200),
+      ocrEnabled: z.boolean(),
+      captionEnabled: z.boolean(),
+      descriptionLanguage: z.string().max(35),
+      customInstructions: z.string().max(2000),
+      imageVectorEnabled: z.boolean(),
+      imageVectorMinScore: z.string(),
+    })
+    .superRefine((v, ctx) => {
+      const add = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+      const t = Number(v.chunkTokens);
+      const o = Number(v.chunkOverlap);
+      if (!Number.isInteger(t) || t < 200 || t > 4000) add('chunkTokens', '分块长度需为 200–4000 的整数');
+      if (!Number.isInteger(o) || o < 0 || o >= (Number.isInteger(t) ? t : 200))
+        add('chunkOverlap', '分块重叠需为 0 到小于分块长度的整数');
+      if (v.imgEnabled && !v.imgModel.trim()) add('imgModel', '请填写视觉模型 ID');
+      if (v.imgEnabled && !v.ocrEnabled && !v.captionEnabled) add('ocrEnabled', 'OCR 与图片描述至少开启一个');
+      const blocked = allowedImgVec !== null && !allowedImgVec.has(v.embeddingProfileId);
+      if (v.imageVectorEnabled && (!v.imgEnabled || blocked))
+        add(
+          'imageVectorEnabled',
+          v.imgEnabled && blocked
+            ? '所选 embedding profile 不支持图片向量，请关闭「图片向量」后再保存'
+            : '图片向量需要 Cohere embed-v4.0，并在 profile 里开启图片输入',
+        );
+      const ms = Number(v.imageVectorMinScore);
+      if (v.imageVectorEnabled && (!Number.isFinite(ms) || ms < -1 || ms > 1))
+        add('imageVectorMinScore', '向量最低分需为 -1 到 1 之间的数字');
+    });
 
-function chunkErrs(tokensStr: string, overlapStr: string) {
-  const e: Record<string, string | undefined> = {};
-  const t = Number(tokensStr);
-  const o = Number(overlapStr);
-  if (!Number.isInteger(t) || t < 200 || t > 4000) e.chunkTokens = '分块长度需为 200–4000 的整数';
-  if (!Number.isInteger(o) || o < 0 || o >= (Number.isInteger(t) ? t : 200))
-    e.chunkOverlap = '分块重叠需为 0 到小于分块长度的整数';
-  return e;
+function ChunkPreview({ baseId, onValidate }: { baseId: string; onValidate: () => Promise<[number, number] | null> }) {
+  const [open, setOpen] = useState(false);
+  const [sample, setSample] = useState(PREVIEW_SAMPLE);
+  const preview = usePreviewKnowledgeChunks(baseId);
+  const run = async () => {
+    const pair = await onValidate();
+    if (pair) preview.mutate({ sample, chunkTokens: pair[0], chunkOverlap: pair[1] });
+  };
+  const d = preview.data;
+  return (
+    <Field className="gap-1.5 sm:col-span-2">
+      <Collapsible open={open} onOpenChange={setOpen}>
+        <CollapsibleTrigger className="w-fit text-sm font-medium text-fg hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          分块预览
+        </CollapsibleTrigger>
+        <CollapsibleContent animated>
+          <div className="flex flex-col gap-3 pt-2">
+            <Field className="gap-1.5">
+              <FieldLabel htmlFor="ks-sample">示例文本</FieldLabel>
+              <Textarea
+                id="ks-sample"
+                value={sample}
+                rows={8}
+                maxLength={20000}
+                disabled={preview.isPending}
+                onChange={(e) => setSample(e.target.value)}
+              />
+            </Field>
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={preview.isPending}
+                aria-busy={preview.isPending}
+                onClick={() => void run()}
+              >
+                {preview.isPending ? '预览中…' : '预览'}
+              </Button>
+            </div>
+            {preview.isPending ? (
+              <LoadingState rows={2} />
+            ) : preview.isError ? (
+              <ErrorState error={preview.error} title="分块预览没有生成" onRetry={() => void run()} />
+            ) : (
+              d && (
+                <div className="flex flex-col gap-2">
+                  <p className="text-xs text-muted-foreground">
+                    {d.stats.count} 块 · 平均 {d.stats.avgChars} 字符 · 最小 {d.stats.minChars} · 最大{' '}
+                    {d.stats.maxChars}
+                  </p>
+                  <ul className="flex flex-col gap-2">
+                    {d.chunks.map((c) => (
+                      <li key={c.index} className="flex flex-col gap-1 rounded-item border border-line p-3">
+                        <div className="flex items-baseline justify-between gap-3">
+                          <p className="min-w-0 truncate text-sm font-medium">
+                            第 {c.index + 1} 块
+                            {c.heading && (
+                              <span className="ml-2 text-xs font-normal text-muted-foreground">{c.heading}</span>
+                            )}
+                          </p>
+                          <span className="shrink-0 text-xs text-muted-foreground">{c.length} 字符</span>
+                        </div>
+                        <p className="whitespace-pre-wrap text-xs text-muted-foreground">
+                          {c.content.length > 200 ? `${c.content.slice(0, 200)}…` : c.content}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                  {d.truncated && <p className="text-xs text-muted-foreground">仅显示前 50 块</p>}
+                </div>
+              )
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </Field>
+  );
 }
+
+const FLAG_ROWS = [
+  ['ks-wiki', 'wikiAutoUpdate', '文档更新后自动刷新 Wiki'],
+  ['ks-sum', 'autoSummary', '摄取后自动生成摘要'],
+  ['ks-tag', 'autoTag', '摄取后自动生成标签'],
+] as const;
 
 export function KnowledgeSettingsDialog({
   base,
@@ -187,255 +283,165 @@ export function KnowledgeSettingsDialog({
   const profiles = useKnowledgeModelProfileSelections();
   const me = useQuery(meQuery);
   const canExecute = can(me.data, 'knowledge.execute');
-  const [settings, setSettings] = useState<KnowledgeBaseSettings>(() => ({
-    ...base.settings,
-    imageProcessing: base.settings.imageProcessing ?? knowledgeImageProcessingSchema.parse({}),
-  }));
-  const [embId, setEmbId] = useState(base.embeddingProfileId);
-  const [rerankId, setRerankId] = useState(base.rerankProfileId ?? 'none');
-  const [asrId, setAsrId] = useState(base.asrProfileId ?? 'none');
-  const [chunkTokens, setChunkTokens] = useState(String(base.settings.chunkTokens));
-  const [chunkOverlap, setChunkOverlap] = useState(String(base.settings.chunkOverlap));
-  const [minScoreStr, setMinScoreStr] = useState(String(settings.imageProcessing.imageVectorMinScore));
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [sample, setSample] = useState(PREVIEW_SAMPLE);
-  const preview = usePreviewKnowledgeChunks(base.id);
-  const [errors, setErrors] = useState<Record<string, string | undefined>>({});
   const [confirming, setConfirming] = useState(false);
-  const pending = update.isPending || rebuild.isPending;
-  const sig = JSON.stringify({
-    settings,
-    embId,
-    rerankId,
-    asrId,
-    chunkTokens,
-    chunkOverlap,
-    minScoreStr,
-  });
-  const initSig = useRef(sig);
-  const dirty = sig !== initSig.current;
 
+  const allowedImgVec = useMemo(
+    () =>
+      profiles.isSuccess
+        ? new Set(
+            (profiles.data ?? []).filter((p) => p.kind === 'embedding' && p.supportsImageVectors).map((p) => p.id),
+          )
+        : null,
+    [profiles.isSuccess, profiles.data],
+  );
+  const schema = useMemo(() => makeSettingsSchema(allowedImgVec), [allowedImgVec]);
   const list = profiles.data ?? [];
-  const optsOf = (kind: 'embedding' | 'rerank' | 'asr', current: string | null) => {
+  const optsOf = (kind: 'embedding' | 'rerank' | 'asr', cur: string | null) => {
     const rows = list
-      .filter((p) => p.kind === kind && (p.enabled || p.id === current))
+      .filter((p) => p.kind === kind && (p.enabled || p.id === cur))
       .map((p) => ({
         value: p.id,
         label: kind === 'asr' && !p.enabled ? `${p.name}（已停用）` : p.name,
         disabled: kind === 'asr' ? !p.enabled : undefined,
       }));
-    return kind === 'embedding' ? rows : [{ value: 'none', label: '不启用' }, ...rows];
+    return kind === 'embedding' ? rows : [{ value: 'none', label: '不启用', disabled: undefined }, ...rows];
   };
   const embOpts = optsOf('embedding', base.embeddingProfileId);
-  const imgVecBlocked =
-    profiles.isSuccess && list.find((p) => p.kind === 'embedding' && p.id === embId)?.supportsImageVectors !== true;
-  const img = settings.imageProcessing;
-  const patchImg = (p: Partial<KnowledgeBaseSettings['imageProcessing']>) =>
-    setSettings({ ...settings, imageProcessing: { ...img, ...p } });
-
-  const runPreview = () => {
-    const ce = chunkErrs(chunkTokens, chunkOverlap);
-    setErrors((prev) => ({ ...prev, chunkTokens: ce.chunkTokens, chunkOverlap: ce.chunkOverlap }));
-    if (!ce.chunkTokens && !ce.chunkOverlap)
-      preview.mutate({
-        sample,
-        chunkTokens: Number(chunkTokens),
-        chunkOverlap: Number(chunkOverlap),
-      });
-  };
+  const asrOpts = optsOf('asr', base.asrProfileId);
+  const initImg = base.settings.imageProcessing ?? knowledgeImageProcessingSchema.parse({});
 
   return (
     <>
-      <ModalDialog
+      <FormDialog
         title="知识库设置"
-        pending={pending}
-        dirty={dirty}
-        draft="知识库设置草稿会丢失。"
-        finalFocus={finalFocus}
         onClose={onClose}
+        finalFocus={finalFocus}
+        schema={schema}
+        draft="知识库设置草稿会丢失。"
+        submitLabel="保存设置"
+        pending={rebuild.isPending}
+        defaultValues={{
+          embeddingProfileId: base.embeddingProfileId,
+          rerankProfileId: base.rerankProfileId ?? 'none',
+          asrProfileId: base.asrProfileId ?? 'none',
+          chunkTokens: String(base.settings.chunkTokens),
+          chunkOverlap: String(base.settings.chunkOverlap),
+          wikiAutoUpdate: base.settings.wikiAutoUpdate,
+          autoSummary: Boolean(base.settings.autoSummary),
+          autoTag: Boolean(base.settings.autoTag),
+          imgEnabled: initImg.enabled,
+          imgModel: initImg.model ?? '',
+          ocrEnabled: initImg.ocrEnabled,
+          captionEnabled: initImg.captionEnabled,
+          descriptionLanguage: initImg.descriptionLanguage,
+          customInstructions: initImg.customInstructions,
+          imageVectorEnabled: initImg.imageVectorEnabled,
+          imageVectorMinScore: String(initImg.imageVectorMinScore),
+        }}
+        onSubmit={async (v) => {
+          const ms = Number(v.imageVectorMinScore);
+          await update.mutateAsync({
+            baseId: base.id,
+            patch: {
+              ...(v.embeddingProfileId !== base.embeddingProfileId ? { embeddingProfileId: v.embeddingProfileId } : {}),
+              rerankProfileId: v.rerankProfileId === 'none' ? null : v.rerankProfileId,
+              asrProfileId: v.asrProfileId === 'none' ? null : v.asrProfileId,
+              settings: {
+                ...base.settings,
+                wikiAutoUpdate: v.wikiAutoUpdate,
+                autoSummary: v.autoSummary,
+                autoTag: v.autoTag,
+                chunkTokens: Number(v.chunkTokens),
+                chunkOverlap: Number(v.chunkOverlap),
+                imageProcessing: {
+                  enabled: v.imgEnabled,
+                  model: v.imgEnabled ? v.imgModel.trim() || null : null,
+                  ocrEnabled: v.ocrEnabled,
+                  captionEnabled: v.captionEnabled,
+                  descriptionLanguage: v.descriptionLanguage,
+                  customInstructions: v.customInstructions,
+                  imageVectorEnabled: v.imgEnabled && v.imageVectorEnabled,
+                  imageVectorMinScore: Number.isFinite(ms) ? ms : initImg.imageVectorMinScore,
+                },
+              },
+            },
+          });
+          toastSuccess('知识库设置已保存');
+        }}
       >
-        {({ close, finish }) => (
-          <>
-            <form
-              className="flex flex-col gap-4"
-              noValidate
-              onSubmit={(e) => {
-                e.preventDefault();
-                const model = img.model?.trim() || null;
-                const next = chunkErrs(chunkTokens, chunkOverlap);
-                if (img.enabled && !model) next.imageModel = '请填写视觉模型 ID';
-                if (img.enabled && !img.ocrEnabled && !img.captionEnabled)
-                  next.imageAction = 'OCR 与图片描述至少开启一个';
-                if (img.imageVectorEnabled && (!img.enabled || imgVecBlocked))
-                  next.imageVector =
-                    img.enabled && imgVecBlocked
-                      ? '所选 embedding profile 不支持图片向量，请关闭「图片向量」后再保存'
-                      : '图片向量需要 Cohere embed-v4.0，并在 profile 里开启图片输入';
-                const ms = Number(minScoreStr);
-                if (img.imageVectorEnabled && (!Number.isFinite(ms) || ms < -1 || ms > 1))
-                  next.imageVectorMinScore = '向量最低分需为 -1 到 1 之间的数字';
-                setErrors(next);
-                if (Object.values(next).some(Boolean)) return;
-                update.mutate(
-                  {
-                    baseId: base.id,
-                    patch: {
-                      ...(embId !== base.embeddingProfileId ? { embeddingProfileId: embId } : {}),
-                      rerankProfileId: rerankId === 'none' ? null : rerankId,
-                      asrProfileId: asrId === 'none' ? null : asrId,
-                      settings: {
-                        ...settings,
-                        chunkTokens: Number(chunkTokens),
-                        chunkOverlap: Number(chunkOverlap),
-                        imageProcessing: {
-                          ...img,
-                          model: img.enabled ? model : null,
-                          imageVectorEnabled: img.enabled && img.imageVectorEnabled,
-                          imageVectorMinScore: ms,
-                        },
-                      },
-                    },
-                  },
-                  {
-                    onSuccess: () => {
-                      toastSuccess('知识库设置已保存');
-                      finish();
-                    },
-                    onError: toastError,
-                  },
-                );
-              }}
-            >
+        {(form, { pending, dirty }) => {
+          const c = form.control;
+          const [embId, imgEnabled, imgVecEnabled] = form.watch([
+            'embeddingProfileId',
+            'imgEnabled',
+            'imageVectorEnabled',
+          ]);
+          const imgVecBlocked = allowedImgVec !== null && !allowedImgVec.has(embId);
+          const errs = form.formState.errors;
+          return (
+            <>
               <FieldGroup className="grid gap-3 sm:grid-cols-2">
-                <LField
-                  id="ks-emb"
+                <SelectField
+                  control={c}
+                  name="embeddingProfileId"
                   label="Embedding"
-                  req
+                  required
                   className="sm:col-span-2"
-                  desc={
+                  disabled={pending || profiles.isPending || !embOpts.length}
+                  options={embOpts}
+                  description={
                     embId !== base.embeddingProfileId
                       ? '保存后立即切换检索模型；已有文档需重建后恢复向量检索。'
                       : undefined
                   }
+                />
+                <SelectField
+                  control={c}
+                  name="rerankProfileId"
+                  label="重排"
+                  className="sm:col-span-2"
+                  disabled={pending || profiles.isPending}
+                  options={optsOf('rerank', base.rerankProfileId)}
+                />
+                <FormField control={c} name="chunkTokens" label="分块长度（字符）" required disabled={pending} />
+                <FormField control={c} name="chunkOverlap" label="分块重叠（字符）" required disabled={pending} />
+                <ChunkPreview
+                  baseId={base.id}
+                  onValidate={async () => {
+                    if (!(await form.trigger(['chunkTokens', 'chunkOverlap']))) return null;
+                    const [t, o] = form.getValues(['chunkTokens', 'chunkOverlap']);
+                    return [Number(t), Number(o)];
+                  }}
+                />
+                <FormField
+                  control={c}
+                  name="asrProfileId"
+                  label="音频转录"
+                  className="sm:col-span-2"
+                  disabled={pending || profiles.isPending}
                 >
-                  <SimpleSelect
-                    id="ks-emb"
-                    value={embId}
-                    options={embOpts}
-                    onValueChange={setEmbId}
-                    disabled={pending || profiles.isPending || !embOpts.length}
-                  />
-                </LField>
-                <LField id="ks-rerank" label="重排" className="sm:col-span-2">
-                  <SimpleSelect
-                    id="ks-rerank"
-                    value={rerankId}
-                    options={optsOf('rerank', base.rerankProfileId)}
-                    onValueChange={setRerankId}
-                    disabled={pending || profiles.isPending}
-                  />
-                </LField>
-                <LField id="ks-tokens" label="分块长度（字符）" req err={errors.chunkTokens}>
-                  <Input
-                    id="ks-tokens"
-                    inputMode="numeric"
-                    value={chunkTokens}
-                    disabled={pending}
-                    aria-invalid={Boolean(errors.chunkTokens)}
-                    onChange={(e) => setChunkTokens(e.target.value)}
-                  />
-                </LField>
-                <LField id="ks-overlap" label="分块重叠（字符）" req err={errors.chunkOverlap}>
-                  <Input
-                    id="ks-overlap"
-                    inputMode="numeric"
-                    value={chunkOverlap}
-                    disabled={pending}
-                    aria-invalid={Boolean(errors.chunkOverlap)}
-                    onChange={(e) => setChunkOverlap(e.target.value)}
-                  />
-                </LField>
-                <Field className="gap-1.5 sm:col-span-2">
-                  <Collapsible open={previewOpen} onOpenChange={setPreviewOpen}>
-                    <CollapsibleTrigger className="w-fit text-sm font-medium text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                      分块预览
-                    </CollapsibleTrigger>
-                    <CollapsibleContent animated>
-                      <div className="flex flex-col gap-3 pt-2">
-                        <LField id="ks-sample" label="示例文本">
-                          <Textarea
-                            id="ks-sample"
-                            value={sample}
-                            rows={8}
-                            maxLength={20000}
-                            disabled={preview.isPending}
-                            onChange={(e) => setSample(e.target.value)}
-                          />
-                        </LField>
-                        <div className="flex justify-end">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={preview.isPending}
-                            aria-busy={preview.isPending}
-                            onClick={runPreview}
-                          >
-                            {preview.isPending ? '预览中…' : '预览'}
-                          </Button>
-                        </div>
-                        <QueryView
-                          pending={preview.isPending}
-                          error={preview.isError ? preview.error : null}
-                          errorTitle="分块预览没有生成"
-                          onRetry={runPreview}
-                          rows={2}
-                        >
-                          {preview.data && (
-                            <div className="flex flex-col gap-2">
-                              <p className="text-xs text-muted-foreground">
-                                {preview.data.stats.count} 块 · 平均 {preview.data.stats.avgChars} 字符 · 最小{' '}
-                                {preview.data.stats.minChars} · 最大 {preview.data.stats.maxChars}
-                              </p>
-                              <ul className="flex flex-col gap-2">
-                                {preview.data.chunks.map((c) => (
-                                  <li key={c.index} className="flex flex-col gap-1 rounded-item border border-line p-3">
-                                    <div className="flex items-baseline justify-between gap-3">
-                                      <p className="min-w-0 truncate text-sm font-medium">
-                                        第 {c.index + 1} 块
-                                        {c.heading && (
-                                          <span className="ml-2 text-xs font-normal text-muted-foreground">
-                                            {c.heading}
-                                          </span>
-                                        )}
-                                      </p>
-                                      <span className="shrink-0 text-xs text-muted-foreground">{c.length} 字符</span>
-                                    </div>
-                                    <p className="whitespace-pre-wrap text-xs text-muted-foreground">
-                                      {c.content.length > 200 ? `${c.content.slice(0, 200)}…` : c.content}
-                                    </p>
-                                  </li>
-                                ))}
-                              </ul>
-                              {preview.data.truncated && (
-                                <p className="text-xs text-muted-foreground">仅显示前 50 块</p>
-                              )}
-                            </div>
-                          )}
-                        </QueryView>
-                      </div>
-                    </CollapsibleContent>
-                  </Collapsible>
-                </Field>
-                <LField id="ks-asr" label="音频转录" className="sm:col-span-2">
-                  <SimpleSelect
-                    id="ks-asr"
-                    value={asrId}
-                    options={optsOf('asr', base.asrProfileId)}
-                    onValueChange={setAsrId}
-                    disabled={pending || profiles.isPending}
-                  />
-                </LField>
+                  {(f, { id, invalid, describedBy }) => (
+                    <Select
+                      value={f.value}
+                      onValueChange={(v) => v !== null && f.onChange(v)}
+                      items={asrOpts.map(({ value, label }) => ({ value, label }))}
+                      disabled={pending || profiles.isPending}
+                    >
+                      <SelectTrigger id={id} className="w-full" aria-invalid={invalid} aria-describedby={describedBy}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          {asrOpts.map((o) => (
+                            <SelectItem key={o.value} value={o.value} {...(o.disabled ? { disabled: true } : {})}>
+                              {o.label}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  )}
+                </FormField>
                 {profiles.isError && (
                   <div className="flex items-center gap-2 sm:col-span-2">
                     <FieldError>模型 profile 没有加载出来</FieldError>
@@ -445,111 +451,80 @@ export function KnowledgeSettingsDialog({
                   </div>
                 )}
               </FieldGroup>
-              {(
-                [
-                  ['ks-wiki', 'wikiAutoUpdate', '文档更新后自动刷新 Wiki'],
-                  ['ks-sum', 'autoSummary', '摄取后自动生成摘要'],
-                  ['ks-tag', 'autoTag', '摄取后自动生成标签'],
-                ] as const
-              ).map(([id, k, label]) => (
-                <Field key={id} orientation="horizontal" className="items-center gap-2">
-                  <Checkbox
-                    id={id}
-                    checked={Boolean(settings[k])}
-                    disabled={pending}
-                    onCheckedChange={(c) => setSettings({ ...settings, [k]: c })}
-                  />
-                  <FieldLabel htmlFor={id}>{label}</FieldLabel>
-                </Field>
+              {FLAG_ROWS.map(([id, k, label]) => (
+                <Controller
+                  key={id}
+                  control={c}
+                  name={k}
+                  render={({ field }) => (
+                    <Field orientation="horizontal" className="items-center gap-2">
+                      <Checkbox id={id} checked={field.value} disabled={pending} onCheckedChange={field.onChange} />
+                      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+                    </Field>
+                  )}
+                />
               ))}
               <FieldDescription className="-mt-2">
                 需 worker 配置摘要模型（KNOWLEDGE_SUMMARY_MODEL）后生效。
               </FieldDescription>
               <div className="flex flex-col gap-3 border-t border-line pt-4">
-                <div className="flex items-center gap-2">
-                  <Switch
-                    id="ks-img-en"
-                    checked={img.enabled}
-                    disabled={pending}
-                    aria-label="图片处理"
-                    onCheckedChange={(c) => patchImg({ enabled: c, ...(c ? {} : { imageVectorEnabled: false }) })}
-                  />
-                  <FieldLabel htmlFor="ks-img-en">图片处理</FieldLabel>
-                </div>
-                <Collapsible open={img.enabled} className="empty:hidden">
+                <Controller
+                  control={c}
+                  name="imgEnabled"
+                  render={({ field }) => (
+                    <div className="flex items-center gap-2">
+                      <Switch
+                        id="ks-img-en"
+                        checked={field.value}
+                        disabled={pending}
+                        aria-label="图片处理"
+                        onCheckedChange={(on) => {
+                          field.onChange(on);
+                          if (!on) form.setValue('imageVectorEnabled', false, { shouldDirty: true });
+                        }}
+                      />
+                      <FieldLabel htmlFor="ks-img-en">图片处理</FieldLabel>
+                    </div>
+                  )}
+                />
+                <Collapsible open={imgEnabled} className="empty:hidden">
                   <CollapsibleContent animated>
                     <FieldGroup className="grid gap-3 sm:grid-cols-2">
-                      <LField id="ks-img-model" label="视觉模型" req err={errors.imageModel} className="sm:col-span-2">
-                        <Input
-                          id="ks-img-model"
-                          value={img.model ?? ''}
-                          disabled={pending}
-                          className="font-mono"
-                          placeholder="网关支持的模型 ID"
-                          aria-invalid={Boolean(errors.imageModel)}
-                          onChange={(e) => patchImg({ model: e.target.value || null })}
-                        />
-                      </LField>
-                      {(
-                        [
-                          ['ks-ocr', 'ocrEnabled', 'OCR'],
-                          ['ks-cap', 'captionEnabled', '图片描述'],
-                        ] as const
-                      ).map(([id, k, label]) => (
-                        <Field key={id} orientation="horizontal" className="items-center gap-2">
-                          <Switch
-                            id={id}
-                            checked={img[k]}
-                            disabled={pending}
-                            aria-label={label}
-                            aria-invalid={Boolean(errors.imageAction)}
-                            onCheckedChange={(c) => patchImg({ [k]: c })}
-                          />
-                          <FieldLabel htmlFor={id}>{label}</FieldLabel>
-                        </Field>
-                      ))}
-                      <FieldError className="sm:col-span-2">{errors.imageAction}</FieldError>
-                      <LField id="ks-img-lang" label="描述语言">
-                        <Input
-                          id="ks-img-lang"
-                          value={img.descriptionLanguage}
-                          disabled={pending}
-                          maxLength={35}
-                          onChange={(e) => patchImg({ descriptionLanguage: e.target.value })}
-                        />
-                      </LField>
-                      <LField id="ks-img-inst" label="自定义指令" className="sm:col-span-2">
-                        <Textarea
-                          id="ks-img-inst"
-                          value={img.customInstructions}
-                          disabled={pending}
-                          maxLength={2000}
-                          rows={2}
-                          onChange={(e) => patchImg({ customInstructions: e.target.value })}
-                        />
-                      </LField>
-                      <Field orientation="horizontal" className="items-center gap-2">
-                        <Switch
-                          id="ks-img-vec"
-                          checked={img.imageVectorEnabled}
-                          disabled={pending || (imgVecBlocked && !img.imageVectorEnabled)}
-                          aria-label="图片向量"
-                          aria-invalid={Boolean(errors.imageVector)}
-                          onCheckedChange={(c) => patchImg({ imageVectorEnabled: c })}
-                        />
-                        <FieldLabel htmlFor="ks-img-vec">图片向量</FieldLabel>
-                      </Field>
-                      <LField id="ks-img-min" label="向量最低分" err={errors.imageVectorMinScore}>
-                        <Input
-                          id="ks-img-min"
-                          inputMode="decimal"
-                          value={minScoreStr}
-                          disabled={pending || (imgVecBlocked && !img.imageVectorEnabled)}
-                          aria-invalid={Boolean(errors.imageVectorMinScore)}
-                          onChange={(e) => setMinScoreStr(e.target.value)}
-                        />
-                      </LField>
-                      <FieldError className="sm:col-span-2">{errors.imageVector}</FieldError>
+                      <FormField
+                        control={c}
+                        name="imgModel"
+                        label="视觉模型"
+                        required
+                        mono
+                        placeholder="网关支持的模型 ID"
+                        className="sm:col-span-2"
+                        disabled={pending}
+                      />
+                      <SwitchField control={c} name="ocrEnabled" label="OCR" disabled={pending} />
+                      <SwitchField control={c} name="captionEnabled" label="图片描述" disabled={pending} />
+                      <FieldError className="sm:col-span-2">{errs.ocrEnabled?.message}</FieldError>
+                      <FormField control={c} name="descriptionLanguage" label="描述语言" disabled={pending} />
+                      <TextareaField
+                        control={c}
+                        name="customInstructions"
+                        label="自定义指令"
+                        rows={2}
+                        className="sm:col-span-2"
+                        disabled={pending}
+                      />
+                      <SwitchField
+                        control={c}
+                        name="imageVectorEnabled"
+                        label="图片向量"
+                        disabled={pending || (imgVecBlocked && !imgVecEnabled)}
+                      />
+                      <FormField
+                        control={c}
+                        name="imageVectorMinScore"
+                        label="向量最低分"
+                        disabled={pending || (imgVecBlocked && !imgVecEnabled)}
+                      />
+                      <FieldError className="sm:col-span-2">{errs.imageVectorEnabled?.message}</FieldError>
                       {imgVecBlocked && (
                         <FieldDescription className="sm:col-span-2">
                           所选 embedding profile 不支持图片向量；需要 Cohere embed-v4.0，并在模型 profile
@@ -563,35 +538,31 @@ export function KnowledgeSettingsDialog({
               <FieldDescription>
                 分块参数只影响之后重新解析的文档；已有内容需要重建索引后才会改用新设置。
               </FieldDescription>
-              <DialogActions
-                onCancel={close}
-                pending={pending}
-                submitLabel={update.isPending ? '保存中…' : '保存设置'}
-              />
-            </form>
-            {canExecute && (
-              <div className="mt-5 flex flex-col gap-2 border-t border-line pt-4">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-sm font-medium">重建全部索引</span>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={pending || dirty}
-                    aria-busy={rebuild.isPending}
-                    onClick={() => setConfirming(true)}
-                  >
-                    {rebuild.isPending ? '重建中…' : '重建全部索引'}
-                  </Button>
+              {canExecute && (
+                <div className="flex flex-col gap-2 border-t border-line pt-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm font-medium">重建全部索引</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={pending || dirty}
+                      aria-busy={rebuild.isPending}
+                      onClick={() => setConfirming(true)}
+                    >
+                      {rebuild.isPending ? '重建中…' : '重建全部索引'}
+                    </Button>
+                  </div>
+                  <FieldDescription>
+                    逐文档从原件生成并切换新版本，人工分块修改与未发布的草稿都不会带入；失败文档保留原版本，已成功的文档不会回滚。
+                    {dirty && '有未保存的设置，保存后才能重建。'}
+                  </FieldDescription>
                 </div>
-                <FieldDescription>
-                  逐文档从原件生成并切换新版本，人工分块修改与未发布的草稿都不会带入；失败文档保留原版本，已成功的文档不会回滚。
-                  {dirty && '有未保存的设置，保存后才能重建。'}
-                </FieldDescription>
-              </div>
-            )}
-          </>
-        )}
-      </ModalDialog>
+              )}
+            </>
+          );
+        }}
+      </FormDialog>
       {confirming && (
         <ConfirmDialog
           open

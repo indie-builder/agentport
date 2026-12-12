@@ -3,16 +3,17 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import { Controller } from 'react-hook-form';
 import { z } from 'zod';
 
 import { BackLink } from '../../components/back-link.js';
 import { CodeBlock } from '../../components/code-block.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { CopyButton } from '../../components/copy-button.js';
-import { type DataColumn, DataTable } from '../../components/data-table.js';
+import { col, mkChip, toOpts } from '../../components/crud-collection.js';
+import { DataTable } from '../../components/data-table.js';
 import { DetailInspector, InspectorSection } from '../../components/detail-inspector.js';
 import { FilterSelect } from '../../components/filter-select.js';
+import { FormField } from '../../components/form-dialog.js';
 import * as P from '../../components/page.js';
 import { RecordRows } from '../../components/record-rows.js';
 import { SourceEditor } from '../../components/source-editor.js';
@@ -21,11 +22,11 @@ import { BuildStatusLabel } from '../../components/status-badge.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
 import * as DD from '../../components/ui/dropdown-menu.js';
-import { Field, FieldError, FieldLabel } from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
 import * as Tb from '../../components/ui/tabs.js';
 import { SegmentedToggle } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
+import { focusOf, useTriggerFocus } from '../../lib/dialog-guard.js';
 import { useFormBlocker } from '../../lib/form.js';
 import { formatRelative, shortId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
@@ -37,21 +38,19 @@ type DetailTab = 'versions' | 'dockerfile';
 type InspectorView = 'log' | 'dockerfile';
 type Ver = RuntimeEnvironmentVersionSummary;
 
-const STATUS_OPTIONS = [
-  ['all', '全部状态'],
-  ['queued', '排队中'],
-  ['building', '构建中'],
-  ['ready', '就绪'],
-  ['failed', '失败'],
-].map(([value, label]) => ({ value: value ?? '', label: label ?? '' }));
+const STATUS_LABELS: Record<BuildStatus, string> = {
+  queued: '排队中',
+  building: '构建中',
+  ready: '就绪',
+  failed: '失败',
+};
+const STATUS_OPTIONS = toOpts(STATUS_LABELS, '全部状态');
 const VIEW_OPTIONS: readonly { value: InspectorView; label: string }[] = [
   { value: 'log', label: '构建日志' },
   { value: 'dockerfile', label: 'Dockerfile 快照' },
 ];
-const formSchema = z.object({
-  name: z.string().refine((v) => v.trim() !== '', '不能为空，请填写后再保存'),
-  dockerfile: z.string(),
-});
+const formSchema = z.object({ name: z.string().trim().min(1), dockerfile: z.string() });
+
 const copyId = (v: string | null, label: string) =>
   v ? (
     <span className="inline-flex max-w-full items-center justify-end gap-1">
@@ -77,16 +76,17 @@ function VersionInspectorBody({
   if (selected.isError) return <St.ErrorState error={selected.error} onRetry={() => void selected.refetch()} />;
   const sv = selected.data;
   if (!sv) return null;
-  const rows = [
-    { label: '版本 ID', value: copyId(sv.id, '复制版本 ID') },
-    { label: '镜像', value: copyId(sv.imageId, '复制镜像 ID') },
-    { label: '开始时间', value: formatRelative(sv.startedAt ?? sv.createdAt) },
-    { label: '完成时间', value: sv.finishedAt ? formatRelative(sv.finishedAt) : '—' },
-  ];
   const emptyLog = sv.status === 'queued' || sv.status === 'building' ? '构建还没有输出日志' : '没有日志';
   return (
     <>
-      <RecordRows rows={rows} />
+      <RecordRows
+        rows={[
+          { label: '版本 ID', value: copyId(sv.id, '复制版本 ID') },
+          { label: '镜像', value: copyId(sv.imageId, '复制镜像 ID') },
+          { label: '开始时间', value: formatRelative(sv.startedAt ?? sv.createdAt) },
+          { label: '完成时间', value: sv.finishedAt ? formatRelative(sv.finishedAt) : '—' },
+        ]}
+      />
       {sv.error && (
         <div
           role="alert"
@@ -124,10 +124,12 @@ export function RuntimeEnvironmentDetailPage() {
   const search = useSearch({ from: '/_shell/runtime-environments/$environmentId' });
   const navigate = useNavigate();
   const me = useQuery(Q.meQuery).data;
-  const canUpdate = can(me, 'runtime_environments.update');
-  const canBuild = can(me, 'runtime_environments.build');
-  const canPublish = can(me, 'runtime_environments.publish');
-  const canDelete = can(me, 'runtime_environments.delete');
+  const [canUpdate, canBuild, canPublish, canDelete] = [
+    can(me, 'runtime_environments.update'),
+    can(me, 'runtime_environments.build'),
+    can(me, 'runtime_environments.publish'),
+    can(me, 'runtime_environments.delete'),
+  ];
   const backTo = search.backTo ?? '/runtime-environments';
   const activeTab: DetailTab = search.tab ?? 'versions';
   const env = Q.useRuntimeEnvironment(environmentId);
@@ -139,12 +141,11 @@ export function RuntimeEnvironmentDetailPage() {
   const remove = Q.useDeleteRuntimeEnvironment();
 
   const form = useZodForm(formSchema, { defaultValues: { name: '', dockerfile: '' } });
-  const { control, register, reset, handleSubmit, formState } = form;
-  const nameErr = formState.errors.name?.message;
+  const { control, reset, handleSubmit, formState } = form;
   const [confirmDel, setConfirmDel] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [view, setView] = useState<InspectorView>('log');
-  const logRef = useRef<HTMLElement | null>(null);
+  const logFocus = useTriggerFocus();
   const delRef = useRef<HTMLButtonElement>(null);
   const baseId = useRef<string | null>(null);
   const readDirty = useEffectEvent(() => form.formState.isDirty);
@@ -166,17 +167,14 @@ export function RuntimeEnvironmentDetailPage() {
     });
   const openInspector = (version: string, trigger: HTMLElement) => {
     setView('log');
-    logRef.current = trigger;
+    logFocus.capture(trigger);
     patch({ version });
   };
   const publishVer = (v: Ver) => {
     if (env.data)
       publish.mutate(
         { id: env.data.id, versionId: v.id },
-        {
-          onSuccess: () => toastSuccess('线上版本已更新，只影响之后创建的容器'),
-          onError: toastError,
-        },
+        { onSuccess: () => toastSuccess('线上版本已更新，只影响之后创建的容器'), onError: toastError },
       );
   };
 
@@ -215,10 +213,7 @@ export function RuntimeEnvironmentDetailPage() {
   const save = handleSubmit(async (v) => {
     if (!canUpdate) return;
     try {
-      const saved = await update.mutateAsync({
-        id: cur.id,
-        patch: { name: v.name.trim(), dockerfile: v.dockerfile },
-      });
+      const saved = await update.mutateAsync({ id: cur.id, patch: { name: v.name, dockerfile: v.dockerfile } });
       reset({ name: saved.name, dockerfile: saved.dockerfile });
       baseId.current = saved.id;
       toastSuccess('已保存');
@@ -231,33 +226,26 @@ export function RuntimeEnvironmentDetailPage() {
     build.mutate(cur.id, { onSuccess: () => toastSuccess('已提交构建'), onError: toastError });
   };
 
-  const cols: DataColumn<Ver>[] = [
-    {
-      id: 'version',
-      header: '版本',
-      locked: true,
-      width: 'minmax(150px,1.2fr)',
-      sortValue: (v) => v.id,
-      cell: (v) => (
+  const cols = [
+    col<Ver>(
+      'version',
+      '版本',
+      (v) => (
         <div className="flex items-center gap-2">
           <code className="font-mono text-xs text-fg">{shortId(v.id)}</code>
           {v.id === cur.onlineVersionId && <Badge variant="secondary">线上</Badge>}
         </div>
       ),
-    },
-    {
-      id: 'status',
-      header: '状态',
+      { locked: true, width: 'minmax(150px,1.2fr)', sortValue: (v) => v.id },
+    ),
+    col<Ver>('status', '状态', (v) => <BuildStatusLabel status={v.status} />, {
       width: 'minmax(100px,0.8fr)',
       sortValue: (v) => v.status,
-      cell: (v) => <BuildStatusLabel status={v.status} />,
-    },
-    {
-      id: 'image',
-      header: '镜像',
-      width: 'minmax(130px,1fr)',
-      sortValue: (v) => v.imageId,
-      cell: (v) =>
+    }),
+    col<Ver>(
+      'image',
+      '镜像',
+      (v) =>
         v.imageId ? (
           <code className="font-mono text-xs text-muted-foreground" title={v.imageId}>
             {shortId(v.imageId)}
@@ -265,21 +253,18 @@ export function RuntimeEnvironmentDetailPage() {
         ) : (
           <span className="text-muted-foreground">—</span>
         ),
-    },
-    {
-      id: 'startedAt',
-      header: '开始',
-      width: 'minmax(120px,0.9fr)',
-      sortValue: (v) => Date.parse(v.startedAt ?? v.createdAt),
-      cell: (v) => <span className="text-muted-foreground">{formatRelative(v.startedAt ?? v.createdAt)}</span>,
-    },
-    {
-      id: 'actions',
-      header: '操作',
-      locked: true,
-      align: 'end',
-      width: 'minmax(160px,1fr)',
-      cell: (v) => (
+      { width: 'minmax(130px,1fr)', sortValue: (v) => v.imageId },
+    ),
+    col<Ver>(
+      'startedAt',
+      '开始',
+      (v) => <span className="text-muted-foreground">{formatRelative(v.startedAt ?? v.createdAt)}</span>,
+      { width: 'minmax(120px,0.9fr)', sortValue: (v) => Date.parse(v.startedAt ?? v.createdAt) },
+    ),
+    col<Ver>(
+      'actions',
+      '操作',
+      (v) => (
         <div className="flex justify-end gap-2">
           <Button
             variant="outline"
@@ -307,12 +292,12 @@ export function RuntimeEnvironmentDetailPage() {
           )}
         </div>
       ),
-    },
+      { locked: true, align: 'end', width: 'minmax(160px,1fr)' },
+    ),
   ];
 
   const sv = selected.data;
   const canPubSel = canPublish && sv?.status === 'ready' && sv.id !== cur.onlineVersionId;
-  const statusLabel = STATUS_OPTIONS.find((o) => o.value === search.status)?.label ?? search.status ?? '';
 
   return (
     <P.Page>
@@ -357,16 +342,14 @@ export function RuntimeEnvironmentDetailPage() {
                         }
                       />
                       <DD.DropdownMenuContent align="end">
-                        <DD.DropdownMenuGroup>
-                          <DD.DropdownMenuItem
-                            variant="destructive"
-                            disabled={cur.isDefault}
-                            title={cur.isDefault ? '默认运行环境不能删除' : undefined}
-                            onSelect={() => setConfirmDel(true)}
-                          >
-                            <I.Trash2 aria-hidden="true" /> 删除
-                          </DD.DropdownMenuItem>
-                        </DD.DropdownMenuGroup>
+                        <DD.DropdownMenuItem
+                          variant="destructive"
+                          disabled={cur.isDefault}
+                          title={cur.isDefault ? '默认运行环境不能删除' : undefined}
+                          onSelect={() => setConfirmDel(true)}
+                        >
+                          <I.Trash2 aria-hidden="true" /> 删除
+                        </DD.DropdownMenuItem>
                       </DD.DropdownMenuContent>
                     </DD.DropdownMenu>
                   )}
@@ -433,18 +416,7 @@ export function RuntimeEnvironmentDetailPage() {
                     variant="filter"
                     scale="section"
                     title="该状态下没有构建版本"
-                    activeFilters={
-                      search.status
-                        ? [
-                            {
-                              key: 'status',
-                              label: '状态',
-                              value: statusLabel,
-                              onRemove: clearStatus,
-                            },
-                          ]
-                        : undefined
-                    }
+                    activeFilters={mkChip('status', '状态', search.status && STATUS_LABELS[search.status], clearStatus)}
                     action={
                       <Button variant="outline" size="sm" onClick={clearStatus}>
                         清除筛选
@@ -471,31 +443,28 @@ export function RuntimeEnvironmentDetailPage() {
             {activeTab === 'dockerfile' && (
               <form className="flex min-h-0 flex-1 flex-col gap-4" onSubmit={save}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <Field
-                    orientation="horizontal"
-                    className="w-auto items-start gap-3"
-                    data-disabled={update.isPending}
-                    data-invalid={Boolean(nameErr)}
+                  <FormField
+                    control={control}
+                    name="name"
+                    label="名称"
+                    required
+                    disabled={update.isPending}
+                    className="w-64"
                   >
-                    <FieldLabel htmlFor="runtime-environment-name" className="h-8 shrink-0">
-                      名称
-                    </FieldLabel>
-                    <div className="flex flex-col gap-1">
+                    {(f, { id, invalid, describedBy }) => (
                       <Input
-                        {...register('name')}
-                        id="runtime-environment-name"
+                        {...f}
+                        id={id}
                         maxLength={64}
                         autoComplete="off"
                         readOnly={!canUpdate}
                         disabled={update.isPending}
-                        aria-required="true"
-                        aria-invalid={Boolean(nameErr)}
-                        aria-describedby={nameErr ? 'runtime-environment-name-error' : undefined}
-                        className="w-64"
+                        aria-required
+                        aria-invalid={invalid}
+                        aria-describedby={describedBy}
                       />
-                      <FieldError id="runtime-environment-name-error">{nameErr}</FieldError>
-                    </div>
-                  </Field>
+                    )}
+                  </FormField>
                   {canUpdate && (
                     <div className="flex items-center gap-3">
                       {dirty && <span className="text-xs text-muted-foreground">有未保存更改</span>}
@@ -505,26 +474,27 @@ export function RuntimeEnvironmentDetailPage() {
                     </div>
                   )}
                 </div>
-                <Field className="flex min-h-0 flex-1 flex-col" data-disabled={update.isPending}>
-                  <FieldLabel htmlFor="runtime-environment-dockerfile">Dockerfile</FieldLabel>
-                  <Controller
-                    control={control}
-                    name="dockerfile"
-                    render={({ field }) => (
-                      <SourceEditor
-                        id="runtime-environment-dockerfile"
-                        language="text"
-                        aria-label="Dockerfile"
-                        value={field.value}
-                        onChange={field.onChange}
-                        onBlur={field.onBlur}
-                        readOnly={!canUpdate}
-                        disabled={update.isPending}
-                        className="min-h-[360px] flex-1"
-                      />
-                    )}
-                  />
-                </Field>
+                <FormField
+                  control={control}
+                  name="dockerfile"
+                  label="Dockerfile"
+                  disabled={update.isPending}
+                  className="flex min-h-0 flex-1 flex-col"
+                >
+                  {(f, { id }) => (
+                    <SourceEditor
+                      id={id}
+                      language="text"
+                      aria-label="Dockerfile"
+                      value={f.value}
+                      onChange={f.onChange}
+                      onBlur={f.onBlur}
+                      readOnly={!canUpdate}
+                      disabled={update.isPending}
+                      className="min-h-[360px] flex-1"
+                    />
+                  )}
+                </FormField>
               </form>
             )}
           </Tb.TabsContent>
@@ -534,7 +504,7 @@ export function RuntimeEnvironmentDetailPage() {
       <DetailInspector
         item={search.version ?? null}
         onClose={() => patch({ version: undefined })}
-        triggerRef={logRef}
+        triggerRef={logFocus.ref}
         size="lg"
         title={(id) => `版本 ${shortId(id)}`}
         eyebrow={sv ? <BuildStatusLabel status={sv.status} /> : undefined}
@@ -563,7 +533,7 @@ export function RuntimeEnvironmentDetailPage() {
           toastSuccess('已删除运行环境');
           void navigate({ href: backTo, ignoreBlocker: true });
         }}
-        finalFocus={() => (delRef.current?.isConnected ? delRef.current : null)}
+        finalFocus={focusOf(delRef)}
       />
       <ConfirmDialog
         open={blocker.status === 'blocked'}

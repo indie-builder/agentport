@@ -4,8 +4,7 @@ import { repo } from '@agentport/db';
 
 import { requireUser } from '../../http/access.js';
 import { routerFor } from '../../http/orpc.js';
-import { cursorOption, mapPage } from '../../http/pagination.js';
-import { omitIso } from '../../lib/iso.js';
+import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 
 const os = routerFor(notificationsContract);
 const ntf = repo.notifications;
@@ -16,14 +15,13 @@ const unread = async (c: Parameters<typeof requireUser>[0], biz = requireUser(c)
 export const notificationsRouter = os.router({
   list: os.list.handler(async ({ input: { query: q }, context: c }) => {
     const biz = requireUser(c).businessId;
-    const page = mapPage(
+    const page = requireCursorPage(
       await ntf.listNotifications(c.db, {
         businessId: biz,
         unreadOnly: q.unreadOnly,
-        ...cursorOption(q.cursor),
         limit: q.limit,
+        ...cursorOption(q.cursor),
       }),
-      (r) => omitIso(r, ['businessId', 'sourceId']),
     );
     return { ...page, ...(await unread(c, biz)) };
   }),

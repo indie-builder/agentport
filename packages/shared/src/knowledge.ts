@@ -31,7 +31,6 @@ const knowledgeImageRefSchema = T('mimeType:ne,page:pin', {
     .max(255)
     .refine((v) => v !== '.' && v !== '..' && !v.includes('/') && !v.includes('\\'), '图片名必须是单段文件名'),
 });
-export type KnowledgeImageRef = Inf<typeof knowledgeImageRefSchema>;
 export const knowledgeImageChunkMetadataSchema = T('imageRole:e:ocr|caption|vector', {
   image: knowledgeImageRefSchema,
 });
@@ -50,7 +49,6 @@ export const knowledgeImageProcessingSchema = imgProcBase
   });
 export type KnowledgeImageProcessing = Inf<typeof knowledgeImageProcessingSchema>;
 export const knowledgeImageProcessingPatchSchema = patchOf(imgProcBase);
-export type KnowledgeImageProcessingPatch = Inf<typeof knowledgeImageProcessingPatchSchema>;
 
 export const knowledgeBaseSettingsSchema = T(
   'wikiAutoUpdate:b,autoSummary:bo,autoTag:bo,chunkTokens:i:200..4000,chunkOverlap:i:0..1000',
@@ -84,16 +82,13 @@ export type KnowledgeModelProfileKind = Inf<typeof knowledgeModelProfileKindSche
 export const knowledgeModelProfileSelectionSchema = T(
   'id,name,enabled:b,supportsImageVectors:b,kind:e:embedding|rerank|asr',
 );
-export type KnowledgeModelProfileSelection = Inf<typeof knowledgeModelProfileSelectionSchema>;
 
 export const knowledgeSourceTypeSchema = E(
   'upload,url,feishu_wiki,feishu_drive,gitlab,github,feed,manual,lark_wiki,lark_drive,notion,confluence,yuque,dingtalk,ima,seafile,nextcloud',
 );
-export type KnowledgeSourceType = Inf<typeof knowledgeSourceTypeSchema>;
+type KnowledgeSourceType = Inf<typeof knowledgeSourceTypeSchema>;
 export const knowledgeSourceConfigTypeSchema = knowledgeSourceTypeSchema.exclude(['upload', 'url', 'manual']);
-export type KnowledgeSourceConfigType = Inf<typeof knowledgeSourceConfigTypeSchema>;
 export const knowledgeSourceStatusSchema = E('active,paused,auth_error,disabled');
-export type KnowledgeSourceStatus = Inf<typeof knowledgeSourceStatusSchema>;
 export const knowledgeSourceRangeExternalIdMax = {
   lark_wiki: 128,
   lark_drive: 128,
@@ -107,7 +102,6 @@ export const knowledgeSourceRangeExternalIdMax = {
 } as const satisfies Partial<Record<KnowledgeSourceType, number>>;
 
 export const knowledgeDocumentStatusSchema = E('pending,processing,ready,failed,disabled');
-export type KnowledgeDocumentStatus = Inf<typeof knowledgeDocumentStatusSchema>;
 export const knowledgeContentKindSchema = E('document,faq,wiki');
 export const knowledgeDisabledReasonSchema = E('manual,source,range,remote');
 export const SUMMARY_DOCUMENT_DISABLED_MESSAGE = '文档已停用，不能生成摘要';
@@ -122,9 +116,7 @@ export const FAQ_ANSWER_REQUIRED_MESSAGE = '至少需要一条非空答案';
 
 export const knowledgeLocatorSchema = T(
   'headingPath:sao,sheet:so,cellRange:so,parserRef:so,pageFrom:pio,pageTo:pio,lineFrom:pio,lineTo:pio,startOffset:nio,endOffset:nio,timeFromMs:sfo,timeToMs:sfo',
-  {
-    bbox: T('left:n,top:n,right:n,bottom:n').optional(),
-  },
+  { bbox: T('left:n,top:n,right:n,bottom:n').optional() },
 )
   .refine((v) => (v.timeFromMs === undefined) === (v.timeToMs === undefined), {
     message: '时码必须成对出现',
@@ -141,14 +133,8 @@ export const knowledgeAudioMetadataSchema = T(
   {
     segments: arr(
       T('startOffset:sf,endOffset:sf,timeFromMs:sf,timeToMs:sf')
-        .refine((v) => v.endOffset >= v.startOffset, {
-          message: '偏移结束不能早于开始',
-          path: ['endOffset'],
-        })
-        .refine((v) => v.timeToMs >= v.timeFromMs, {
-          message: '时码结束不能早于开始',
-          path: ['timeToMs'],
-        }),
+        .refine((v) => v.endOffset >= v.startOffset, { message: '偏移结束不能早于开始', path: ['endOffset'] })
+        .refine((v) => v.timeToMs >= v.timeFromMs, { message: '时码结束不能早于开始', path: ['timeToMs'] }),
     ),
   },
 );
@@ -184,9 +170,7 @@ export const knowledgeFaqImportIssueSchema = T('field,code,message');
 export type KnowledgeFaqImportIssue = Inf<typeof knowledgeFaqImportIssueSchema>;
 export const knowledgeFaqImportResultSchema = T(
   'row:pi,status:e:success|failed|partial_failed|skipped,operation:e!:add|merge|skip,documentId:so,versionId:so,expectedVersionId:sno,jobId:so',
-  {
-    issues: arr(knowledgeFaqImportIssueSchema).default([]),
-  },
+  { issues: arr(knowledgeFaqImportIssueSchema).default([]) },
 );
 export type KnowledgeFaqImportResult = Inf<typeof knowledgeFaqImportResultSchema>;
 export const knowledgeFaqImportResponseSchema = T('dryRun:b,committed:b,importBatchId:sn,mode:e:append|replace', {
@@ -199,28 +183,21 @@ export const knowledgeDocumentSummaryStatusSchema = E('none,pending,generating,r
 export type KnowledgeDocumentSummaryStatus = Inf<typeof knowledgeDocumentSummaryStatusSchema>;
 export const knowledgeDocumentSchema = T(
   'id,createdAt,updatedAt,baseId,folderId:sn,title,sourceUrl:sn,sourcePath:sn,mimeType,sizeBytes:i,sourceConnectionId:sn0,currentVersionId:sn,summary:sn0,summaryGeneratedAt:sn0,summaryError:sn0,tags:sa,lastSyncedAt:sn,status:e:pending|processing|ready|failed|disabled,contentKind:e=document:document|faq|wiki,disabledReason:e!0:manual|source|range|remote,summaryStatus:e=none:none|pending|generating|ready|failed',
-  {
-    sourceType: knowledgeSourceTypeSchema,
-  },
+  { sourceType: knowledgeSourceTypeSchema },
 );
 export type KnowledgeDocument = Inf<typeof knowledgeDocumentSchema>;
 export const knowledgeVersionOriginSchema = E('source,manual,faq,wiki');
 export const knowledgeParseStatusSchema = E('parsed,parse_failed');
-export type KnowledgeParseStatus = Inf<typeof knowledgeParseStatusSchema>;
 export const knowledgeDocumentVersionSchema = T(
   'id,documentId,version:i,parentVersionId:sn,metadata:r0,sourceRevision:sn,originalFilename,mimeType,sizeBytes:i,isCurrent:b,createdAt,origin:e:source|manual|faq|wiki,parseStatus:e:parsed|parse_failed',
-  {
-    faq: knowledgeFaqSchema.nullable().default(null),
-  },
+  { faq: knowledgeFaqSchema.nullable().default(null) },
 );
 export type KnowledgeDocumentVersion = Inf<typeof knowledgeDocumentVersionSchema>;
 export const knowledgeChunkKindSchema = E('text,table,image');
 export const knowledgeChunkIndexRoleSchema = E('leaf,parent');
 export const knowledgeChunkSchema = T(
   'id,documentId,versionId,ordinal:i,parentOrdinal:in0,heading:sn,content,enabled:b,editedByUser:b,pageFrom:in,pageTo:in,metadata:r0,indexRole:e=leaf:leaf|parent,kind:e:text|table|image',
-  {
-    locator: knowledgeLocatorSchema.nullable().default(null),
-  },
+  { locator: knowledgeLocatorSchema.nullable().default(null) },
 );
 export type KnowledgeChunk = Inf<typeof knowledgeChunkSchema>;
 
@@ -270,7 +247,6 @@ export type KnowledgeSearchQuery = Inf<typeof knowledgeSearchQuerySchema>;
 const faqHitSchema = T('isRecommended:b,matchedQuestion,questionKind:e:standard|similar,answerStrategy:e:all|random', {
   answers: sa.min(1),
 });
-export type KnowledgeFaqHit = Inf<typeof faqHitSchema>;
 export const knowledgeSearchHitSchema = T(
   'chunkId,documentId,versionId,targetVersionId,title,heading:sn,quote,pageFrom:in,pageTo:in,parentContent:sn0,sourceUrl:sn,score:n,scoreKind:e=rrf:rrf|rerank',
   {
@@ -293,7 +269,7 @@ const searchDiagnosticsSchema = T('fused:i,returned:i,rerank:e:off|applied|unava
 export type KnowledgeSearchDiagnostics = Inf<typeof searchDiagnosticsSchema>;
 
 export const knowledgeJobTypeSchema = E('ingest,reindex,sync,source_probe,wiki_generate,summary,tag_generate,cleanup');
-export type KnowledgeJobType = Inf<typeof knowledgeJobTypeSchema>;
+type KnowledgeJobType = Inf<typeof knowledgeJobTypeSchema>;
 export const KNOWLEDGE_JOB_TIMEOUT_MS: Record<KnowledgeJobType, number> = {
   ingest: 30 * 60_000,
   sync: 30 * 60_000,
@@ -308,27 +284,21 @@ export const knowledgeJobStatusSchema = E('queued,running,succeeded,failed,cance
 export const knowledgeBaseSummarySchema = T('documents:ni,faqs:ni,wikiPages:ni,sources:ni,folders:ni,tags:ni', {
   lastJob: T('id,type,createdAt,updatedAt,status:e:queued|running|succeeded|failed|cancelled').nullable(),
 });
-export type KnowledgeBaseSummary = Inf<typeof knowledgeBaseSummarySchema>;
 const probeResultSchema = T('ok:b', { checks: arr(T('rangeId,ok:b,code:so,message:so')) });
 export type KnowledgeSourceProbeResult = Inf<typeof probeResultSchema>;
 export const knowledgeJobSchema = T(
   'id,step:sn,progress:i,attempts:i,error:sn,documentId:sn,sourceId:sn,documentTitle:sn,sourceName:sn,createdAt,startedAt:sn,endedAt:sn,status:e:queued|running|succeeded|failed|cancelled',
-  {
-    type: knowledgeJobTypeSchema,
-    result: probeResultSchema.nullable().default(null),
-  },
+  { type: knowledgeJobTypeSchema, result: probeResultSchema.nullable().default(null) },
 );
 export type KnowledgeJob = Inf<typeof knowledgeJobSchema>;
 export const knowledgeSyncItemStatusSchema = E('failed,skipped');
 export const knowledgeSyncItemSchema = T(
   'id,syncRunId,sourceId,rangeId:sn,documentId:sn,externalId,code,message:s:500,retryable:b,createdAt,status:e:failed|skipped',
 );
-export type KnowledgeSyncItem = Inf<typeof knowledgeSyncItemSchema>;
 
 export const knowledgeSourceRangeKindSchema = E(
   'wiki_space,wiki_node,drive_folder,gitlab_project,github_repo,feed,notion_page,notion_database,notion_data_source,confluence_space,confluence_page,yuque_repo,dingtalk_workspace,dingtalk_node,ima_kb,seafile_repo,nextcloud_path',
 );
-export type KnowledgeSourceRangeKind = Inf<typeof knowledgeSourceRangeKindSchema>;
 export const knowledgeSourceRangeInputSchema = T('externalId:ne,ref:sn0,paths:sa0,enabled:b1', {
   kind: knowledgeSourceRangeKindSchema,
 });
@@ -369,23 +339,16 @@ export const knowledgeSourceInputSchema = du('type', [
 export type KnowledgeSourceInput = Inf<typeof knowledgeSourceInputSchema>;
 
 export const knowledgeWikiPageStatusSchema = E('draft,published,stale,failed');
-export type KnowledgeWikiPageStatus = Inf<typeof knowledgeWikiPageStatusSchema>;
 export const knowledgeWikiGeneratedBySchema = E('sdk,manual');
-export type KnowledgeWikiGeneratedBy = Inf<typeof knowledgeWikiGeneratedBySchema>;
 export const knowledgeWikiLinksResultSchema = obj({
   outgoing: arr(T('targetPageId:sn,anchor:sn')),
   incoming: arr(T('sourcePageId,anchor:sn')),
 });
-export type KnowledgeWikiLinksResult = Inf<typeof knowledgeWikiLinksResultSchema>;
-export const knowledgeWikiGraphSchema = T('truncated:b', {
-  nodes: arr(T('id,slug,title')),
-  edges: arr(T('from,to')),
-});
+export const knowledgeWikiGraphSchema = T('truncated:b', { nodes: arr(T('id,slug,title')), edges: arr(T('from,to')) });
 export type KnowledgeWikiGraph = Inf<typeof knowledgeWikiGraphSchema>;
 export const knowledgeWikiVersionDiffSchema = T(
   'fromVersionId,toVersionId,addedLines:sa,removedLines:sa,addedSourceChunkIds:sa,removedSourceChunkIds:sa',
 );
-export type KnowledgeWikiVersionDiff = Inf<typeof knowledgeWikiVersionDiffSchema>;
 export const knowledgeIngestInputSnapshotSchema = T(
   'blobSha256:ne,filename:ne,mimeType:ne,expectedCurrentVersionId:sn',
 );
@@ -411,10 +374,7 @@ export const knowledgeReadImageInputSchema = obj({
 });
 export type KnowledgeReadImageInput = Inf<typeof knowledgeReadImageInputSchema>;
 export type KnowledgeReadImageResult = { hit: KnowledgeSearchHit; description: string };
-const directAnswerSchema = T('versionId,vectorScore:n', {
-  target: knowledgeTargetSchema,
-  answers: sa.min(1),
-});
+const directAnswerSchema = T('versionId,vectorScore:n', { target: knowledgeTargetSchema, answers: sa.min(1) });
 export type KnowledgeSearchDirectAnswer = Inf<typeof directAnswerSchema>;
 export const knowledgeSearchResultSchema = T('degraded:b0', {
   hits: arr(knowledgeSearchHitSchema),
@@ -471,19 +431,12 @@ export type KnowledgeListResult = {
 export const DATA_DOMAIN_BUILDS_QUEUE = 'data-domain-builds';
 export const dataDomainBuildJobSchema = T('dataDomainId:ne,versionId:ne');
 export type DataDomainBuildJob = Inf<typeof dataDomainBuildJobSchema>;
-export const dataDomainBuildEnqueueOptions = (versionId: string) => ({
-  jobId: versionId,
-  attempts: 1,
-  ...DEFAULT_JOB_RETENTION,
-});
+const singleAttemptOpts = (jobId: string) => ({ jobId, attempts: 1, ...DEFAULT_JOB_RETENTION });
+export const dataDomainBuildEnqueueOptions = singleAttemptOpts;
 export const DATA_DOMAIN_ENRICHMENTS_QUEUE = 'data-domain-enrichments';
 export const dataDomainEnrichmentJobSchema = T('dataDomainId:ne,proposalId:ne');
 export type DataDomainEnrichmentJob = Inf<typeof dataDomainEnrichmentJobSchema>;
-export const dataDomainEnrichmentEnqueueOptions = (proposalId: string) => ({
-  jobId: proposalId,
-  attempts: 1,
-  ...DEFAULT_JOB_RETENTION,
-});
+export const dataDomainEnrichmentEnqueueOptions = singleAttemptOpts;
 export const dataDomainEnrichmentOutputSchema = T('summary:tne:4000', {
   updatedFiles: z.record(ne.max(512), s),
   removedPaths: arr(ne.max(512)).default([]),
@@ -491,7 +444,6 @@ export const dataDomainEnrichmentOutputSchema = T('summary:tne:4000', {
 export const dataDomainDatasourceSchema = E('postgres,duckdb');
 export type DataDomainDatasource = Inf<typeof dataDomainDatasourceSchema>;
 export const dataDomainQueryApprovalModeSchema = E('off,all');
-export type DataDomainQueryApprovalMode = Inf<typeof dataDomainQueryApprovalModeSchema>;
 const connSchema = z.record(ne.max(128), s.max(4096));
 const nonEmptyConn = connSchema.refine((v) => Object.keys(v).length > 0, '请填写连接配置');
 export const dataDomainListQuerySchema = pageQuerySchema;
@@ -506,7 +458,6 @@ export const dataDomainConnectionTestInputSchema = obj({
   connection: nonEmptyConn,
 });
 export const dataDomainConnectionTestResultSchema = T('ok:b,error:so');
-export type DataDomainConnectionTestResult = Inf<typeof dataDomainConnectionTestResultSchema>;
 export const dataDomainPatchSchema = patchOf(dataDomainInputSchema).refine((v) => Object.keys(v).length > 0, {
   message: '至少需要修改一项',
 });
@@ -520,15 +471,10 @@ export const dataDomainSchema = T(
 );
 export type DataDomain = Inf<typeof dataDomainSchema>;
 export const dataDomainListSchema = cursorPageSchema(dataDomainSchema);
-export type DataDomainList = Inf<typeof dataDomainListSchema>;
 export const dataDomainVersionStatusSchema = E('queued,building,ready,failed');
-export type DataDomainVersionStatus = Inf<typeof dataDomainVersionStatusSchema>;
 export const dataDomainQueryLogStatusSchema = E('ok,error');
-export type DataDomainQueryLogStatus = Inf<typeof dataDomainQueryLogStatusSchema>;
 export const dataDomainQueryApprovalStatusSchema = E('pending,approved,rejected');
-export type DataDomainQueryApprovalStatus = Inf<typeof dataDomainQueryApprovalStatusSchema>;
 export const dataDomainEnrichmentStatusSchema = E('queued,generating,ready,approved,rejected,failed');
-export type DataDomainEnrichmentStatus = Inf<typeof dataDomainEnrichmentStatusSchema>;
 export const dataDomainVersionSchema = T('id,createdAt,updatedAt,dataDomainId,status:e:queued|building|ready|failed');
 export type DataDomainVersion = Inf<typeof dataDomainVersionSchema>;
 export const dataDomainVersionDetailSchema = dataDomainVersionSchema.extend({
@@ -537,12 +483,9 @@ export const dataDomainVersionDetailSchema = dataDomainVersionSchema.extend({
   projectFiles: srec,
   mdlManifest: sn,
 });
-export type DataDomainVersionDetail = Inf<typeof dataDomainVersionDetailSchema>;
 export const dataDomainVersionInputSchema = obj({ projectFiles: z.record(ne.max(512), s) });
 export const dataDomainOnlineVersionInputSchema = T('versionId:ne');
-export const dataDomainIdentitySchema = T('businessId,createdAt,updatedAt', {
-  properties: connSchema,
-});
+export const dataDomainIdentitySchema = T('businessId,createdAt,updatedAt', { properties: connSchema });
 export type DataDomainIdentity = Inf<typeof dataDomainIdentitySchema>;
 export const dataDomainIdentityInputSchema = obj({
   properties: connSchema.refine((v) => Object.keys(v).length > 0, '请填写属性'),
@@ -566,36 +509,25 @@ export const dataDomainQueryApprovalListQuerySchema = pageQuerySchema.extend({
 });
 export type DataDomainQueryApprovalListQuery = Inf<typeof dataDomainQueryApprovalListQuerySchema>;
 export const dataDomainQueryApprovalListSchema = cursorPageSchema(dataDomainQueryApprovalSchema);
-export type DataDomainQueryApprovalList = Inf<typeof dataDomainQueryApprovalListSchema>;
 export const dataDomainApprovalDecisionSchema = T('decision:e:approve|reject,note:td:2000');
 export const dataDomainEnrichmentProposalSchema = T(
   'id,createdAt,updatedAt,dataDomainId,sourceVersionId,instruction,summary,error,decidedAt:sn,decidedByBusinessId:sn',
-  {
-    status: dataDomainEnrichmentStatusSchema,
-    knowledgeBaseIds: arr(ne),
-  },
+  { status: dataDomainEnrichmentStatusSchema, knowledgeBaseIds: arr(ne) },
 );
 export type DataDomainEnrichmentProposal = Inf<typeof dataDomainEnrichmentProposalSchema>;
 export const dataDomainEnrichmentProposalDetailSchema = dataDomainEnrichmentProposalSchema.extend({
   projectFiles: srec,
   changedFiles: arr(T('path,status:e:added|modified|removed')),
 });
-export type DataDomainEnrichmentProposalDetail = Inf<typeof dataDomainEnrichmentProposalDetailSchema>;
 export const dataDomainEnrichInputSchema = T('sourceVersionId:ne,instruction:tne:4000', {
   knowledgeBaseIds: arr(ne).max(10).default([]),
 });
-export type DataDomainEnrichInput = Inf<typeof dataDomainEnrichInputSchema>;
 export const dataDomainProposalDecisionSchema = T('decision:e:approve|reject');
 export const dataDomainProposalDecisionResultSchema = obj({
   proposal: dataDomainEnrichmentProposalSchema,
   version: dataDomainVersionSchema.nullable(),
 });
-export type DataDomainProposalDecisionResult = Inf<typeof dataDomainProposalDecisionResultSchema>;
-export const dataDomainDryPlanInputSchema = obj({
-  sql: tne.max(20_000),
-  businessId: businessIdSchema.optional(),
-});
-export type DataDomainDryPlanInput = Inf<typeof dataDomainDryPlanInputSchema>;
+export const dataDomainDryPlanInputSchema = obj({ sql: tne.max(20_000), businessId: businessIdSchema.optional() });
 export const dataDomainDryPlanResultSchema = T('ok:b,dialectSql:so,error:so,code:so,phase:so');
 export type DataDomainDryPlanResult = Inf<typeof dataDomainDryPlanResultSchema>;
 export const dataDomainPreviewQueryInputSchema = obj({
@@ -603,12 +535,8 @@ export const dataDomainPreviewQueryInputSchema = obj({
   maxRows: i.min(1).max(500).default(100),
   businessId: businessIdSchema.optional(),
 });
-export type DataDomainPreviewQueryInput = Inf<typeof dataDomainPreviewQueryInputSchema>;
 export const dataDomainPreviewQueryResultSchema = du('ok', [
-  T('ok:lb:true,rowCount:i,truncated:b', {
-    columns: arr(s),
-    rows: arr(arr(z.json())),
-  }),
+  T('ok:lb:true,rowCount:i,truncated:b', { columns: arr(s), rows: arr(arr(z.json())) }),
   T('ok:lb:false,error,code:so,phase:so'),
 ]);
 export type DataDomainPreviewQueryResult = Inf<typeof dataDomainPreviewQueryResultSchema>;

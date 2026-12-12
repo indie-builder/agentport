@@ -1,27 +1,20 @@
 import { AppError } from '@agentport/core';
-import { RedisClient } from 'bun';
+import type { RedisClient } from 'bun';
 import { compress } from 'hono/compress';
 import { cors } from 'hono/cors';
 import { secureHeaders } from 'hono/secure-headers';
 
 import { getTrustedOrigins, isTrustedOrigin, resolveRuntimeFlags } from '../config.js';
+import { createLazyRedis } from '../queue/producer.js';
 import type { AppContext, HttpContext } from './context.js';
 import { SERVICE_UNAVAILABLE_MESSAGE } from './errors.js';
 
 const WINDOW_MS = 60_000;
-const RATE_LIMIT_LUA = `
-local count = redis.call("INCR", KEYS[1])
-if count == 1 then
-  redis.call("PEXPIRE", KEYS[1], tonumber(ARGV[1]))
-  return { count, tonumber(ARGV[1]) }
-end
-local pttl = redis.call("PTTL", KEYS[1])
-if pttl <= 0 then
-  redis.call("PEXPIRE", KEYS[1], tonumber(ARGV[1]))
-  pttl = tonumber(ARGV[1])
-end
-return { count, pttl }
-`.trim();
+const RATE_LIMIT_LUA = `local c = redis.call("INCR", KEYS[1])
+if c == 1 then redis.call("PEXPIRE", KEYS[1], tonumber(ARGV[1])) return { c, tonumber(ARGV[1]) } end
+local t = redis.call("PTTL", KEYS[1])
+if t <= 0 then redis.call("PEXPIRE", KEYS[1], tonumber(ARGV[1])) t = tonumber(ARGV[1]) end
+return { c, t }`;
 const RATE_LIMIT_SHA = new Bun.CryptoHasher('sha1').update(RATE_LIMIT_LUA).digest('hex');
 
 async function evalRateLimit(client: RedisClient, key: string): Promise<[number, number]> {
@@ -34,8 +27,7 @@ async function evalRateLimit(client: RedisClient, key: string): Promise<[number,
     raw = await client.send('EVAL', [RATE_LIMIT_LUA, ...args]);
   }
   if (!Array.isArray(raw) || raw.length < 2) throw new Error('unexpected redis rate-limit reply');
-  const count = Number(raw[0]);
-  const pttl = Number(raw[1]);
+  const [count, pttl] = [Number(raw[0]), Number(raw[1])];
   if (!Number.isFinite(count) || !Number.isFinite(pttl)) throw new Error('invalid redis rate-limit reply');
   return [count, pttl];
 }
@@ -43,72 +35,36 @@ async function evalRateLimit(client: RedisClient, key: string): Promise<[number,
 function rateLimitKey(c: HttpContext): string {
   const req = c.get('context');
   if (req.apiTokenId !== undefined) return `token:${req.apiTokenId}`;
-  if (req.principal !== null) {
+  if (req.principal !== null)
     return req.principal.kind === 'user' ? `user:${req.principal.businessId}` : `service:${req.principal.serviceId}`;
-  }
   return `ip:${req.remoteAddress}`;
 }
 
 export function createSecurity(context: AppContext) {
   const disabled = resolveRuntimeFlags(context.config).rateLimitDisabled;
-  let redis: RedisClient | undefined;
-  let connecting: Promise<RedisClient> | undefined;
   const trustedOrigins = getTrustedOrigins(context.config);
+  const pool = createLazyRedis({ connectionTimeout: 3_000, idleTimeout: 3_000 });
   let closed = false;
-
-  async function ensureRedis(): Promise<RedisClient> {
-    if (closed) throw new Error('rate-limit store closed');
-    if (!redis) {
-      const created = new RedisClient(context.config.REDIS_URL, {
-        connectionTimeout: 3_000,
-        idleTimeout: 3_000,
-        autoReconnect: false,
-      });
-      created.onclose = () => {
-        if (redis === created) redis = undefined;
-      };
-      redis = created;
-    }
-    if (redis.connected) return redis;
-    const target = redis;
-    if (!connecting) {
-      const pending = target
-        .connect()
-        .then(() => target)
-        .catch((err) => {
-          if (redis === target) redis = undefined;
-          target.onclose = () => undefined;
-          target.close();
-          throw err;
-        })
-        .finally(() => {
-          if (connecting === pending) connecting = undefined;
-        });
-      connecting = pending;
-    }
-    return connecting;
-  }
 
   async function limit(c: HttpContext, max: number, bucket: string): Promise<void> {
     if (disabled) return;
-    const redisKey = `http:rl:${bucket}:${max}:${rateLimitKey(c)}`;
     let count: number;
     let pttl: number;
     try {
-      const client = await ensureRedis();
-      [count, pttl] = await evalRateLimit(client, redisKey);
-    } catch (error) {
-      throw new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, {
-        cause: error,
-        retryable: true,
-      });
+      if (closed) throw new Error('rate-limit store closed');
+      [count, pttl] = await evalRateLimit(
+        await pool.get(context.config.REDIS_URL),
+        `http:rl:${bucket}:${max}:${rateLimitKey(c)}`,
+      );
+    } catch (cause) {
+      throw new AppError('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { cause, retryable: true });
     }
     const remaining = Math.max(0, max - count);
     const resetSeconds = Math.max(1, Math.ceil(pttl / 1000));
     const headers = c.get('context').responseHeaders;
     const prevRaw = headers.get('RateLimit-Remaining');
-    const prevRemaining = prevRaw === null ? null : Number(prevRaw);
-    if (prevRemaining === null || !Number.isFinite(prevRemaining) || count > max || remaining < prevRemaining) {
+    const prev = prevRaw === null ? null : Number(prevRaw);
+    if (prev === null || !Number.isFinite(prev) || count > max || remaining < prev) {
       headers.set('RateLimit-Policy', `${max};w=60`);
       headers.set('RateLimit-Limit', String(max));
       headers.set('RateLimit-Remaining', String(remaining));
@@ -144,21 +100,12 @@ export function createSecurity(context: AppContext) {
           styleSrc: ["'self'", "'unsafe-inline'"],
         },
       }),
-      cors({
-        origin: (origin) => (isTrustedOrigin(origin, trustedOrigins) ? origin : ''),
-        credentials: true,
-      }),
+      cors({ origin: (origin) => (isTrustedOrigin(origin, trustedOrigins) ? origin : ''), credentials: true }),
       compress(),
     ],
     close: async () => {
       closed = true;
-      const open = redis;
-      redis = undefined;
-      connecting = undefined;
-      if (open) {
-        open.onclose = () => undefined;
-        open.close();
-      }
+      pool.close();
     },
   };
 }

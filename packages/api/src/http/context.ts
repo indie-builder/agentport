@@ -42,16 +42,12 @@ export type HttpEnv = {
 };
 export type HttpContext = Context<HttpEnv>;
 
-export function requestContext(context: HttpContext): RequestContext {
-  return context.get('context');
-}
-
-export function parseRequest<S extends z.ZodTypeAny>(c: HttpContext, schema: S): z.infer<S> {
-  return schema.parse({ params: c.req.param(), query: c.req.query() });
-}
-
-export function actorOf(context: RequestContext): string {
-  const principal = context.principal;
-  if (principal === null) return 'anonymous';
-  return principal.kind === 'user' ? principal.businessId : principal.serviceId;
-}
+export const requestContext = (context: HttpContext): RequestContext => context.get('context');
+export const parseRequest = <S extends z.ZodTypeAny>(c: HttpContext, schema: S): z.infer<S> =>
+  schema.parse({ params: c.req.param(), query: c.req.query() });
+export const actorOf = (context: RequestContext): string =>
+  context.principal === null
+    ? 'anonymous'
+    : context.principal.kind === 'user'
+      ? context.principal.businessId
+      : context.principal.serviceId;

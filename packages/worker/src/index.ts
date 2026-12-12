@@ -34,50 +34,46 @@ import { startReconciler } from './scheduling/reconcile.js';
 import { startScheduleScheduler } from './scheduling/scheduler.js';
 import { sweepStaleWorkspaces } from './session-workspace.js';
 
-const cfg = loadConfig();
-const logger = createWorkerLogger(cfg);
-configureRunnerClient(cfg.REDIS_URL, logger);
+const c = loadConfig();
+const logger = createWorkerLogger(c);
+configureRunnerClient(c.REDIS_URL, logger);
 
-const workspacesDir = resolve(cfg.WORKSPACES_DIR);
-const hostWorkspacesDir = resolve(cfg.HOST_WORKSPACES_DIR ?? cfg.WORKSPACES_DIR);
-if (cfg.SANDBOX_EGRESS === 'none') {
+const workspacesDir = resolve(c.WORKSPACES_DIR);
+const hostWorkspacesDir = resolve(c.HOST_WORKSPACES_DIR ?? c.WORKSPACES_DIR);
+if (c.SANDBOX_EGRESS === 'none') {
   logger.warn('SANDBOX_EGRESS=none: 沙盒无网络，HTTP MCP server、平台 /mcp 端点与模型 API 都将不可用');
 }
 
-const { db, client } = createDb(cfg.DATABASE_URL, { max: cfg.DB_POOL_MAX });
+const { db, client } = createDb(c.DATABASE_URL, { max: c.DB_POOL_MAX });
 const retain = {
-  runDays: cfg.RETAIN_RUN_DAYS,
-  messageDays: cfg.RETAIN_MESSAGE_DAYS,
-  agentVersions: cfg.RETAIN_AGENT_VERSIONS,
+  runDays: c.RETAIN_RUN_DAYS,
+  messageDays: c.RETAIN_MESSAGE_DAYS,
+  agentVersions: c.RETAIN_AGENT_VERSIONS,
 };
 await repo.ops.ensureRetentionDefaults(db, retain);
 
 const resolveRuntimeEnvironment = createRuntimeEnvironmentResolver(db);
 const sandboxClosing = new AbortController();
 const provider = new DockerSandboxProvider({
-  memory: cfg.SANDBOX_MEMORY,
-  cpus: cfg.SANDBOX_CPUS,
-  pids: cfg.SANDBOX_PIDS,
-  egress: cfg.SANDBOX_EGRESS,
+  memory: c.SANDBOX_MEMORY,
+  cpus: c.SANDBOX_CPUS,
+  pids: c.SANDBOX_PIDS,
+  egress: c.SANDBOX_EGRESS,
   closing: sandboxClosing.signal,
 });
-const modelProxy = await startWorkerModelProxy(db, cfg, logger);
+const modelProxy = await startWorkerModelProxy(db, c, logger);
 const sessionSandboxes = new SessionSandboxes({
   provider,
-  idleTimeoutMs: cfg.SANDBOX_IDLE_TIMEOUT_MS,
-  maxActive: cfg.SANDBOX_MAX_ACTIVE,
+  idleTimeoutMs: c.SANDBOX_IDLE_TIMEOUT_MS,
+  maxActive: c.SANDBOX_MAX_ACTIVE,
   resolveRuntimeEnvironment,
   logger,
   onSessionDestroy: (token) => modelProxy.revokeSessionToken(token),
 });
-const sessionCleanup = await startSessionCleanupChannel({
-  redisUrl: cfg.REDIS_URL,
-  logger,
-  sessions: sessionSandboxes,
-});
+const sessionCleanup = await startSessionCleanupChannel({ redisUrl: c.REDIS_URL, logger, sessions: sessionSandboxes });
 await sweepStaleWorkspaces(db, workspacesDir, logger);
 
-const base = { db, logger, redisUrl: cfg.REDIS_URL };
+const base = { db, logger, redisUrl: c.REDIS_URL };
 const sbxBase = {
   ...base,
   provider,
@@ -89,7 +85,7 @@ const sbxBase = {
 const runDeps = {
   db,
   client,
-  config: cfg,
+  config: c,
   logger,
   workspacesDir,
   hostWorkspacesDir,
@@ -98,23 +94,23 @@ const runDeps = {
   modelProxy,
 };
 const judgeConfig = {
-  knowledgeDir: cfg.KNOWLEDGE_DIR,
-  evalJudgeModel: cfg.EVAL_JUDGE_MODEL,
-  summaryModel: cfg.KNOWLEDGE_SUMMARY_MODEL,
-  anthropicBaseUrl: cfg.ANTHROPIC_BASE_URL,
+  knowledgeDir: c.KNOWLEDGE_DIR,
+  evalJudgeModel: c.EVAL_JUDGE_MODEL,
+  summaryModel: c.KNOWLEDGE_SUMMARY_MODEL,
+  anthropicBaseUrl: c.ANTHROPIC_BASE_URL,
 };
 
 const runWorker = startRedisWorker({
   queue: S.RUNS_QUEUE,
-  redisUrl: cfg.REDIS_URL,
+  redisUrl: c.REDIS_URL,
   logger,
-  concurrency: cfg.AGENT_MAX_CONCURRENT,
+  concurrency: c.AGENT_MAX_CONCURRENT,
   processor: () => (job) => runAgentJob(job, runDeps),
   onFailed: (job, err) => onRunJobFailed(db, logger, workspacesDir, job, err),
 });
 const evalWorker = startRedisWorker({
   queue: S.EVAL_RUNS_QUEUE,
-  redisUrl: cfg.REDIS_URL,
+  redisUrl: c.REDIS_URL,
   logger,
   concurrency: 1,
   processor: () => (job) => runEvalJob({ ...base, judgeConfig, job }),
@@ -124,67 +120,55 @@ const evalWorker = startRedisWorker({
 const stopDefaultEnvRetry = await ensureDefaultEnvironmentWithRetry({
   db,
   ensureImage: (img, sig) => provider.ensureImage(img, sig),
-  sandboxImage: cfg.SANDBOX_IMAGE,
+  sandboxImage: c.SANDBOX_IMAGE,
   signal: sandboxClosing.signal,
   logger,
 });
 const knowledgeScheduler = startKnowledgeScheduler(base);
-const scheduleScheduler = startScheduleScheduler({
-  ...base,
-  reconcileMs: cfg.SCHEDULE_RECONCILE_MS,
-});
+const scheduleScheduler = startScheduleScheduler({ ...base, reconcileMs: c.SCHEDULE_RECONCILE_MS });
 const baseSyncDone = syncStaleRuntimeEnvironments({
   ...base,
-  sandboxImage: cfg.SANDBOX_IMAGE,
+  sandboxImage: c.SANDBOX_IMAGE,
   signal: sandboxClosing.signal,
 });
 
-const trustedHosts = cfg.KNOWLEDGE_PRIVATE_HOST_ALLOWLIST.split(',')
+const trustedHosts = c.KNOWLEDGE_PRIVATE_HOST_ALLOWLIST.split(',')
   .map((h) => h.trim())
   .filter(Boolean);
 const [kbRec, kbW, maintW, rteW] = await Promise.all([
   startKnowledgeReconciler(base),
   startKnowledgeWorker({
     ...base,
-    knowledgeDir: cfg.KNOWLEDGE_DIR,
-    wikiModel: cfg.KNOWLEDGE_WIKI_MODEL,
-    summaryModel: cfg.KNOWLEDGE_SUMMARY_MODEL,
-    anthropicBaseUrl: cfg.ANTHROPIC_BASE_URL,
-    decrypt: (p) => decryptSecrets(p, cfg.APP_SECRET_KEY),
-    parser: { url: cfg.DOCLING_URL, key: cfg.DOCLING_TOKEN },
+    knowledgeDir: c.KNOWLEDGE_DIR,
+    wikiModel: c.KNOWLEDGE_WIKI_MODEL,
+    summaryModel: c.KNOWLEDGE_SUMMARY_MODEL,
+    anthropicBaseUrl: c.ANTHROPIC_BASE_URL,
+    decrypt: (p) => decryptSecrets(p, c.APP_SECRET_KEY),
+    parser: { url: c.DOCLING_URL, key: c.DOCLING_TOKEN },
     trustedHosts,
-    nodeEnv: cfg.NODE_ENV,
+    nodeEnv: c.NODE_ENV,
   }),
-  startMaintenanceWorker({ ...base, retain, workspacesDir: cfg.WORKSPACES_DIR }),
-  startRuntimeEnvironmentBuildWorker({ ...base, sandboxImage: cfg.SANDBOX_IMAGE }),
+  startMaintenanceWorker({ ...base, retain, workspacesDir: c.WORKSPACES_DIR }),
+  startRuntimeEnvironmentBuildWorker({ ...base, sandboxImage: c.SANDBOX_IMAGE }),
 ]);
-const ddBuildW = startDataDomainBuildWorker({
-  ...base,
-  wrenRuntimeUrl: cfg.WREN_RUNTIME_URL,
-});
+const ddBuildW = startDataDomainBuildWorker({ ...base, wrenRuntimeUrl: c.WREN_RUNTIME_URL });
 const ddEnrichW = startDataDomainEnrichmentWorker({
   ...base,
-  enrichModel: cfg.DATA_DOMAIN_ENRICH_MODEL,
-  anthropicBaseUrl: cfg.ANTHROPIC_BASE_URL,
-  wrenRuntimeUrl: cfg.WREN_RUNTIME_URL,
+  enrichModel: c.DATA_DOMAIN_ENRICH_MODEL,
+  anthropicBaseUrl: c.ANTHROPIC_BASE_URL,
+  wrenRuntimeUrl: c.WREN_RUNTIME_URL,
 });
-const probeW = registerSandboxProbe({
-  ...sbxBase,
-  secretKey: cfg.APP_SECRET_KEY,
-  concurrency: cfg.AGENT_MAX_CONCURRENT,
-});
+const probeW = registerSandboxProbe({ ...sbxBase, secretKey: c.APP_SECRET_KEY, concurrency: c.AGENT_MAX_CONCURRENT });
 const pluginW = registerNativePlugins(sbxBase);
 const webhookRec = startWebhookDeliveryReconciler({
-  db,
-  logger,
-  secretKey: cfg.APP_SECRET_KEY,
-  nodeEnv: cfg.NODE_ENV,
-  allowlist: cfg.WEBHOOK_PRIVATE_HOST_ALLOWLIST,
-  redisUrl: cfg.REDIS_URL,
+  ...base,
+  secretKey: c.APP_SECRET_KEY,
+  nodeEnv: c.NODE_ENV,
+  allowlist: c.WEBHOOK_PRIVATE_HOST_ALLOWLIST,
 });
 const runRec = startReconciler({
   ...base,
-  agentTimeoutMs: cfg.AGENT_TIMEOUT_MS,
+  agentTimeoutMs: c.AGENT_TIMEOUT_MS,
   cleanup: ({ conversationId, sandboxId, runId }) => sessionSandboxes.cleanup(conversationId, sandboxId, runId),
 });
 
@@ -217,7 +201,6 @@ const shutdown = async () => {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info('shutting down');
-  const closeSbx = () => closeSessionRuntime(sessionCleanup, sessionSandboxes, provider, S.SESSION_CLEANUP_TIMEOUT_MS);
   const code = await runShutdown({
     abort: () => sandboxClosing.abort(),
     logError: (label, err) => logger.error({ err }, `${label} cleanup failed`),
@@ -226,7 +209,10 @@ const shutdown = async () => {
       ['eval worker', evalWorker.close],
     ],
     runsTimeoutMs: WORKER_RUNS_CLOSE_TIMEOUT_MS,
-    provider: ['sandbox provider', closeSbx],
+    provider: [
+      'sandbox provider',
+      () => closeSessionRuntime(sessionCleanup, sessionSandboxes, provider, S.SESSION_CLEANUP_TIMEOUT_MS),
+    ],
     steps,
     finalSteps: [
       ['eval queue', closeEvalRunQueue],

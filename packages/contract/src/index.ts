@@ -11,42 +11,16 @@ export * from './knowledge.js';
 export * from './platform.js';
 export * from './runtime.js';
 
-const auth: typeof P.authContract & typeof P.authNativeContract = {
-  ...P.authContract,
-  ...P.authNativeContract,
+const auth: typeof P.authContract & typeof P.authNativeContract = { ...P.authContract, ...P.authNativeContract };
+
+type Unwrap<T> = { [K in keyof T as K extends `${infer N}Contract` ? N : never]: T[K] };
+type ApiContract = Omit<Unwrap<typeof A & typeof P & typeof R>, 'auth' | 'authNative'> & {
+  auth: typeof auth;
+  knowledge: typeof knowledgeContract;
+  v1: typeof externalV1Contract;
 };
 
-export const apiContract: {
-  agents: typeof A.agentsContract;
-  audit: typeof P.auditContract;
-  auth: typeof auth;
-  channels: typeof R.channelsContract;
-  chat: typeof R.chatContract;
-  dataDomains: typeof R.dataDomainsContract;
-  eval: typeof R.evalContract;
-  governance: typeof P.governanceContract;
-  integrations: typeof P.integrationsContract;
-  knowledge: typeof knowledgeContract;
-  market: typeof A.marketContract;
-  memory: typeof A.memoryContract;
-  memoryReviews: typeof A.memoryReviewsContract;
-  modelProviders: typeof P.modelProvidersContract;
-  notifications: typeof P.notificationsContract;
-  observability: typeof P.observabilityContract;
-  ops: typeof P.opsContract;
-  outputShares: typeof P.outputSharesContract;
-  overview: typeof P.overviewContract;
-  personal: typeof P.personalContract;
-  plugins: typeof A.pluginsContract;
-  runs: typeof R.runsContract;
-  runtimeEnvironments: typeof R.runtimeEnvironmentsContract;
-  search: typeof P.searchContract;
-  security: typeof P.securityContract;
-  servers: typeof R.serversContract;
-  skills: typeof A.skillsContract;
-  v1: typeof externalV1Contract;
-  workflows: typeof A.workflowsContract;
-} = {
+export const apiContract: ApiContract = {
   agents: A.agentsContract,
   audit: P.auditContract,
   auth,

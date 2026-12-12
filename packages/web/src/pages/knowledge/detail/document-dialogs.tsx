@@ -2,21 +2,18 @@ import type { KnowledgeDocument } from '@agentport/shared';
 import { useState } from 'react';
 import { z } from 'zod';
 
+import { DialogShell } from '../../../components/dialog-shell.js';
+import { FilterSelect } from '../../../components/filter-select.js';
 import { FormDialog, FormField, SelectField } from '../../../components/form-dialog.js';
-import {
-  documentStatusLabel,
-  folderOptions,
-  LField,
-  ModalDialog,
-  SimpleSelect,
-  splitCsv,
-} from '../../../components/knowledge/knowledge-shared.js';
+import { documentStatusLabel, folderOptions, splitCsv } from '../../../components/knowledge/knowledge-common.js';
 import { SourceEditor } from '../../../components/source-editor.js';
 import { StatusBadge } from '../../../components/status-badge.js';
 import { Button } from '../../../components/ui/button.js';
+import { Dialog } from '../../../components/ui/dialog.js';
 import { Field, FieldError, FieldGroup, FieldLabel } from '../../../components/ui/field.js';
 import { Input } from '../../../components/ui/input.js';
 import type { KnowledgeBatchInput, KnowledgeBatchResult, KnowledgeFolder } from '../../../lib/api.js';
+import { guardedOpenChange, useDialogClose } from '../../../lib/dialog-guard.js';
 import {
   useBatchKnowledgeDocuments,
   useCreateKnowledgeManualDocument,
@@ -35,39 +32,48 @@ const batchLabel: Record<BatchAction, string> = {
 };
 
 const docPropsSchema = z.object({
-  title: z.string().trim().min(1, '请填写文档标题').max(300, '最多 300 个字符'),
+  title: z.string().trim().min(1).max(300),
   folderId: z.string(),
   tags: z.string(),
   status: z.enum(['ready', 'disabled']),
 });
-export function DocumentDialog({
-  baseId,
-  document: doc,
-  folders,
-  onClose,
-}: {
+const manualSchema = z.object({
+  title: z.string().trim().min(1).max(300),
+  content: z.string().refine((v) => v.trim() !== '', '请填写正文'),
+  tags: z.string(),
+  target: z.string(),
+});
+const urlSchema = z.object({
+  url: z
+    .string()
+    .trim()
+    .regex(/^https?:\/\/\S+$/i, '请填写以 http:// 或 https:// 开头的完整地址'),
+  target: z.string(),
+});
+
+export function DocumentDialog(p: {
   baseId: string;
   document: KnowledgeDocument;
   folders: KnowledgeFolder[];
   onClose: () => void;
 }) {
-  const update = useUpdateKnowledgeDocument(baseId);
-  const editable = doc.status === 'ready' || doc.status === 'disabled';
+  const update = useUpdateKnowledgeDocument(p.baseId);
+  const editable = p.document.status === 'ready' || p.document.status === 'disabled';
   return (
     <FormDialog
       title="编辑文档"
-      onClose={onClose}
+      onClose={p.onClose}
       schema={docPropsSchema}
       draft="文档属性草稿会丢失。"
       defaultValues={{
-        title: doc.title,
-        folderId: doc.folderId ?? 'null',
-        tags: doc.tags.join(', '),
-        status: doc.status === 'disabled' ? 'disabled' : 'ready',
+        title: p.document.title,
+        folderId: p.document.folderId ?? 'null',
+        tags: p.document.tags.join(', '),
+        status: p.document.status === 'disabled' ? 'disabled' : 'ready',
       }}
       onSubmit={async (v) => {
         await update.mutateAsync({
-          documentId: doc.id,
+          documentId: p.document.id,
           patch: {
             title: v.title,
             folderId: v.folderId === 'null' ? null : v.folderId,
@@ -86,7 +92,7 @@ export function DocumentDialog({
               control={form.control}
               name="folderId"
               label="文件夹"
-              options={folderOptions(folders)}
+              options={folderOptions(p.folders)}
               disabled={pending}
             />
             {editable ? (
@@ -103,7 +109,7 @@ export function DocumentDialog({
             ) : (
               <Field className="gap-1.5">
                 <FieldLabel htmlFor="doc-st">状态</FieldLabel>
-                <Input id="doc-st" value={documentStatusLabel[doc.status]} disabled />
+                <Input id="doc-st" value={documentStatusLabel[p.document.status]} disabled />
               </Field>
             )}
           </FieldGroup>
@@ -114,33 +120,22 @@ export function DocumentDialog({
   );
 }
 
-const manualSchema = z.object({
-  title: z.string().trim().min(1, '请填写标题').max(300, '最多 300 个字符'),
-  content: z.string().refine((v) => v.trim() !== '', '请填写正文'),
-  tags: z.string(),
-  target: z.string(),
-});
-export function ManualDocumentDialog({
-  baseId,
-  folderId,
-  folders,
-  onClose,
-}: {
+export function ManualDocumentDialog(p: {
   baseId: string;
   folderId: string | null;
   folders: KnowledgeFolder[];
   onClose: () => void;
 }) {
-  const create = useCreateKnowledgeManualDocument(baseId);
+  const create = useCreateKnowledgeManualDocument(p.baseId);
   return (
     <FormDialog
       title="手写文档"
-      onClose={onClose}
+      onClose={p.onClose}
       schema={manualSchema}
       draft="手写文档草稿会丢失。"
       submitLabel="导入"
       pendingLabel="导入中…"
-      defaultValues={{ title: '', content: '', tags: '', target: folderId ?? 'null' }}
+      defaultValues={{ title: '', content: '', tags: '', target: p.folderId ?? 'null' }}
       onSubmit={async (v) => {
         await create.mutateAsync({
           title: v.title,
@@ -158,7 +153,7 @@ export function ManualDocumentDialog({
             control={form.control}
             name="target"
             label="文件夹"
-            options={folderOptions(folders)}
+            options={folderOptions(p.folders)}
             disabled={pending}
           />
           <FormField control={form.control} name="tags" label="标签" placeholder="以逗号分隔" disabled={pending} />
@@ -183,34 +178,22 @@ export function ManualDocumentDialog({
   );
 }
 
-const urlSchema = z.object({
-  url: z
-    .string()
-    .trim()
-    .regex(/^https?:\/\/\S+$/i, '请填写以 http:// 或 https:// 开头的完整地址'),
-  target: z.string(),
-});
-export function UrlImportDialog({
-  baseId,
-  folderId,
-  folders,
-  onClose,
-}: {
+export function UrlImportDialog(p: {
   baseId: string;
   folderId: string | null;
   folders: KnowledgeFolder[];
   onClose: () => void;
 }) {
-  const create = useImportKnowledgeUrl(baseId);
+  const create = useImportKnowledgeUrl(p.baseId);
   return (
     <FormDialog
       title="导入网址"
-      onClose={onClose}
+      onClose={p.onClose}
       schema={urlSchema}
       draft="网址导入草稿会丢失。"
       submitLabel="导入"
       pendingLabel="导入中…"
-      defaultValues={{ url: '', target: folderId ?? 'null' }}
+      defaultValues={{ url: '', target: p.folderId ?? 'null' }}
       onSubmit={async (v) => {
         await create.mutateAsync({ url: v.url, folderId: v.target === 'null' ? null : v.target });
         toastSuccess('已提交抓取任务');
@@ -232,7 +215,7 @@ export function UrlImportDialog({
             control={form.control}
             name="target"
             label="文件夹"
-            options={folderOptions(folders)}
+            options={folderOptions(p.folders)}
             disabled={pending}
           />
         </>
@@ -241,14 +224,7 @@ export function UrlImportDialog({
   );
 }
 
-export function BatchActionDialog({
-  baseId,
-  action,
-  documentIds,
-  titles,
-  folders,
-  onClose,
-}: {
+export function BatchActionDialog(p: {
   baseId: string;
   action: BatchAction;
   documentIds: string[];
@@ -256,58 +232,64 @@ export function BatchActionDialog({
   folders: KnowledgeFolder[];
   onClose: () => void;
 }) {
-  const batch = useBatchKnowledgeDocuments(baseId);
-  const [sel] = useState(() => ({ ids: [...documentIds], titles: { ...titles } }));
+  const dialog = useDialogClose(p.onClose);
+  const batch = useBatchKnowledgeDocuments(p.baseId);
+  const [sel] = useState(() => ({ ids: [...p.documentIds], titles: { ...p.titles } }));
   const [folder, setFolder] = useState('null');
   const [tagMode, setTagMode] = useState<'add' | 'remove' | 'replace'>('add');
   const [tagsText, setTagsText] = useState('');
   const [results, setResults] = useState<KnowledgeBatchResult[] | null>(null);
   const tagList = splitCsv(tagsText);
-  const invalid = action === 'tag' && !tagList.length;
+  const invalid = p.action === 'tag' && !tagList.length;
 
   return (
-    <ModalDialog
-      title={`批量${batchLabel[action]}`}
-      description={`将处理选中的 ${sel.ids.length} 个文档。`}
-      pending={batch.isPending}
-      draft=""
-      onClose={onClose}
+    <Dialog
+      open={dialog.open}
+      onOpenChangeComplete={dialog.onOpenChangeComplete}
+      onOpenChange={guardedOpenChange(batch.isPending, dialog.close)}
     >
-      {({ close, finish }) =>
-        results === null ? (
+      <DialogShell
+        title={`批量${batchLabel[p.action]}`}
+        description={`将处理选中的 ${sel.ids.length} 个文档。`}
+        closeDisabled={batch.isPending}
+      >
+        {results === null ? (
           <div className="flex flex-col gap-4">
-            {(action === 'move' || action === 'copy') && (
-              <LField id="kb-batch-folder" label="目标文件夹">
-                <SimpleSelect
-                  id="kb-batch-folder"
+            {(p.action === 'move' || p.action === 'copy') && (
+              <Field className="gap-1.5">
+                <FieldLabel>目标文件夹</FieldLabel>
+                <FilterSelect
+                  label="目标文件夹"
                   value={folder}
-                  options={folderOptions(folders)}
-                  disabled={batch.isPending}
+                  options={folderOptions(p.folders)}
                   onValueChange={setFolder}
+                  className="w-full"
                 />
-              </LField>
+              </Field>
             )}
-            {action === 'copy' && (
+            {p.action === 'copy' && (
               <p className="text-xs text-muted-foreground">
                 复制会创建独立文档并保留内容与标签，不继承来源授权或同步身份。
               </p>
             )}
-            {action === 'tag' && (
+            {p.action === 'tag' && (
               <FieldGroup className="grid gap-3 sm:grid-cols-2">
-                <LField id="kb-batch-mode" label="方式">
-                  <SimpleSelect
-                    id="kb-batch-mode"
+                <Field className="gap-1.5">
+                  <FieldLabel>方式</FieldLabel>
+                  <FilterSelect
+                    label="方式"
                     value={tagMode}
-                    disabled={batch.isPending}
                     onValueChange={(v) => (v === 'add' || v === 'remove' || v === 'replace') && setTagMode(v)}
                     options={[
                       { value: 'add', label: '添加' },
                       { value: 'remove', label: '移除' },
                       { value: 'replace', label: '替换为' },
                     ]}
+                    className="w-full"
                   />
-                </LField>
-                <LField id="kb-batch-tags" label="标签">
+                </Field>
+                <Field className="gap-1.5" data-invalid={invalid || undefined}>
+                  <FieldLabel htmlFor="kb-batch-tags">标签</FieldLabel>
                   <Input
                     id="kb-batch-tags"
                     value={tagsText}
@@ -316,52 +298,52 @@ export function BatchActionDialog({
                     placeholder="以逗号分隔"
                     onChange={(e) => setTagsText(e.target.value)}
                   />
-                </LField>
+                </Field>
               </FieldGroup>
             )}
-            {action === 'delete' && (
+            {p.action === 'delete' && (
               <p className="text-xs text-fg">
                 将删除选中文档及其分块；引用它们的 Wiki 页面会标记为待刷新。此操作不可撤销。
               </p>
             )}
-            {action === 'reprocess' && (
+            {p.action === 'reprocess' && (
               <p className="text-xs text-fg">将重新解析选中文档并生成新版本；人工编辑过的分块会被丢弃。</p>
             )}
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={close} disabled={batch.isPending}>
+              <Button variant="outline" onClick={dialog.close} disabled={batch.isPending}>
                 取消
               </Button>
               <Button
-                variant={action === 'delete' ? 'destructive' : 'default'}
+                variant={p.action === 'delete' ? 'destructive' : 'default'}
                 disabled={batch.isPending || invalid || !sel.ids.length}
                 aria-busy={batch.isPending}
-                {...(action === 'delete'
+                {...(p.action === 'delete'
                   ? { 'data-agent-confirm': `批量删除选中的 ${sel.ids.length} 个文档及其分块` }
-                  : action === 'reprocess'
-                    ? {
-                        'data-agent-confirm': `重新处理选中的 ${sel.ids.length} 个文档并覆盖人工编辑的分块`,
-                      }
+                  : p.action === 'reprocess'
+                    ? { 'data-agent-confirm': `重新处理选中的 ${sel.ids.length} 个文档并覆盖人工编辑的分块` }
                     : {})}
                 onClick={() => {
                   const input: KnowledgeBatchInput = {
                     documentIds: sel.ids,
-                    action,
-                    ...(action === 'move' || action === 'copy' ? { folderId: folder === 'null' ? null : folder } : {}),
-                    ...(action === 'tag' ? { tags: tagList, tagMode } : {}),
-                    ...(action === 'reprocess' ? { confirmOverwriteManualChunks: true } : {}),
+                    action: p.action,
+                    ...(p.action === 'move' || p.action === 'copy'
+                      ? { folderId: folder === 'null' ? null : folder }
+                      : {}),
+                    ...(p.action === 'tag' ? { tags: tagList, tagMode } : {}),
+                    ...(p.action === 'reprocess' ? { confirmOverwriteManualChunks: true } : {}),
                   };
                   batch.mutate(input, {
                     onSuccess: (d) => {
                       setResults(d.results);
                       const failed = d.results.filter((r) => r.status === 'failed').length;
-                      if (!failed) toastSuccess(`已${batchLabel[action]} ${d.results.length} 个文档`);
+                      if (!failed) toastSuccess(`已${batchLabel[p.action]} ${d.results.length} 个文档`);
                       else toastError(new Error(`${failed} 个文档没有完成，请查看逐项结果`));
                     },
                     onError: toastError,
                   });
                 }}
               >
-                {batch.isPending ? '处理中…' : batchLabel[action]}
+                {batch.isPending ? '处理中…' : batchLabel[p.action]}
               </Button>
             </div>
             {invalid && <FieldError>至少填写一个标签</FieldError>}
@@ -395,11 +377,11 @@ export function BatchActionDialog({
               ))}
             </ul>
             <div className="flex justify-end">
-              <Button onClick={() => finish()}>完成</Button>
+              <Button onClick={dialog.close}>完成</Button>
             </div>
           </div>
-        )
-      }
-    </ModalDialog>
+        )}
+      </DialogShell>
+    </Dialog>
   );
 }

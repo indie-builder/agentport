@@ -1,54 +1,32 @@
-import { test } from '@e2e-dev/web';
-import { expect } from 'e2e';
+import { type Browser, test } from '@e2e-dev/web';
+import { type App, expect, type Screen } from 'e2e';
 
-import { fixture } from './support/fixture.js';
+import { fixtureFor, ui } from './support/browser-api.js';
 
+const [fx, ADM] = [fixtureFor('run-cancel'), { session: 'admin' as const }];
 const created: { agentId: string; conversationId: string; runId: string }[] = [];
-const navType = (b: { evaluate(v: string): Promise<unknown> }) =>
-  b.evaluate("performance.getEntriesByType('navigation')[0]?.type ?? 'navigate'") as Promise<string>;
+test.afterEach(() => fx('cleanup', created).then(() => void (created.length = 0)));
 
-test.afterEach(async () => {
-  await fixture('run-cancel', 'cleanup', created);
-  created.length = 0;
-});
-
-test(
-  'cancel a queued run from the detail page and poll to cancelled',
-  {
-    session: 'admin',
-  },
-  async ({ app, screen, browser }) => {
-    const f = await fixture('run-cancel', 'seedRun', 'queued');
-    created.push(f);
-    await app.open(`/runs/${f.runId}`);
-
-    await expect(screen.getByText('排队中', { exact: true })).toBeVisible();
-    await expect(screen.getByRole('button', '重跑')).toHaveCount(0);
-    const cancel = screen.getByRole('button', '取消运行');
-    await expect(cancel).toBeVisible();
-
-    await cancel.tap();
-    await expect(screen.getByText('已请求取消运行')).toBeVisible();
-    await expect(screen.getByText('已取消', { exact: true })).toBeVisible({ timeout: 15_000 });
-    await expect.poll(() => fixture('run-cancel', 'runStatus', f.runId), { timeout: 15_000 }).toBe('cancelled');
-    await expect(screen.getByRole('button', '取消运行')).toHaveCount(0);
-    expect(await navType(browser)).toBe('navigate');
-  },
-);
-
-test('cancel a running run only signals the worker', { session: 'admin' }, async ({ app, screen, browser }) => {
-  const f = await fixture('run-cancel', 'seedRun', 'running');
+async function runCancel(ctx: { app: App; screen: Screen; browser: Browser }, status: 'queued' | 'running') {
+  const [f, u] = [await fx('seedRun', status), ui(ctx.screen)];
   created.push(f);
-  await app.open(`/runs/${f.runId}`);
+  await ctx.app.open(`/runs/${f.runId}`);
+  await u.see(status === 'queued' ? '排队中' : '运行中', true);
+  if (status === 'queued') await expect(u.btn('重跑')).toHaveCount(0);
+  await u.vis(u.btn('取消运行'));
+  await u.tapSee('取消运行', '已请求取消运行');
+  if (status === 'queued') {
+    await u.see('已取消', true, 15_000);
+    await expect.poll(() => fx('runStatus', f.runId), { timeout: 15_000 }).toBe('cancelled');
+    await expect(u.btn('取消运行')).toHaveCount(0);
+  } else {
+    await expect.poll(() => fx('cancelRequested', f.runId), { timeout: 5_000 }).toBe(true);
+    await expect.poll(() => fx('runStatus', f.runId), { timeout: 5_000 }).toBe('running');
+    await u.see('运行中', true);
+  }
+  const nav = await ctx.browser.evaluate("performance.getEntriesByType('navigation')[0]?.type ?? 'navigate'");
+  expect(nav).toBe('navigate');
+}
 
-  await expect(screen.getByText('运行中', { exact: true })).toBeVisible();
-  const cancel = screen.getByRole('button', '取消运行');
-  await expect(cancel).toBeVisible();
-
-  await cancel.tap();
-  await expect(screen.getByText('已请求取消运行')).toBeVisible();
-  await expect.poll(() => fixture('run-cancel', 'cancelRequested', f.runId), { timeout: 5_000 }).toBe(true);
-  await expect.poll(() => fixture('run-cancel', 'runStatus', f.runId), { timeout: 5_000 }).toBe('running');
-  await expect(screen.getByText('运行中', { exact: true })).toBeVisible();
-  expect(await navType(browser)).toBe('navigate');
-});
+test('cancel a queued run from the detail page and poll to cancelled', ADM, (c) => runCancel(c, 'queued'));
+test('cancel a running run only signals the worker', ADM, (c) => runCancel(c, 'running'));

@@ -1,5 +1,4 @@
 import * as core from '@agentport/core';
-import { isRecord } from '@agentport/core/record';
 import { errorText, type KnowledgeAudioMetadata, type KnowledgeLocator } from '@agentport/shared';
 import { parse as parseCsv } from 'csv-parse/sync';
 
@@ -55,35 +54,36 @@ function detectFormat(filename: string, mimeType: string) {
 }
 
 function htmlToMarkdown(html: string): string {
-  const drop =
+  const tags =
     'head,title,script,style,noscript,template,nav,footer,aside,iframe,svg,canvas,form,button,input,select,textarea';
-  const s = K.createTurndown(drop.split(','));
+  const s = K.createTurndown(tags.split(','));
   s.addRule('gfmTable', {
     filter: 'table',
     replacement: (_c, node) => {
       if (!('getElementsByTagName' in node && typeof node.getElementsByTagName === 'function')) return '';
-      type TrEl = {
-        childNodes: ArrayLike<{ nodeType: number; nodeName: string; textContent: string | null }>;
-      };
+      type TrEl = { childNodes: ArrayLike<{ nodeType: number; nodeName: string; textContent: string | null }> };
       const trs = (node as { getElementsByTagName(t: string): ArrayLike<TrEl> }).getElementsByTagName('tr');
-      const cells = (r: TrEl) =>
-        Array.from(r.childNodes)
-          .filter((c) => c.nodeType === 1 && /^(TD|TH)$/.test(c.nodeName))
-          .map((c) => c.textContent ?? '');
       const rows = Array.from(trs)
-        .map(cells)
+        .map((r) =>
+          Array.from(r.childNodes)
+            .filter((c) => c.nodeType === 1 && /^(TD|TH)$/.test(c.nodeName))
+            .map((c) => c.textContent ?? ''),
+        )
         .filter((r) => r.length > 0);
       return rows.length ? `\n\n${K.renderMarkdownTable(rows)}\n\n` : '';
     },
   });
-  return s
-    .turndown(html)
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return K.normMd(s.turndown(html).replace(/[ \t]+\n/g, '\n'));
 }
 
-async function parseAudio(input: {
+async function parseAudio({
+  bytes,
+  filename,
+  mimeType,
+  asr,
+  asrProfileName,
+  signal,
+}: {
   bytes: Uint8Array;
   filename: string;
   mimeType: string;
@@ -92,92 +92,105 @@ async function parseAudio(input: {
   signal?: AbortSignal;
 }): Promise<core.ParsedDocument & { audio: KnowledgeAudioMetadata }> {
   const abortErr = () => pErr('aborted', '音频转录已取消');
-  if (input.signal?.aborted) throw abortErr();
-  const tr = await core
-    .transcribeAudio(input.asr, { data: input.bytes, filename: input.filename, mimeType: input.mimeType }, input.signal)
-    .catch((err: unknown) => {
-      if (input.signal?.aborted) throw abortErr();
-      throw err;
-    });
-  if (input.signal?.aborted) throw abortErr();
+  if (signal?.aborted) throw abortErr();
+  const tr = await core.transcribeAudio(asr, { data: bytes, filename, mimeType }, signal).catch((err: unknown) => {
+    if (signal?.aborted) throw abortErr();
+    throw err;
+  });
+  if (signal?.aborted) throw abortErr();
   const base = {
     protocol: 'openai_transcriptions' as const,
-    profileName: input.asrProfileName,
-    model: input.asr.model,
+    profileName: asrProfileName,
+    model: asr.model,
     durationMs: tr.durationMs,
   };
   const segs = tr.segments.map((s, index) => ({ ...s, index, text: s.text.trim() })).filter((s) => s.text !== '');
   if (segs.length) {
-    const [blocks, audioSegs]: [core.ParsedBlock[], KnowledgeAudioMetadata['segments']] = [[], []];
+    const blocks: core.ParsedBlock[] = [];
+    const audioSegs: KnowledgeAudioMetadata['segments'] = [];
     let [markdown, off] = ['', 0];
     for (const s of segs) {
-      if (markdown) {
-        markdown += '\n\n';
-        off += 2;
-      }
+      if (markdown) [markdown, off] = [`${markdown}\n\n`, off + 2];
       const start = off;
       markdown += s.text;
       off += s.text.length;
-      const span = {
-        startOffset: start,
-        endOffset: off,
-        timeFromMs: s.timeFromMs,
-        timeToMs: s.timeToMs,
-      };
-      blocks.push({
-        content: s.text,
-        heading: '',
-        locator: { ...span, ref: `asr:segment:${s.index}` },
-      });
+      const span = { startOffset: start, endOffset: off, timeFromMs: s.timeFromMs, timeToMs: s.timeToMs };
+      blocks.push({ content: s.text, heading: '', locator: { ...span, ref: `asr:segment:${s.index}` } });
       audioSegs.push(span);
     }
     return { ...emptyDoc(markdown, blocks), audio: { ...base, segments: audioSegs } };
   }
   const text = tr.text.trim();
   if (!text) throw pErr('invalid_input', '音频没有可索引的语音文本');
-  return {
-    ...emptyDoc(text, [{ content: text, heading: '', locator: { startOffset: 0, endOffset: text.length } }]),
-    audio: { ...base, segments: [] },
-  };
+  const loc = { startOffset: 0, endOffset: text.length };
+  return { ...emptyDoc(text, [{ content: text, heading: '', locator: loc }]), audio: { ...base, segments: [] } };
 }
 
-async function parseDocument(input: {
-  bytes: Uint8Array;
+export async function parseKnowledgeFile({
+  filename,
+  mimeType,
+  data,
+  parser,
+  signal,
+  asr,
+  asrProfileName,
+}: {
   filename: string;
   mimeType: string;
-  parserUrl?: string;
-  parserKey?: string;
+  data: Buffer;
+  parser?: { url?: string | undefined; key?: string | undefined } | undefined;
   signal?: AbortSignal;
+  asr?: core.AsrProfile;
+  asrProfileName?: string;
 }): Promise<core.ParsedDocument> {
-  if (input.signal?.aborted) throw pErr('aborted', '解析已取消');
-  const sniffed = sniffImage(input.bytes);
-  const declared = (input.mimeType.split(';')[0] ?? '').trim().toLowerCase();
+  const bytes = new Uint8Array(data);
+  const audio = await core.inspectKnowledgeAudio({ data: bytes, filename, mimeType });
+  if (audio) {
+    if (!asr || !asrProfileName) throw pErr('invalid_input', '知识库没有可用的音频转录模型');
+    return parseAudio({
+      bytes,
+      filename,
+      mimeType: audio.mimeType,
+      asr,
+      asrProfileName,
+      ...(signal ? { signal } : {}),
+    });
+  }
+  if (signal?.aborted) throw pErr('aborted', '解析已取消');
+  const sniffed = sniffImage(bytes);
+  const declared = (mimeType.split(';')[0] ?? '').trim().toLowerCase();
   if (sniffed) {
     const norm = declared === 'image/jpg' ? 'image/jpeg' : declared;
     if (norm.startsWith('image/') && norm !== sniffed.mimeType)
       throw pErr('invalid_input', `图片声明为 ${declared}，实际内容是 ${sniffed.mimeType}`);
-    await assertUsableImage({ mimeType: sniffed.mimeType, data: input.bytes }).catch((e: unknown) => {
+    await assertUsableImage({ mimeType: sniffed.mimeType, data: bytes }).catch((e: unknown) => {
       throw pErr('invalid_input', errorText(e));
     });
     const name = `image-1.${sniffed.ext}`;
     const ref = `![${name}](images/${name})`;
-    const img = { name, data: input.bytes, mimeType: sniffed.mimeType, page: 1 };
     return {
       markdown: ref,
-      images: [img],
+      images: [{ name, data: bytes, mimeType: sniffed.mimeType, page: 1 }],
       pageMap: [],
       blocks: [{ content: ref, heading: '', locator: { page: 1, kind: 'image' } }],
     };
   }
-  if (declared.startsWith('image/') && !input.parserUrl)
-    throw pErr('unsupported', `${input.filename}（${input.mimeType}）不是受支持的图片格式（PNG/JPEG/GIF/WebP）`);
-  const fmt = detectFormat(input.filename, input.mimeType);
+  const parserUrl = parser?.url;
+  if (declared.startsWith('image/') && !parserUrl)
+    throw pErr('unsupported', `${filename}（${mimeType}）不是受支持的图片格式（PNG/JPEG/GIF/WebP）`);
+  const fmt = detectFormat(filename, mimeType);
   if (fmt === 'docling') {
-    if (!input.parserUrl)
-      throw pErr('parser_unavailable', `${input.filename}（${input.mimeType}）需要配置 Docling 解析服务`);
-    return parseWithDocling({ ...input, parserUrl: input.parserUrl });
+    if (!parserUrl) throw pErr('parser_unavailable', `${filename}（${mimeType}）需要配置 Docling 解析服务`);
+    return parseWithDocling({
+      bytes,
+      filename,
+      mimeType,
+      parserUrl,
+      ...(parser?.key ? { parserKey: parser.key } : {}),
+      ...(signal ? { signal } : {}),
+    });
   }
-  const text = new TextDecoder('utf-8').decode(input.bytes);
+  const text = new TextDecoder('utf-8').decode(bytes);
   const mdLoc =
     (extra?: Record<string, unknown>) =>
     (line: number, startOffset = 0, endOffset = startOffset) => ({
@@ -213,19 +226,14 @@ async function parseDocument(input: {
         return {
           content,
           heading: '',
-          locator: {
-            page: 'unknown',
-            startOffset,
-            endOffset: cur,
-            line: core.lineAtOffset(ls, startOffset),
-          },
+          locator: { page: 'unknown', startOffset, endOffset: cur, line: core.lineAtOffset(ls, startOffset) },
         };
       });
     return emptyDoc(text, blocks);
   }
   if (fmt === 'csv') {
     let rows: string[][];
-    const csvOpts = {
+    const opts = {
       bom: true,
       skip_empty_lines: true,
       relax_column_count: true,
@@ -234,7 +242,7 @@ async function parseDocument(input: {
       trim: false,
     };
     try {
-      rows = parseCsv(text, csvOpts);
+      rows = parseCsv(text, opts);
     } catch (e) {
       throw pErr('invalid_input', `CSV 解析失败: ${errorText(e)}`);
     }
@@ -251,84 +259,41 @@ async function parseDocument(input: {
   return one(`\`\`\`json\n${JSON.stringify(val, null, 2)}\n\`\`\``, { kind: 'json' });
 }
 
-export function createParsingAdapter(options: { parserUrl?: string | undefined; parserKey?: string | undefined } = {}) {
-  const docOpts = {
-    ...(options.parserUrl ? { parserUrl: options.parserUrl } : {}),
-    ...(options.parserKey ? { parserKey: options.parserKey } : {}),
-  };
-  return {
-    parse: async (input: {
-      filename: string;
-      mimeType: string;
-      data: Buffer;
-      signal?: AbortSignal;
-      asr?: core.AsrProfile;
-      asrProfileName?: string;
-    }): Promise<core.ParsedDocument> => {
-      const bytes = new Uint8Array(input.data);
-      const audio = await core.inspectKnowledgeAudio({
-        data: bytes,
-        filename: input.filename,
-        mimeType: input.mimeType,
+export function chunkMarkdown(
+  markdown: string,
+  pageMap: core.ParsedDocument['pageMap'],
+  opts: { chunkTokens: number; overlap: number },
+  parsedBlocks?: core.ParsedDocument['blocks'],
+): ChunkDraft[] {
+  const blocks = parsedBlocks?.length
+    ? parsedBlocks
+    : core.markdownBlocks(markdown, (line, startOffset = 0, endOffset) => {
+        const r = pageMap.find((e) => startOffset >= e.startOffset && startOffset < e.endOffset);
+        return { line, startOffset, ...(endOffset !== undefined ? { endOffset } : {}), ...(r ? { page: r.page } : {}) };
       });
-      const base = {
-        bytes,
-        filename: input.filename,
-        ...(input.signal ? { signal: input.signal } : {}),
-      };
-      if (audio) {
-        if (!input.asr || !input.asrProfileName) throw pErr('invalid_input', '知识库没有可用的音频转录模型');
-        return parseAudio({
-          ...base,
-          mimeType: audio.mimeType,
-          asr: input.asr,
-          asrProfileName: input.asrProfileName,
-        });
-      }
-      return parseDocument({ ...base, mimeType: input.mimeType, ...docOpts });
-    },
-    chunkMarkdown: (
-      markdown: string,
-      pageMap: core.ParsedDocument['pageMap'],
-      opts: { chunkTokens: number; overlap: number },
-      parsedBlocks?: core.ParsedDocument['blocks'],
-    ): ChunkDraft[] => {
-      const blocks = parsedBlocks?.length
-        ? parsedBlocks
-        : core.markdownBlocks(markdown, (line, startOffset = 0, endOffset) => {
-            const r = pageMap.find((e) => startOffset >= e.startOffset && startOffset < e.endOffset);
-            return {
-              line,
-              startOffset,
-              ...(endOffset !== undefined ? { endOffset } : {}),
-              ...(r ? { page: r.page } : {}),
-            };
-          });
-      return core
-        .chunkBlocks(blocks, markdown, { chunkSize: opts.chunkTokens, chunkOverlap: opts.overlap })
-        .map((c) => {
-          const l = c.locator;
-          const loc: KnowledgeLocator = {};
-          if (num(l.page)) loc.pageFrom = l.page;
-          if (num(l.pageTo)) loc.pageTo = l.pageTo;
-          if (num(l.line)) loc.lineFrom = l.line;
-          if (num(l.startOffset)) loc.startOffset = l.startOffset;
-          if (num(l.endOffset)) loc.endOffset = l.endOffset;
-          if (num(l.timeFromMs) && num(l.timeToMs)) [loc.timeFromMs, loc.timeToMs] = [l.timeFromMs, l.timeToMs];
-          if (typeof l.ref === 'string') loc.parserRef = l.ref;
-          const b = isRecord(l.bbox) ? l.bbox : undefined;
-          if (b && num(b.l) && num(b.t) && num(b.r) && num(b.b))
-            loc.bbox = { left: b.l, top: b.t, right: b.r, bottom: b.b };
-          if (c.heading) loc.headingPath = c.heading.split(' > ').filter(Boolean);
-          return {
-            kind: core.isTableBlock(c.content) ? ('table' as const) : ('text' as const),
-            heading: c.heading || null,
-            content: c.content,
-            pageFrom: loc.pageFrom ?? null,
-            pageTo: loc.pageTo ?? null,
-            locator: loc,
-          };
-        });
-    },
-  };
+  return core.chunkBlocks(blocks, markdown, { chunkSize: opts.chunkTokens, chunkOverlap: opts.overlap }).map((c) => {
+    const l = c.locator;
+    const b = K.rec(l.bbox);
+    const loc: KnowledgeLocator = {
+      ...(num(l.page) ? { pageFrom: l.page } : {}),
+      ...(num(l.pageTo) ? { pageTo: l.pageTo } : {}),
+      ...(num(l.line) ? { lineFrom: l.line } : {}),
+      ...(num(l.startOffset) ? { startOffset: l.startOffset } : {}),
+      ...(num(l.endOffset) ? { endOffset: l.endOffset } : {}),
+      ...(num(l.timeFromMs) && num(l.timeToMs) ? { timeFromMs: l.timeFromMs, timeToMs: l.timeToMs } : {}),
+      ...(typeof l.ref === 'string' ? { parserRef: l.ref } : {}),
+      ...(b && num(b.l) && num(b.t) && num(b.r) && num(b.b)
+        ? { bbox: { left: b.l, top: b.t, right: b.r, bottom: b.b } }
+        : {}),
+      ...(c.heading ? { headingPath: c.heading.split(' > ').filter(Boolean) } : {}),
+    };
+    return {
+      kind: core.isTableBlock(c.content) ? 'table' : 'text',
+      heading: c.heading || null,
+      content: c.content,
+      pageFrom: loc.pageFrom ?? null,
+      pageTo: loc.pageTo ?? null,
+      locator: loc,
+    };
+  });
 }

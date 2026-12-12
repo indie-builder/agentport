@@ -21,6 +21,7 @@ import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
 import * as S from '../../components/ui/select.js';
 import { Switch } from '../../components/ui/switch.js';
+import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import { shortId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
@@ -32,7 +33,7 @@ export const ROLE_LABEL: Record<ChannelRole, string> = {
   member: '成员',
   viewer: '只读',
 };
-const ROLE_OPTS = (Object.keys(ROLE_LABEL) as ChannelRole[]).map((value) => ({
+const ROLE_OPTS: { value: ChannelRole; label: string }[] = (Object.keys(ROLE_LABEL) as ChannelRole[]).map((value) => ({
   value,
   label: ROLE_LABEL[value],
 }));
@@ -40,12 +41,7 @@ const ROW_CLS = 'flex min-w-0 items-center gap-3 border-b border-line py-2 last:
 const INIT_CLS =
   'flex size-7 shrink-0 items-center justify-center rounded-full bg-sunken text-2xs font-medium text-muted-foreground';
 type AgentOpt = { id: string; name: string; description: string; enabled: boolean };
-type ConfirmSpec = {
-  title: string;
-  description: string;
-  confirmLabel: string;
-  onConfirm: () => Promise<void>;
-};
+type ConfirmSpec = { title: string; description: string; confirmLabel: string; onConfirm: () => Promise<void> };
 
 const handoffSchema = z.object({
   targetAgentId: z
@@ -78,11 +74,7 @@ export function ChannelHandoffDialog(p: {
       pending={handoff.isPending}
       onClose={p.onClose}
       onSubmit={async ({ targetAgentId, note }) => {
-        await handoff.mutateAsync({
-          sourceRunId: p.sourceRunId,
-          targetAgentId,
-          ...(note ? { note } : {}),
-        });
+        await handoff.mutateAsync({ sourceRunId: p.sourceRunId, targetAgentId, ...(note ? { note } : {}) });
         toastSuccess('已交接');
       }}
     >
@@ -108,27 +100,27 @@ export function ChannelSettingsButton(p: {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const closeRef = useRef(() => setOpen(false));
+  const trigger = useTriggerFocus();
   const { role } = p;
   if ((role !== 'owner' && role !== 'admin') || (p.channel.archivedAt !== null && !open)) return null;
   return (
     <>
-      <Button variant="outline" onClick={() => setOpen(true)}>
-        <Settings aria-hidden="true" />
-        频道设置
+      <Button variant="outline" onClick={(e) => (trigger.track(e), setOpen(true))}>
+        <Settings aria-hidden="true" /> 频道设置
       </Button>
       <DetailInspector
         item={open ? p.channel : null}
         onClose={() => closeRef.current()}
+        triggerRef={trigger.ref}
         title="频道设置"
         size="md"
         closeDisabled={busy}
       >
         {(ch) => (
           <SettingsBody
+            {...p}
             channel={ch}
-            businessId={p.businessId}
             role={role}
-            agents={p.agents}
             closeRef={closeRef}
             onBusy={setBusy}
             onDismiss={() => setOpen(false)}
@@ -163,9 +155,7 @@ function SettingsBody(p: {
   const basic = useZodForm(channelUpdateSchema, {
     defaultValues: { name: ch.name, description: ch.description ?? '' },
   });
-  const mForm = useZodForm(channelMemberInputSchema, {
-    defaultValues: { businessId: '', role: 'member' },
-  });
+  const mForm = useZodForm(channelMemberInputSchema, { defaultValues: { businessId: '', role: 'member' } });
   const [draft, setDraft] = useState<Record<string, ChannelRole>>({});
   const [pick, setPick] = useState<string | null>(null);
   const [cfm, setCfm] = useState<ConfirmSpec | null>(null);
@@ -181,56 +171,43 @@ function SettingsBody(p: {
   const agById = new Map(p.agents.map((a) => [a.id, a]));
   const bound = new Set(ch.agentBindings.map((b) => b.agentId));
   const bindable = p.agents.filter((a) => a.enabled && !bound.has(a.id));
+  const runMut = async (fn: () => Promise<unknown>, ok: string) => {
+    try {
+      await fn();
+      toastSuccess(ok);
+    } catch (e) {
+      toastError(e);
+    }
+  };
   const ask =
     (title: string, description: string, confirmLabel: string, fn: () => Promise<unknown>, ok: string) => () =>
-      setCfm({
-        title,
-        description,
-        confirmLabel,
-        onConfirm: async () => {
-          await fn();
-          toastSuccess(ok);
-        },
-      });
+      setCfm({ title, description, confirmLabel, onConfirm: async () => (await fn(), toastSuccess(ok)) });
   const trash = (label: string, disabled: boolean, onClick: () => void) => (
     <Button variant="ghost" size="icon-sm" aria-label={label} disabled={disabled} onClick={onClick}>
       <Trash2 aria-hidden="true" className="text-destructive" />
     </Button>
   );
 
-  const saveBasic = basic.handleSubmit(async ({ name, description }) => {
-    try {
-      const saved = await updCh.mutateAsync({
+  const saveBasic = basic.handleSubmit(({ name, description }) =>
+    runMut(async () => {
+      const s = await updCh.mutateAsync({
         ...(name === undefined ? {} : { name }),
         description: description?.trim() || null,
       });
-      toastSuccess('基本信息已保存');
-      basic.reset({ name: saved.name, description: saved.description ?? '' });
-    } catch (e) {
-      toastError(e);
-    }
-  });
-  const submitMem = mForm.handleSubmit(async (v) => {
-    try {
+      basic.reset({ name: s.name, description: s.description ?? '' });
+    }, '基本信息已保存'),
+  );
+  const submitMem = mForm.handleSubmit((v) =>
+    runMut(async () => {
       await addMem.mutateAsync(v);
       mForm.reset();
-      toastSuccess('成员已添加');
-    } catch (e) {
-      toastError(e);
-    }
-  });
+    }, '成员已添加'),
+  );
   const setRole = (m: ChannelMember, next: ChannelRole) => {
     if (next === m.role) return;
-    const clear = () => setDraft(({ [m.businessId]: _, ...r }) => r);
     setDraft((c) => ({ ...c, [m.businessId]: next }));
-    const done = (ok: boolean, e?: unknown) => {
-      if (ok) toastSuccess('成员角色已更新');
-      else toastError(e);
-      clear();
-    };
-    updMem.mutate(
-      { businessId: m.businessId, role: next },
-      { onSuccess: () => done(true), onError: (e) => done(false, e) },
+    void runMut(() => updMem.mutateAsync({ businessId: m.businessId, role: next }), '成员角色已更新').finally(() =>
+      setDraft(({ [m.businessId]: _, ...r }) => r),
     );
   };
   const bFc = { control: basic.control, disabled: bBusy };
@@ -256,7 +233,6 @@ function SettingsBody(p: {
           {ch.members.map((m) => {
             const label = m.name ?? shortId(m.businessId);
             const self = p.businessId === null || m.businessId === p.businessId;
-            const roleBusy = updMem.isPending && updMem.variables?.businessId === m.businessId;
             const onRm = ask(
               '移除成员？',
               `${label} 将不能再访问该频道，其进行中的运行会停止。`,
@@ -277,7 +253,7 @@ function SettingsBody(p: {
                     value={draft[m.businessId] ?? m.role}
                     onValueChange={(n) => n && setRole(m, n)}
                     items={roleOpts}
-                    disabled={roleBusy}
+                    disabled={updMem.isPending && updMem.variables?.businessId === m.businessId}
                   >
                     <S.SelectTrigger size="sm" aria-label={`${label} 的角色`}>
                       <S.SelectValue />
@@ -329,8 +305,6 @@ function SettingsBody(p: {
           {ch.agentBindings.map((b) => {
             const label = agById.get(b.agentId)?.name ?? shortId(b.agentId);
             const disBusy = isBusy(disAg, b.agentId);
-            const swDisabled =
-              b.status === 'disconnected' || (updAg.isPending && updAg.variables?.agentId === b.agentId);
             const onDis = ask(
               '断开智能体？',
               `${label} 的活动运行会停止，之后不再响应频道消息。`,
@@ -345,14 +319,6 @@ function SettingsBody(p: {
               () => rmAg.mutateAsync(b.agentId),
               '智能体已移除',
             );
-            const onWake = (c: boolean) =>
-              updAg.mutate(
-                { agentId: b.agentId, autoWakeOnAll: c },
-                {
-                  onSuccess: () => toastSuccess(`${c ? '已开启' : '已关闭'}「${label}」的 @all 响应`),
-                  onError: toastError,
-                },
-              );
             return (
               <li key={b.agentId} className={ROW_CLS}>
                 <AgentAvatar agent={agById.get(b.agentId) ?? { name: label, description: '' }} className="size-7" />
@@ -367,9 +333,16 @@ function SettingsBody(p: {
                   <Switch
                     size="sm"
                     checked={b.autoWakeOnAll}
-                    disabled={swDisabled}
+                    disabled={
+                      b.status === 'disconnected' || (updAg.isPending && updAg.variables?.agentId === b.agentId)
+                    }
                     aria-label={`${label} 响应 @all`}
-                    onCheckedChange={onWake}
+                    onCheckedChange={(c) =>
+                      void runMut(
+                        () => updAg.mutateAsync({ agentId: b.agentId, autoWakeOnAll: c }),
+                        `${c ? '已开启' : '已关闭'}「${label}」的 @all 响应`,
+                      )
+                    }
                   />
                 </span>
                 {b.status !== 'disconnected' && (
@@ -412,20 +385,13 @@ function SettingsBody(p: {
               aria-busy={bindAg.isPending}
               onClick={() =>
                 pick &&
-                bindAg.mutate(
-                  { agentId: pick },
-                  {
-                    onSuccess: () => {
-                      setPick(null);
-                      toastSuccess('智能体已绑定');
-                    },
-                    onError: toastError,
-                  },
-                )
+                void runMut(async () => {
+                  await bindAg.mutateAsync({ agentId: pick });
+                  setPick(null);
+                }, '智能体已绑定')
               }
             >
-              <Plus aria-hidden="true" />
-              绑定智能体
+              <Plus aria-hidden="true" /> 绑定智能体
             </Button>
           </div>
         )}

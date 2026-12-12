@@ -29,35 +29,22 @@ export function toAgentConfigValues(input: AgentConfig) {
   };
 }
 
-const DIRECT_PATCH_KEYS = [
-  'name',
-  'role',
-  'description',
-  'model',
-  'allowedTools',
-  'disallowedTools',
-  'permissionMode',
-  'uiFormat',
-  'effort',
-  'enabled',
-  'visibility',
-  'tags',
-  'maxTurns',
-  'timeoutMs',
-  'runtimeEnvironmentId',
-] as const;
+const PATCH_KEYS =
+  'name role description model allowedTools disallowedTools permissionMode uiFormat effort enabled visibility tags maxTurns timeoutMs runtimeEnvironmentId'.split(
+    ' ',
+  ) as (keyof AgentPatch)[];
 
 export function toAgentPatch(input: {
   [K in keyof AgentPatch]?: AgentPatch[K] | undefined;
 }): Partial<repo.agents.AgentWrite> {
-  const patch: Record<string, unknown> = {};
-  for (const k of DIRECT_PATCH_KEYS) {
-    if (input[k] !== undefined) patch[k] = input[k];
-  }
-  if (input.systemPrompt !== undefined) patch.systemPromptMd = input.systemPrompt;
-  if (input.maxBudgetUsd !== undefined) patch.maxBudgetUsd = String(input.maxBudgetUsd);
-  if (input.monthlyBudgetUsd !== undefined)
-    patch.monthlyBudgetUsd = input.monthlyBudgetUsd === null ? null : String(input.monthlyBudgetUsd);
-  if (input.budgetAlertRatio !== undefined) patch.budgetAlertRatio = String(input.budgetAlertRatio);
+  const { systemPrompt, maxBudgetUsd, monthlyBudgetUsd, budgetAlertRatio } = input;
+  const patch: Record<string, unknown> = Object.fromEntries(
+    PATCH_KEYS.flatMap((k) => (input[k] === undefined ? [] : [[k, input[k]]])),
+  );
+  if (systemPrompt !== undefined) patch.systemPromptMd = systemPrompt;
+  if (maxBudgetUsd !== undefined) patch.maxBudgetUsd = String(maxBudgetUsd);
+  if (monthlyBudgetUsd !== undefined)
+    patch.monthlyBudgetUsd = monthlyBudgetUsd === null ? null : String(monthlyBudgetUsd);
+  if (budgetAlertRatio !== undefined) patch.budgetAlertRatio = String(budgetAlertRatio);
   return patch as Partial<repo.agents.AgentWrite>;
 }

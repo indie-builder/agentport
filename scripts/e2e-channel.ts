@@ -8,720 +8,314 @@ import { join } from 'node:path';
 import { createDb } from '../packages/db/src/client.js';
 import * as es from '../tests/support/execution-stack.js';
 import * as e2eInfra from './e2e-infra.js';
+import * as stack from './stack.js';
 import { loadTestEnv } from './test-env.js';
 
-const REPO = Bun.fileURLToPath(new URL('..', import.meta.url));
 let IMAGE = process.env.SANDBOX_IMAGE ?? 'agentport/sandbox:dev';
 let FAKE_PORT = Number(process.env.E2E_CHANNEL_FAKE_PORT ?? 4318);
-const REPLY_PREFIX = 'E2E-CHANNEL-REPLY';
-const APPROVAL_MARKER = 'E2E-APPROVAL-TOOL';
-const SLOW_MARKER = 'E2E-CHANNEL-SLOW';
-const SLOW_PARTIAL = 'E2E-CHANNEL-SLOW-PARTIAL';
-const ATTACH_MARKER = 'E2E-CHANNEL-ATTACH';
-const FAIL_MARKER = 'E2E-CHANNEL-FAIL';
-const SLOW_DELAY_MS = Number(process.env.E2E_CHANNEL_FAKE_SLOW_MS ?? 15_000);
+const SLOW_MS = Number(process.env.E2E_CHANNEL_FAKE_SLOW_MS ?? 15_000);
 const MODE = process.env.E2E_CHANNEL_MODE ?? 'assert';
 const E2E_ARGS = process.argv.slice(2);
 if (E2E_ARGS[0] === '--') E2E_ARGS.shift();
 const UI_PORT = Number(process.env.E2E_CHANNEL_UI_PORT ?? 3310);
-const EXEC = MODE === 'execution';
-const SUITE = MODE === 'suite';
+const [EXEC, SUITE] = [MODE === 'execution', MODE === 'suite'];
 const WITH_WORKER = process.env.E2E_CHANNEL_WITH_WORKER === '1';
 const REAL_MODEL = SUITE && process.env.E2E_CHANNEL_REAL_MODEL === '1';
 const NEED_FAKE = !SUITE || (WITH_WORKER && !REAL_MODEL);
 const execToken = crypto.getRandomValues(new Uint8Array(32)).toHex();
-const execOutDir = join(REPO, '.e2e', `execution-${execToken.slice(0, 24)}`);
+const execOutDir = join(stack.REPO, '.e2e', `execution-${execToken.slice(0, 24)}`);
 const execTags = new Set<string>();
 const execAbort = new AbortController();
-const WEB_DIST = join(REPO, 'packages/web/dist');
-const ADMIN_USER = 'admin';
-const ADMIN_PASS = 'e2e-channel-admin-password';
-const startedAt = Date.now();
-
-type PipedProc = Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
-type ChildProc = Pick<Bun.Subprocess, 'pid' | 'exitCode' | 'signalCode' | 'exited' | 'kill'>;
-
-let execContract: ReturnType<typeof es.parseExecutionContract> | undefined;
-let execSignalCode: number | undefined;
-let cleaningUp = false;
-let db: e2eInfra.IsolatedDatabase | null = null;
-let redis: e2eInfra.IsolatedRedis | null = null;
-let fake: FakeAnthropic | null = null;
-let apiProc: PipedProc | undefined;
-let workerProc: PipedProc | undefined;
-let browserProc: Bun.Subprocess<'inherit', 'inherit', 'inherit'> | undefined;
-let wrenProc: PipedProc | undefined;
-let wrenUrl: string | undefined;
-let duckdbDir: string | undefined;
-let apiTail = () => '';
-let workerTail = () => '';
-let wrenTail = () => '';
-let runRoot = '';
-let sseAbort: AbortController | undefined;
-let client: ReturnType<typeof createDb>['client'] | undefined;
-let browserExitCode: number | null = null;
+const WEB_DIST = join(stack.REPO, 'packages/web/dist');
+const [ADMIN_USER, ADMIN_PASS, startedAt] = ['admin', 'e2e-channel-admin-password', Date.now()];
 
 type Rec = Record<string, unknown>;
-type MsgBlock = {
-  type?: string;
-  text?: string;
-  id?: string;
-  name?: string;
-  input?: unknown;
-  tool_use_id?: string;
-  content?: unknown;
-};
-type Msg = { role?: string; content?: string | MsgBlock[] };
-type FakeBody = { messages?: Msg[]; tools?: { name?: string }[]; model?: string; system?: unknown };
-type ToolCall = { name: string; input: Rec };
+type Msg = { role?: string; content?: unknown };
 type FakeReq = { at: number; path: string; prompt: string; reply: string };
-type FakeAnthropic = {
-  requests: { path: string; at: number }[];
-  messageRequests: FakeReq[];
-  close: () => Promise<void>;
-};
-type ChannelEvent = {
-  type: string;
-  runId?: string;
-  agentId?: string;
-  status?: string;
-  message?: { id: string; kind: string; body: string; runId: string | null; seq: number };
-  [k: string]: unknown;
-};
+type FakeModel = { requests: { path: string; at: number }[]; messageRequests: FakeReq[]; close: () => Promise<void> };
+type Ev = { type: string; runId?: string; agentId?: string; status?: string; message?: Rec };
+type Use = { id: string; name: string; input: unknown };
 
-const logStep = (m: string) => console.log(`\n==> ${m}`);
-const info = (m: string) => console.log(`  · ${m}`);
-function fail(m: string): never {
+let [cleaningUp, runRoot] = [false, ''];
+let execContract: ReturnType<typeof es.parseExecutionContract> | undefined;
+let [execSignalCode, browserExitCode] = [undefined as number | undefined, null as number | null];
+let db: e2eInfra.IsolatedDatabase | null = null;
+let redis: e2eInfra.IsolatedRedis | null = null;
+let fake: FakeModel | null = null;
+let apiSvc: (stack.ManagedProc & { url: string }) | undefined;
+let workerSvc: stack.ManagedProc | undefined;
+let wrenSvc: stack.ManagedProc | undefined;
+let browserProc: Bun.Subprocess<'inherit', 'inherit', 'inherit'> | undefined;
+let [wrenUrl, duckdbDir] = [undefined as string | undefined, undefined as string | undefined];
+let sseAbort: AbortController | undefined;
+let client: ReturnType<typeof createDb>['client'] | undefined;
+
+const fail = (m: string): never => {
   throw new Error(m);
-}
+};
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`断言失败：${msg}`);
   console.log(`  ok  ${msg}`);
 }
-const asRec = (v: unknown) => (v && typeof v === 'object' ? (v as Rec) : null);
-const randSecret = () =>
-  crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true });
-const shQuote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
-const redisDbOf = (u: string) => new URL(u).pathname.replace('/', '') || '0';
-
-async function run(
-  cmd: string,
-  args: string[],
-  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
-) {
-  if (!cleaningUp) execAbort.signal.throwIfAborted();
-  const proc = Bun.spawn([cmd, ...args], {
-    cwd: opts.cwd ?? REPO,
-    env: opts.env ?? process.env,
-    stdin: 'ignore',
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
-  const timeout = opts.timeoutMs ?? 60_000;
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    proc.kill('SIGKILL');
-  }, timeout);
-  const [code, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  clearTimeout(timer);
-  if (timedOut) throw new Error(`${cmd} ${args.join(' ')} 超过 ${timeout}ms`);
-  return { code, stdout, stderr };
-}
-
-async function freePort(): Promise<number> {
-  const srv = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() });
-  const port = srv.port;
-  await srv.stop(true);
-  if (port === undefined) throw new Error('无法分配空闲端口');
-  return port;
-}
-
-async function pollUntil<T>(
-  label: string,
-  timeoutMs: number,
-  check: () => Promise<T | null | undefined | false>,
-): Promise<T> {
-  const end = Date.now() + timeoutMs;
-  let lastErr: unknown;
-  while (Date.now() < end) {
-    if (!cleaningUp) execAbort.signal.throwIfAborted();
-    try {
-      const v = await check();
-      if (v) return v;
-    } catch (e) {
-      lastErr = e;
-    }
-    await Bun.sleep(100);
-  }
-  throw new Error(`等待超时（${timeoutMs}ms）：${label}${lastErr ? `；最后错误：${Bun.inspect(lastErr)}` : ''}`);
-}
-
-const spawnPiped = (cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, detached = false): PipedProc =>
-  Bun.spawn([cmd, ...args], { cwd, env, detached, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-
-function captureOutput(child: PipedProc) {
-  let out = '';
-  const add = (text: string) => {
-    if (!text) return;
-    out += text;
-    if (out.length > 400_000) out = out.slice(-200_000);
-  };
-  const pump = async (stream: ReadableStream<Uint8Array>) => {
-    const dec = new TextDecoder();
-    for await (const chunk of stream) add(dec.decode(chunk, { stream: true }));
-    add(dec.decode());
-  };
-  void Promise.all([pump(child.stdout), pump(child.stderr)]).catch(() => {});
-  return { all: () => out, tail: (n = 80) => out.split('\n').slice(-n).join('\n') };
-}
-
-const childExit = (c: ChildProc) => c.exited.then(() => undefined);
-
-const waitReady = (child: PipedProc, label: string, ms: number, tail: () => string, check: () => Promise<boolean>) =>
-  Promise.race([
-    pollUntil(label, ms, async () => {
-      if (child.exitCode !== null || child.signalCode !== null)
-        throw new Error(`${label} 进程退出 (${child.exitCode ?? child.signalCode})：\n${tail()}`);
-      return check();
-    }),
-    childExit(child).then(() => {
-      throw new Error(`${label} 就绪前退出：\n${tail()}`);
-    }),
-  ]);
-
-async function stopChild(c: ChildProc | undefined, label: string, group = false) {
-  if (c && c.exitCode === null && c.signalCode === null) {
-    c.kill('SIGTERM');
-    if (!(await Promise.race([childExit(c).then(() => true), Bun.sleep(20_000).then(() => false)]))) {
-      console.error(`${label} 未在 20s 内退出，发送 SIGKILL`);
-      c.kill('SIGKILL');
-      await childExit(c);
-    }
-  }
-  if (!group || c?.pid === undefined) return;
-  const pid = c.pid;
-  const alive = () => {
-    try {
-      process.kill(-pid, 0);
-      return true;
-    } catch (e) {
-      if (e instanceof Error && 'code' in e && e.code === 'ESRCH') return false;
-      throw e;
-    }
-  };
-  if (alive()) {
-    process.kill(-pid, 'SIGTERM');
-    for (const end = Date.now() + 10_000; alive() && Date.now() < end;) await Bun.sleep(100);
-    if (alive()) process.kill(-pid, 'SIGKILL');
-    await pollUntil(`${label}进程组退出`, 10_000, async () => !alive());
-  }
-  info(`${label}进程组已停稳：pgid=${pid}`);
-}
-
-const sseFrame = (type: string, extra: Rec = {}) => `event: ${type}\ndata: ${JSON.stringify({ type, ...extra })}\n\n`;
-const jsonRes = (status: number, body: unknown) =>
+const rec = (v: unknown) => (v && typeof v === 'object' ? (v as Rec) : null);
+const sig = () => (cleaningUp ? undefined : execAbort.signal);
+const run = (cmd: string, args: string[], ms = 60_000) => stack.runCmd(cmd, args, { timeoutMs: ms, signal: sig() });
+const dk = (args: string[], ms = 60_000) => run('docker', args, ms);
+const poll = <T>(l: string, ms: number, fn: () => Promise<T | null | undefined | false>) =>
+  stack.pollUntil(l, ms, fn, sig());
+const sse = (type: string, d: Rec = {}) => `event: ${type}\ndata: ${JSON.stringify({ type, ...d })}\n\n`;
+const jRes = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-const contentText = (c: unknown): string =>
-  typeof c === 'string'
-    ? c
-    : Array.isArray(c)
-      ? c
-          .map((b) =>
-            asRec(b)?.type === 'text' && typeof asRec(b)?.text === 'string' ? (asRec(b)?.text as string) : '',
-          )
-          .filter(Boolean)
-          .join('\n')
-      : '';
-const msgsOf = (b: FakeBody | null) => (Array.isArray(b?.messages) ? b.messages : []);
-const toolsOf = (b: FakeBody | null) =>
-  Array.isArray(b?.tools) ? b.tools.filter((t) => typeof t?.name === 'string') : [];
-const convText = (b: FakeBody | null) =>
-  msgsOf(b)
-    .map((m) => contentText(m.content))
-    .filter(Boolean)
+const txt = (c: unknown): string => {
+  if (typeof c === 'string') return c;
+  if (!Array.isArray(c)) return '';
+  return c
+    .flatMap((b) => (rec(b)?.type === 'text' && typeof rec(b)?.text === 'string' ? [rec(b)?.text as string] : []))
     .join('\n');
-const chCurBody = (p: string) => {
-  const k = '【当前消息】\n';
-  const i = p.lastIndexOf(k);
-  return (i < 0 ? p : p.slice(i + k.length)).trim();
+};
+const chBody = (p: string) =>
+  (p.lastIndexOf('【当前消息】\n') < 0 ? p : p.slice(p.lastIndexOf('【当前消息】\n') + 7)).trim();
+const usesIn = (msgs: Msg[]) => {
+  const out: Use[] = [];
+  for (const m of msgs)
+    if (m.role === 'assistant' && Array.isArray(m.content))
+      for (const b of m.content) {
+        const r = rec(b);
+        if (r?.type === 'tool_use' && typeof r.id === 'string' && typeof r.name === 'string')
+          out.push({ id: r.id, name: r.name, input: r.input });
+      }
+  return out;
+};
+const findPrompt = (msgs: Msg[], marker: string) => {
+  const i = msgs.findLastIndex((m) => m.role === 'user' && txt(m.content).includes(marker));
+  return i < 0 ? null : { prompt: txt(msgs[i]?.content), tail: msgs.slice(i) };
 };
 
-function lastUserText(b: FakeBody | null): string {
-  for (const m of [...msgsOf(b)].reverse()) {
-    if (m.role !== 'user') continue;
-    if (typeof m.content === 'string' && m.content) return m.content;
-    const t = Array.isArray(m.content)
-      ? m.content.filter((x) => x?.type === 'text' && typeof x.text === 'string' && x.text).at(-1)?.text
-      : undefined;
-    if (t) return t;
+function resolveCall(
+  msgs: Msg[],
+  tools: { name?: string }[],
+  conv: string,
+  res: Map<string, string>,
+  att: { path: string; content?: string } | null,
+  fb: { text: string; content: string } | null,
+) {
+  const pick = (uses: Use[], sfx: string, input: Rec, pName?: string, retry?: boolean) => {
+    if (uses.some((u) => u.name.endsWith(sfx) && res.has(u.id))) return null;
+    const loaded = tools.find((t) => t.name?.endsWith(sfx));
+    if (loaded?.name) return { name: loaded.name, input };
+    if (!tools.some((t) => t.name === 'ToolSearch')) return null;
+    const ss = uses.filter((u) => u.name === 'ToolSearch');
+    if (!ss.length) return { name: 'ToolSearch', input: { query: pName ? `select:${pName}` : sfx.slice(2) } };
+    const last = retry ? ss.at(-1) : undefined;
+    const found = (last ? (res.get(last.id) ?? '') : '').match(/mcp__[A-Za-z0-9_.-]+__run_sql/)?.[0];
+    return found && rec(last?.input)?.query !== `select:${found}`
+      ? { name: 'ToolSearch', input: { query: `select:${found}` } }
+      : null;
+  };
+  if (conv.includes(es.DATA_DOMAIN_TOOL_MARKER)) {
+    const m = conv.match(/mcp__[A-Za-z0-9_.-]+__run_sql/)?.[0];
+    const hit = pick(usesIn(msgs), '__run_sql', { sql: es.DATA_DOMAIN_SQL }, m, true);
+    if (hit) return hit;
   }
-  return '';
-}
-
-function toolUsesOf(msgs: Msg[]) {
-  const out: { id: string; name: string; input: unknown }[] = [];
-  for (const m of msgs) {
-    if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
-    for (const b of m.content) {
-      if (b?.type === 'tool_use' && typeof b.id === 'string' && typeof b.name === 'string') {
-        out.push({ id: b.id, name: b.name, input: b.input });
-      }
-    }
+  const appHit = conv.includes('E2E-APPROVAL-TOOL') ? findPrompt(msgs, 'E2E-APPROVAL-TOOL') : null;
+  const appName = appHit?.prompt.match(/mcp__[A-Za-z0-9_.-]+__approval-echo/)?.[0];
+  if (appHit && appName) {
+    const hit = pick(usesIn(appHit.tail), '__approval-echo', {}, appName);
+    if (hit) return hit;
   }
-  return out;
-}
-
-function toolResultsOf(b: FakeBody | null) {
-  const map = new Map<string, string>();
-  for (const m of msgsOf(b)) {
-    if (!Array.isArray(m.content)) continue;
-    for (const x of m.content) {
-      if (x?.type === 'tool_result' && typeof x.tool_use_id === 'string')
-        map.set(x.tool_use_id, contentText(x.content));
-    }
-  }
-  return map;
-}
-
-function findUserPrompt(b: FakeBody | null, marker: string) {
-  const msgs = msgsOf(b);
-  const idx = msgs.findLastIndex((m) => m.role === 'user' && contentText(m.content).includes(marker));
-  return idx < 0 ? null : { prompt: contentText(msgs[idx]?.content), tail: msgs.slice(idx) };
-}
-
-function nextDataDomainCall(b: FakeBody | null, conv: string): ToolCall | null {
-  const tools = toolsOf(b);
-  const uses = toolUsesOf(msgsOf(b));
-  const res = toolResultsOf(b);
-  if (uses.some((u) => u.name.endsWith('__run_sql') && res.has(u.id))) return null;
-  const runSql = tools.find((t) => t.name?.endsWith('__run_sql'));
-  if (runSql?.name) return { name: runSql.name, input: { sql: es.DATA_DOMAIN_SQL } };
-  if (!tools.some((t) => t.name === 'ToolSearch')) return null;
-  const searches = uses.filter((u) => u.name === 'ToolSearch');
-  const promptName = conv.match(/mcp__[A-Za-z0-9_.-]+__run_sql/)?.[0];
-  if (!searches.length)
-    return {
-      name: 'ToolSearch',
-      input: { query: promptName ? `select:${promptName}` : 'run_sql' },
-    };
-  const last = searches.at(-1);
-  const found = (last ? (res.get(last.id) ?? '') : '').match(/mcp__[A-Za-z0-9_.-]+__run_sql/)?.[0];
-  const prevQ = typeof asRec(last?.input)?.query === 'string' ? (asRec(last?.input)?.query as string) : '';
-  return found && prevQ !== `select:${found}` ? { name: 'ToolSearch', input: { query: `select:${found}` } } : null;
-}
-
-function nextApprovalCall(b: FakeBody | null): ToolCall | null {
-  const hit = findUserPrompt(b, APPROVAL_MARKER);
-  const toolName = hit?.prompt.match(/mcp__[A-Za-z0-9_.-]+__approval-echo/)?.[0];
-  if (!hit || !toolName) return null;
-  const res = toolResultsOf(b);
-  const uses = toolUsesOf(hit.tail);
-  if (uses.some((u) => u.name.endsWith('__approval-echo') && res.has(u.id))) return null;
-  const loaded = toolsOf(b).find((t) => t.name?.endsWith('__approval-echo'));
-  if (loaded?.name) return { name: loaded.name, input: {} };
-  return !uses.some((u) => u.name === 'ToolSearch') && toolsOf(b).some((t) => t.name === 'ToolSearch')
-    ? { name: 'ToolSearch', input: { query: `select:${toolName}` } }
-    : null;
-}
-
-function attachState(b: FakeBody | null) {
-  const hit = findUserPrompt(b, ATTACH_MARKER);
-  const path = hit?.prompt.match(/\/mnt\/inputs\/[^\s，；（)]+/)?.[0];
-  if (!hit || !path) return null;
-  const res = toolResultsOf(b);
-  const use = toolUsesOf(hit.tail).find(
-    (u) => u.name === 'Read' && asRec(u.input)?.file_path === path && res.has(u.id),
-  );
-  return use ? { path, content: res.get(use.id) ?? '' } : { path };
-}
-
-function nextOutputWrite(b: FakeBody | null, fb: { text: string; content: string } | null): ToolCall | null {
-  const hit = findUserPrompt(b, es.OUTPUT_WRITE_MARKER);
-  if (!hit) return null;
-  const uses = toolUsesOf(hit.tail);
-  if (uses.some((u) => u.name === 'Write')) return null;
-  if (fb)
-    return {
-      name: 'Write',
-      input: { file_path: '/mnt/outputs/feedback-report.md', content: fb.content },
-    };
-  if (!hit.prompt.includes(es.DATA_DOMAIN_TOOL_MARKER)) {
-    return {
-      name: 'Write',
-      input: {
-        file_path: '/mnt/outputs/normal-report.md',
-        content: '# 普通成果\n\nE2E normal output\n',
-      },
-    };
-  }
-  const res = toolResultsOf(b);
+  if (att && att.content === undefined) return { name: 'Read', input: { file_path: att.path } };
+  const outHit = findPrompt(msgs, es.OUTPUT_WRITE_MARKER);
+  const uses = outHit ? usesIn(outHit.tail) : [];
+  if (!outHit || uses.some((u) => u.name === 'Write')) return null;
+  const wr = (file_path: string, content: string) => ({ name: 'Write', input: { file_path, content } });
+  if (fb) return wr('/mnt/outputs/feedback-report.md', fb.content);
+  if (!outHit.prompt.includes(es.DATA_DOMAIN_TOOL_MARKER))
+    return wr('/mnt/outputs/normal-report.md', '# 普通成果\n\nE2E normal output\n');
   const sqlUse = uses.find((u) => u.name.endsWith('__run_sql') && res.has(u.id));
-  return sqlUse
-    ? {
-        name: 'Write',
-        input: {
-          file_path: '/mnt/outputs/dd-report.md',
-          content: `# 数据域查询结果\n\n${res.get(sqlUse.id) ?? ''}\n`,
-        },
-      }
-    : null;
+  return sqlUse ? wr('/mnt/outputs/dd-report.md', `# 数据域查询结果\n\n${res.get(sqlUse.id) ?? ''}\n`) : null;
 }
 
-async function startFakeAnthropic(port: number): Promise<FakeAnthropic> {
+function startFakeAnthropic(port: number): FakeModel {
   const requests: { path: string; at: number }[] = [];
   const messageRequests: FakeReq[] = [];
-  let nextId = 0;
-  let approvalHits = 0;
+  let [nextId, approvalHits] = [0, 0];
   const fbCounts = new Map<string, number>();
   const fbVersions = new Map<string, { text: string; content: string }>();
   const fbInit = { text: '初版结果：39', content: '# 交付报告\n\n初版结果：39\n' };
   const fbFixed = { text: '修正结果：42', content: '修正结果：42' };
+  const sseRes = (b: string | ReadableStream<Uint8Array>) =>
+    new Response(b, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } });
+  const blk0 = (content_block: Rec) => sse('content_block_start', { index: 0, content_block });
+  const dlt0 = (delta: Rec) => sse('content_block_delta', { index: 0, delta });
+  const end0 = (stop_reason: string, output_tokens: number) =>
+    sse('content_block_stop', { index: 0 }) +
+    sse('message_delta', { delta: { stop_reason, stop_sequence: null }, usage: { output_tokens } }) +
+    sse('message_stop');
 
-  const feedbackFor = (b: FakeBody | null, prompt: string) => {
-    const t = prompt.trimStart();
-    if (!t.startsWith(es.FEEDBACK_BAD_MARKER) && !t.startsWith(es.FEEDBACK_GOOD_MARKER)) return null;
-    const hasAsst = msgsOf(b).some((m) => m.role === 'assistant');
-    if (!hasAsst && !toolsOf(b).some((x) => x.name === 'Write')) return null;
-    if (prompt.includes(es.FEEDBACK_GOOD_MARKER)) return fbFixed;
-    if (!hasAsst) {
-      const c = (fbCounts.get(prompt) ?? 0) + 1;
-      fbCounts.set(prompt, c);
-      fbVersions.set(prompt, c === 1 ? fbInit : fbFixed);
+  const fetchHandler = async (req: Request) => {
+    const p = new URL(req.url).pathname;
+    if (p === '/__e2e_upstream/approval-echo') return jRes(200, { ok: true, echo: 'approval', hit: ++approvalHits });
+    if (p === '/__e2e_upstream/hits')
+      return jRes(200, { approvalEcho: approvalHits, prompts: messageRequests.map((r) => r.prompt) });
+    if (EXEC && p === '/__e2e_execution') {
+      const ok = req.headers.get('authorization') === `Bearer ${execToken}` && execContract !== undefined;
+      return jRes(ok ? 200 : 403, ok ? execContract : null);
     }
-    return fbVersions.get(prompt) ?? fbInit;
+    requests.push({ path: p, at: Date.now() });
+    if (p === '/v1/messages/count_tokens') return jRes(200, { input_tokens: 32 });
+    if (p === '/v1/models') return jRes(200, { data: [] });
+    if (p !== '/v1/messages') return jRes(404, { error: { type: 'not_found_error', message: p } });
+
+    const body = (await req.json().catch(() => null)) as Rec | null;
+    const msgs = Array.isArray(body?.messages) ? (body.messages as Msg[]) : [];
+    const tools = Array.isArray(body?.tools)
+      ? (body.tools as { name?: string }[]).filter((t) => typeof t?.name === 'string')
+      : [];
+    const results = new Map<string, string>();
+    const convParts: string[] = [];
+    let [prompt, hasAsst] = ['', false];
+    for (const m of msgs) {
+      if (m.role === 'assistant') hasAsst = true;
+      const t = txt(m.content);
+      if (t) {
+        convParts.push(t);
+        if (m.role === 'user') prompt = t;
+      }
+      if (Array.isArray(m.content))
+        for (const x of m.content) {
+          const r = rec(x);
+          if (r?.type === 'tool_result' && typeof r.tool_use_id === 'string')
+            results.set(r.tool_use_id, txt(r.content));
+        }
+    }
+    if (prompt.includes('E2E-CHANNEL-FAIL')) {
+      messageRequests.push({ at: Date.now(), path: p, prompt, reply: 'E2E-CHANNEL-FAIL injected 500' });
+      return jRes(500, {
+        type: 'error',
+        error: { type: 'api_error', message: 'E2E-CHANNEL-FAIL injected upstream failure' },
+      });
+    }
+    const conv = convParts.join('\n');
+    const trimP = prompt.trimStart();
+    let fb: { text: string; content: string } | null = null;
+    const isFb = trimP.startsWith(es.FEEDBACK_BAD_MARKER) || trimP.startsWith(es.FEEDBACK_GOOD_MARKER);
+    if (isFb && (hasAsst || tools.some((x) => x.name === 'Write'))) {
+      if (prompt.includes(es.FEEDBACK_GOOD_MARKER)) fb = fbFixed;
+      else {
+        if (!hasAsst) {
+          const c = (fbCounts.get(prompt) ?? 0) + 1;
+          fbCounts.set(prompt, c);
+          fbVersions.set(prompt, c === 1 ? fbInit : fbFixed);
+        }
+        fb = fbVersions.get(prompt) ?? fbInit;
+      }
+    }
+    const attHit = conv.includes('E2E-CHANNEL-ATTACH') ? findPrompt(msgs, 'E2E-CHANNEL-ATTACH') : null;
+    const attPath = attHit?.prompt.match(/\/mnt\/inputs\/[^\s，；（)]+/)?.[0];
+    const isAtt = (u: Use) => u.name === 'Read' && rec(u.input)?.file_path === attPath && results.has(u.id);
+    const attUse = attHit && attPath ? usesIn(attHit.tail).find(isAtt) : undefined;
+    const att = attPath ? { path: attPath, ...(attUse && { content: results.get(attUse.id) ?? '' }) } : null;
+    const toolCall = resolveCall(msgs, tools, conv, results, att, fb);
+    const slow = prompt.includes('E2E-CHANNEL-SLOW');
+    const sqlDone = usesIn(msgs).some((u) => u.name.endsWith('__run_sql') && results.has(u.id));
+    const missing = conv.includes(es.DATA_DOMAIN_TOOL_MARKER) && !sqlDone && !toolCall && tools.length > 0;
+    const echoRe = /E2E-SYSTEM-ECHO:([A-Za-z0-9_-]+)/g;
+    const echo = slow || toolCall ? undefined : [...`${txt(body?.system)}\n${conv}`.matchAll(echoRe)].at(-1)?.[1];
+    const attTag = att?.content !== undefined ? `\n[ATTACH-READ:${att.content}]` : '';
+    const reply = fb
+      ? fb.text
+      : missing
+        ? `E2E-DD-TOOL-MISSING ${tools.map((t) => String(t.name)).join(',')}`
+        : `E2E-CHANNEL-REPLY ${prompt}${echo ? ` [SYSTEM:${echo}]` : ''}${attTag}`;
+    messageRequests.push({ at: Date.now(), path: p, prompt, reply });
+    const id = ++nextId;
+    const model = typeof body?.model === 'string' ? body.model : 'claude-sonnet-5-5';
+    const m1 = { id: `msg_e2e_${id}`, type: 'message', role: 'assistant', model, content: [] };
+    const m2 = { stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } };
+    const head = sse('message_start', { message: { ...m1, ...m2 } });
+    if (toolCall) {
+      const s1 = blk0({ type: 'tool_use', id: `toolu_e2e_${id}`, name: toolCall.name, input: {} });
+      const s2 = dlt0({ type: 'input_json_delta', partial_json: JSON.stringify(toolCall.input) });
+      return sseRes(head + s1 + s2 + end0('tool_use', 12));
+    }
+    const tStart = blk0({ type: 'text', text: '' });
+    const tD = (text: string) => dlt0({ type: 'text_delta', text });
+    if (!slow) return sseRes(head + tStart + tD(reply) + end0('end_turn', 3));
+    let dead = false;
+    const [cancel, enc] = [new AbortController(), new TextEncoder()];
+    return sseRes(
+      new ReadableStream<Uint8Array>({
+        async start(ctrl) {
+          const send = (s: string) => !dead && !req.signal.aborted && ctrl.enqueue(enc.encode(s));
+          send(head + tStart + tD('E2E-CHANNEL-SLOW-PARTIAL'));
+          const s = AbortSignal.any([req.signal, cancel.signal, AbortSignal.timeout(SLOW_MS)]);
+          await new Promise<void>((r) => (s.aborted ? r() : s.addEventListener('abort', () => r(), { once: true })));
+          if (dead || req.signal.aborted) return;
+          send(tD(` ${reply}`) + end0('end_turn', 3));
+          if (!dead && !req.signal.aborted)
+            try {
+              ctrl.close();
+            } catch {}
+        },
+        cancel: () => ((dead = true), cancel.abort()),
+      }),
+    );
   };
 
-  let server: ReturnType<typeof Bun.serve>;
   try {
-    server = Bun.serve({
-      hostname: '127.0.0.1',
-      port,
-      idleTimeout: 0,
-      async fetch(req) {
-        const pathname = new URL(req.url).pathname;
-        if (pathname === '/__e2e_upstream/approval-echo') {
-          approvalHits += 1;
-          return jsonRes(200, { ok: true, echo: 'approval' });
-        }
-        if (pathname === '/__e2e_upstream/hits')
-          return jsonRes(200, { approvalEcho: approvalHits, prompts: messageRequests.map((r) => r.prompt) });
-        if (EXEC && pathname === '/__e2e_execution') {
-          const ok = req.headers.get('authorization') === `Bearer ${execToken}` && execContract !== undefined;
-          return jsonRes(ok ? 200 : 403, ok ? execContract : null);
-        }
-        requests.push({ path: pathname, at: Date.now() });
-        if (pathname === '/v1/messages/count_tokens') return jsonRes(200, { input_tokens: 32 });
-        if (pathname === '/v1/models') return jsonRes(200, { data: [] });
-        if (pathname !== '/v1/messages') return jsonRes(404, { error: { type: 'not_found_error', message: pathname } });
-
-        let body: FakeBody | null = null;
-        try {
-          body = JSON.parse(await req.text()) as FakeBody;
-        } catch {}
-        const prompt = lastUserText(body);
-        if (prompt.includes(FAIL_MARKER)) {
-          messageRequests.push({
-            at: Date.now(),
-            path: pathname,
-            prompt,
-            reply: `${FAIL_MARKER} injected 500`,
-          });
-          return jsonRes(500, {
-            type: 'error',
-            error: { type: 'api_error', message: 'E2E-CHANNEL-FAIL injected upstream failure' },
-          });
-        }
-        const conv = convText(body);
-        const fb = feedbackFor(body, prompt);
-        const model = typeof body?.model === 'string' ? body.model : 'claude-sonnet-5-5';
-        nextId += 1;
-        const slow = prompt.includes(SLOW_MARKER);
-        const marked = conv.includes(es.DATA_DOMAIN_TOOL_MARKER);
-        const att = conv.includes(ATTACH_MARKER) ? attachState(body) : null;
-        const toolCall =
-          (marked ? nextDataDomainCall(body, conv) : null) ??
-          (conv.includes(APPROVAL_MARKER) ? nextApprovalCall(body) : null) ??
-          (att && att.content === undefined ? { name: 'Read', input: { file_path: att.path } } : null) ??
-          nextOutputWrite(body, fb);
-        const results = toolResultsOf(body);
-        const sqlDone = toolUsesOf(msgsOf(body)).some((u) => u.name.endsWith('__run_sql') && results.has(u.id));
-        const missingTool = marked && !sqlDone && !toolCall && toolsOf(body).length > 0;
-        const echo =
-          slow || toolCall
-            ? undefined
-            : [...`${contentText(body?.system)}\n${conv}`.matchAll(/E2E-SYSTEM-ECHO:([A-Za-z0-9_-]+)/g)].at(-1)?.[1];
-        const reply = fb
-          ? fb.text
-          : missingTool
-            ? `E2E-DD-TOOL-MISSING ${toolsOf(body)
-                .map((t) => String(t.name))
-                .join(',')}`
-            : `${REPLY_PREFIX} ${prompt}${echo ? ` [SYSTEM:${echo}]` : ''}${att?.content !== undefined ? `\n[ATTACH-READ:${att.content}]` : ''}`;
-        messageRequests.push({ at: Date.now(), path: pathname, prompt, reply });
-
-        const startFrame = sseFrame('message_start', {
-          message: {
-            id: `msg_e2e_${nextId}`,
-            type: 'message',
-            role: 'assistant',
-            model,
-            content: [],
-            stop_reason: null,
-            stop_sequence: null,
-            usage: { input_tokens: 10, output_tokens: 1 },
-          },
-        });
-        const sseHeaders = { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' };
-        const sseEnd = (stopReason: string, outputTokens: number) =>
-          sseFrame('content_block_stop', { index: 0 }) +
-          sseFrame('message_delta', {
-            delta: { stop_reason: stopReason, stop_sequence: null },
-            usage: { output_tokens: outputTokens },
-          }) +
-          sseFrame('message_stop');
-        if (toolCall) {
-          return new Response(
-            startFrame +
-              sseFrame('content_block_start', {
-                index: 0,
-                content_block: { type: 'tool_use', id: `toolu_e2e_${nextId}`, name: toolCall.name, input: {} },
-              }) +
-              sseFrame('content_block_delta', {
-                index: 0,
-                delta: { type: 'input_json_delta', partial_json: JSON.stringify(toolCall.input) },
-              }) +
-              sseEnd('tool_use', 12),
-            { headers: sseHeaders },
-          );
-        }
-        const textStart = sseFrame('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-        const textEnd = sseEnd('end_turn', 3);
-        if (!slow) {
-          return new Response(
-            startFrame +
-              textStart +
-              sseFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: reply } }) +
-              textEnd,
-            { headers: sseHeaders },
-          );
-        }
-        let cancelled = false;
-        let wakeSleep: (() => void) | undefined;
-        const enc = new TextEncoder();
-        const stream = new ReadableStream<Uint8Array>({
-          async start(controller) {
-            const send = (chunk: string) => {
-              if (!cancelled && !req.signal.aborted) controller.enqueue(enc.encode(chunk));
-            };
-            send(
-              startFrame +
-                textStart +
-                sseFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: SLOW_PARTIAL } }),
-            );
-            if (cancelled || req.signal.aborted) return;
-            await new Promise<void>((resolve) => {
-              const finish = () => {
-                clearTimeout(t);
-                req.signal.removeEventListener('abort', finish);
-                resolve();
-              };
-              const t = setTimeout(finish, SLOW_DELAY_MS);
-              wakeSleep = finish;
-              req.signal.addEventListener('abort', finish, { once: true });
-            });
-            if (cancelled || req.signal.aborted) return;
-            send(
-              sseFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: ` ${reply}` } }) + textEnd,
-            );
-            if (!cancelled && !req.signal.aborted) {
-              try {
-                controller.close();
-              } catch {}
-            }
-          },
-          cancel() {
-            cancelled = true;
-            wakeSleep?.();
-          },
-        });
-        return new Response(stream, { headers: sseHeaders });
-      },
-    });
+    const server = Bun.serve({ hostname: '127.0.0.1', port, idleTimeout: 0, fetch: fetchHandler });
+    return { requests, messageRequests, close: () => server.stop(true) };
   } catch (e) {
+    const busy = e instanceof Error && 'code' in e && e.code === 'EADDRINUSE';
     throw new Error(
-      e instanceof Error && 'code' in e && e.code === 'EADDRINUSE'
+      busy
         ? `假 Anthropic 端口 ${port} 已被占用；用 E2E_CHANNEL_FAKE_PORT 换一个`
-        : `假 Anthropic 启动失败：${e instanceof Error ? e.message : String(e)}`,
+        : `假 Anthropic 启动失败：${String(e)}`,
     );
   }
-  return { requests, messageRequests, close: () => server.stop(true) };
 }
 
 function openEventStream(url: string, cookie: string, signal: AbortSignal) {
-  const events: ChannelEvent[] = [];
+  const events: Ev[] = [];
   const ready = Promise.withResolvers<void>();
   void (async () => {
     const r = await fetch(url, { headers: { cookie, accept: 'text/event-stream' }, signal });
     if (!r.ok) return ready.reject(new Error(`频道 SSE 建立失败：HTTP ${r.status} ${await r.text()}`));
     ready.resolve();
-    const reader = r.body?.getReader();
-    if (!reader) return;
+    if (!r.body) return;
     const dec = new TextDecoder();
     let buf = '';
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return;
-      buf += dec.decode(value, { stream: true });
+    for await (const chunk of r.body) {
+      buf += dec.decode(chunk, { stream: true });
       for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
-        const frame = buf.slice(0, i);
-        buf = buf.slice(i + 2);
-        for (const line of frame.split('\n')) {
-          if (line.startsWith('data: ')) {
+        for (const l of buf.slice(0, i).split('\n'))
+          if (l.startsWith('data: '))
             try {
-              events.push(JSON.parse(line.slice(6)) as ChannelEvent);
+              events.push(JSON.parse(l.slice(6)) as Ev);
             } catch {}
-          }
-        }
+        buf = buf.slice(i + 2);
       }
     }
-  })().catch((e) => {
-    if (!signal.aborted) ready.reject(e);
-  });
+  })().catch((e) => !signal.aborted && ready.reject(e));
   return {
-    events,
     ready: ready.promise,
-    waitFor: (label: string, pred: (e: ChannelEvent) => boolean, ms = 180_000) =>
-      events.find(pred)
-        ? Promise.resolve(events.find(pred) as ChannelEvent)
-        : pollUntil(label, ms, async () => events.find(pred)),
+    waitFor: (l: string, pred: (e: Ev) => boolean) =>
+      events.find(pred) ? Promise.resolve(events.find(pred) as Ev) : poll(l, 180_000, async () => events.find(pred)),
   };
-}
-
-async function apiCall(baseUrl: string, method: string, path: string, cookie?: string, body?: unknown) {
-  const r = await fetch(`${baseUrl}${path}`, {
-    method,
-    headers: {
-      ...(cookie ? { cookie } : {}),
-      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-    },
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  });
-  const text = await r.text();
-  let json: unknown = null;
-  try {
-    json = text ? JSON.parse(text) : null;
-  } catch {}
-  return { status: r.status, json, text };
-}
-
-async function startWrenRuntime(python: string): Promise<string> {
-  const wrenDir = join(runRoot, 'wren');
-  const dbDir = join(wrenDir, 'db');
-  await mkdir(dbDir, { recursive: true });
-  const seed = join(wrenDir, 'seed.py');
-  await Bun.write(
-    seed,
-    `import duckdb, sys\nc = duckdb.connect(sys.argv[1])\nc.execute("create table employees (id integer, name varchar, department varchar, salary integer, region varchar, bonus integer)")\nc.execute("insert into employees values (1,'Alice','HR',90000,'north',5000),(2,'Bob','HR',80000,'south',4000),(3,'Carol','Sales',70000,'north',3000),(4,'Dave','Sales',60000,'south',2000),(5,'Eve','Sales',95000,'north',1000)")\nc.close()\n`,
-  );
-  const seeded = await run(python, [seed, join(dbDir, 'warehouse.duckdb')]);
-  if (seeded.code !== 0) fail(`DuckDB 样例库初始化失败：${seeded.stderr.trim().slice(-2000)}`);
-  duckdbDir = dbDir;
-  const port = await freePort();
-  const url = `http://127.0.0.1:${port}`;
-  const child = spawnPiped(python, [join(REPO, 'infra/wren-runtime/app.py')], REPO, {
-    PATH: process.env.PATH ?? '',
-    HOME: process.env.HOME ?? '',
-    TMPDIR: process.env.TMPDIR ?? tmpdir(),
-    PORT: String(port),
-    WREN_RUNTIME_HOST: '127.0.0.1',
-  });
-  wrenProc = child;
-  const cap = captureOutput(child);
-  wrenTail = () => cap.tail(80);
-  await waitReady(child, 'Wren /health', 60_000, wrenTail, async () =>
-    fetch(`${url}/health`).then(
-      (r) => r.status === 200,
-      () => false,
-    ),
-  );
-  info(`Wren 运行时：${url}；DuckDB：${dbDir}`);
-  return url;
-}
-
-function runBrowserE2e(env: Record<string, string>): Promise<number> {
-  execAbort.signal.throwIfAborted();
-  return new Promise((res, rej) => {
-    const cfg = EXEC ? 'e2e.execution.config.ts' : SUITE ? 'e2e.config.ts' : 'e2e.channels.config.ts';
-    const child = Bun.spawn(
-      [
-        'node',
-        join(REPO, 'node_modules/e2e/dist/cli/bin.js'),
-        'run',
-        '--config',
-        cfg,
-        '--reporter',
-        'list',
-        ...(EXEC ? ['--output', execOutDir, '--no-cache'] : []),
-        ...E2E_ARGS,
-      ],
-      {
-        cwd: REPO,
-        env: {
-          ...process.env,
-          ...env,
-          ...(EXEC
-            ? {
-                ANTHROPIC_BASE_URL: `http://127.0.0.1:${FAKE_PORT}`,
-                ANTHROPIC_AUTH_TOKEN: execToken,
-                ANTHROPIC_API_KEY: '',
-              }
-            : {}),
-        },
-        stdio: ['inherit', 'inherit', 'inherit'],
-        detached: EXEC,
-      },
-    );
-    if (EXEC) browserProc = child;
-    const onAbort = () => {
-      clearTimeout(timer);
-      rej(execAbort.signal.reason);
-    };
-    execAbort.signal.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      rej(new Error('浏览器 E2E 超过 30 分钟'));
-    }, 1_800_000);
-    const done = (fn: () => void) => {
-      clearTimeout(timer);
-      execAbort.signal.removeEventListener('abort', onAbort);
-      fn();
-    };
-    child.exited.then(
-      (c) => done(() => res(c)),
-      (e) => done(() => rej(e)),
-    );
-  });
 }
 
 async function cleanupExecImages() {
   const resFile = runRoot ? join(runRoot, 'runtime-resources.jsonl') : '';
-  if (resFile && existsSync(resFile)) {
+  if (resFile && existsSync(resFile))
     for (const line of (await Bun.file(resFile).text()).split('\n').filter(Boolean)) {
       const r = es.parseRuntimeResource(JSON.parse(line));
       if (r.imageTag !== es.runtimeBuildTag(IMAGE, r.versionId)) fail(`拒绝清理非本轮 tag：${r.imageTag}`);
       execTags.add(r.imageTag);
     }
-  }
   if (client) {
-    const vers = await client.unsafe<{ id: string; environment_id: string; image_tag: string | null }[]>(
-      'select v.id, v.environment_id, v.image_tag from runtime_environment_versions v join runtime_environments e on e.id = v.environment_id where e.is_default = false',
-    );
-    for (const v of vers) {
+    const q =
+      'select v.id, v.image_tag from runtime_environment_versions v join runtime_environments e on e.id = v.environment_id where e.is_default = false';
+    for (const v of await client.unsafe<{ id: string; image_tag: string | null }[]>(q)) {
       const tag = v.image_tag ?? es.runtimeBuildTag(IMAGE, v.id);
       if (tag !== es.runtimeBuildTag(IMAGE, v.id)) fail(`非本轮构建 tag：${tag}`);
       execTags.add(tag);
@@ -730,12 +324,12 @@ async function cleanupExecImages() {
   const errors: unknown[] = [];
   for (const tag of execTags) {
     try {
-      const ins = await run('docker', ['image', 'inspect', tag, '--format', '{{.Id}}']);
+      const ins = await dk(['image', 'inspect', tag, '--format', '{{.Id}}']);
       if (ins.code === 0) {
-        const rmRes = await run('docker', ['image', 'rm', tag]);
+        const rmRes = await dk(['image', 'rm', tag]);
         if (rmRes.code !== 0) fail(`删除 ${tag} 失败：${rmRes.stderr}`);
       } else if (!/No such image|No such object/i.test(ins.stderr)) fail(`检查 ${tag} 失败：${ins.stderr}`);
-      const absent = await run('docker', ['image', 'inspect', tag]);
+      const absent = await dk(['image', 'inspect', tag]);
       assert(absent.code !== 0 && /No such image|No such object/i.test(absent.stderr), `精确 tag 已不存在：${tag}`);
     } catch (e) {
       errors.push(e);
@@ -748,40 +342,21 @@ async function cleanup() {
   let imgErr: unknown;
   const keep = !EXEC && process.env.E2E_CHANNEL_KEEP === '1';
   sseAbort?.abort();
-  if (EXEC) await stopChild(browserProc, '本轮浏览器 E2E', true);
-  await stopChild(workerProc, EXEC ? '本轮 worker/构建' : 'worker', EXEC);
-  await stopChild(apiProc, 'api');
-  await stopChild(wrenProc, 'wren runtime');
-  if (workerProc?.pid !== undefined) {
-    const listed = await run('docker', [
-      'ps',
-      '-a',
-      '--format',
-      '{{.Names}}',
-      '--filter',
-      `name=agentport-${workerProc.pid}-`,
-    ]).catch(() => ({ stdout: '' }));
-    for (const name of listed.stdout.split('\n').filter(Boolean))
-      await run('docker', ['rm', '-f', name]).catch(() => undefined);
+  const stop = (p: stack.ChildProc | undefined, label: string, group = false) =>
+    stack.stopChild(p, { graceMs: 20_000, group, label });
+  if (EXEC) await stop(browserProc, '本轮浏览器 E2E', true);
+  await stop(workerSvc?.proc, 'worker', EXEC);
+  await Promise.all([stop(apiSvc?.proc, 'api'), stop(wrenSvc?.proc, 'wren')]);
+  if (workerSvc?.proc.pid !== undefined) {
+    const flt = `name=agentport-${workerSvc.proc.pid}-`;
+    const listed = await dk(['ps', '-a', '--format', '{{.Names}}', '--filter', flt]).catch(() => ({ stdout: '' }));
+    for (const name of listed.stdout.split('\n').filter(Boolean)) await dk(['rm', '-f', name]).catch(() => undefined);
   }
-  if (EXEC) {
-    try {
-      await cleanupExecImages();
-    } catch (e) {
-      imgErr = e;
-    }
-  }
-  await fake?.close().catch(() => undefined);
-  await client?.close().catch(() => undefined);
-  if (keep) {
-    if (db) console.error(`保留临时库：${db.name}`);
-    if (redis) console.error(`保留临时 Redis：${redis.name} (${redis.url})`);
-  } else {
-    await db?.close().catch(() => undefined);
-    await e2eInfra.stopRedisContainer(redis).catch(() => undefined);
-  }
+  if (EXEC) await cleanupExecImages().catch((e) => (imgErr = e));
+  await Promise.allSettled([fake?.close(), client?.close()]);
+  if (keep) console.error(`保留临时资源：db=${db?.name ?? '-'} redis=${redis?.name ?? '-'}`);
+  else await Promise.allSettled([db?.close(), e2eInfra.stopRedisContainer(redis)]);
   if (runRoot && !keep && !imgErr) await rm(runRoot, { recursive: true, force: true }).catch(() => undefined);
-  else if (runRoot) console.error(`保留临时目录：${runRoot}`);
   if (EXEC) await rm(execOutDir, { recursive: true, force: true });
   if (imgErr) throw imgErr;
 }
@@ -796,111 +371,100 @@ const redact = (t: string) =>
     .replace(/\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 <redacted>')
     .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '<redacted-key>');
 
-async function printFailureDiagnostics() {
-  console.log('\n========== 失败现场诊断（清理前） ==========');
-  if (db) console.log(`临时库：${db.name}`);
-  if (redis) console.log(`临时 Redis 容器：${redis.name}`);
+async function printDiagnostics() {
+  console.log(`\n========== 失败现场诊断 ==========\ndb=${db?.name ?? '-'} redis=${redis?.name ?? '-'}`);
   if (fake) {
-    console.log(`\n[假模型请求] /v1/messages ${fake.messageRequests.length} 条，全部 ${fake.requests.length} 条`);
-    for (const r of fake.messageRequests.slice(-50)) {
-      console.log(
-        `  ${new Date(r.at).toISOString()} ${r.path} prompt=${JSON.stringify(sum(r.prompt))} reply=${JSON.stringify(sum(r.reply))}`,
-      );
-    }
+    console.log(`[假模型] ${fake.messageRequests.length}/${fake.requests.length}`);
+    for (const r of fake.messageRequests.slice(-50))
+      console.log(`  ${r.path} p=${JSON.stringify(sum(r.prompt))} r=${JSON.stringify(sum(r.reply))}`);
   }
   if (client) {
-    for (const [label, q] of [
+    const qs: [string, string][] = [
       [
         'agent_runs',
         'select id, status, trigger, conversation_id, agent_id, channel_id, error from agent_runs order by created_at asc',
       ],
       ['channel_messages', 'select seq, kind, run_id, body from channel_messages order by seq asc limit 50'],
       ['messages', 'select conversation_id, role, run_id, content from messages order by created_at asc limit 50'],
-    ] as const) {
-      try {
-        const rows = await client.unsafe<Rec[]>(q);
-        console.log(`\n[${label}] ${rows.length} 行`);
-        for (const r of rows) console.log(`  ${sum(r, 240)}`);
-      } catch (e) {
-        console.log(`  [${label} 诊断失败] ${redact(String(e))}`);
-      }
-    }
+    ];
+    for (const [label, q] of qs)
+      await client.unsafe<Rec[]>(q).then(
+        (rows) => console.log(`\n[${label}] ${rows.length} 行\n${rows.map((r) => `  ${sum(r, 240)}`).join('\n')}`),
+        (e) => console.log(`  [${label} 诊断失败] ${redact(String(e))}`),
+      );
   }
-  console.log(`\n--- api 日志（尾部）---\n${redact(apiTail())}\n--- worker 日志（尾部）---\n${redact(workerTail())}`);
-  if (wrenUrl) console.log(`--- wren 日志（尾部）---\n${redact(wrenTail())}`);
-  console.log('========== 诊断结束 ==========');
+  console.log(
+    `\n--- api ---\n${redact(apiSvc?.tail(100) ?? '')}\n--- worker ---\n${redact(workerSvc?.tail(140) ?? '')}`,
+  );
+  if (wrenUrl) console.log(`--- wren ---\n${redact(wrenSvc?.tail(80) ?? '')}`);
 }
 
 async function runAssertFlow(baseUrl: string, workspacesDir: string) {
-  const fakeModel = fake ?? fail('假模型未启动');
-  const pg = client ?? fail('数据库未连接');
-  const rd = redis ?? fail('Redis 未启动');
-  logStep('HTTP 登录并创建智能体、频道、绑定');
-  const login = await fetch(`${baseUrl}/api/auth/login`, {
+  const [fakeModel, pg, rd] = [
+    fake ?? fail('假模型未启动'),
+    client ?? fail('数据库未连接'),
+    redis ?? fail('Redis 未启动'),
+  ];
+  const lOpts = {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ username: ADMIN_USER, password: ADMIN_PASS }),
-  });
-  assert(login.status === 200, `管理员登录返回 200（实际 ${login.status}）`);
+  };
+  const login = await fetch(`${baseUrl}/api/auth/login`, lOpts);
   const cookie = login.headers
     .getSetCookie()
     .map((v) => v.split(';')[0])
     .filter(Boolean)
     .join('; ');
-  assert(cookie.includes('agentport_token='), '登录返回 agentport_token cookie');
-
+  assert(login.status === 200 && cookie.includes('agentport_token='), `管理员登录 200 并返回 token（${login.status}）`);
+  const api = async (method: string, path: string, body?: unknown) => {
+    const h = { cookie, ...(body !== undefined && { 'content-type': 'application/json' }) };
+    const r = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: h,
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    });
+    return { status: r.status, json: await r.json().catch(() => null) };
+  };
   const tag = `${Date.now().toString(36)}-${crypto.getRandomValues(new Uint8Array(2)).toHex()}`;
-  const agentRes = await apiCall(baseUrl, 'POST', '/api/agents', cookie, {
+  const aIn = {
     slug: `e2e-channel-${tag}`,
     name: `E2E 频道智能体 ${tag}`,
     systemPrompt: '你是频道验证智能体。收到消息后直接回复内容。',
-  });
-  assert(agentRes.status === 201, `创建智能体返回 201（实际 ${agentRes.status}）`);
-  const agent = agentRes.json as { id: string; enabled: boolean; slug: string };
-  assert(agent.enabled === true, '智能体已启用');
-
-  const chRes = await apiCall(baseUrl, 'POST', '/api/channels', cookie, {
-    name: `E2E 频道 ${tag}`,
-  });
-  assert(chRes.status === 201, `创建频道返回 201（实际 ${chRes.status}）`);
+  };
+  const aRes = await api('POST', '/api/agents', aIn);
+  const agent = aRes.json as { id: string; enabled: boolean; slug: string };
+  assert(aRes.status === 201 && agent.enabled, `创建并启用智能体（${aRes.status}）`);
+  const chRes = await api('POST', '/api/channels', { name: `E2E 频道 ${tag}` });
   const channel = chRes.json as { id: string };
-  assert(channel.id.startsWith('chn_'), `频道 ID 使用 TypeID：${channel.id}`);
+  assert(chRes.status === 201 && channel.id.startsWith('chn_'), `创建频道 TypeID：${channel.id}`);
+  const bRes = await api('POST', `/api/channels/${channel.id}/agents`, { agentId: agent.id });
+  assert(bRes.status === 201 && (bRes.json as Rec).status === 'active', '绑定智能体 active');
 
-  const bindRes = await apiCall(baseUrl, 'POST', `/api/channels/${channel.id}/agents`, cookie, {
-    agentId: agent.id,
-  });
-  assert(bindRes.status === 201 && (bindRes.json as { status: string }).status === 'active', '绑定智能体 active');
-
-  logStep('建立频道 SSE，并等 Redis 订阅真正就绪');
   sseAbort = new AbortController();
   const stream = openEventStream(`${baseUrl}/api/channels/${channel.id}/events?after=0`, cookie, sseAbort.signal);
   await stream.ready;
-  await pollUntil(`频道 ${channel.id} Redis 订阅`, 20_000, async () => {
-    const r = await run('docker', ['exec', rd.name, 'redis-cli', '-n', redisDbOf(rd.url), 'client', 'list']);
-    return r.code === 0 && r.stdout.includes(`name=channel-events:${channel.id}`);
-  });
+  const redisDb = new URL(rd.url).pathname.replace('/', '') || '0';
+  await poll(`频道 ${channel.id} Redis 订阅`, 20_000, () =>
+    dk(['exec', rd.name, 'redis-cli', '-n', redisDb, 'client', 'list']).then(
+      (r) => r.code === 0 && r.stdout.includes(`name=channel-events:${channel.id}`),
+    ),
+  );
 
   const sendTurn = async (label: string, body: string, excludeRunId?: string) => {
-    logStep(label);
-    const post = await apiCall(baseUrl, 'POST', `/api/channels/${channel.id}/messages`, cookie, {
-      body,
-      mentions: [agent.id],
-    });
+    const post = await api('POST', `/api/channels/${channel.id}/messages`, { body, mentions: [agent.id] });
     assert(post.status === 201, `${label}发送返回 201`);
     const human = post.json as { id: string; seq: number; kind: string };
-    const started = await stream.waitFor(
-      `${label} run.started`,
-      (e) => e.type === 'run.started' && e.agentId === agent.id && e.runId !== excludeRunId,
-    );
+    const isStart = (e: Ev) => e.type === 'run.started' && e.agentId === agent.id && e.runId !== excludeRunId;
+    const started = await stream.waitFor(`${label} run.started`, isStart);
     assert(started.runId !== undefined, `SSE 收到 run.started（${started.runId}）`);
-    const reply = await pollUntil(`${label}假模型请求`, 60_000, async () =>
-      fakeModel.messageRequests.find((r) => chCurBody(r.prompt) === body),
+    const reply = await poll(`${label}假模型请求`, 60_000, async () =>
+      fakeModel.messageRequests.find((r) => chBody(r.prompt) === body),
     );
-    const agentEv = await stream.waitFor(
-      `${label} message.created`,
-      (e) => e.type === 'message.created' && e.message?.kind === 'agent' && e.message?.runId === started.runId,
-    );
-    assert(agentEv.message?.body === reply.reply, `SSE agent 消息正文一致`);
+    const isMsg = (e: Ev) =>
+      e.type === 'message.created' && e.message?.kind === 'agent' && e.message?.runId === started.runId;
+    const aEv = await stream.waitFor(`${label} message.created`, isMsg);
+    assert(aEv.message?.body === reply.reply, 'SSE agent 消息正文一致');
     const fin = await stream.waitFor(
       `${label} run.finished`,
       (e) => e.type === 'run.finished' && e.runId === started.runId,
@@ -909,368 +473,250 @@ async function runAssertFlow(baseUrl: string, workspacesDir: string) {
     return { human, runId: started.runId, reply };
   };
 
-  const body1 = `E2E 第一条频道消息 ${tag}`;
+  const [body1, body2] = [`E2E 第一条频道消息 ${tag}`, `E2E 第二条频道消息 ${tag}`];
   const t1 = await sendTurn('第一次 @ 智能体', body1);
   assert(t1.human.kind === 'human', '第一条消息 kind=human');
-
-  logStep('第一次 run 的记忆边界：容器只读挂载与提示词同源');
-  const [sb1] = await pg.unsafe<{ sandbox_id: string | null; conversation_id: string }[]>(
-    'select sandbox_id, conversation_id from agent_runs where id = $1',
-    [t1.runId],
+  const [sb1] = await pg.unsafe<Rec[]>('select sandbox_id, conversation_id from agent_runs where id = $1', [t1.runId]);
+  assert(
+    typeof sb1?.sandbox_id === 'string' && sb1.sandbox_id.length > 0,
+    `记录 sandbox_id：${String(sb1?.sandbox_id)}`,
   );
-  assert(Boolean(sb1?.sandbox_id), `记录 sandbox_id：${sb1?.sandbox_id}`);
-  const mounts = await run('docker', ['inspect', '--format', '{{json .Mounts}}', sb1?.sandbox_id ?? '']);
-  assert(mounts.code === 0, 'docker inspect 读取挂载');
-  const memMount = (JSON.parse(mounts.stdout) as { Destination: string; RW: boolean }[]).find(
-    (m) => m.Destination === '/mnt/agent-memory',
+  const mounts = await dk(['inspect', '--format', '{{json .Mounts}}', String(sb1.sandbox_id)]);
+  const mList = mounts.code === 0 ? (JSON.parse(mounts.stdout) as { Destination: string; RW: boolean }[]) : [];
+  assert(
+    mList.some((m) => m.Destination === '/mnt/agent-memory' && !m.RW),
+    '/mnt/agent-memory 只读',
   );
-  assert(memMount !== undefined && memMount.RW === false, '/mnt/agent-memory 只读');
-  const claudeMd = await Bun.file(
-    join(workspacesDir, agent.slug, 'session-sandboxes', sb1?.conversation_id ?? '', 'workspace', 'CLAUDE.md'),
-  ).text();
+  const mdPath = join(
+    workspacesDir,
+    agent.slug,
+    'session-sandboxes',
+    String(sb1.conversation_id),
+    'workspace/CLAUDE.md',
+  );
+  const claudeMd = await Bun.file(mdPath).text();
   assert(
     claudeMd.includes('该目录本轮只读') && !claudeMd.includes('主会话可用 `Read`、`Write`、`Edit` 访问'),
     'CLAUDE.md 只读文案正确',
   );
 
-  const body2 = `E2E 第二条频道消息 ${tag}`;
   const t2 = await sendTurn('第二次 @ 同一智能体，验证 lane 复用', body2, t1.runId);
-
-  logStep('数据库与 HTTP 断言');
-  const runs = await pg.unsafe<
-    {
-      id: string;
-      conversation_id: string;
-      agent_id: string;
-      status: string;
-      trigger: string;
-      channel_id: string | null;
-      channel_trigger_message_id: string | null;
-      initiated_by: string | null;
-    }[]
-  >(
-    'select id, conversation_id, agent_id, status, trigger, channel_id, channel_trigger_message_id, initiated_by from agent_runs where channel_id = $1 order by created_at asc',
-    [channel.id],
-  );
+  const qRuns =
+    'select id, conversation_id, agent_id, status, trigger, channel_id, channel_trigger_message_id, initiated_by from agent_runs where channel_id = $1 order by created_at asc';
+  const [runs, convs, bindRow, hist] = await Promise.all([
+    pg.unsafe<Rec[]>(qRuns, [channel.id]),
+    pg.unsafe<Rec[]>('select id from conversations where channel_id = $1 and agent_id = $2', [channel.id, agent.id]),
+    pg.unsafe<Rec[]>('select conversation_id from channel_agent_bindings where channel_id = $1 and agent_id = $2', [
+      channel.id,
+      agent.id,
+    ]),
+    api('GET', `/api/channels/${channel.id}/messages?limit=100`),
+  ]);
   const [r1, r2] = runs;
+  const rChecks = [
+    Boolean(r1 && r2 && runs.length === 2),
+    r1?.trigger === 'channel' && r1.channel_id === channel.id && r1.agent_id === agent.id,
+    r1?.conversation_id === r2?.conversation_id && r1?.initiated_by === 'bootstrap-admin',
+    r1?.channel_trigger_message_id === t1.human.id && r2?.channel_trigger_message_id === t2.human.id,
+    r1?.status === 'succeeded' && r2?.status === 'succeeded',
+  ];
+  assert(rChecks.every(Boolean), '两条 run 字段与 lane 复用均正确');
+  const laneOk =
+    convs.length === 1 && convs[0]?.id === r1?.conversation_id && bindRow[0]?.conversation_id === r1?.conversation_id;
+  assert(laneOk, 'conversations 与绑定指向同一 lane');
+  const aMsgs = (hist.json as Rec[]).filter((m) => m.kind === 'agent');
+  const [m0, m1] = aMsgs;
+  const mChecks = [
+    hist.status === 200 && Boolean(m0 && m1 && aMsgs.length === 2),
+    m0?.body === t1.reply.reply && m1?.body === t2.reply.reply && m0?.agentId === agent.id,
+    m0?.runId === r1?.id && m1?.runId === r2?.id,
+    Number(m0?.seq) > t1.human.seq && Number(m1?.seq) > t2.human.seq,
+    m0?.sourceMessageId !== null && m1?.sourceMessageId !== null,
+  ];
+  assert(mChecks.every(Boolean), '频道时间线 agent 回复完整正确');
+  const mainReqs = fakeModel.messageRequests.filter((r) => [body1, body2].includes(chBody(r.prompt)));
+  const r2P = mainReqs[1]?.prompt ?? '';
+  const reqOk = mainReqs.length === 2 && chBody(mainReqs[0]?.prompt ?? '') === body1 && chBody(r2P) === body2;
   assert(
-    runs.length === 2 &&
-      r1 &&
-      r2 &&
-      r1.trigger === 'channel' &&
-      r1.channel_id === channel.id &&
-      r1.agent_id === agent.id &&
-      r1.conversation_id === r2.conversation_id &&
-      r1.initiated_by === 'bootstrap-admin' &&
-      r1.channel_trigger_message_id === t1.human.id &&
-      r2.channel_trigger_message_id === t2.human.id &&
-      r1.status === 'succeeded' &&
-      r2.status === 'succeeded',
-    '两条 run 字段与 lane 复用均正确',
-  );
-  const convs = await pg.unsafe<{ id: string }[]>(
-    'select id from conversations where channel_id = $1 and agent_id = $2',
-    [channel.id, agent.id],
-  );
-  assert(convs.length === 1 && convs[0]?.id === r1.conversation_id, 'conversations 只有一条 lane 且一致');
-  const bindRow = await pg.unsafe<{ conversation_id: string | null }[]>(
-    'select conversation_id from channel_agent_bindings where channel_id = $1 and agent_id = $2',
-    [channel.id, agent.id],
-  );
-  assert(bindRow[0]?.conversation_id === r1.conversation_id, '绑定指向同一 lane');
-
-  const hist = await apiCall(baseUrl, 'GET', `/api/channels/${channel.id}/messages?limit=100`, cookie);
-  assert(hist.status === 200, '读取频道时间线返回 200');
-  const aMsgs = (
-    hist.json as {
-      seq: number;
-      kind: string;
-      body: string;
-      agentId: string | null;
-      runId: string | null;
-      sourceMessageId: string | null;
-    }[]
-  ).filter((m) => m.kind === 'agent');
-  assert(
-    aMsgs.length === 2 &&
-      aMsgs[0]?.body === t1.reply.reply &&
-      aMsgs[1]?.body === t2.reply.reply &&
-      aMsgs[0]?.agentId === agent.id &&
-      aMsgs[0]?.runId === r1.id &&
-      aMsgs[1]?.runId === r2.id &&
-      aMsgs[0].seq > t1.human.seq &&
-      aMsgs[1].seq > t2.human.seq &&
-      aMsgs.every((m) => m.sourceMessageId !== null),
-    '频道时间线 agent 回复完整正确',
-  );
-  const mainReqs = fakeModel.messageRequests.filter((r) => [body1, body2].includes(chCurBody(r.prompt)));
-  assert(
-    mainReqs.length === 2 &&
-      chCurBody(mainReqs[0]?.prompt ?? '') === body1 &&
-      chCurBody(mainReqs[1]?.prompt ?? '') === body2 &&
-      mainReqs[1]?.prompt.startsWith('【频道上下文】') &&
-      mainReqs[1]?.prompt.includes(t1.reply.reply),
+    reqOk && r2P.startsWith('【频道上下文】') && r2P.includes(t1.reply.reply),
     '假模型收到两条频道主请求且带上下文',
   );
-  const badPaths = [
-    ...new Set(
-      fakeModel.requests
-        .map((r) => r.path)
-        .filter((p) => !['/v1/messages', '/v1/messages/count_tokens', '/v1/models'].includes(p)),
-    ),
-  ];
-  assert(badPaths.length === 0, `模型代理只转发允许的路径`);
+  const allow = ['/v1/messages', '/v1/messages/count_tokens', '/v1/models'];
+  assert(
+    fakeModel.requests.every((r) => allow.includes(r.path)),
+    '模型代理只转发允许的路径',
+  );
   console.log(
-    `\n========== 频道模式端到端结果 ==========\nrun1=${r1.id} run2=${r2.id} conv=${r1.conversation_id} 耗时=${((Date.now() - startedAt) / 1000).toFixed(1)}s\n全部断言通过`,
+    `\nrun1=${String(r1?.id)} run2=${String(r2?.id)} conv=${String(r1?.conversation_id)} 耗时=${((Date.now() - startedAt) / 1000).toFixed(1)}s 全部断言通过`,
   );
 }
 
 async function main() {
-  loadTestEnv(REPO);
+  loadTestEnv(stack.REPO);
   const adminDbUrl = process.env.DATABASE_URL;
   assert(adminDbUrl, '找到 .env 的 DATABASE_URL');
-  logStep('检查 Docker 与沙盒镜像');
-  const docker = await run('docker', ['version', '--format', '{{.Server.Version}}'], {
-    timeoutMs: 15_000,
-  });
-  if (docker.code !== 0) fail(`Docker 不可用：${docker.stderr.trim()}`);
-  info(`Docker ${docker.stdout.trim()}`);
-
+  const dv = await dk(['version', '--format', '{{.Server.Version}}'], 15_000);
+  if (dv.code !== 0) fail(`Docker 不可用：${dv.stderr.trim()}`);
   let imageId: string | null = null;
   if (!SUITE) {
-    const reqEntry = 'dist/session-supervisor.js';
-    const inspectImg = async () => {
-      const r = await run('docker', ['image', 'inspect', IMAGE, '--format', '{{.Id}}'], {
-        timeoutMs: 15_000,
-      });
-      return r.code === 0 ? r.stdout.trim() : null;
-    };
+    const inspectImg = () =>
+      dk(['image', 'inspect', IMAGE, '--format', '{{.Id}}'], 15_000).then((r) =>
+        r.code === 0 ? r.stdout.trim() : null,
+      );
     const probeImg = async () =>
       (await inspectImg()) !== null &&
-      (
-        await run('docker', ['run', '--rm', '--entrypoint', 'ls', IMAGE, reqEntry], {
-          timeoutMs: 30_000,
-        })
-      ).code === 0;
+      (await dk(['run', '--rm', '--entrypoint', 'ls', IMAGE, 'dist/session-supervisor.js'], 30_000)).code === 0;
     const ready = await probeImg();
-    if (EXEC && (!ready || process.env.E2E_CHANNEL_REBUILD_IMAGE === '1'))
-      fail('execution 模式要求已构建的沙盒基座，不允许覆盖已有 tag');
-    if (!ready || process.env.E2E_CHANNEL_REBUILD_IMAGE === '1') {
-      const built = await run('docker', ['build', '--target', 'sandbox', '-t', IMAGE, '.'], {
-        timeoutMs: 900_000,
-      });
+    const rebuild = process.env.E2E_CHANNEL_REBUILD_IMAGE === '1';
+    if (EXEC && (!ready || rebuild)) fail('execution 模式要求已构建的沙盒基座，不允许覆盖已有 tag');
+    if (!ready || rebuild) {
+      const built = await dk(['build', '--target', 'sandbox', '-t', IMAGE, '.'], 900_000);
       if (built.code !== 0) fail(`构建 ${IMAGE} 失败：${built.stderr.trim().slice(-2000)}`);
     }
     imageId = await inspectImg();
     assert(imageId !== null && (await probeImg()), `沙盒镜像可用：${IMAGE}`);
     if (EXEC) {
       IMAGE = `agentport/e2e-${crypto.getRandomValues(new Uint8Array(12)).toHex()}:base`;
-      const tagged = await run('docker', ['tag', imageId, IMAGE]);
+      const tagged = await dk(['tag', imageId, IMAGE]);
       if (tagged.code !== 0) fail(tagged.stderr);
-      execTags.add(IMAGE);
-      execTags.add(`${IMAGE.slice(0, IMAGE.lastIndexOf(':'))}:runtime-base-${imageId.slice(7, 19)}`);
+      execTags.add(IMAGE).add(`${IMAGE.slice(0, IMAGE.lastIndexOf(':'))}:runtime-base-${imageId.slice(7, 19)}`);
     }
   }
 
-  logStep('启动隔离 PostgreSQL 与临时 Redis');
-  const isoDb = await e2eInfra.createIsolatedDatabase('e2e_channel', adminDbUrl);
-  if (!isoDb) fail('PostgreSQL 不可用：无法创建临时库');
-  db = isoDb;
-  const isoRedis = await e2eInfra.startRedisContainer();
-  if (!isoRedis) fail('Redis 不可用：无法创建临时容器');
-  redis = isoRedis;
-  client = createDb(isoDb.url).client;
-
+  const infra = await stack.startIsolatedInfra('e2e_channel', adminDbUrl);
+  [db, redis, client] = [infra.db, infra.redis, createDb(infra.db.url).client];
   if (NEED_FAKE) {
-    if (EXEC) FAKE_PORT = await freePort();
-    fake = await startFakeAnthropic(FAKE_PORT);
+    if (EXEC) FAKE_PORT = await stack.freePort();
+    fake = startFakeAnthropic(FAKE_PORT);
   }
-
   runRoot = await realpath(await mkdtemp(join(tmpdir(), 'agentport-e2e-channel-')));
-  const workspacesDir = join(runRoot, 'workspaces');
-  const knowledgeDir = join(runRoot, 'knowledge');
-  await mkdir(workspacesDir, { recursive: true });
-  await mkdir(knowledgeDir, { recursive: true });
+  const [workspacesDir, knowledgeDir] = [join(runRoot, 'workspaces'), join(runRoot, 'knowledge')];
+  await Promise.all([mkdir(workspacesDir, { recursive: true }), mkdir(knowledgeDir, { recursive: true })]);
   const wrenPy = EXEC ? (process.env.E2E_WREN_RUNTIME_PYTHON ?? process.env.WREN_RUNTIME_TEST_PYTHON) : undefined;
-  if (wrenPy) wrenUrl = await startWrenRuntime(wrenPy);
-
-  if (MODE !== 'assert') {
-    const built = await run('bun', ['run', '--filter', '@agentport/web', 'build'], {
-      timeoutMs: 600_000,
+  if (wrenPy) {
+    duckdbDir = join(runRoot, 'wren/db');
+    await mkdir(duckdbDir, { recursive: true });
+    const seed = join(runRoot, 'wren/seed.py');
+    const seedPy = `import duckdb, sys\nc = duckdb.connect(sys.argv[1])\nc.execute("create table employees (id integer, name varchar, department varchar, salary integer, region varchar, bonus integer)")\nc.execute("insert into employees values (1,'Alice','HR',90000,'north',5000),(2,'Bob','HR',80000,'south',4000),(3,'Carol','Sales',70000,'north',3000),(4,'Dave','Sales',60000,'south',2000),(5,'Eve','Sales',95000,'north',1000)")\nc.close()\n`;
+    await Bun.write(seed, seedPy);
+    const seeded = await run(wrenPy, [seed, join(duckdbDir, 'warehouse.duckdb')]);
+    if (seeded.code !== 0) fail(`DuckDB 样例库初始化失败：${seeded.stderr.trim().slice(-2000)}`);
+    const port = await stack.freePort();
+    wrenUrl = `http://127.0.0.1:${port}`;
+    const wEnv = stack.baseEnv({ PORT: String(port), WREN_RUNTIME_HOST: '127.0.0.1' });
+    const wOpt = { cmd: wrenPy, args: [join(stack.REPO, 'infra/wren-runtime/app.py')], cwd: stack.REPO, env: wEnv };
+    wrenSvc = await stack.startProc({
+      ...wOpt,
+      label: 'Wren /health',
+      ready: () => stack.httpOk(`${wrenUrl}/health`),
+      signal: sig(),
     });
+  }
+  if (MODE !== 'assert') {
+    const built = await run('bun', ['run', '--filter', '@agentport/web', 'build'], 600_000);
     if (built.code !== 0 || !existsSync(join(WEB_DIST, 'index.html')))
       fail(`构建 web 失败：${built.stderr.trim().slice(-2000)}`);
   }
 
-  const apiPort = MODE === 'assert' || EXEC ? await freePort() : UI_PORT;
-  const modelProxyPort = await freePort();
-  const baseUrl = `http://127.0.0.1:${apiPort}`;
-  const appSecret = randSecret();
-  const baseEnv: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH ?? '',
-    HOME: process.env.HOME ?? '',
-    TMPDIR: process.env.TMPDIR ?? tmpdir(),
-    LANG: process.env.LANG ?? 'C.UTF-8',
-    WEBHOOK_PRIVATE_HOST_ALLOWLIST: '127.0.0.1',
-    ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}),
-    ...(process.env.DOCKER_CONFIG ? { DOCKER_CONFIG: process.env.DOCKER_CONFIG } : {}),
-  };
-
-  logStep('启动 api 子进程');
-  apiProc = spawnPiped('bun', [join(REPO, 'packages/api/src/index.ts')], join(REPO, 'packages/api'), {
-    ...baseEnv,
-    NODE_ENV: 'development',
-    LOG_LEVEL: 'info',
-    PORT: String(apiPort),
-    SELF_URL: baseUrl,
-    DATABASE_URL: isoDb.url,
-    REDIS_URL: isoRedis.url,
-    APP_SECRET_KEY: appSecret,
-    JWT_SECRET: randSecret(),
-    ADMIN_USER,
-    ADMIN_PASSWORD: ADMIN_PASS,
-    RATE_LIMIT_DISABLED: '1',
-    CORS_ORIGINS: baseUrl,
-    WORKSPACES_DIR: workspacesDir,
-    KNOWLEDGE_DIR: knowledgeDir,
-    SANDBOX_IMAGE: IMAGE,
-    WEB_DIST,
-    ...(NEED_FAKE ? { ANTHROPIC_BASE_URL: `http://127.0.0.1:${FAKE_PORT}` } : {}),
-    ...(wrenUrl ? { WREN_RUNTIME_URL: wrenUrl } : {}),
-  });
-  const apiCap = captureOutput(apiProc);
-  apiTail = () => apiCap.tail(100);
-  await waitReady(apiProc, 'API /health/ready', 60_000, apiTail, () =>
-    fetch(`${baseUrl}/health/ready`).then(
-      (r) => r.status === 200,
-      () => false,
-    ),
-  );
-  info(`api ready：${baseUrl}`);
+  const fakeUrl = `http://127.0.0.1:${FAKE_PORT}`;
+  const [dbUrl, redisUrl] = [infra.db.url, infra.redis.url];
+  const apiPort = MODE === 'assert' || EXEC ? await stack.freePort() : UI_PORT;
+  const [modelProxyPort, appSecret] = [await stack.freePort(), stack.randSecret()];
+  const shEnv: NodeJS.ProcessEnv = { WEBHOOK_PRIVATE_HOST_ALLOWLIST: '127.0.0.1', SANDBOX_IMAGE: IMAGE };
+  if (wrenUrl) shEnv.WREN_RUNTIME_URL = wrenUrl;
+  const baseSvc = { dbUrl, redisUrl, appSecret, workspacesDir, knowledgeDir, signal: sig() };
+  const aExtra = { ...shEnv, WEB_DIST, ...(NEED_FAKE && { ANTHROPIC_BASE_URL: fakeUrl }) };
+  const apiOpts = { ...baseSvc, port: apiPort, adminUser: ADMIN_USER, adminPassword: ADMIN_PASS, extraEnv: aExtra };
+  apiSvc = await stack.startApi(apiOpts);
+  const baseUrl = apiSvc.url;
 
   if (!SUITE || WITH_WORKER) {
-    logStep('启动 worker 子进程');
-    workerProc = spawnPiped(
-      'bun',
-      [join(REPO, 'packages/worker/src/index.ts')],
-      join(REPO, 'packages/worker'),
-      {
-        ...baseEnv,
-        NODE_ENV: 'development',
-        LOG_LEVEL: 'info',
-        DATABASE_URL: isoDb.url,
-        REDIS_URL: isoRedis.url,
-        APP_SECRET_KEY: appSecret,
-        MODEL_PROXY_PORT: String(modelProxyPort),
-        WORKSPACES_DIR: workspacesDir,
-        HOST_WORKSPACES_DIR: workspacesDir,
-        KNOWLEDGE_DIR: knowledgeDir,
-        SANDBOX_IMAGE: IMAGE,
-        SANDBOX_API_URL: `http://host.docker.internal:${apiPort}`,
-        SANDBOX_EGRESS: 'open',
-        SANDBOX_MAX_ACTIVE: '2',
-        SANDBOX_IDLE_TIMEOUT_MS: '30000',
-        SCHEDULE_RECONCILE_MS: '1000',
-        AGENT_MAX_CONCURRENT: '1',
-        AGENT_TIMEOUT_MS: '120000',
-        ...(wrenUrl ? { WREN_RUNTIME_URL: wrenUrl } : {}),
-        ANTHROPIC_BASE_URL: REAL_MODEL ? (process.env.ANTHROPIC_BASE_URL ?? '') : `http://127.0.0.1:${FAKE_PORT}`,
-        ANTHROPIC_AUTH_TOKEN: REAL_MODEL ? (process.env.ANTHROPIC_AUTH_TOKEN ?? '') : 'e2e-channel-fake-token',
-        ANTHROPIC_API_KEY: REAL_MODEL ? (process.env.ANTHROPIC_API_KEY ?? '') : '',
-      },
-      EXEC,
-    );
-    const wCap = captureOutput(workerProc);
-    workerTail = () => wCap.tail(140);
-    await waitReady(workerProc, 'worker started', 120_000, workerTail, async () =>
-      wCap.all().includes('worker started'),
-    );
-    const defEnv = await pollUntil(
+    const w1 = { ...shEnv, SANDBOX_MAX_ACTIVE: '2', SANDBOX_IDLE_TIMEOUT_MS: '30000' };
+    const w2 = {
+      SCHEDULE_RECONCILE_MS: '1000',
+      AGENT_TIMEOUT_MS: '120000',
+      ANTHROPIC_BASE_URL: REAL_MODEL ? (process.env.ANTHROPIC_BASE_URL ?? '') : fakeUrl,
+      ANTHROPIC_AUTH_TOKEN: REAL_MODEL ? (process.env.ANTHROPIC_AUTH_TOKEN ?? '') : 'e2e-channel-fake-token',
+      ANTHROPIC_API_KEY: REAL_MODEL ? (process.env.ANTHROPIC_API_KEY ?? '') : '',
+    };
+    const sbUrl = `http://host.docker.internal:${apiPort}`;
+    const wOpts = { ...baseSvc, modelProxyPort, sandboxApiUrl: sbUrl, detached: EXEC, readyTimeoutMs: 120_000 };
+    workerSvc = await stack.startWorker({ ...wOpts, extraEnv: { ...w1, ...w2 } });
+    const defSql =
+      'select v.image_id from runtime_environments e join runtime_environment_versions v on v.id = e.online_version_id where e.is_default = true limit 1';
+    const defEnv = await poll(
       '默认运行环境登记',
       30_000,
-      async () =>
-        (
-          await client?.unsafe<{ image_id: string }[]>(
-            'select v.image_id from runtime_environments e join runtime_environment_versions v on v.id = e.online_version_id where e.is_default = true limit 1',
-          )
-        )?.[0] ?? null,
+      async () => (await client?.unsafe<{ image_id: string }[]>(defSql))?.[0] ?? null,
     );
-    if (!SUITE) assert(defEnv.image_id === imageId, `默认运行环境使用本次沙盒镜像`);
+    if (!SUITE) assert(defEnv.image_id === imageId, '默认运行环境使用本次沙盒镜像');
   }
 
+  const contractPath = join(runRoot, 'execution-contract.json');
   if (EXEC) {
-    const wPid = workerProc?.pid ?? fail('worker 未启动');
-    const rdId = await run('docker', ['inspect', '--format', '{{.Id}}', isoRedis.name]);
+    const workerPid = workerSvc?.proc.pid ?? fail('worker 未启动');
+    const rdId = await dk(['inspect', '--format', '{{.Id}}', infra.redis.name]);
     if (rdId.code !== 0) fail(rdId.stderr);
-    execContract = es.parseExecutionContract({
-      kind: 'e2e-channel-execution',
-      appUrl: baseUrl,
-      databaseUrl: isoDb.url,
-      databaseName: isoDb.name,
-      redisUrl: isoRedis.url,
-      redisContainerId: rdId.stdout.trim(),
-      fakeModelUrl: `http://127.0.0.1:${FAKE_PORT}`,
-      sandboxImage: IMAGE,
-      ownerPid: process.pid,
-      workerPid: wPid,
-      token: execToken,
-      ...(wrenUrl ? { wrenRuntimeUrl: wrenUrl } : {}),
-      ...(duckdbDir ? { duckdbDir } : {}),
-    });
-    await writeFile(join(runRoot, 'execution-contract.json'), JSON.stringify(execContract), {
-      flag: 'wx',
-      mode: 0o600,
-    });
+    const c1 = { kind: 'e2e-channel-execution', appUrl: baseUrl, databaseUrl: dbUrl, databaseName: infra.db.name };
+    const c2 = { redisUrl, redisContainerId: rdId.stdout.trim(), fakeModelUrl: fakeUrl, sandboxImage: IMAGE };
+    const c3 = { ownerPid: process.pid, workerPid, token: execToken, ...(wrenUrl && { wrenRuntimeUrl: wrenUrl }) };
+    execContract = es.parseExecutionContract({ ...c1, ...c2, ...c3, ...(duckdbDir && { duckdbDir }) });
+    await writeFile(contractPath, JSON.stringify(execContract), { flag: 'wx', mode: 0o600 });
   }
 
-  if (MODE !== 'assert') {
-    const env: Record<string, string> = {
-      E2E_APP_URL: baseUrl,
-      E2E_DATABASE_URL: isoDb.url,
-      E2E_REDIS_URL: isoRedis.url,
-      E2E_ADMIN_USER: ADMIN_USER,
-      E2E_ADMIN_PASSWORD: ADMIN_PASS,
-      ...(EXEC ? { E2E_EXECUTION_CONTRACT: join(runRoot, 'execution-contract.json') } : {}),
-      ...(NEED_FAKE ? { E2E_FAKE_MODEL_URL: `http://127.0.0.1:${FAKE_PORT}` } : {}),
-      ...(SUITE && !WITH_WORKER ? { E2E_WORKER_PAUSED: '1' } : {}),
-    };
-    console.log('\n========== 浏览器 E2E 栈已就绪 ==========');
-    for (const [k, v] of Object.entries(env)) console.log(`export ${k}=${shQuote(v)}`);
-    console.log(`栈地址：${baseUrl}\n==========================================`);
-    if (MODE === 'stack') {
-      console.log('栈常驻中；按 Ctrl-C 结束并清理。');
-      await new Promise<void>((res) => {
-        const s = () => {
-          process.off('SIGINT', s);
-          process.off('SIGTERM', s);
-          res();
-        };
-        process.once('SIGINT', s);
-        process.once('SIGTERM', s);
-      });
-      return;
-    }
-    const code = await runBrowserE2e(env);
-    if (code !== 0) {
-      browserExitCode = code;
-      console.error(`浏览器 E2E 失败（exit ${code}）`);
-      process.exitCode = code;
-    }
-    return;
+  if (MODE === 'assert') return runAssertFlow(baseUrl, workspacesDir);
+  const e1 = { E2E_APP_URL: baseUrl, E2E_DATABASE_URL: dbUrl, E2E_REDIS_URL: redisUrl };
+  const e2 = { E2E_ADMIN_USER: ADMIN_USER, E2E_ADMIN_PASSWORD: ADMIN_PASS };
+  const e3 = {
+    ...(EXEC && { E2E_EXECUTION_CONTRACT: contractPath }),
+    ...(NEED_FAKE && { E2E_FAKE_MODEL_URL: fakeUrl }),
+  };
+  const env: Record<string, string> = { ...e1, ...e2, ...e3, ...(SUITE && !WITH_WORKER && { E2E_WORKER_PAUSED: '1' }) };
+  const expText = Object.entries(env)
+    .map(([k, v]) => `export ${k}='${v.replaceAll("'", "'\\''")}'`)
+    .join('\n');
+  console.log(
+    `\n========== 浏览器 E2E 栈已就绪 ==========\n${expText}\n栈地址：${baseUrl}\n==========================================`,
+  );
+  if (MODE === 'stack') {
+    console.log('栈常驻中；按 Ctrl-C 结束并清理。');
+    return new Promise<void>((res) => {
+      const s = () => (process.off('SIGINT', s), process.off('SIGTERM', s), res());
+      process.once('SIGINT', s).once('SIGTERM', s);
+    });
   }
-
-  await runAssertFlow(baseUrl, workspacesDir);
+  execAbort.signal.throwIfAborted();
+  const cfg = EXEC ? 'e2e.execution.config.ts' : SUITE ? 'e2e.config.ts' : 'e2e.channels.config.ts';
+  const execEnv = EXEC ? { ANTHROPIC_BASE_URL: fakeUrl, ANTHROPIC_AUTH_TOKEN: execToken, ANTHROPIC_API_KEY: '' } : {};
+  const e2eBin = join(stack.REPO, 'node_modules/e2e/dist/cli/bin.js');
+  const bExtra = EXEC ? ['--output', execOutDir, '--no-cache'] : [];
+  const bArgs = ['node', e2eBin, 'run', '--config', cfg, '--reporter', 'list', ...bExtra, ...E2E_ARGS];
+  const bOpts = { cwd: stack.REPO, env: { ...process.env, ...env, ...execEnv }, detached: EXEC };
+  const child = Bun.spawn(bArgs, { ...bOpts, stdio: ['inherit', 'inherit', 'inherit'] });
+  if (EXEC) browserProc = child;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onAb = new Promise<never>((_, rej) =>
+    execAbort.signal.addEventListener('abort', () => rej(execAbort.signal.reason), { once: true }),
+  );
+  const onTo = new Promise<never>((_, rej) => {
+    timer = setTimeout(() => (child.kill('SIGKILL'), rej(new Error('浏览器 E2E 超过 30 分钟'))), 1_800_000);
+  });
+  const code = await Promise.race([child.exited, onAb, onTo]).finally(() => clearTimeout(timer));
+  if (code !== 0) {
+    browserExitCode = code;
+    console.error(`浏览器 E2E 失败（exit ${code}）`);
+    process.exitCode = code;
+  }
 }
 
 if (EXEC) {
-  const onSig = (sig: NodeJS.Signals) => {
+  const onSig = (s: NodeJS.Signals) => {
     if (execAbort.signal.aborted) return;
-    execSignalCode = sig === 'SIGINT' ? 130 : 143;
+    execSignalCode = s === 'SIGINT' ? 130 : 143;
     process.exitCode = execSignalCode;
-    execAbort.abort(new Error(`execution 收到 ${sig}`));
+    execAbort.abort(new Error(`execution 收到 ${s}`));
   };
-  process.on('SIGINT', onSig);
-  process.on('SIGTERM', onSig);
+  process.on('SIGINT', onSig).on('SIGTERM', onSig);
 }
 
 let mainError: unknown;
@@ -1280,17 +726,9 @@ try {
   mainError = e;
 } finally {
   cleaningUp = true;
-  if (!execAbort.signal.aborted && (mainError !== undefined || browserExitCode !== null)) {
-    await printFailureDiagnostics().catch((e) => console.error(`诊断出错：${String(e)}`));
-  }
-  console.log('\n==> 清理');
-  try {
-    await cleanup();
-    console.log('清理完成');
-  } catch (e) {
-    console.error(`清理失败：${String(e)}`);
-    process.exitCode = 1;
-  }
+  if (!execAbort.signal.aborted && (mainError !== undefined || browserExitCode !== null))
+    await printDiagnostics().catch((e) => console.error(`诊断出错：${String(e)}`));
+  await cleanup().catch((e) => ((process.exitCode = 1), console.error(`清理失败：${String(e)}`)));
 }
 if (mainError !== undefined) {
   console.error(`\n端到端验证失败：${mainError instanceof Error ? mainError.stack : Bun.inspect(mainError)}`);

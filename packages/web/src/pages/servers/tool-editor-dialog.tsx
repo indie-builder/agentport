@@ -2,23 +2,28 @@ import * as S from '@agentport/shared';
 import { Toolbar, ToolbarButton } from '@ui-sdk/react/toolbar';
 import * as I from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Controller } from 'react-hook-form';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { SelectField } from '../../components/form-dialog.js';
+import { DialogShell } from '../../components/dialog-shell.js';
+import { FormField, SelectField } from '../../components/form-dialog.js';
+import { RequiredMark } from '../../components/required-mark.js';
 import { SourceEditor } from '../../components/source-editor.js';
 import * as ST from '../../components/states.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import { Checkbox } from '../../components/ui/checkbox.js';
+import { Dialog } from '../../components/ui/dialog.js';
 import * as F from '../../components/ui/field.js';
+import { Input } from '../../components/ui/input.js';
+import * as Sel from '../../components/ui/select.js';
 import * as Tb from '../../components/ui/table.js';
+import { guardedOpenChange, useDialogClose, useTriggerFocus } from '../../lib/dialog-guard.js';
 import { useFormBlocker } from '../../lib/form.js';
 import * as Q from '../../lib/queries.js';
 import { validateToolInput } from '../../lib/resource-form.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
-import { APPROVAL_OPTIONS, IdField, ModalBox, SimpleSelect } from './server-dialogs.js';
+import { APPROVAL_OPTIONS } from './server-dialogs.js';
 import { ImportOpenApiDialog, TestInvokeDialog, toggleSet } from './tool-dialogs.js';
 
 const METHOD_OPTS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => ({ value: m, label: m }));
@@ -35,28 +40,6 @@ const TOOL_HEADS: [string, string?][] = [
   ['审批', 'w-28'],
 ];
 
-type ToolFormVals = {
-  name: string;
-  description: string;
-  method: S.ApiToolInput['method'];
-  pathTemplate: string;
-  inputSchema: string;
-  paramsIn: S.ApiToolInput['paramsIn'];
-  approvalMode: S.ApiToolInput['approvalMode'];
-};
-
-const BLANK_TOOL: ToolFormVals = {
-  name: '',
-  description: '',
-  method: 'GET',
-  pathTemplate: '/',
-  inputSchema: '{\n  "type": "object",\n  "properties": {}\n}',
-  paramsIn: 'query',
-  approvalMode: 'allow',
-};
-
-const toPayload = (v: ToolFormVals): S.ApiToolInput => ({ ...v, inputSchema: {} });
-
 const toolSchema = z
   .object({
     name: z.string(),
@@ -68,17 +51,24 @@ const toolSchema = z
     approvalMode: S.apiToolApprovalModeSchema,
   })
   .superRefine((v, ctx) => {
-    const res = validateToolInput(toPayload(v), v.inputSchema);
+    const res = validateToolInput({ ...v, inputSchema: {} }, v.inputSchema);
     if (!res.data)
       for (const [k, m] of Object.entries(res.errors)) ctx.addIssue({ code: 'custom', path: [k], message: m });
   });
 
-export function ToolEditorDialog(p: {
-  server: S.Server;
-  onClose: () => void;
-  getReturnFocus: () => HTMLElement | null;
-}) {
+const BLANK_TOOL: z.infer<typeof toolSchema> = {
+  name: '',
+  description: '',
+  method: 'GET',
+  pathTemplate: '/',
+  inputSchema: '{\n  "type": "object",\n  "properties": {}\n}',
+  paramsIn: 'query',
+  approvalMode: 'allow',
+};
+
+export function ToolEditorDialog(p: { server: S.Server; onClose: () => void; finalFocus: () => HTMLElement | null }) {
   const { server } = p;
+  const d = useDialogClose(p.onClose);
   const tools = Q.useTools(server.id);
   const remove = Q.useDeleteTool(server.id);
   const setEnabled = Q.useSetToolEnabled(server.id);
@@ -87,7 +77,7 @@ export function ToolEditorDialog(p: {
   const [deleting, setDeleting] = useState<S.ApiTool | null>(null);
   const [testing, setTesting] = useState<S.ApiTool | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const testTrig = useRef<HTMLElement | null>(null);
+  const testTrig = useTriggerFocus();
   const switching = useRef(false);
   const [formDirty, setFormDirty] = useState(false);
   const [formPending, setFormPending] = useState(false);
@@ -132,220 +122,234 @@ export function ToolEditorDialog(p: {
   };
 
   return (
-    <ModalBox
-      title={`工具定义「${server.name}」`}
-      description="每个上游 HTTP 端点对应一个 MCP 工具。路径里的 {param} 必须在 inputSchema.properties 中有同名属性。"
-      finalFocus={p.getReturnFocus}
-      pending={busy}
-      onClose={p.onClose}
-      onTryClose={(close) => guarded(close)}
-      className="max-w-3xl sm:max-w-3xl"
+    <Dialog
+      open={d.open}
+      onOpenChangeComplete={d.onOpenChangeComplete}
+      onOpenChange={guardedOpenChange(busy, () => guarded(d.close))}
     >
-      <div className="flex flex-col gap-5">
-        {server.kind === 'generated' && (
-          <div className="flex justify-end">
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => setImportOpen(true)}>
-              <I.Upload data-icon="inline-start" /> 导入 OpenAPI
-            </Button>
-          </div>
-        )}
-        {tools.isPending && <ST.LoadingState rows={2} />}
-        {tools.isError && <ST.ErrorState error={tools.error} onRetry={() => void tools.refetch()} />}
-        {tools.data?.length === 0 && (
-          <ST.EmptyState
-            variant="idle"
-            scale="inline"
-            icon={<I.Globe />}
-            title="尚未声明 HTTP 端点"
-            description="在下方添加第一个端点，保存后即可被专家调用。"
-          />
-        )}
-        {rows.length > 0 && (
-          <div className="flex flex-col gap-2">
-            {selectedIds.length > 0 && (
-              <Toolbar aria-label="批量操作" className="flex items-center gap-2">
-                <span className="text-sm text-muted-foreground">已选 {selectedIds.length} 个</span>
-                <ToolbarButton
-                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                  disabled={busy}
-                  aria-busy={batchRunning}
-                  onClick={() => void runBatch(true)}
-                >
-                  启用选中
-                </ToolbarButton>
-                <ToolbarButton
-                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                  disabled={busy}
-                  aria-busy={batchRunning}
-                  onClick={() => void runBatch(false)}
-                >
-                  停用选中
-                </ToolbarButton>
-                <ToolbarButton
-                  className={buttonVariants({ variant: 'ghost', size: 'sm' })}
-                  disabled={busy}
-                  onClick={() => setSelected(new Set())}
-                >
-                  清除选择
-                </ToolbarButton>
-              </Toolbar>
-            )}
-            <Tb.Table>
-              <caption className="sr-only">生成的工具定义</caption>
-              <Tb.TableHeader>
-                <Tb.TableRow>
-                  <Tb.TableHead className="w-10">
-                    <Checkbox
-                      className="size-3.5"
-                      aria-label="选择全部工具"
-                      checked={allSel}
-                      indeterminate={selectedIds.length > 0 && !allSel}
+      <DialogShell
+        title={`工具定义「${server.name}」`}
+        description="每个上游 HTTP 端点对应一个 MCP 工具。路径里的 {param} 必须在 inputSchema.properties 中有同名属性。"
+        finalFocus={p.finalFocus}
+        closeDisabled={busy}
+        className="max-w-3xl sm:max-w-3xl"
+      >
+        <div className="flex flex-col gap-5">
+          {server.kind === 'generated' && (
+            <div className="flex justify-end">
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => setImportOpen(true)}>
+                <I.Upload data-icon="inline-start" /> 导入 OpenAPI
+              </Button>
+            </div>
+          )}
+          {tools.isPending && <ST.LoadingState rows={2} />}
+          {tools.isError && <ST.ErrorState error={tools.error} onRetry={() => void tools.refetch()} />}
+          {tools.data?.length === 0 && (
+            <ST.EmptyState
+              variant="idle"
+              scale="inline"
+              icon={<I.Globe />}
+              title="尚未声明 HTTP 端点"
+              description="在下方添加第一个端点，保存后即可被专家调用。"
+            />
+          )}
+          {rows.length > 0 && (
+            <div className="flex flex-col gap-2">
+              {selectedIds.length > 0 && (
+                <Toolbar aria-label="批量操作" className="flex items-center gap-2">
+                  <span className="text-sm text-muted-foreground">已选 {selectedIds.length} 个</span>
+                  {(
+                    [
+                      ['启用选中', 'outline', true, () => void runBatch(true)],
+                      ['停用选中', 'outline', true, () => void runBatch(false)],
+                      ['清除选择', 'ghost', false, () => setSelected(new Set())],
+                    ] as const
+                  ).map(([label, variant, trackBusy, onClick]) => (
+                    <ToolbarButton
+                      key={label}
+                      className={buttonVariants({ variant, size: 'sm' })}
                       disabled={busy}
-                      onCheckedChange={(c) => setSelected(c ? new Set(rows.map((t) => t.id)) : new Set())}
-                    />
-                  </Tb.TableHead>
-                  {TOOL_HEADS.map(([h, cls]) => (
-                    <Tb.TableHead key={h} className={cls}>
-                      {h}
-                    </Tb.TableHead>
+                      aria-busy={trackBusy ? batchRunning : undefined}
+                      onClick={onClick}
+                    >
+                      {label}
+                    </ToolbarButton>
                   ))}
-                  <Tb.TableHead className="w-20">
-                    <span className="sr-only">操作</span>
-                  </Tb.TableHead>
-                </Tb.TableRow>
-              </Tb.TableHeader>
-              <Tb.TableBody>
-                {rows.map((t) => (
-                  <Tb.TableRow key={t.id} className="h-14">
-                    <Tb.TableCell>
+                </Toolbar>
+              )}
+              <Tb.Table>
+                <caption className="sr-only">生成的工具定义</caption>
+                <Tb.TableHeader>
+                  <Tb.TableRow>
+                    <Tb.TableHead className="w-10">
                       <Checkbox
                         className="size-3.5"
-                        aria-label={`选择工具 ${t.name}`}
-                        checked={selected.has(t.id)}
+                        aria-label="选择全部工具"
+                        checked={allSel}
+                        indeterminate={selectedIds.length > 0 && !allSel}
                         disabled={busy}
-                        onCheckedChange={(c) => setSelected((prev) => toggleSet(prev, t.id, c))}
+                        onCheckedChange={(c) => setSelected(c ? new Set(rows.map((t) => t.id)) : new Set())}
                       />
-                    </Tb.TableCell>
-                    <Tb.TableCell>
-                      <span className="font-mono text-xs text-fg">{t.name}</span>
-                      {t.description && (
-                        <div className="max-w-xs truncate text-2xs text-muted-foreground">{t.description}</div>
-                      )}
-                    </Tb.TableCell>
-                    <Tb.TableCell>
-                      <span className="rounded-tag bg-chip px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
-                        {t.method}
-                      </span>
-                    </Tb.TableCell>
-                    <Tb.TableCell className="font-mono text-2xs text-muted-foreground">{t.pathTemplate}</Tb.TableCell>
-                    <Tb.TableCell className="text-2xs text-muted-foreground">{t.paramsIn}</Tb.TableCell>
-                    <Tb.TableCell>
-                      <Checkbox
-                        className="size-3.5"
-                        aria-label={`启用工具 ${t.name}`}
-                        checked={t.enabled}
-                        disabled={busy}
-                        onCheckedChange={(enabled) => void setTool({ toolId: t.id, enabled })}
-                      />
-                    </Tb.TableCell>
-                    <Tb.TableCell>
-                      <SimpleSelect
-                        value={t.approvalMode}
-                        options={APPROVAL_OPTIONS}
-                        disabled={editing?.id === t.id || busy}
-                        ariaLabel={`审批策略 ${t.name}`}
-                        onChange={(v) =>
-                          void setTool({
-                            toolId: t.id,
-                            approvalMode: v as S.ApiTool['approvalMode'],
-                          })
-                        }
-                      />
-                    </Tb.TableCell>
-                    <Tb.TableCell>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`试跑工具 ${t.name}`}
-                          disabled={busy}
-                          onClick={(e) => {
-                            testTrig.current = e.currentTarget;
-                            setTesting(t);
-                          }}
-                        >
-                          <I.Play className="size-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`编辑工具 ${t.name}`}
-                          disabled={busy}
-                          onClick={() => guarded(() => setEditing(t))}
-                        >
-                          <I.Pencil className="size-3.5" />
-                        </Button>
-                        <Button
-                          variant="destructive"
-                          size="icon-sm"
-                          aria-label={`删除工具 ${t.name}`}
-                          disabled={busy}
-                          onClick={() => !busy && !switching.current && setDeleting(t)}
-                        >
-                          <I.Trash2 className="size-3.5" />
-                        </Button>
-                      </div>
-                    </Tb.TableCell>
+                    </Tb.TableHead>
+                    {TOOL_HEADS.map(([h, cls]) => (
+                      <Tb.TableHead key={h} className={cls}>
+                        {h}
+                      </Tb.TableHead>
+                    ))}
+                    <Tb.TableHead className="w-20">
+                      <span className="sr-only">操作</span>
+                    </Tb.TableHead>
                   </Tb.TableRow>
-                ))}
-              </Tb.TableBody>
-            </Tb.Table>
-          </div>
-        )}
-        <ToolForm
-          key={editing?.id ?? 'new'}
-          serverId={server.id}
-          tool={editing}
-          disabled={busy}
-          onDirtyChange={setFormDirty}
-          onPendingChange={setFormPending}
-          onDone={() => setEditing(null)}
-          onCancel={() => guarded(() => setEditing(null))}
-        />
-        <ConfirmDialog
-          open={deleting !== null}
-          onClose={() => setDeleting(null)}
-          title={`删除工具「${deleting?.name ?? ''}」`}
-          description="智能体将无法再调用该工具。此操作不可撤销。"
-          onConfirm={async () => {
-            if (!deleting || formPending || switching.current) return;
-            await remove.mutateAsync(deleting.id);
-            if (editing?.id === deleting.id) setEditing(null);
-          }}
-        />
-        <ConfirmDialog
-          open={discard !== null}
-          onClose={() => setDiscard(null)}
-          title="放弃未保存的更改？"
-          description="关闭后这个工具的修改会丢失。"
-          confirmLabel="放弃"
-          onConfirm={async () => discard?.run()}
-        />
-        {importOpen && (
-          <ImportOpenApiDialog server={server} getReturnFocus={p.getReturnFocus} onClose={() => setImportOpen(false)} />
-        )}
-        {testing && (
-          <TestInvokeDialog
-            server={server}
-            tool={testing}
-            getReturnFocus={() => (testTrig.current?.isConnected ? testTrig.current : p.getReturnFocus())}
-            onClose={() => setTesting(null)}
+                </Tb.TableHeader>
+                <Tb.TableBody>
+                  {rows.map((t) => (
+                    <Tb.TableRow key={t.id} className="h-14">
+                      <Tb.TableCell>
+                        <Checkbox
+                          className="size-3.5"
+                          aria-label={`选择工具 ${t.name}`}
+                          checked={selected.has(t.id)}
+                          disabled={busy}
+                          onCheckedChange={(c) => setSelected((prev) => toggleSet(prev, t.id, c))}
+                        />
+                      </Tb.TableCell>
+                      <Tb.TableCell>
+                        <span className="font-mono text-xs text-fg">{t.name}</span>
+                        {t.description && (
+                          <div className="max-w-xs truncate text-2xs text-muted-foreground">{t.description}</div>
+                        )}
+                      </Tb.TableCell>
+                      <Tb.TableCell>
+                        <span className="rounded-tag bg-chip px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+                          {t.method}
+                        </span>
+                      </Tb.TableCell>
+                      <Tb.TableCell className="font-mono text-2xs text-muted-foreground">{t.pathTemplate}</Tb.TableCell>
+                      <Tb.TableCell className="text-2xs text-muted-foreground">{t.paramsIn}</Tb.TableCell>
+                      <Tb.TableCell>
+                        <Checkbox
+                          className="size-3.5"
+                          aria-label={`启用工具 ${t.name}`}
+                          checked={t.enabled}
+                          disabled={busy}
+                          onCheckedChange={(enabled) => void setTool({ toolId: t.id, enabled })}
+                        />
+                      </Tb.TableCell>
+                      <Tb.TableCell>
+                        <Sel.Select
+                          value={t.approvalMode}
+                          items={APPROVAL_OPTIONS}
+                          disabled={editing?.id === t.id || busy}
+                          onValueChange={(v) =>
+                            v !== null && void setTool({ toolId: t.id, approvalMode: v as S.ApiTool['approvalMode'] })
+                          }
+                        >
+                          <Sel.SelectTrigger className="w-full" aria-label={`审批策略 ${t.name}`}>
+                            <Sel.SelectValue />
+                          </Sel.SelectTrigger>
+                          <Sel.SelectContent>
+                            <Sel.SelectGroup>
+                              {APPROVAL_OPTIONS.map((o) => (
+                                <Sel.SelectItem key={o.value} value={o.value}>
+                                  {o.label}
+                                </Sel.SelectItem>
+                              ))}
+                            </Sel.SelectGroup>
+                          </Sel.SelectContent>
+                        </Sel.Select>
+                      </Tb.TableCell>
+                      <Tb.TableCell>
+                        <div className="flex items-center gap-1">
+                          {(
+                            [
+                              [
+                                `试跑工具 ${t.name}`,
+                                'ghost',
+                                I.Play,
+                                (e: { currentTarget: HTMLElement }) => {
+                                  testTrig.track(e);
+                                  setTesting(t);
+                                },
+                              ],
+                              [`编辑工具 ${t.name}`, 'ghost', I.Pencil, () => guarded(() => setEditing(t))],
+                              [
+                                `删除工具 ${t.name}`,
+                                'destructive',
+                                I.Trash2,
+                                () => !busy && !switching.current && setDeleting(t),
+                              ],
+                            ] as const
+                          ).map(([label, variant, Icon, onClick]) => (
+                            <Button
+                              key={label}
+                              variant={variant}
+                              size="icon-sm"
+                              aria-label={label}
+                              disabled={busy}
+                              onClick={onClick}
+                            >
+                              <Icon className="size-3.5" />
+                            </Button>
+                          ))}
+                        </div>
+                      </Tb.TableCell>
+                    </Tb.TableRow>
+                  ))}
+                </Tb.TableBody>
+              </Tb.Table>
+            </div>
+          )}
+          <ToolForm
+            key={editing?.id ?? 'new'}
+            serverId={server.id}
+            tool={editing}
+            disabled={busy}
+            onDirtyChange={setFormDirty}
+            onPendingChange={setFormPending}
+            onDone={() => setEditing(null)}
+            onCancel={() => guarded(() => setEditing(null))}
           />
-        )}
-      </div>
-    </ModalBox>
+          <ConfirmDialog
+            open={deleting !== null}
+            onClose={() => setDeleting(null)}
+            title={`删除工具「${deleting?.name ?? ''}」`}
+            description="智能体将无法再调用该工具。此操作不可撤销。"
+            onConfirm={async () => {
+              if (!deleting || formPending || switching.current) return;
+              await remove.mutateAsync(deleting.id);
+              if (editing?.id === deleting.id) setEditing(null);
+            }}
+          />
+          <ConfirmDialog
+            open={discard !== null}
+            onClose={() => setDiscard(null)}
+            title="放弃未保存的更改？"
+            description="关闭后这个工具的修改会丢失。"
+            confirmLabel="放弃"
+            onConfirm={async () => discard?.run()}
+          />
+          {importOpen && (
+            <ImportOpenApiDialog server={server} finalFocus={p.finalFocus} onClose={() => setImportOpen(false)} />
+          )}
+          {testing && (
+            <TestInvokeDialog
+              server={server}
+              tool={testing}
+              finalFocus={() => testTrig.finalFocus() ?? p.finalFocus()}
+              onClose={() => setTesting(null)}
+            />
+          )}
+        </div>
+      </DialogShell>
+    </Dialog>
   );
 }
+
+const TOOL_TEXT_FIELDS = [
+  ['name', 'name', '名称', 'list-users', true, 'sm:col-span-2'],
+  ['pathTemplate', 'path', '路径', '/users/{id}', true, 'sm:col-span-2'],
+  ['description', 'desc', '描述', '告诉智能体这个工具做什么、何时用', false, 'sm:col-span-5'],
+] as const;
 
 function ToolForm(p: {
   serverId: string;
@@ -381,35 +385,44 @@ function ToolForm(p: {
     [onDirtyChange, onPendingChange],
   );
 
-  const submit = form.handleSubmit((v) => {
+  const submit = form.handleSubmit(async (v) => {
     if (pending) return;
-    const res = validateToolInput(toPayload(v), v.inputSchema);
+    const res = validateToolInput({ ...v, inputSchema: {} }, v.inputSchema);
     if (!res.data) return;
-    if (!tool) {
-      create.mutate(res.data, {
-        onSuccess: () => {
-          blockerRef.current.reset?.();
-          form.reset(BLANK_TOOL);
-          toastSuccess('工具已添加');
-        },
-        onError: toastError,
-      });
-    } else {
-      update.mutate(
-        { toolId: tool.id, patch: res.data },
-        {
-          onSuccess: () => {
-            blockerRef.current.reset?.();
-            toastSuccess('工具已更新');
-            p.onDone();
-          },
-          onError: toastError,
-        },
-      );
+    try {
+      if (tool) await update.mutateAsync({ toolId: tool.id, patch: res.data });
+      else await create.mutateAsync(res.data);
+      blockerRef.current.reset?.();
+      toastSuccess(tool ? '工具已更新' : '工具已添加');
+      if (tool) p.onDone();
+      else form.reset(BLANK_TOOL);
+    } catch (e) {
+      toastError(e);
     }
   });
-  const schemaErr = form.formState.errors.inputSchema?.message;
-  const nameVal = form.watch('name');
+
+  const field = ([name, slug, label, placeholder, req, span]: (typeof TOOL_TEXT_FIELDS)[number]) => {
+    const id = `tool-${slug}-${serverId}`;
+    const err = form.formState.errors[name]?.message;
+    return (
+      <F.Field key={name} data-disabled={pending} data-invalid={Boolean(err)} className={`gap-1.5 ${span}`}>
+        <F.FieldLabel htmlFor={id}>
+          {label}
+          {req && <RequiredMark />}
+        </F.FieldLabel>
+        <Input
+          {...form.register(name)}
+          id={id}
+          placeholder={placeholder}
+          disabled={pending}
+          aria-required={req}
+          aria-invalid={Boolean(err)}
+          aria-describedby={err ? `${id}-error` : undefined}
+        />
+        <F.FieldError id={`${id}-error`}>{err}</F.FieldError>
+      </F.Field>
+    );
+  };
 
   return (
     <>
@@ -429,16 +442,7 @@ function ToolForm(p: {
             </Button>
           )}
         </div>
-        <IdField
-          control={form.control}
-          name="name"
-          id={`tool-name-${serverId}`}
-          label="名称"
-          required
-          placeholder="list-users"
-          disabled={pending}
-          className="gap-1.5 sm:col-span-2"
-        />
+        {field(TOOL_TEXT_FIELDS[0])}
         <SelectField
           control={form.control}
           name="method"
@@ -447,16 +451,7 @@ function ToolForm(p: {
           disabled={pending}
           className="gap-1.5"
         />
-        <IdField
-          control={form.control}
-          name="pathTemplate"
-          id={`tool-path-${serverId}`}
-          label="路径"
-          required
-          placeholder="/users/{id}"
-          disabled={pending}
-          className="gap-1.5 sm:col-span-2"
-        />
+        {field(TOOL_TEXT_FIELDS[1])}
         <SelectField
           control={form.control}
           name="paramsIn"
@@ -465,37 +460,29 @@ function ToolForm(p: {
           disabled={pending}
           className="gap-1.5"
         />
-        <IdField
+        {field(TOOL_TEXT_FIELDS[2])}
+        <FormField
           control={form.control}
-          name="description"
-          id={`tool-desc-${serverId}`}
-          label="描述"
-          placeholder="告诉智能体这个工具做什么、何时用"
+          name="inputSchema"
+          label="inputSchema (JSON)"
           disabled={pending}
           className="gap-1.5 sm:col-span-5"
-        />
-        <F.Field data-disabled={pending} className="gap-1.5 sm:col-span-5" data-invalid={Boolean(schemaErr)}>
-          <F.FieldLabel htmlFor={`tool-schema-${serverId}`}>inputSchema (JSON)</F.FieldLabel>
-          <Controller
-            control={form.control}
-            name="inputSchema"
-            render={({ field }) => (
-              <SourceEditor
-                id={`tool-schema-${serverId}`}
-                value={field.value}
-                onChange={field.onChange}
-                onBlur={field.onBlur}
-                language="json"
-                aria-label="inputSchema (JSON)"
-                aria-invalid={Boolean(schemaErr)}
-                aria-describedby={schemaErr ? `tool-schema-error-${serverId}` : undefined}
-                disabled={pending}
-                className="min-h-40"
-              />
-            )}
-          />
-          <F.FieldError id={`tool-schema-error-${serverId}`}>{schemaErr}</F.FieldError>
-        </F.Field>
+        >
+          {(f, { id, invalid, describedBy }) => (
+            <SourceEditor
+              id={id}
+              value={f.value}
+              onChange={f.onChange}
+              onBlur={f.onBlur}
+              language="json"
+              aria-label="inputSchema (JSON)"
+              aria-invalid={invalid}
+              aria-describedby={describedBy}
+              disabled={pending}
+              className="min-h-40"
+            />
+          )}
+        </FormField>
         <SelectField
           control={form.control}
           name="approvalMode"
@@ -505,7 +492,7 @@ function ToolForm(p: {
           className="gap-1.5 sm:col-span-2"
         />
         <div className="flex items-start pt-2">
-          <Button type="submit" size="sm" disabled={pending || !nameVal}>
+          <Button type="submit" size="sm" disabled={pending || !form.watch('name')}>
             {pending ? (
               '保存中…'
             ) : tool ? (

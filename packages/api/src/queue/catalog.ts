@@ -32,10 +32,9 @@ const PRODUCERS: Record<string, (url: string, env: Config['NODE_ENV']) => Queue>
   [SCHEDULE_TRIGGERS_QUEUE]: getScheduleQueue,
 };
 
-export function getQueues(redisUrl: string, nodeEnv: Config['NODE_ENV'] = 'development'): Queue[] {
-  return QUEUE_REGISTRY.map((entry) =>
-    entry.apiMonitored !== null
-      ? getMonitoringQueue(entry.name)
-      : (PRODUCERS[entry.name]?.(redisUrl, nodeEnv) ?? getMonitoringQueue(entry.name as never)),
+export const getQueues = (redisUrl: string, nodeEnv: Config['NODE_ENV'] = 'development'): Queue[] =>
+  QUEUE_REGISTRY.map((e) =>
+    e.apiMonitored !== null
+      ? getMonitoringQueue(e.name)
+      : (PRODUCERS[e.name]?.(redisUrl, nodeEnv) ?? getMonitoringQueue(e.name as never)),
   );
-}

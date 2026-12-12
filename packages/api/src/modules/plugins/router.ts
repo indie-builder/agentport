@@ -8,22 +8,20 @@ import { domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import { isPgCode } from '../../http/errors.js';
 import { routerFor } from '../../http/orpc.js';
-import { mapPage } from '../../http/pagination.js';
+import { cursorOption, mapPage } from '../../http/pagination.js';
 import { runQueueJobAndWait } from '../../queue/job-wait.js';
 import { parsePluginFiles, type PluginRow, toPluginApi, toPluginWrite } from './parse.js';
 
-const os = routerFor(pluginsContract);
-const srv = dbRepo.servers;
-const audit = domainAudit('plugin');
-const NF = NOT_FOUND_MESSAGES.plugin;
+const [os, srv, audit, NF] = [
+  routerFor(pluginsContract),
+  dbRepo.servers,
+  domainAudit('plugin'),
+  NOT_FOUND_MESSAGES.plugin,
+];
 const INFRA_RE = /无法启动|沙盒|安装缓存|docker|Docker|镜像|worker/i;
 type Lv = S.ResourceAccessLevel;
 const filesOf = async (db: Ctx['db'], id: string): Promise<S.PluginFileInput[]> =>
-  (await srv.listPluginFiles(db, id)).map(({ path, content, executable }) => ({
-    path,
-    content,
-    executable,
-  }));
+  (await srv.listPluginFiles(db, id)).map(({ path, content, executable }) => ({ path, content, executable }));
 const authP = (c: Ctx, r: PluginRow | null | undefined, perm: S.PermissionId, lv: Lv) =>
   requireResource(c, r, perm, 'plugin', lv, NF);
 const reqP = async (c: Ctx, id: string, perm: S.PermissionId, lv: Lv) =>
@@ -33,8 +31,10 @@ const reused = async (db: Ctx['db'], r: PluginRow) => ({
   warnings: [] as string[],
   reused: true,
 });
-type AdoptBody = { plugin: S.Plugin; warnings: string[]; reused: boolean };
-const wrap = (body: AdoptBody) => ({ status: body.reused ? (200 as const) : (201 as const), body });
+const wrap = (body: { plugin: S.Plugin; warnings: string[]; reused: boolean }) => ({
+  status: body.reused ? (200 as const) : (201 as const),
+  body,
+});
 
 function sameFiles(cur: S.PluginFileInput[], next: S.PluginFileInput[]) {
   if (cur.length !== next.length) return false;
@@ -44,19 +44,15 @@ function sameFiles(cur: S.PluginFileInput[], next: S.PluginFileInput[]) {
     return s !== undefined && s.content === f.content && (s.executable ?? false) === (f.executable ?? false);
   });
 }
+
 async function runNative(c: Ctx, payload: S.NativePluginAction) {
   const timeoutMs = S.NATIVE_PLUGIN_WAIT_TIMEOUT_MS;
   const logger = { warn: (o: object) => c.log.warn(o, 'native plugin queue error') };
-  const q1 = {
-    redisUrl: c.config.REDIS_URL,
-    queueName: S.NATIVE_PLUGINS_QUEUE,
-    jobName: payload.action,
-  };
+  const q1 = { redisUrl: c.config.REDIS_URL, queueName: S.NATIVE_PLUGINS_QUEUE, jobName: payload.action };
   const res = await runQueueJobAndWait({ ...q1, payload, timeoutMs, logger });
   if (res.status === 'timeout') {
     c.log.warn({ action: payload.action, timeoutMs }, 'native plugin action timed out');
-    const sec = Math.round(timeoutMs / 1000);
-    fail('SERVICE_UNAVAILABLE', `插件安装等待超时（${sec} 秒），请确认 worker 与 Docker 正常`);
+    fail('SERVICE_UNAVAILABLE', `插件安装等待超时（${Math.round(timeoutMs / 1000)} 秒），请确认 worker 与 Docker 正常`);
   }
   if (res.status === 'failed' || res.status === 'error') {
     const err = res.status === 'failed' ? new Error(res.message) : res.error;
@@ -65,16 +61,14 @@ async function runNative(c: Ctx, payload: S.NativePluginAction) {
   }
   const parsed = S.nativePluginOutputSchema.safeParse(res.value);
   if (!parsed.success) {
-    const logD = { action: payload.action, issues: parsed.error.issues };
-    c.log.warn(logD, 'native plugin worker returned invalid output');
+    c.log.warn({ action: payload.action, issues: parsed.error.issues }, 'native plugin worker returned invalid output');
     fail('UPSTREAM_FAILED', '插件安装器返回了无法识别的结果，请稍后重试');
   }
-  if (!parsed.data.ok) {
-    const code = INFRA_RE.test(parsed.data.error) ? 'SERVICE_UNAVAILABLE' : 'INVALID_INPUT';
-    fail(code, parsed.data.error);
-  }
+  if (!parsed.data.ok)
+    fail(INFRA_RE.test(parsed.data.error) ? 'SERVICE_UNAVAILABLE' : 'INVALID_INPUT', parsed.data.error);
   return parsed.data;
 }
+
 async function adopt(
   c: Ctx,
   act: S.NativePluginAction,
@@ -85,9 +79,8 @@ async function adopt(
   const out = await runNative(c, act);
   if (!('files' in out)) fail('UPSTREAM_FAILED', miss);
   const { pluginId } = out.plugin;
-  const slug = slugIn ?? pluginId.split('@')[0] ?? pluginId;
   const ex = await srv.getPluginBySourceId(c.db, pluginId);
-  const parsed = parsePluginFiles({ files: out.files, slug });
+  const parsed = parsePluginFiles({ files: out.files, slug: slugIn ?? pluginId.split('@')[0] ?? pluginId });
   const { files, ...inp } = parsed.input;
   const fin = async (r: PluginRow, a: 'updated' | 'installed' | 'adopted', isReused: boolean) => {
     await audit(c, a, r.id, { slug: r.slug, sourceId: pluginId, files: files.length });
@@ -95,15 +88,14 @@ async function adopt(
   };
   if (ex) {
     await authP(c, ex, 'plugins.read', 'read');
-    const same = ex.version === parsed.input.version && sameFiles(await filesOf(c.db, ex.id), files);
-    if (same) return wrap(await reused(c.db, ex));
+    if (ex.version === parsed.input.version && sameFiles(await filesOf(c.db, ex.id), files))
+      return wrap(await reused(c.db, ex));
     await authP(c, ex, 'plugins.update', 'manage');
     const upd = await srv.replacePluginWithFiles(c.db, ex.id, toPluginWrite(inp, pluginId), files);
     return fin(upd ?? fail('NOT_FOUND', '插件已被删除，请重试'), 'updated', true);
   }
   try {
-    const uid = requireUser(c).businessId;
-    const r = await srv.createPluginWithFiles(c.db, toPluginWrite(inp, pluginId, uid), files);
+    const r = await srv.createPluginWithFiles(c.db, toPluginWrite(inp, pluginId, requireUser(c).businessId), files);
     return await fin(r, aud, false);
   } catch (err) {
     if (!isPgCode(err, '23505')) throw err;
@@ -119,7 +111,7 @@ async function adopt(
 export const pluginsRouter = os.router({
   list: os.list.handler(async ({ context: c, input: { query: q } }) => {
     const access = await resourceAccessFilter(c, 'plugins.read', 'plugin', 'read');
-    const page = await srv.listPlugins(c.db, { access, limit: q.limit, cursor: q.cursor });
+    const page = await srv.listPlugins(c.db, { access, limit: q.limit, ...cursorOption(q.cursor) });
     return mapPage(page, (r) => ({ ...toPluginApi(r, []), agentCount: r.agentCount }));
   }),
   native: os.native.handler(async ({ context: c }) => {
@@ -141,31 +133,34 @@ export const pluginsRouter = os.router({
       await authP(c, ex, 'plugins.read', 'read');
       return { status: 200, body: await reused(c.db, ex) };
     }
-    const act = { action: 'read' as const, pluginId: b.pluginId };
-    return adopt(c, act, b.slug, 'adopted', '读取器没有返回插件文件，请稍后重试');
+    return adopt(c, { action: 'read', pluginId: b.pluginId }, b.slug, 'adopted', '读取器没有返回插件文件，请稍后重试');
   }),
   get: os.get.handler(async ({ context: c, input: i }) => {
     await reqP(c, i.params.id, 'plugins.read', 'read');
     const r = (await srv.getPluginWithAgentCount(c.db, i.params.id)) ?? fail('NOT_FOUND', NF);
     return { ...toPluginApi(r, await filesOf(c.db, r.id)), agentCount: r.agentCount };
   }),
-  update: os.update.handler(async ({ context: c, input: { params: p, body: b } }) => {
-    await reqP(c, p.id, 'plugins.update', 'manage');
-    const { expectedUpdatedAt: exp, ...patch } = b;
-    try {
-      const { name, description, version } = patch;
-      const n = name !== undefined ? { name } : {};
-      const d = description !== undefined ? { description } : {};
-      const v = version !== undefined ? { version } : {};
-      const dt = exp === undefined ? undefined : new Date(exp);
-      const r = (await srv.updatePluginMeta(c.db, p.id, { ...n, ...d, ...v }, dt)) ?? fail('NOT_FOUND', NF);
-      await audit(c, 'updated', r.id, patch);
-      return toPluginApi(r, await filesOf(c.db, r.id));
-    } catch (err) {
-      if (isPgCode(err, '23505')) fail('CONFLICT', '插件名或版本与已有插件冲突');
-      throw err;
-    }
-  }),
+  update: os.update.handler(
+    async ({
+      context: c,
+      input: {
+        params: p,
+        body: { expectedUpdatedAt: exp, ...patch },
+      },
+    }) => {
+      await reqP(c, p.id, 'plugins.update', 'manage');
+      try {
+        const clean = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+        const dt = exp === undefined ? undefined : new Date(exp);
+        const r = (await srv.updatePluginMeta(c.db, p.id, clean, dt)) ?? fail('NOT_FOUND', NF);
+        await audit(c, 'updated', r.id, patch);
+        return toPluginApi(r, await filesOf(c.db, r.id));
+      } catch (err) {
+        if (isPgCode(err, '23505')) fail('CONFLICT', '插件名或版本与已有插件冲突');
+        throw err;
+      }
+    },
+  ),
   delete: os.delete.handler(async ({ context: c, input: i }) => {
     await reqP(c, i.params.id, 'plugins.delete', 'manage');
     if (!(await srv.deletePlugin(c.db, i.params.id))) fail('NOT_FOUND', NF);
