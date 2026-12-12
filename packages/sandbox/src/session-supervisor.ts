@@ -216,8 +216,14 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
         const turnP = Promise.withResolvers<void>();
         turnStartP = turnP.promise;
         try {
-          const { prompt, userMessageUuid } = next.task;
-          await send({ type: 'next_turn', runId: next.runId, prompt, userMessageUuid } satisfies S.RunnerNextTurn);
+          const { prompt, userMessageUuid, dynamicMcpServers } = next.task;
+          await send({
+            type: 'next_turn',
+            runId: next.runId,
+            prompt,
+            userMessageUuid,
+            ...(dynamicMcpServers ? { dynamicMcpServers } : {}),
+          } satisfies S.RunnerNextTurn);
           if (exited || cancelling) {
             turnActive = false;
             return false;

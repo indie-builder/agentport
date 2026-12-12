@@ -1,6 +1,6 @@
 import { appendStreamEvent, fail } from '@agentport/core';
 import { logEvent, type Logger } from '@agentport/core/logger';
-import type * as S from '@agentport/shared';
+import * as S from '@agentport/shared';
 import {
   channelEventSchema,
   channelEventsConnectionName,
@@ -278,6 +278,78 @@ export async function requestRunCancel(runId: string): Promise<boolean> {
   return setRes !== null;
 }
 export const isRunCancelRequested = (runId: string) => getClient().exists(runCancelKey(runId));
+const pubWake = (key: string) =>
+  getClient()
+    .publish(key, S.RUN_WAKE_PAYLOAD)
+    .then(() => undefined, logErr('redis'));
+export const publishRunWake = (runId: string) => pubWake(S.runWakeKey(runId));
+export const publishApprovalWake = (approvalId: string) => pubWake(S.approvalWakeKey(approvalId));
+
+const wakeHub = (() => {
+  type Entry = { listeners: Set<() => void>; onMsg: (m: string, ch: string) => void; ready: Promise<void> };
+  let [sub, connected]: [RedisClient | undefined, boolean] = [undefined, false];
+  const channels = new Map<string, Entry>();
+  const fire = (ls: Set<() => void>) => ls.forEach((fn) => fn());
+  const getSub = () => {
+    if (sub) return sub;
+    const c = (sub = new RedisClient(requireRedisUrl()));
+    connected = false;
+    c.onclose = (err) => channels.size > 0 && logErr('redis')(err);
+    c.onconnect = () => {
+      if (!connected) return void (connected = true);
+      channels.forEach((e, ch) => {
+        fire(e.listeners);
+        void c.subscribe(ch, e.onMsg).catch(logErr('redis'));
+      });
+    };
+    return c;
+  };
+  return {
+    open(keys: readonly string[], onWake: () => void) {
+      const c = getSub();
+      const readies = keys.map((ch) => {
+        let e = channels.get(ch);
+        if (!e) {
+          const listeners = new Set<() => void>();
+          const onMsg = () => fire(listeners);
+          const cur: Entry = { listeners, onMsg, ready: Promise.resolve() };
+          const drop = (err: unknown) => {
+            if (channels.get(ch) === cur) channels.delete(ch);
+            throw err;
+          };
+          cur.ready = c.subscribe(ch, onMsg).then(() => undefined, drop);
+          cur.ready.catch(() => undefined);
+          channels.set(ch, (e = cur));
+        }
+        e.listeners.add(onWake);
+        return e.ready;
+      });
+      let closed = false;
+      return {
+        ready: Promise.all(readies).then(() => undefined),
+        close() {
+          if (closed) return;
+          closed = true;
+          for (const ch of keys) {
+            const e = channels.get(ch);
+            if (!e || (e.listeners.delete(onWake), e.listeners.size > 0)) continue;
+            channels.delete(ch);
+            void sub?.unsubscribe(ch, e.onMsg).catch(() => {});
+          }
+        },
+      };
+    },
+    close() {
+      channels.forEach((e) => fire(e.listeners));
+      channels.clear();
+      if (sub) sub.onclose = () => undefined;
+      sub?.close();
+      [sub, connected] = [undefined, false];
+    },
+  };
+})();
+export const openApprovalWake = (approvalId: string, runId: string, onWake: () => void) =>
+  wakeHub.open([S.approvalWakeKey(approvalId), runCancelKey(runId)], onWake);
 
 export interface RunSubscription {
   close: () => void;
@@ -707,6 +779,7 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
 
 export async function closeProducer(): Promise<void> {
   streamHub.close();
+  wakeHub.close();
   channelPool.close();
   const openQueues = [...queues.values()].map((e) => e.queue);
   const [openClient, openConn] = [client, queueConnection];

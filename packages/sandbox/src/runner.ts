@@ -212,8 +212,11 @@ export async function runRunner(): Promise<void> {
   const onSigterm = () => ac.abort();
   process.once('SIGTERM', onSigterm);
   const persistent = task.persistentKey !== undefined;
-  let [idleWaiting, hasNextTurn, emittedTerminal] = [false, false, false];
+  const expectDynamicMcp = task.dynamicMcpServers !== undefined && Object.keys(task.dynamicMcpServers).length > 0;
+  let currentDynamicMcpServers: S.DynamicMcpServers | undefined = task.dynamicMcpServers;
+  let [idleWaiting, settingUpTurn, hasNextTurn, emittedTerminal] = [false, false, false, false];
   let [qClosed, stopped, finalCancelled] = [false, false, false];
+  let queuedInstructions: SDK.SDKUserMessage[] = [];
   let [processStartCostUsd, prevTotalCostUsd, prevModelInputTokens, prevModelOutputTokens] = [0, 0, 0, 0];
   let initSessionId: string | undefined;
   let qWake: (() => void) | undefined;
@@ -333,7 +336,7 @@ export async function runRunner(): Promise<void> {
     const cmd = S.parseJsonAs(line, S.runnerCommandSchema);
     if (!cmd) return log('ignored a malformed stdin command');
     if (cmd.type === 'next_turn') {
-      if (!persistent || !idleWaiting || qClosed) return log('ignored unexpected next_turn command');
+      if (!persistent || !idleWaiting || settingUpTurn || qClosed) return log('ignored unexpected next_turn command');
       [idleWaiting, hasNextTurn, emittedTerminal, finalResult, finalCancelled] = [false, true, false, undefined, false];
       assistantUsage.clear();
       openBlocks.clear();
@@ -344,12 +347,48 @@ export async function runRunner(): Promise<void> {
       supersededToolIds.clear();
       emittedAssistantUuids.clear();
       emittedToolIds.clear();
+      if (expectDynamicMcp) {
+        const nextServers = cmd.dynamicMcpServers;
+        if (!nextServers || Object.keys(nextServers).length === 0 || !activeQuery) {
+          failRun('infra', '常驻运行缺少本轮 MCP 凭证配置，已拒绝复用');
+          return closeQueue();
+        }
+        currentDynamicMcpServers = nextServers;
+        settingUpTurn = true;
+        queuedInstructions = [];
+        const q = activeQuery;
+        void (async () => {
+          try {
+            const res = await q.setMcpServers(nextServers);
+            if (ac.signal.aborted || stopped || qClosed) return;
+            const errs = Object.entries(res.errors);
+            if (errs.length)
+              warn(
+                `mcp refresh errors: ${errs.map(([n, m]) => `${n}=${m}`).join(', ')}`,
+                `这些 MCP Server 没有连上，本次运行缺少它们的工具：${errs.map(([n]) => n).join('、')}`,
+              );
+            queue.push(userMsg(cmd.prompt, cmd.userMessageUuid), ...queuedInstructions);
+            queuedInstructions = [];
+            settingUpTurn = false;
+            wakeQueue();
+          } catch (err) {
+            queuedInstructions = [];
+            settingUpTurn = false;
+            if (!ac.signal.aborted && !stopped) failRun('infra', `刷新 MCP 连接失败：${S.errorText(err)}`);
+            closeQueue();
+          }
+        })();
+        return;
+      }
+      currentDynamicMcpServers = undefined;
       queue.push(userMsg(cmd.prompt, cmd.userMessageUuid));
       return wakeQueue();
     }
     if (cmd.type === 'user_message') {
       if (qClosed || idleWaiting) return log('dropped an instruction: input stream is closed');
-      queue.push(userMsg(cmd.text, cmd.uuid, 'now'));
+      const msg = userMsg(cmd.text, cmd.uuid, 'now');
+      if (settingUpTurn) return void queuedInstructions.push(msg);
+      queue.push(msg);
       return wakeQueue();
     }
     const entry = pending.get(cmd.requestId);
@@ -512,6 +551,7 @@ export async function runRunner(): Promise<void> {
         task.maxBudgetUsd - spend > turnCost
       ) {
         emitTurnFinished(msg, false);
+        currentDynamicMcpServers = undefined;
         [finalResult, idleWaiting] = [undefined, true];
         writeJson({ type: 'turn_idle', sessionId: msg.session_id });
         return true;
@@ -542,15 +582,25 @@ export async function runRunner(): Promise<void> {
       }
     }
     const pluginsOpt = task.plugins.length
-      ? { plugins: task.plugins.map((p) => ({ type: 'local' as const, path: p.path })) }
+      ? {
+          plugins: task.plugins.map((p) => ({ type: 'local' as const, path: p.path })),
+          pluginDelivery: 'initialize' as const,
+        }
       : {};
+    const dynamicMcpOpt =
+      expectDynamicMcp && task.dynamicMcpServers
+        ? {
+            mcpServers: task.dynamicMcpServers,
+            mcpServersDelivery: 'initialize' as const,
+          }
+        : {};
     activeQuery = SDK.query({
       prompt: userPrompt(),
       options: {
         cwd: W,
         settingSources: ['project'],
         settings: {
-          enableAllProjectMcpServers: true,
+          enableAllProjectMcpServers: !expectDynamicMcp,
           autoMemoryEnabled: memWrite,
           ...(memWrite ? { autoMemoryDirectory: M } : {}),
         },
@@ -560,9 +610,18 @@ export async function runRunner(): Promise<void> {
         ...(permissionMode === 'dontAsk' ? {} : { canUseTool }),
         allowedTools,
         disallowedTools,
-        hooks: buildSandboxHooks(task, pluginServers, pluginSkills, memWrite, ac.signal, log),
+        hooks: buildSandboxHooks(
+          task,
+          pluginServers,
+          pluginSkills,
+          memWrite,
+          ac.signal,
+          log,
+          () => currentDynamicMcpServers,
+        ),
         skills: [...task.skills, ...pluginSkills],
         ...pluginsOpt,
+        ...dynamicMcpOpt,
         includePartialMessages: true,
         maxTurns: task.maxTurns,
         maxBudgetUsd: task.maxBudgetUsd,

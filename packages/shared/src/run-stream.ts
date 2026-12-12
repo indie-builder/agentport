@@ -1,6 +1,8 @@
 export const RUNS_QUEUE = 'agent-runs';
 export const EVAL_RUNS_QUEUE = 'eval-runs';
 export const RUN_CANCEL_PAYLOAD = '1';
+export const RUN_WAKE_PAYLOAD = '1';
+export const APPROVAL_LONG_POLL_MAX_MS = 25_000;
 const ACTIVE_JOB_STATES: ReadonlySet<string> = new Set([
   'waiting',
   'active',
@@ -29,6 +31,8 @@ export const runEventsConnectionName = (runId: string): string => `run-events:${
 export const webhookLiveStreamKey = (ownerBusinessId: string): string => `webhook:live:${ownerBusinessId}:events`;
 export const webhookLiveConnectionName = (ownerBusinessId: string): string => `webhook-live:${ownerBusinessId}`;
 export const runCancelKey = (runId: string): string => `run:${runId}:cancel`;
+export const runWakeKey = (runId: string): string => `run:${runId}:wake`;
+export const approvalWakeKey = (approvalId: string): string => `approval:${approvalId}:wake`;
 export const runEnqueueOptions = (jobId: string) => ({
   jobId,
   attempts: 2,

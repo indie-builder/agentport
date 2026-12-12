@@ -233,11 +233,24 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       const setUuid = userMsg.sdkMessageUuid
         ? Promise.resolve()
         : db.update(MSG).set({ sdkMessageUuid: userMessageUuid }).where(eq(MSG.id, userMsg.id));
-      if (ws.serverRows.length > 0) [mcpJsonWritten, runTokensWritten] = [true, true];
+      const resumeSessionId = replacesRunId !== undefined && jobForkFrom === undefined ? null : sdkState.sdkSessionId;
+      const forkFrom = replacesRunId !== undefined ? jobForkFrom : (sdkState.forkFromSdkMessageUuid ?? undefined);
+      const dynMcp = WS.resolveDynamicMcp({
+        servers: ws.servers,
+        hasPluginMcp: ws.runPlugins.some((x) => x.mcpServerNames.length > 0),
+        hasSubAgentMcp: effChildren.some((r) => (ws.serverNames.get(r.id)?.length ?? 0) > 0),
+        replacesRunId,
+        forkFrom,
+      });
+      const useDynamicMcp = dynMcp.eligible && dynMcp.dynamicMcpServers !== undefined;
+      if (ws.serverRows.length > 0) {
+        runTokensWritten = true;
+        mcpJsonWritten = !useDynamicMcp;
+      }
       const prep = await Promise.allSettled([
         db.update(AR).set(runRte).where(eq(AR.id, runId)),
         setUuid,
-        WS.syncWorkspaceToSession(p.workspaceDir, ws.files),
+        WS.syncWorkspaceToSession(p.workspaceDir, ws.files, { omitMcpJson: useDynamicMcp }),
         prepOutputs(),
       ]);
       for (const r of prep as PromiseSettledResult<unknown>[]) unwrap(r);
@@ -246,8 +259,6 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       sessionsDir = p.sessionsDir;
 
       const startedAt = Date.now();
-      const resumeSessionId = replacesRunId !== undefined && jobForkFrom === undefined ? null : sdkState.sdkSessionId;
-      const forkFrom = replacesRunId !== undefined ? jobForkFrom : (sdkState.forkFromSdkMessageUuid ?? undefined);
       const pDir = `${S.WORKSPACE_CONTAINER_DIR}/.claude/plugins`;
       const plugins = ws.runPlugins.map((x) => ({
         path: `${pDir}/${x.slug}`,
@@ -284,18 +295,21 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         ...(channelId ? { tokenAccounting: 'channel' as const } : {}),
         ...(resumeSessionId ? { resumeSessionId } : {}),
         ...(forkFrom ? { forkFromMessageUuid: forkFrom } : {}),
+        ...(useDynamicMcp ? { dynamicMcpServers: dynMcp.dynamicMcpServers } : {}),
       };
-      // 常驻复用严格排除 MCP（含插件与子智能体 MCP）及重生成/分叉场景，确保 per-run MCP token 隔离不变。
-      const noMcp =
-        !ws.serverRows.length &&
-        !ws.parentServers.length &&
-        !ws.runPlugins.some((x) => x.mcpServerNames.length > 0) &&
-        effChildren.every((r) => !(ws.serverNames.get(r.id)?.length ?? 0));
-      const { prompt: _p, userMessageUuid: _u, resumeSessionId: _r, forkFromMessageUuid: _f, ...stableTask } = baseTask;
-      const persistentKey =
-        replacesRunId === undefined && forkFrom === undefined && noMcp
-          ? core.sha256Hex(JSON.stringify({ task: stableTask, wsTreeHash }))
-          : undefined;
+      // 常驻复用允许无 MCP 或纯 HTTP MCP（经 options.mcpServers initialize 首轮注入 + next_turn setMcpServers 刷新 per-run token）；
+      // 严格排除 stdio/插件/子智能体 MCP 及重生成/分叉场景，并将 MCP 静态拓扑纳入 persistentKey 哈希确保变更时自动重建。
+      const {
+        prompt: _p,
+        userMessageUuid: _u,
+        resumeSessionId: _r,
+        forkFromMessageUuid: _f,
+        dynamicMcpServers: _d,
+        ...stableTask
+      } = baseTask;
+      const persistentKey = dynMcp.eligible
+        ? core.sha256Hex(JSON.stringify({ task: stableTask, wsTreeHash, mcpTopology: dynMcp.topology }))
+        : undefined;
       const task: S.SandboxTaskInput = persistentKey ? { ...baseTask, persistentKey } : baseTask;
       if (!persistentKey && !runTokensWritten) {
         await R.setRunModelTokenHash(db, runId, core.hashMcpToken(runId));

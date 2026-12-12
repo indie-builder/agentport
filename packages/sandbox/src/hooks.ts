@@ -132,7 +132,11 @@ function subAgentBoundaryHook(task: S.SandboxTask, pluginServers: string[], plug
   };
 }
 
-function approvalHook(task: S.SandboxTask, runSignal: AbortSignal): HookCallback {
+function approvalHook(
+  task: S.SandboxTask,
+  runSignal: AbortSignal,
+  getDynamicMcpServers?: () => S.DynamicMcpServers | undefined,
+): HookCallback {
   type ApprovalServerTarget = {
     origin: string;
     pathPrefix: string;
@@ -145,25 +149,41 @@ function approvalHook(task: S.SandboxTask, runSignal: AbortSignal): HookCallback
   const fail = (msg: string) => deny(`工具审批${msg}，调用未执行。`);
   let cachedMtime: number | null = null;
   let cachedServers: Record<string, unknown> | null = null;
+  let cachedDynamic: S.DynamicMcpServers | undefined;
   const serverTargets = new Map<string, ApprovalServerTarget>();
 
   const loadTarget = async (
     serverName: string,
   ): Promise<{ ok: true; target: ApprovalServerTarget } | { ok: false; reason: string }> => {
-    const st = await Bun.file(mcpPath)
-      .stat()
-      .catch(() => null);
-    const mtime = st ? st.mtimeMs : null;
-    if (cachedServers === null || mtime === null || mtime !== cachedMtime) {
-      const cfg: unknown = JSON.parse(await Bun.file(mcpPath).text());
-      if (!isObj(cfg) || !isObj(cfg.mcpServers)) return { ok: false, reason: '无法读取平台工具审批连接。' };
-      cachedServers = cfg.mcpServers;
-      cachedMtime = mtime;
-      serverTargets.clear();
+    const dyn = getDynamicMcpServers?.();
+    let source: Record<string, unknown>;
+    if (dyn !== undefined) {
+      if (dyn !== cachedDynamic) {
+        cachedDynamic = dyn;
+        serverTargets.clear();
+      }
+      source = dyn;
+    } else {
+      if (cachedDynamic !== undefined) {
+        cachedDynamic = undefined;
+        serverTargets.clear();
+      }
+      const st = await Bun.file(mcpPath)
+        .stat()
+        .catch(() => null);
+      const mtime = st ? st.mtimeMs : null;
+      if (cachedServers === null || mtime === null || mtime !== cachedMtime) {
+        const cfg: unknown = JSON.parse(await Bun.file(mcpPath).text());
+        if (!isObj(cfg) || !isObj(cfg.mcpServers)) return { ok: false, reason: '无法读取平台工具审批连接。' };
+        cachedServers = cfg.mcpServers;
+        cachedMtime = mtime;
+        serverTargets.clear();
+      }
+      source = cachedServers;
     }
     let target = serverTargets.get(serverName);
     if (!target) {
-      const entry: unknown = Reflect.get(cachedServers, serverName);
+      const entry: unknown = Reflect.get(source, serverName);
       if (!isObj(entry)) return { ok: false, reason: '平台工具审批连接缺失。' };
       const conn = S.httpServerSchema.parse({ ...entry, name: serverName, kind: 'http' });
       const serverId = task.mcpServerIds[serverName];
@@ -206,14 +226,19 @@ function approvalHook(task: S.SandboxTask, runSignal: AbortSignal): HookCallback
     while (!sig.aborted && Date.now() < expiresAt) {
       let [delay, responded] = [2_000, false];
       const bump = () => ([delay, backoff] = [backoff, Math.min(backoff * 2, 5_000)]);
+      const reqStarted = Date.now();
+      const waitMs = approvalId
+        ? Math.min(S.APPROVAL_LONG_POLL_MAX_MS, Math.max(0, Math.floor(expiresAt - reqStarted)))
+        : 0;
+      const reqTimeoutMs = approvalId ? Math.max(5_000, waitMs + 10_000) : 5_000;
       try {
-        url.search = approvalId ? `?approvalId=${encodeURIComponent(approvalId)}` : '';
+        url.search = approvalId ? `?approvalId=${encodeURIComponent(approvalId)}&waitMs=${waitMs}` : '';
         const res = await fetch(url, {
           method: approvalId ? 'GET' : 'PUT',
           headers,
           ...(approvalId ? {} : { body: JSON.stringify(input.tool_input) }),
           redirect: 'error',
-          signal: AbortSignal.any([sig, AbortSignal.timeout(5_000)]),
+          signal: AbortSignal.any([sig, AbortSignal.timeout(reqTimeoutMs)]),
         });
         [responded, failures] = [true, 0];
         if ([401, 403, 404, 409].includes(res.status)) return fail('授权已失效');
@@ -227,9 +252,11 @@ function approvalHook(task: S.SandboxTask, runSignal: AbortSignal): HookCallback
           if (st.status !== 'pending')
             return fail(st.status === 'denied' ? '已拒绝' : st.status === 'expired' ? '已过期' : '已取消');
           if (!st.approvalId) return fail('未登记');
+          const wasInitialPut = approvalId === null;
           approvalId = st.approvalId;
           expiresAt = st.expiresAt ? Date.parse(st.expiresAt) : Number.POSITIVE_INFINITY;
           backoff = 2_000;
+          delay = wasInitialPut || Date.now() - reqStarted >= 1_000 ? 0 : backoff;
         } else if (res.status >= 500) bump();
         else return fail('请求失败');
       } catch {
@@ -238,7 +265,7 @@ function approvalHook(task: S.SandboxTask, runSignal: AbortSignal): HookCallback
       }
       if (Date.now() >= expiresAt) return fail('已过期');
       if (!sig.aborted && failures >= 3) return fail('服务不可达');
-      await S.sleepAborted(Math.min(delay, Math.max(0, expiresAt - Date.now())), sig).catch(() => {});
+      if (delay > 0) await S.sleepAborted(Math.min(delay, Math.max(0, expiresAt - Date.now())), sig).catch(() => {});
     }
     return fail('等待已取消或超时');
   };
@@ -251,6 +278,7 @@ export function buildSandboxHooks(
   memWrite: boolean,
   signal: AbortSignal,
   log: (m: string) => void,
+  getDynamicMcpServers?: () => S.DynamicMcpServers | undefined,
 ) {
   const pre: HookCallback[] = [
     fileBoundaryHook(new Set(task.subAgents.map((s) => s.slug)), memWrite),
@@ -260,7 +288,7 @@ export function buildSandboxHooks(
     matcher: 'mcp__.*',
     timeout: S.MCP_APPROVAL_HOOK_TIMEOUT_SECONDS,
     onFailure: 'block' as const,
-    hooks: [approvalHook(task, signal)],
+    hooks: [approvalHook(task, signal, getDynamicMcpServers)],
   };
   const prompt = task.memoryPolicy.injectPersonalMemory
     ? { UserPromptSubmit: [{ hooks: [personalMemoryHook(log)] }] }

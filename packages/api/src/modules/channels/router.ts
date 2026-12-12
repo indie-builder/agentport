@@ -12,7 +12,7 @@ import { withIdempotency } from '../../http/idempotency.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 import * as O from '../../lib/outputs.js';
-import { publishChannelEventSafely } from '../../queue/producer.js';
+import { publishApprovalWake, publishChannelEventSafely } from '../../queue/producer.js';
 import { listConvOutputs, loadReadableConversation } from '../chat/access.js';
 import { answerRunQuestion } from '../runs/access.js';
 import { recheckRunApproval } from '../runs/approval-policy.js';
@@ -117,6 +117,7 @@ async function decideApr(c: Ctx, p: { id: string; approvalId: string }, dec: 'ap
   const cf = { ...APR_CF, run_inactive: `运行已结束或尚未开始，无法${verb}；请刷新运行状态` };
   const { approval: a } = okOrFail(raw, `当前频道角色无权${verb}该请求`, '审批请求不存在或不属于该频道', cf);
   const { id: approvalId, runId, serverId, toolName } = a;
+  await publishApprovalWake(approvalId);
   const warn = (err: unknown) => c.log.warn({ err, approvalId }, `${dec} notification mark-read failed`);
   await repo.notifications.markBySource(c.db, 'approval', `channel-approval:${approvalId}`).catch(warn);
   await auditRun(c, isApp ? 'approved' : 'denied', runId, { approvalId, serverId, toolName });

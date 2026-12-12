@@ -2,7 +2,9 @@ import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 
-const [POLL_MS, R] = [500, repo.runs];
+const [FALLBACK_POLL_MS, R] = [8_000, repo.runs];
+
+export type SubscribeRunWake = (onWake: () => void) => { readonly ready: Promise<void>; close(): void };
 
 export function createStreamBlockIds(): (e: S.ChatEvent) => S.ChatEvent {
   const [open, last] = [new Map<string, string>(), new Map<string, string>()];
@@ -36,18 +38,42 @@ export function createQuestionRuntime(
   logger: Logger,
   record: (e: S.ChatEvent) => void,
   abort: (msg: string) => void,
+  subscribeWake?: SubscribeRunWake,
 ) {
   const runId = run.id;
   const [pending, sent] = [new Set<string>(), new Set<string>()];
   let [chain, polling]: [Promise<void>, Promise<void>?] = [Promise.resolve()];
-  let [stopped, saw, failure]: [boolean, boolean, string?] = [false, false];
-  let [write, expiresAt]: [((cmd: S.SandboxInputCommand) => void)?, Date?] = [];
+  let [stopped, saw, woken, failure]: [boolean, boolean, boolean, string?] = [false, false, false];
+  let [write, expiresAt, wakeWaiter]: [((cmd: S.SandboxInputCommand) => void)?, Date?, (() => void)?] = [];
   const emit = (q: S.RunQuestion) => record({ type: 'question_updated', question: S.publicRunQuestion(q) });
   const fail = (err: unknown, msg: string) => {
     const d = S.errorText(err);
     failure ??= d;
     logger.error({ err, runId }, msg);
     return d;
+  };
+  const signalWake = () => {
+    woken = true;
+    wakeWaiter?.();
+    wakeWaiter = undefined;
+  };
+  const waitNext = (ms: number) => {
+    if (stopped || woken) {
+      woken = false;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = () => {
+        clearTimeout(timer);
+        if (wakeWaiter === done) wakeWaiter = undefined;
+        woken = false;
+        resolve();
+      };
+      wakeWaiter = done;
+      timer = setTimeout(done, ms);
+      timer.unref();
+    });
   };
   const reply = (requestId: string, answers?: Record<string, string>) => {
     if (sent.has(requestId)) return;
@@ -60,9 +86,13 @@ export function createQuestionRuntime(
   const poll = () => {
     if (polling || stopped) return;
     polling = (async () => {
+      const wakeSub = subscribeWake?.(signalWake);
       try {
+        if (wakeSub) await wakeSub.ready;
+        let firstCheck = true;
         while (!stopped && pending.size > 0) {
-          await Bun.sleep(POLL_MS);
+          if (!firstCheck) await waitNext(FALLBACK_POLL_MS);
+          firstCheck = false;
           if (stopped || !pending.size) break;
           await R.expireStaleQuestions(db, { runId }).catch((err) =>
             logger.warn({ err }, 'question expire sweep failed'),
@@ -82,6 +112,7 @@ export function createQuestionRuntime(
           }
         }
       } finally {
+        wakeSub?.close();
         polling = undefined;
       }
     })();
@@ -121,6 +152,7 @@ export function createQuestionRuntime(
       enqueue('failed to close a question', async () => {
         for (const q of await R.closeQuestions(db, runId, 'closed', e.requestId)) emit(q);
         pending.delete(e.requestId);
+        if (pending.size === 0) signalWake();
       });
       return true;
     },
@@ -130,6 +162,7 @@ export function createQuestionRuntime(
     async settle(reason: string) {
       if (!saw) return;
       stopped = true;
+      signalWake();
       await chain;
       await polling;
       try {
@@ -143,48 +176,83 @@ export function createQuestionRuntime(
   };
 }
 
-export function createInstructionRuntime(db: Database, runId: string, active: boolean, logger: Logger) {
+export function createInstructionRuntime(
+  db: Database,
+  runId: string,
+  active: boolean,
+  logger: Logger,
+  subscribeWake?: SubscribeRunWake,
+) {
   const sent = new Set<string>();
-  let [stopped, timer, write]: [boolean, NodeJS.Timeout?, ((cmd: S.SandboxInputCommand) => boolean)?] = [!active];
+  let [stopped, inFlight, rerun]: [boolean, boolean, boolean] = [!active, false, false];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let write: ((cmd: S.SandboxInputCommand) => boolean) | undefined;
+  let wakeSub: ReturnType<SubscribeRunWake> | undefined;
+  const clearTimer = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
   const arm = () => {
-    if (!stopped && !timer) (timer = setTimeout(() => void tick(), POLL_MS)).unref();
+    if (!stopped && !timer && !inFlight) (timer = setTimeout(() => void tick(), FALLBACK_POLL_MS)).unref();
+  };
+  const trigger = () => {
+    if (stopped) return;
+    if (inFlight) {
+      rerun = true;
+      return;
+    }
+    clearTimer();
+    void tick();
   };
   const tick = async () => {
-    timer = undefined;
-    if (stopped) return;
-    const onPollErr = (err: unknown) => {
-      logger.warn({ err, runId }, 'instruction poll failed');
-      return [] as Array<{ id: string; body: string }>;
-    };
-    for (const { id, body } of await R.listPendingRunInstructions(db, runId).catch(onPollErr)) {
-      if (stopped || sent.has(id)) continue;
-      let ok = false;
-      try {
-        ok = write?.({ type: 'user_message', text: body, uuid: crypto.randomUUID() }) ?? false;
-      } catch (err) {
-        logger.warn({ err, runId, instructionId: id }, 'instruction send failed');
-        continue;
-      }
-      if (!ok) {
-        logger.warn({ runId, instructionId: id }, 'instruction not delivered: session is not accepting input');
-        continue;
-      }
-      sent.add(id);
-      const onErr = (err: unknown) =>
-        logger.warn({ err, runId, instructionId: id }, 'instruction delivery mark failed');
-      await R.markRunInstructionDelivered(db, id).catch(onErr);
+    clearTimer();
+    if (stopped || inFlight) return;
+    inFlight = true;
+    try {
+      do {
+        rerun = false;
+        const onPollErr = (err: unknown) => {
+          logger.warn({ err, runId }, 'instruction poll failed');
+          return [] as Array<{ id: string; body: string }>;
+        };
+        for (const { id, body } of await R.listPendingRunInstructions(db, runId).catch(onPollErr)) {
+          if (stopped || sent.has(id)) continue;
+          let ok = false;
+          try {
+            ok = write?.({ type: 'user_message', text: body, uuid: crypto.randomUUID() }) ?? false;
+          } catch (err) {
+            logger.warn({ err, runId, instructionId: id }, 'instruction send failed');
+            continue;
+          }
+          if (!ok) {
+            logger.warn({ runId, instructionId: id }, 'instruction not delivered: session is not accepting input');
+            continue;
+          }
+          sent.add(id);
+          const onErr = (err: unknown) =>
+            logger.warn({ err, runId, instructionId: id }, 'instruction delivery mark failed');
+          await R.markRunInstructionDelivered(db, id).catch(onErr);
+        }
+      } while (!stopped && rerun);
+    } finally {
+      inFlight = false;
+      arm();
     }
-    arm();
   };
   return {
     attach(w: (cmd: S.SandboxInputCommand) => boolean) {
       write = w;
-      arm();
+      if (stopped) return;
+      wakeSub = subscribeWake?.(trigger);
+      if (wakeSub) void wakeSub.ready.then(() => trigger());
+      else trigger();
     },
     stop() {
       stopped = true;
-      clearTimeout(timer);
-      timer = undefined;
+      rerun = false;
+      clearTimer();
+      wakeSub?.close();
+      wakeSub = undefined;
     },
   };
 }
