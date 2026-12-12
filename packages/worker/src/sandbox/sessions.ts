@@ -43,6 +43,7 @@ export interface SessionSandboxLease {
 
 const CANCEL_GRACE_MS = S.SUPERVISOR_CANCEL_GRACE_MS + 2_000;
 const IDLE_RETRY_MS = 30_000;
+const MAX_DESTROY_RETRIES = 3;
 const CAPACITY_WAIT_MS = 25_000;
 const abortErr = () => Object.assign(new Error('session sandbox acquire aborted'), { name: 'AbortError' });
 const unconfirmed = (error: string): S.ExecutionSettlement => ({ state: 'unconfirmed', error });
@@ -131,6 +132,7 @@ export class SessionSandboxes {
   private readonly entries = new Map<string, SessionEntry>();
   private readonly pending = new Set<Promise<unknown>>();
   private readonly backgroundDestroys = new Set<Promise<unknown>>();
+  private readonly retryTimers = new Set<NodeJS.Timeout>();
   private readonly slotWaiters = new Set<() => void>();
   private readonly closed = new AbortController();
   private usedSlots = 0;
@@ -143,6 +145,7 @@ export class SessionSandboxes {
       idleTimeoutMs: number;
       maxActive: number;
       capacityWaitMs?: number;
+      destroyRetryMs?: number;
       logger: Logger;
       resolveRuntimeEnvironment: RuntimeEnvironmentResolver;
       onSessionDestroy?: (sessionToken: string) => void;
@@ -153,7 +156,9 @@ export class SessionSandboxes {
     this.opts.logger.warn({ conversationId: e.conversationId, phase: phaseOf(e), ...extra }, msg);
   }
   private clearIdle(e: SessionEntry) {
-    if (e.idleTimer) clearTimeout(e.idleTimer);
+    if (!e.idleTimer) return;
+    clearTimeout(e.idleTimer);
+    this.retryTimers.delete(e.idleTimer);
     e.idleTimer = null;
   }
   private drop(e: SessionEntry) {
@@ -209,11 +214,14 @@ export class SessionSandboxes {
     }
     const [id, why] = [e.sandbox?.id, e.broken ? 'broken retry' : e.destroying ? 'in-flight destroy' : 'replacement'];
     this.drop(e);
-    if (e.destroying || e.broken || e.sandbox) {
+    if (e.destroying || e.broken || e.sandbox || e.slotHeld) {
       const op = e.destroying ?? this.destroyEntry(e);
       void track(
         this.backgroundDestroys,
-        op.catch((err) => this.warn(e, 'detached session sandbox destroy failed', { err, why, sandboxId: id })),
+        op.catch((err) => {
+          this.warn(e, 'detached session sandbox destroy failed', { err, why, sandboxId: id });
+          this.scheduleDestroyRetry(e, `detached ${why}`);
+        }),
       );
     }
     return this.createEntry(spec, sig, runId);
@@ -326,26 +334,63 @@ export class SessionSandboxes {
     if (!hadActive && reuse && !this.closed.signal.aborted && !e.broken && e.alive && e.sandbox) {
       e.leaseHeld = false;
       e.currentRunId = null;
-      this.scheduleDestroy(e, this.opts.idleTimeoutMs, true);
+      this.scheduleIdleDestroy(e);
       this.notifySlotWaiters();
       return;
     }
-    await this.destroyEntry(e);
+    try {
+      await this.destroyEntry(e);
+    } catch (err) {
+      this.scheduleDestroyRetry(e, 'release');
+      throw err;
+    }
   }
 
-  private scheduleDestroy(e: SessionEntry, ms: number, isIdle: boolean) {
-    if (
-      this.closed.signal.aborted ||
-      (isIdle ? e.idleTimer || e.leaseHeld : this.entries.get(e.conversationId) !== e || !e.alive)
-    )
-      return;
-    if (isIdle) e.lastUsedSeq = ++this.useSeq;
+  private scheduleIdleDestroy(e: SessionEntry) {
+    if (this.closed.signal.aborted || e.idleTimer || e.leaseHeld) return;
+    e.lastUsedSeq = ++this.useSeq;
     const timer = setTimeout(() => {
       e.idleTimer = null;
-      if (this.closed.signal.aborted || (isIdle ? e.leaseHeld : this.entries.get(e.conversationId) !== e)) return;
-      void this.destroyEntry(e).catch(() => this.scheduleDestroy(e, IDLE_RETRY_MS, false));
-    }, ms);
+      if (this.closed.signal.aborted || e.leaseHeld || this.entries.get(e.conversationId) !== e) return;
+      void track(
+        this.backgroundDestroys,
+        this.destroyEntry(e).catch(() => this.scheduleDestroyRetry(e, 'idle')),
+      );
+    }, this.opts.idleTimeoutMs);
     timer.unref();
+    e.idleTimer = timer;
+  }
+
+  private scheduleDestroyRetry(e: SessionEntry, why: string, retriesLeft = MAX_DESTROY_RETRIES) {
+    if (this.closed.signal.aborted || (!e.sandbox && !e.slotHeld) || e.destroying || e.idleTimer) return;
+    if (retriesLeft <= 0) {
+      this.opts.logger.error(
+        { conversationId: e.conversationId, phase: phaseOf(e), sandboxId: e.sandbox?.id, why },
+        'session sandbox destroy retries exhausted; releasing concurrency slot',
+      );
+      this.releaseSlot(e);
+      if (this.entries.get(e.conversationId) === e && !e.active) this.drop(e);
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(timer);
+      e.idleTimer = null;
+      if (this.closed.signal.aborted || (!e.sandbox && !e.slotHeld) || e.destroying) return;
+      void track(
+        this.backgroundDestroys,
+        this.destroyEntry(e).catch((err) => {
+          this.warn(e, 'session sandbox destroy retry failed', {
+            err,
+            why,
+            sandboxId: e.sandbox?.id,
+            retriesLeft: retriesLeft - 1,
+          });
+          this.scheduleDestroyRetry(e, why, retriesLeft - 1);
+        }),
+      );
+    }, this.opts.destroyRetryMs ?? IDLE_RETRY_MS);
+    timer.unref();
+    this.retryTimers.add(timer);
     e.idleTimer = timer;
   }
 
@@ -389,9 +434,10 @@ export class SessionSandboxes {
         .sort((a, b) => a.lastUsedSeq - b.lastUsedSeq)[0];
       if (victim) {
         this.clearIdle(victim);
-        await this.destroyEntry(victim).catch((err) =>
-          this.warn(victim, 'session sandbox reclaim failed', { err, sandboxId: victim.sandbox?.id }),
-        );
+        await this.destroyEntry(victim).catch((err) => {
+          this.warn(victim, 'session sandbox reclaim failed', { err, sandboxId: victim.sandbox?.id });
+          this.scheduleDestroyRetry(victim, 'reclaim');
+        });
         continue;
       }
       const remaining = deadline - Date.now();
@@ -414,7 +460,7 @@ export class SessionSandboxes {
     if (e.destroying) return e.destroying;
     this.clearIdle(e);
     e.leaseHeld = true;
-    const p = (async () => {
+    const p: Promise<void> = (async () => {
       this.opts.onSessionDestroy?.(e.sessionToken);
       if (e.active) this.settle(e, e.active, unconfirmed('session sandbox was destroyed before the run settled'));
       if (e.sandbox) {
@@ -432,12 +478,10 @@ export class SessionSandboxes {
       e.sandbox = null;
       this.releaseSlot(e);
       if (!e.acquirePending) this.drop(e);
-    })();
+    })().finally(() => {
+      if (e.destroying === p) e.destroying = null;
+    });
     e.destroying = p;
-    const clr = () => {
-      e.destroying = null;
-    };
-    void p.then(clr, clr);
     return p;
   }
 
@@ -536,8 +580,12 @@ export class SessionSandboxes {
     if (e.active) this.settle(e, e.active, unconfirmed(message));
     this.warn(e, message);
     if (!e.leaseHeld)
-      void this.destroyEntry(e).catch((err) =>
-        this.warn(e, 'session sandbox exit cleanup failed', { err, sandboxId: e.sandbox?.id }),
+      void track(
+        this.backgroundDestroys,
+        this.destroyEntry(e).catch((err) => {
+          this.warn(e, 'session sandbox exit cleanup failed', { err, sandboxId: e.sandbox?.id });
+          this.scheduleDestroyRetry(e, 'exit cleanup');
+        }),
       );
   }
 
@@ -554,6 +602,8 @@ export class SessionSandboxes {
 
   private async finishClose() {
     for (const e of this.entries.values()) this.clearIdle(e);
+    for (const t of this.retryTimers) clearTimeout(t);
+    this.retryTimers.clear();
     await Promise.allSettled(this.pending);
     const entries = [...this.entries.values()];
     const ids = entries.map((e) => e.sandbox?.id ?? e.conversationId);

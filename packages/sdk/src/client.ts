@@ -202,6 +202,11 @@ export class AgentportClient {
           event,
         }),
         isTerminal: (event) => TERMINAL_CHAT_EVENTS.has(event.type),
+        stopOnEnd: async (received) => {
+          if (received !== 0 || !lastEventId) return false;
+          const run = await this.runs.get(id, { signal: opts?.signal });
+          return isTerminalRunStatus(run.status);
+        },
       });
     },
     downloadOutput: async (id: string, path: string, opts?: RequestOptions) => {
@@ -358,6 +363,7 @@ export class AgentportClient {
       onSse?: (sse: SseEvent) => void;
       map: (parsed: T, sse: SseEvent) => R;
       isTerminal?: (parsed: T) => boolean;
+      stopOnEnd?: (received: number) => boolean | Promise<boolean>;
     },
   ): AsyncGenerator<R> {
     const maxReconnects = Math.max(0, cfg.maxReconnects ?? 5);
@@ -369,6 +375,7 @@ export class AgentportClient {
       if (cfg.signal?.aborted) return;
       const attemptController = new AbortController();
       let timedOut = false;
+      let received = 0;
       let connectTimer: ReturnType<typeof setTimeout> | undefined;
       let idleTimer: ReturnType<typeof setTimeout> | undefined;
       const clearConnect = () => {
@@ -425,10 +432,13 @@ export class AgentportClient {
           cfg.onSse?.(sse);
           const parsed = parseJsonSchema(sse.data, schema);
           if (!parsed) continue;
+          received += 1;
           reconnect = 0;
           yield cfg.map(parsed, sse);
           if (cfg.isTerminal?.(parsed)) return;
         }
+        clearIdle();
+        if (await cfg.stopOnEnd?.(received)) return;
       } catch (err) {
         if (cfg.signal?.aborted) return;
         if (!timedOut && isAbort(err)) return;
