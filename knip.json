@@ -6,37 +6,37 @@
       "project": ["scripts/**/*.{ts,mjs}", "tests/**/*.ts"]
     },
     "packages/api": {
-      "project": ["src/**/*.ts"],
+      "project": ["src/**/*.ts", "tests/**/*.ts"],
       "ignoreDependencies": ["pino-pretty"]
     },
     "packages/contract": {
-      "project": ["src/**/*.ts"]
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
     },
     "packages/core": {
-      "project": ["src/**/*.ts"]
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
     },
     "packages/db": {
-      "project": ["src/**/*.ts", "scripts/**/*.js"]
+      "project": ["src/**/*.ts", "scripts/**/*.js", "tests/**/*.ts"]
     },
     "packages/sandbox": {
-      "entry": ["src/{runner,session-supervisor,probe,native-plugins}.ts"],
-      "project": ["src/**/*.ts"]
+      "entry": ["src/{runner,session-supervisor,probe,native-plugins}.ts", "tests/**/*.test.{ts,tsx}"],
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
     },
     "packages/sdk": {
-      "project": ["src/**/*.ts"]
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
     },
     "packages/cli": {
-      "project": ["src/**/*.ts"]
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
     },
     "packages/shared": {
-      "project": ["src/**/*.ts"]
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
     },
     "packages/web": {
-      "entry": ["src/openui/library.tsx", "src/components/ui/*.tsx"],
-      "project": ["src/**/*.{ts,tsx,css}"]
+      "entry": ["src/openui/library.tsx", "src/components/ui/*.tsx", "tests/**/*.test.{ts,tsx}"],
+      "project": ["src/**/*.{ts,tsx,css}", "tests/**/*.{ts,tsx}"]
     },
     "packages/worker": {
-      "project": ["src/**/*.ts"]
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
     }
   }
 }

@@ -84,3 +84,21 @@ export function resolveAuth(opts: {
   }
   return { url: normalizeServerUrl(rawUrl), token: rawToken, profile: overUrl || overToken ? null : profileName };
 }
+
+async function readManifestVersion(fileUrl: URL): Promise<string | null> {
+  const file = Bun.file(fileUrl);
+  if (!(await file.exists())) return null;
+  try {
+    const { version } = (await file.json()) as { version?: unknown };
+    return typeof version === 'string' && version.trim() ? version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveCliVersion(baseUrl: string | URL): Promise<string> {
+  const own = await readManifestVersion(new URL('../package.json', baseUrl));
+  if (own && own !== '0.0.0') return own;
+  const workspace = await readManifestVersion(new URL('../../../package.json', baseUrl));
+  return workspace ?? own ?? '0.0.0';
+}

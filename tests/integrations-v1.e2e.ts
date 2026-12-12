@@ -149,8 +149,11 @@ test(FULL_NAME, { session: 'admin', timeout: 180_000 }, async ({ app, browser })
     const ms = det.messages;
     expect(Array.isArray(ms) && ms.some((m) => m.role === 'user' && m.text?.includes(runPrompt))).toBe(true);
     const instr = await sdk1.client.runs.addInstruction(created.data.runId, '补充说明');
-    expect(sdk1.last()?.status === 201 && instr.runId === created.data.runId).toBe(true);
-    expect(instr.id).toMatch(/^rin_/);
+    expect(sdk1.last()?.status === 201 && instr.data.runId === created.data.runId).toBe(true);
+    expect(instr.data.id).toMatch(/^rin_/);
+    expect(instr.replayed).toBe(false);
+    expect(instr.idempotencyKey.length).toBeGreaterThan(0);
+    expect(instr.requestId ?? '').toMatch(/^req_/);
     const rot = await api.post<Tok>(`${INT}/tokens/${tok1.id}/rotate`, { gracePeriodHours: 24 }, 200);
     expect(rot.token.startsWith('atk_') && rot.token !== tok1.token && rot.previousTokenExpiresAt !== null).toBe(true);
     expect(await listIds(sdk1.client)).toContain(agentA.id);

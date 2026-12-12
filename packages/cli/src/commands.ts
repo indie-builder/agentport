@@ -9,6 +9,7 @@ import {
   normalizeServerUrl,
   readCliConfig,
   resolveAuth,
+  resolveCliVersion,
   resolveConfigPath,
   writeCliConfig,
 } from './config.js';
@@ -152,16 +153,7 @@ function parseMetadata(entries: readonly string[]): Record<string, string> | und
 const randomWebhookSecret = () =>
   `whsec_${Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
 
-async function readCliVersion(): Promise<string> {
-  for (const rel of ['../../../package.json', '../package.json']) {
-    const file = Bun.file(new URL(rel, import.meta.url));
-    if (await file.exists()) {
-      const { version } = (await file.json()) as { version?: unknown };
-      if (typeof version === 'string' && version) return version;
-    }
-  }
-  return '0.0.0';
-}
+const readCliVersion = () => resolveCliVersion(import.meta.url);
 
 async function withSignal<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const ac = new AbortController();
@@ -395,14 +387,24 @@ const COMMANDS: readonly CommandSpec[] = [
   }),
   apiCmd(
     'runs instruct',
-    '<runId> [<message>] [--message-file <path|->]',
-    '向进行中的运行追加指令',
-    async ({ msgPair, json, c }) => {
+    '<runId> [<message>] [--message-file <path|->] [--idempotency-key <k>]',
+    '向进行中的运行追加指令（自动携带 Idempotency-Key）',
+    async ({ s, msgPair, json, c }) => {
       const [runId, msg] = await msgPair('agentport runs instruct <runId> [<message> | --message-file <path|->]');
-      const res = await c.runs.addInstruction(runId, msg);
-      outKv(res, json, { id: res.id, runId: res.runId, createdAt: res.createdAt });
+      const { data, requestId, idempotencyKey, replayed } = await c.runs.addInstruction(runId, msg, {
+        idempotencyKey: s('idempotency-key'),
+      });
+      const summary = { ...data, requestId, idempotencyKey, replayed };
+      outKv(summary, json, {
+        id: data.id,
+        runId: data.runId,
+        createdAt: data.createdAt,
+        idempotencyKey,
+        replayed: String(replayed),
+        requestId: requestId ?? '-',
+      });
     },
-    'message-file',
+    'message-file,idempotency-key',
   ),
   apiCmd(
     'runs logs',

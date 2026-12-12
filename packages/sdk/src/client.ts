@@ -49,6 +49,7 @@ export type AgentportClientOptions = {
   fetch?: typeof fetch | undefined;
   maxRetries?: number | undefined;
   timeoutMs?: number | undefined;
+  maxRetryAfterMs?: number | undefined;
 };
 export type RequestOptions = { signal?: AbortSignal | undefined };
 export type SseStreamOptions = RequestOptions & {
@@ -94,12 +95,16 @@ export class AgentportError extends Error {
   }
 }
 
+const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_RETRY_AFTER_MS = 60_000;
 const TERMINAL_CHAT_EVENTS = new Set<ChatEvent['type']>(['run_finished', 'error', 'run_unavailable']);
 const isAbort = (err: unknown) => (err instanceof DOMException || err instanceof Error) && err.name === 'AbortError';
 const isRetryable = (status: number, code: string) =>
   status === 429 || status === 503 || (status === 409 && code === 'IDEMPOTENCY_IN_PROGRESS');
-const retryDelayMs = (attempt: number, retryAfterMs?: number) =>
-  retryAfterMs ?? Math.round(Math.min(10_000, 250 * 2 ** attempt) * (0.75 + Math.random() * 0.5));
+const retryDelayMs = (attempt: number, maxRetryAfterMs: number, retryAfterMs?: number) =>
+  retryAfterMs !== undefined
+    ? Math.min(maxRetryAfterMs, Math.max(0, retryAfterMs))
+    : Math.round(Math.min(10_000, 250 * 2 ** attempt) * (0.75 + Math.random() * 0.5));
 const runPath = (id: string, sub = '') => `/api/v1/runs/${encodeURIComponent(id)}${sub}`;
 const csvOpt = (items?: readonly string[]) => (items?.length ? items.join(',') : undefined);
 
@@ -119,8 +124,8 @@ function parseJsonSchema<T>(raw: string, schema: SchemaLike<T>): T | null {
   }
 }
 
-async function toAgentportError(res: Response): Promise<AgentportError> {
-  const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
+async function toAgentportError(res: Response, maxRetryAfterMs: number): Promise<AgentportError> {
+  const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'), { maxMs: maxRetryAfterMs });
   const requestId = res.headers.get('x-request-id');
   const raw = await res.text().catch(() => '');
   const ct = res.headers.get('content-type') ?? '';
@@ -144,6 +149,7 @@ export class AgentportClient {
   private readonly fetchImpl: typeof fetch;
   private readonly maxRetries: number;
   private readonly timeoutMs: number;
+  private readonly maxRetryAfterMs: number;
 
   readonly webhooks = {
     verifySignature: verifyWebhookSignature,
@@ -159,20 +165,8 @@ export class AgentportClient {
   };
 
   readonly runs = {
-    create: async (input: ExternalRunInput, opts?: RequestOptions & { idempotencyKey?: string | undefined }) => {
-      const idempotencyKey = opts?.idempotencyKey ?? crypto.randomUUID();
-      const res = await this.request('POST', '/api/v1/runs', {
-        json: input,
-        headers: { 'idempotency-key': idempotencyKey },
-        signal: opts?.signal,
-      });
-      return {
-        data: (await res.json()) as ExternalRunAccepted,
-        requestId: res.headers.get('x-request-id'),
-        idempotencyKey: res.headers.get('idempotency-key') ?? idempotencyKey,
-        replayed: res.headers.get('idempotency-replayed') === 'true',
-      };
-    },
+    create: (input: ExternalRunInput, opts?: RequestOptions & { idempotencyKey?: string | undefined }) =>
+      this.idempotent<ExternalRunAccepted>('POST', '/api/v1/runs', input, opts),
     list: (query?: RunListQueryOptions, opts?: RequestOptions) =>
       this.json<CursorPage<ExternalRunStatus>>('GET', `/api/v1/runs${queryStr(query)}`, opts),
     listAutoPaging: (query?: RunListQueryOptions, opts?: RequestOptions) =>
@@ -181,14 +175,8 @@ export class AgentportClient {
       this.json<ExternalRunStatus>('GET', `${runPath(id)}${queryStr({ expand: csvOpt(opts?.expand) })}`, opts),
     cancel: (id: string, opts?: RequestOptions) =>
       this.json<ExternalRunCancelResult>('POST', runPath(id, '/cancel'), opts),
-    addInstruction: (id: string, content: string, opts?: RequestOptions & { idempotencyKey?: string | undefined }) => {
-      const idempotencyKey = opts?.idempotencyKey ?? crypto.randomUUID();
-      return this.json<ExternalRunInstructionResult>('POST', runPath(id, '/instructions'), {
-        json: { content },
-        headers: { 'idempotency-key': idempotencyKey },
-        signal: opts?.signal,
-      });
-    },
+    addInstruction: (id: string, content: string, opts?: RequestOptions & { idempotencyKey?: string | undefined }) =>
+      this.idempotent<ExternalRunInstructionResult>('POST', runPath(id, '/instructions'), { content }, opts),
     streamEvents: (id: string, opts?: SseStreamOptions) => {
       let lastEventId = opts?.lastEventId;
       return this.streamSse(runPath(id, '/events'), chatEventSchema, {
@@ -203,7 +191,8 @@ export class AgentportClient {
         }),
         isTerminal: (event) => TERMINAL_CHAT_EVENTS.has(event.type),
         stopOnEnd: async (received) => {
-          if (received !== 0 || !lastEventId) return false;
+          if (!lastEventId) return true;
+          if (received !== 0) return false;
           const run = await this.runs.get(id, { signal: opts?.signal });
           return isTerminalRunStatus(run.status);
         },
@@ -297,8 +286,36 @@ export class AgentportClient {
     this.baseUrl = baseUrl;
     this.apiKey = apiKey;
     this.fetchImpl = options.fetch ?? fetch;
-    this.maxRetries = Math.max(0, options.maxRetries ?? 3);
-    this.timeoutMs = options.timeoutMs ?? 30_000;
+    this.maxRetries =
+      options.maxRetries !== undefined && Number.isFinite(options.maxRetries) ? Math.max(0, options.maxRetries) : 3;
+    this.timeoutMs =
+      options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs)
+        ? Math.max(0, options.timeoutMs)
+        : DEFAULT_TIMEOUT_MS;
+    this.maxRetryAfterMs =
+      options.maxRetryAfterMs !== undefined && Number.isFinite(options.maxRetryAfterMs)
+        ? Math.max(0, options.maxRetryAfterMs)
+        : DEFAULT_MAX_RETRY_AFTER_MS;
+  }
+
+  private async idempotent<T>(
+    method: string,
+    path: string,
+    json: unknown,
+    opts?: RequestOptions & { idempotencyKey?: string | undefined },
+  ): Promise<{ data: T; requestId: string | null; idempotencyKey: string; replayed: boolean }> {
+    const idempotencyKey = opts?.idempotencyKey ?? crypto.randomUUID();
+    const res = await this.request(method, path, {
+      json,
+      headers: { 'idempotency-key': idempotencyKey },
+      signal: opts?.signal,
+    });
+    return {
+      data: (await res.json()) as T,
+      requestId: res.headers.get('x-request-id'),
+      idempotencyKey: res.headers.get('idempotency-key') ?? idempotencyKey,
+      replayed: res.headers.get('idempotency-replayed') === 'true',
+    };
   }
 
   private async *autoPage<T>(
@@ -325,33 +342,64 @@ export class AgentportClient {
     const maxRetries = (retry ?? (upper === 'GET' || upper === 'HEAD' || hasIdem)) ? (maxR ?? this.maxRetries) : 0;
     const url = `${this.baseUrl}${path}`;
 
-    for (let attempt = 0; ; attempt += 1) {
-      const timeout = applyTimeout && this.timeoutMs > 0 ? AbortSignal.timeout(this.timeoutMs) : undefined;
-      const signal = userSignal && timeout ? AbortSignal.any([userSignal, timeout]) : (userSignal ?? timeout);
-      try {
-        const res = await this.fetchImpl(url, {
-          method,
-          headers: {
-            authorization: `Bearer ${this.apiKey}`,
-            accept: accept ?? 'application/json',
-            ...(json !== undefined ? { 'content-type': 'application/json' } : {}),
-            ...headers,
-          },
-          ...(json !== undefined ? { body: JSON.stringify(json) } : {}),
-          ...(signal !== undefined ? { signal } : {}),
-        });
-        if (res.ok) return res;
-        const err = await toAgentportError(res);
-        if (attempt < maxRetries && isRetryable(err.status, err.code)) {
-          await sleepAborted(retryDelayMs(attempt, err.retryAfterMs), userSignal);
-          continue;
+    const deadlineMs = applyTimeout && this.timeoutMs > 0 ? this.timeoutMs : 0;
+    const deadline = deadlineMs > 0 ? Date.now() + deadlineMs : undefined;
+    const timeoutController = deadlineMs > 0 ? new AbortController() : undefined;
+    const timeoutReason = () =>
+      timeoutController?.signal.reason instanceof Error
+        ? timeoutController.signal.reason
+        : new DOMException(`Request timed out after ${deadlineMs}ms`, 'TimeoutError');
+    const timeoutTimer = timeoutController
+      ? setTimeout(() => {
+          timeoutController.abort(new DOMException(`Request timed out after ${deadlineMs}ms`, 'TimeoutError'));
+        }, deadlineMs)
+      : undefined;
+    const signal =
+      userSignal && timeoutController
+        ? AbortSignal.any([userSignal, timeoutController.signal])
+        : (userSignal ?? timeoutController?.signal);
+    const abortErrorOf = (sig: AbortSignal) =>
+      sig.reason instanceof Error ? sig.reason : new DOMException('Aborted', 'AbortError');
+
+    try {
+      for (let attempt = 0; ; attempt += 1) {
+        if (userSignal?.aborted) throw abortErrorOf(userSignal);
+        if (timeoutController?.signal.aborted || (deadline !== undefined && Date.now() >= deadline)) {
+          throw timeoutReason();
         }
-        throw err;
-      } catch (err) {
-        if (err instanceof AgentportError || userSignal?.aborted || (isAbort(err) && !applyTimeout)) throw err;
-        if (attempt >= maxRetries) throw err;
-        await sleepAborted(retryDelayMs(attempt), userSignal);
+        let retryAfterWaitMs: number | undefined;
+        try {
+          const res = await this.fetchImpl(url, {
+            method,
+            headers: {
+              authorization: `Bearer ${this.apiKey}`,
+              accept: accept ?? 'application/json',
+              ...(json !== undefined ? { 'content-type': 'application/json' } : {}),
+              ...headers,
+            },
+            ...(json !== undefined ? { body: JSON.stringify(json) } : {}),
+            ...(signal !== undefined ? { signal } : {}),
+          });
+          if (res.ok) return res;
+          const err = await toAgentportError(res, this.maxRetryAfterMs);
+          if (userSignal?.aborted) throw abortErrorOf(userSignal);
+          if (timeoutController?.signal.aborted) throw timeoutReason();
+          if (attempt >= maxRetries || !isRetryable(err.status, err.code)) throw err;
+          retryAfterWaitMs = err.retryAfterMs;
+        } catch (err) {
+          if (err instanceof AgentportError) throw err;
+          if (userSignal?.aborted) throw err;
+          if (timeoutController?.signal.aborted) {
+            throw err instanceof Error && err.name === 'TimeoutError' ? err : timeoutReason();
+          }
+          if (isAbort(err) && !applyTimeout) throw err;
+          if (attempt >= maxRetries) throw err;
+        }
+        if (deadline !== undefined && Date.now() >= deadline) throw timeoutReason();
+        await sleepAborted(retryDelayMs(attempt, this.maxRetryAfterMs, retryAfterWaitMs), signal);
       }
+    } finally {
+      if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
     }
   }
 
@@ -425,10 +473,10 @@ export class AgentportClient {
           signal: attemptController.signal,
           onActivity: resetIdle,
           onRetry: (ms) => {
-            serverRetryMs = Math.min(60_000, ms);
+            serverRetryMs = Math.min(this.maxRetryAfterMs, ms);
           },
         })) {
-          if (sse.retry !== undefined) serverRetryMs = Math.min(60_000, sse.retry);
+          if (sse.retry !== undefined) serverRetryMs = Math.min(this.maxRetryAfterMs, sse.retry);
           cfg.onSse?.(sse);
           const parsed = parseJsonSchema(sse.data, schema);
           if (!parsed) continue;
@@ -450,7 +498,7 @@ export class AgentportClient {
         cfg.signal?.removeEventListener('abort', onUserAbort);
       }
       if (cfg.signal?.aborted || reconnect >= maxReconnects) return;
-      const delayMs = retryDelayMs(reconnect, serverRetryMs);
+      const delayMs = retryDelayMs(reconnect, this.maxRetryAfterMs, serverRetryMs);
       reconnect += 1;
       try {
         await sleepAborted(delayMs, cfg.signal);
