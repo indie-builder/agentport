@@ -2,6 +2,7 @@ import { AppError, fail, isAppError } from '@agentport/core';
 import {
   type AccessFilter,
   ACTIVE_RUN_STATUSES,
+  errorText,
   FAILED_RUN_STATUSES,
   FINISHED_RUN_STATUSES,
   type NotificationKind,
@@ -202,8 +203,10 @@ export async function withAdvisoryLock<T>(
     const thrown =
       broken && !(primaryError instanceof AppError)
         ? svcErr('数据库连接在操作期间断开，操作未完成', primaryError)
-        : primaryError;
-    if (cleanupError !== undefined && thrown instanceof Error)
+        : primaryError instanceof Error
+          ? primaryError
+          : new Error(errorText(primaryError), { cause: primaryError });
+    if (cleanupError !== undefined)
       Object.defineProperty(thrown, 'cleanupError', { value: cleanupError, enumerable: false, configurable: true });
     throw thrown;
   }

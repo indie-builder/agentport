@@ -330,10 +330,11 @@ function TokensTab(p: SharedTabProps & { status: TokenStatus; onRotate: (t: ApiT
   const agentNameById = useMemo(() => new Map((agents.data ?? []).map((a) => [a.id, a.name])), [agents.data]);
   const term = p.query.trim().toLowerCase();
 
+  const now = tokens.dataUpdatedAt;
   const rows = useMemo(
     () =>
       allRows.filter((t) => {
-        const active = !t.revokedAt && !(t.expiresAt && Date.parse(t.expiresAt) <= Date.now());
+        const active = !t.revokedAt && !(t.expiresAt && now > 0 && Date.parse(t.expiresAt) <= now);
         if ((p.status === 'active' && !active) || (p.status === 'revoked' && !t.revokedAt)) return false;
         return (
           !term ||
@@ -341,7 +342,7 @@ function TokensTab(p: SharedTabProps & { status: TokenStatus; onRotate: (t: ApiT
           t.scopes.some((sc) => sc.toLowerCase().includes(term) || S.SCOPE_LABEL[sc].toLowerCase().includes(term))
         );
       }),
-    [allRows, p.status, term],
+    [allRows, now, p.status, term],
   );
   const scopesText = (t: ApiToken) => t.scopes.map((sc) => S.SCOPE_LABEL[sc]).join('、');
 

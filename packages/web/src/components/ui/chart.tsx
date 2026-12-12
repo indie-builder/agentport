@@ -126,11 +126,12 @@ export function ChartTooltipContent({
         {payload
           .filter((i) => i.type !== 'none')
           .map((item, idx) => {
-            const cfg = getCfg(config, item, pickKey(nameKey, item.name, item.dataKey));
+            const k = pickKey(nameKey, item.name, item.dataKey);
+            const cfg = getCfg(config, item, k);
             const c = color ?? item.payload?.fill ?? item.color;
             return (
               <div
-                key={idx}
+                key={`${k}-${String(item.dataKey ?? item.name ?? '')}`}
                 className={cn(
                   'flex w-full flex-wrap items-stretch gap-2 [&>svg]:h-2.5 [&>svg]:w-2.5 [&>svg]:text-muted-foreground',
                   indicator === 'dot' && 'items-center',
@@ -191,11 +192,12 @@ export function ChartLegendContent({
     <div className={cn('flex items-center justify-center gap-4', verticalAlign === 'top' ? 'pb-3' : 'pt-3', className)}>
       {payload
         .filter((i) => i.type !== 'none')
-        .map((item, idx) => {
-          const cfg = getCfg(config, item, pickKey(nameKey, item.dataKey));
+        .map((item) => {
+          const k = pickKey(nameKey, item.dataKey);
+          const cfg = getCfg(config, item, k);
           return (
             <div
-              key={idx}
+              key={`${k}-${String(item.value ?? item.dataKey ?? '')}`}
               className="flex items-center gap-1.5 text-muted-foreground [&>svg]:h-3 [&>svg]:w-3 [&>svg]:text-muted-foreground"
             >
               {cfg?.icon && !hideIcon ? (

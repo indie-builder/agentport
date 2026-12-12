@@ -265,8 +265,18 @@ const TurnView = memo(function TurnView(p: {
   const isStreaming = latest && Boolean(latestCtx?.streaming);
   const prevUi = isStreaming ? latestCtx?.prevUi : undefined;
   const approvals = toolCtx.approvals;
-  let tracePlaced = false;
+  const firstFoldableIdx = turn.items.findIndex(
+    (it) => it.kind === 'tool' && !structure.root.has(it.toolUseId) && foldableIds.has(it.toolUseId),
+  );
+  const prevUiBefore: (string | undefined)[] = [];
   let curPrevUi = prevUi;
+  for (const it of turn.items) {
+    prevUiBefore.push(curPrevUi);
+    if (isStreaming && it.kind === 'text' && it.parentToolUseId === undefined) {
+      const st = (it.uiFormat ? it.uiFormat === 'openui' : openUi) ? openUiSegState(it.text) : 'none';
+      curPrevUi = it.uiProgram ?? (st === 'complete' ? it.text : null) ?? curPrevUi;
+    }
+  }
 
   return (
     <MS.MessageScrollerItem messageId={turn.id}>
@@ -279,8 +289,7 @@ const TurnView = memo(function TurnView(p: {
                 if (item.kind === 'tool') {
                   if (structure.root.has(item.toolUseId)) return null;
                   if (foldableIds.has(item.toolUseId)) {
-                    if (tracePlaced) return null;
-                    tracePlaced = true;
+                    if (seq !== firstFoldableIdx) return null;
                     return (
                       <TR.TurnTrace
                         key={`trace-${turn.id}`}
@@ -310,14 +319,14 @@ const TurnView = memo(function TurnView(p: {
                   (item.kind !== 'text' ||
                     item.messageId === undefined ||
                     (item.uiProgram === undefined && uiState === 'patch'));
+                const itemPrevUi = prevUiBefore[seq];
                 const turnSnap = itemStreaming
-                  ? curPrevUi === prevUi
+                  ? itemPrevUi === prevUi
                     ? latestCtx?.latestSnap
-                    : curPrevUi === undefined
+                    : itemPrevUi === undefined
                       ? chat?.openUiSnapshot
-                      : { ...chat?.openUiSnapshot, previousUiProgram: curPrevUi }
+                      : { ...chat?.openUiSnapshot, previousUiProgram: itemPrevUi }
                   : chat?.openUiSnapshot;
-                if (topText) curPrevUi = item.uiProgram ?? (uiState === 'complete' ? item.text : null) ?? curPrevUi;
                 const key = item.id ?? `${turn.id}-${seq}-${item.kind}`;
                 const part = (
                   <MessagePart

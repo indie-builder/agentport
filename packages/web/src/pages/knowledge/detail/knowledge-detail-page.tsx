@@ -304,6 +304,14 @@ function JobsTab(p: {
   const busy = retry.isPending || cancel.isPending;
   const rows = jobs.data ?? [];
   const isActive = (j: KnowledgeJob) => j.status === 'queued' || j.status === 'running';
+  const hasActive = rows.some((j) => isActive(j) && j.startedAt);
+  const [tickNow, setTickNow] = useState(0);
+  useEffect(() => {
+    if (!hasActive) return;
+    const id = window.setInterval(() => setTickNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasActive]);
+  const elapsedNow = Math.max(tickNow, jobs.dataUpdatedAt);
 
   const columns = [
     col<KnowledgeJob>('type', '类型', (j) => jobTypeLabel[j.type], { width: '120px' }),
@@ -376,7 +384,9 @@ function JobsTab(p: {
       '已运行',
       (j) => (
         <span className="text-xs text-muted-foreground">
-          {isActive(j) && j.startedAt ? `已运行 ${formatDuration(Date.now() - new Date(j.startedAt).getTime())}` : '—'}
+          {isActive(j) && j.startedAt
+            ? `已运行 ${formatDuration(Math.max(0, elapsedNow - new Date(j.startedAt).getTime()))}`
+            : '—'}
         </span>
       ),
       { width: '110px' },

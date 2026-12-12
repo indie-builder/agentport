@@ -174,7 +174,7 @@ async function executeBuild(i: {
 }
 
 function createBuildLogStream(db: Database, versionId: string, log: Logger) {
-  let [pending, appendErr, draining] = ['', undefined as unknown, null as Promise<void> | null];
+  let [pending, appendErr, draining] = ['', undefined as Error | undefined, null as Promise<void> | null];
   const drain = (): Promise<void> => {
     if (draining || !pending) return draining ?? Promise.resolve();
     draining = (async () => {
@@ -184,9 +184,9 @@ function createBuildLogStream(db: Database, versionId: string, log: Logger) {
         await repo.platform.appendRuntimeEnvironmentBuildLog(db, versionId, chunk);
       }
     })()
-      .catch((err) => {
+      .catch((err: unknown) => {
         if (appendErr === undefined) {
-          appendErr = err;
+          appendErr = err instanceof Error ? err : new Error(S.errorText(err), { cause: err });
           log.warn({ err, versionId }, 'runtime environment build log append failed');
         }
       })

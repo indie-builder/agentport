@@ -253,7 +253,7 @@ export function useChatStream({
   }, []);
 
   const openStream = useCallback(
-    (acc: ChatAccepted, gen: number, attempt = 0) => {
+    function openStreamImpl(acc: ChatAccepted, gen: number, attempt = 0) {
       if (!isGen(gen)) return;
       const s = gs();
       closeSource();
@@ -327,7 +327,7 @@ export function useChatStream({
           if (errored) return dispatchPhase({ type: 'error' });
           if (attempt < 3) {
             dispatchPhase({ type: 'retry', runId: acc.runId, attempt: attempt + 1, startedAt: startedAt.current });
-            retryRef.current = window.setTimeout(() => openStream(acc, gen, attempt + 1), 1500);
+            retryRef.current = window.setTimeout(() => openStreamImpl(acc, gen, attempt + 1), 1500);
             return;
           }
           dispatchPhase({ type: 'detached', runId: acc.runId, reason: 'retries', startedAt: startedAt.current });
