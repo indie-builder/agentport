@@ -4,6 +4,7 @@ import { parse as parseCsv } from 'csv-parse/sync';
 
 import * as K from './connector-kit.js';
 import { parseWithDocling } from './docling.js';
+import { extractOoxmlLocal, extractPdfLocal } from './local-extract.js';
 import { assertUsableImage } from './sdk-jobs.js';
 
 export type { ParsedDocument, ParsedImage } from '@agentport/core';
@@ -50,6 +51,10 @@ function detectFormat(filename: string, mimeType: string) {
   if (m === 'text/csv' || m === 'application/csv' || e === 'csv') return 'csv';
   if (m === 'application/json' || m.endsWith('+json') || e === 'json') return 'json';
   if (m === 'text/plain' || m === 'text/x-log' || /^(txt|text|log)$/.test(e)) return 'txt';
+  if (m === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || e === 'docx') return 'docx';
+  if (m === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' || e === 'xlsx') return 'xlsx';
+  if (m === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' || e === 'pptx') return 'pptx';
+  if (m === 'application/pdf' || e === 'pdf') return 'pdf';
   return 'docling';
 }
 
@@ -134,6 +139,8 @@ export async function parseKnowledgeFile({
   signal,
   asr,
   asrProfileName,
+  forceOcr,
+  pdftotextPath,
 }: {
   filename: string;
   mimeType: string;
@@ -142,6 +149,8 @@ export async function parseKnowledgeFile({
   signal?: AbortSignal;
   asr?: core.AsrProfile;
   asrProfileName?: string;
+  forceOcr?: boolean;
+  pdftotextPath?: string;
 }): Promise<core.ParsedDocument> {
   const bytes = new Uint8Array(data);
   const audio = await core.inspectKnowledgeAudio({ data: bytes, filename, mimeType });
@@ -179,7 +188,16 @@ export async function parseKnowledgeFile({
   if (declared.startsWith('image/') && !parserUrl)
     throw pErr('unsupported', `${filename}（${mimeType}）不是受支持的图片格式（PNG/JPEG/GIF/WebP）`);
   const fmt = detectFormat(filename, mimeType);
-  if (fmt === 'docling') {
+  if (fmt === 'docx' || fmt === 'xlsx' || fmt === 'pptx') {
+    const localDoc = extractOoxmlLocal(fmt, bytes);
+    if (localDoc) return localDoc;
+  }
+  if (fmt === 'pdf' && !forceOcr) {
+    const localPdf = await extractPdfLocal(bytes, { signal, pdftotextPath });
+    if (signal?.aborted) throw pErr('aborted', '解析已取消');
+    if (localPdf) return localPdf;
+  }
+  if (fmt === 'docling' || fmt === 'docx' || fmt === 'xlsx' || fmt === 'pptx' || fmt === 'pdf') {
     if (!parserUrl) throw pErr('parser_unavailable', `${filename}（${mimeType}）需要配置 Docling 解析服务`);
     return parseWithDocling({
       bytes,

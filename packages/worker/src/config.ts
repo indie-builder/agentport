@@ -64,6 +64,7 @@ const envSchema = z
     MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST: s.MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST,
     DOCLING_URL: z.preprocess((v) => (v === '' ? undefined : v), z.string().url().optional()),
     DOCLING_TOKEN: z.string().optional(),
+    DOCLING_MAX_CONCURRENT: posInt(1),
     WREN_RUNTIME_URL: s.WREN_RUNTIME_URL,
     KNOWLEDGE_DIR: s.KNOWLEDGE_DIR,
     KNOWLEDGE_WIKI_MODEL: z.string().optional(),

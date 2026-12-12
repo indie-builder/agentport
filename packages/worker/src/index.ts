@@ -11,6 +11,7 @@ import { startDataDomainEnrichmentReconciler, startDataDomainEnrichmentWorker } 
 import { closeEvalRunQueue, createEvalFailedHandler, runEvalJob } from './eval-runner.js';
 import { onRunJobFailed } from './handlers.js';
 import { startWebhookDeliveryReconciler } from './integrations/deliver.js';
+import { configureDoclingConcurrency } from './knowledge/docling.js';
 import { startKnowledgeWorker } from './knowledge/queue.js';
 import { startKnowledgeReconciler } from './knowledge/reconcile.js';
 import { startKnowledgeScheduler } from './knowledge/scheduler.js';
@@ -46,6 +47,7 @@ const c = loadConfig();
 const logger = createWorkerLogger(c);
 configureRunnerClient(c.REDIS_URL, logger);
 configureOneShotConcurrency(c.ONE_SHOT_MAX_CONCURRENT);
+configureDoclingConcurrency(c.DOCLING_MAX_CONCURRENT);
 installProcessGuards(logger);
 
 const workspacesDir = resolve(c.WORKSPACES_DIR);

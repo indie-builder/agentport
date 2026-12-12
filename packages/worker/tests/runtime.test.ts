@@ -66,6 +66,7 @@ function makeTestConfig(overrides: Partial<Config> = {}): Config {
     SANDBOX_MAX_ACTIVE: 2,
     AGENT_MAX_CONCURRENT: 1,
     ONE_SHOT_MAX_CONCURRENT: 1,
+    DOCLING_MAX_CONCURRENT: 1,
     RETAIN_RUN_DAYS: 30,
     RETAIN_MESSAGE_DAYS: 90,
     RETAIN_AGENT_VERSIONS: 10,
