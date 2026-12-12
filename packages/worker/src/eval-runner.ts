@@ -21,6 +21,7 @@ export type EvalJudgeConfig = {
 };
 
 const EVAL_CASE_CONCURRENCY = 3;
+const EVAL_SHUTDOWN_MSG = 'worker shutting down';
 const EVAL_FAIL_MSG = 'eval run failed due to a database or infrastructure error; start a new evaluation';
 const OUTBOUND_REASON = '该专家配置了出站内容策略，LLM 判分暂不可用，请改用 contains 判分';
 const verdictSchema = z.object({ pass: z.boolean(), reason: z.string() });
@@ -378,11 +379,14 @@ async function executeEvalRun(input: {
     input.signal?.removeEventListener('abort', stopBatch);
   }
 
+  const shutdownInterrupted =
+    Boolean(input.signal?.aborted) && crashed === null && (cases.length === 0 || nextToFlush < cases.length);
   if (await stillRunning()) {
+    const error = shutdownInterrupted ? EVAL_SHUTDOWN_MSG : crashed;
     await E.finishEvalRun(db, evalRunId, {
-      status: crashed === null && passed === cases.length ? 'succeeded' : 'failed',
+      status: error === null && passed === cases.length ? 'succeeded' : 'failed',
       passed,
-      error: crashed,
+      error,
     });
   }
 }

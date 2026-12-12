@@ -429,8 +429,13 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: AppContext & { inv
                 progressToken === undefined
                   ? undefined
                   : (progress: number, message: string) => {
-                      void rCtx.mcpReq
-                        .notify({ method: 'notifications/progress', params: { progressToken, progress, message } })
+                      void Promise.resolve()
+                        .then(() =>
+                          rCtx.mcpReq.notify({
+                            method: 'notifications/progress',
+                            params: { progressToken, progress, message },
+                          }),
+                        )
                         .catch(() => undefined);
                     };
               try {
