@@ -1,5 +1,5 @@
 import { AppError, isAppError, type NotFoundResource } from '@agentport/core';
-import { repo } from '@agentport/db';
+import { type Database, repo } from '@agentport/db';
 import {
   type AccessFilter,
   type AccessResource,
@@ -15,6 +15,7 @@ import {
   type ResourceAccessLevel,
   type ResourceKind,
 } from '@agentport/shared';
+import { LRUCache } from 'lru-cache';
 
 import { writeCrossUserAudit } from './audit.js';
 import type { RequestContext } from './context.js';
@@ -22,6 +23,49 @@ import { FORBIDDEN_MESSAGE, NOT_LOGGED_IN_MESSAGE, OBJECT_MISSING_MESSAGE } from
 
 type UserPrincipal = Extract<Principal, { kind: 'user' }>;
 type AgentRelation = Awaited<ReturnType<typeof repo.access.getAgentRelation>>;
+type UserAccess = Awaited<ReturnType<typeof repo.access.getUserAccess>>;
+type AccessCacheState = {
+  rolesRevision: number;
+  entries: LRUCache<string, { revision: number; value: UserAccess }>;
+};
+
+const USER_ACCESS_CACHE_TTL_MS = 15_000;
+const USER_ACCESS_CACHE_MAX = 4096;
+const userAccessCaches = new WeakMap<Database, AccessCacheState>();
+
+function accessCacheFor(db: Database): AccessCacheState {
+  let state = userAccessCaches.get(db);
+  if (!state) {
+    state = {
+      rolesRevision: 0,
+      entries: new LRUCache({ max: USER_ACCESS_CACHE_MAX, ttl: USER_ACCESS_CACHE_TTL_MS }),
+    };
+    userAccessCaches.set(db, state);
+  }
+  return state;
+}
+
+export async function getCachedUserAccess(db: Database, businessId: string): Promise<UserAccess> {
+  const state = accessCacheFor(db);
+  const rev = state.rolesRevision;
+  const hit = state.entries.get(businessId);
+  if (hit && hit.revision === rev) return hit.value;
+  const value = await repo.access.getUserAccess(db, businessId);
+  if (state.rolesRevision === rev) state.entries.set(businessId, { revision: rev, value });
+  return value;
+}
+
+export function invalidateUserAccessCache(db: Database, businessId?: string, rolesRevision?: number): void {
+  const state = userAccessCaches.get(db);
+  if (!state) return;
+  if (businessId !== undefined) {
+    state.entries.delete(businessId);
+    return;
+  }
+  state.rolesRevision =
+    rolesRevision !== undefined ? Math.max(state.rolesRevision + 1, rolesRevision) : state.rolesRevision + 1;
+  state.entries.clear();
+}
 
 const AGENT_SCOPES = new Set<AccessScope>(['authorized_agents', 'maintained_agents', 'owned_agents']);
 const notFoundErr = (msg: string, resource?: NotFoundResource) =>
@@ -31,7 +75,7 @@ export async function principalOf(
   ctx: Pick<RequestContext, 'db'>,
   user: { id: string; businessId: string; name: string; username?: string | null | undefined },
 ): Promise<UserPrincipal> {
-  const { roles, grants } = await repo.access.getUserAccess(ctx.db, user.businessId);
+  const { roles, grants } = await getCachedUserAccess(ctx.db, user.businessId);
   return {
     kind: 'user',
     authUserId: user.id,

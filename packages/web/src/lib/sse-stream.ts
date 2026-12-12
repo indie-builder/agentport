@@ -16,13 +16,50 @@ type SseOpts<T> = {
   onError?: ((source: EventSource) => void) | undefined;
   maxNativeRetries?: number | undefined;
   onExhausted?: (() => void) | undefined;
+  parse?: ((raw: unknown) => T | null) | undefined;
 };
+
+function parseChatEventFast(raw: unknown): ChatEvent | null {
+  if (typeof raw !== 'string') return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed === 'object' && parsed !== null && (parsed as Record<string, unknown>).type === 'text_delta') {
+    const r = parsed as Record<string, unknown>;
+    const text = r.text;
+    const blockIndex = r.blockIndex;
+    const sdkUuid = r.sdkUuid;
+    const parentToolUseId = r.parentToolUseId;
+    const streamBlockId = r.streamBlockId;
+    if (
+      typeof text === 'string' &&
+      (blockIndex === undefined ||
+        (typeof blockIndex === 'number' && Number.isInteger(blockIndex) && blockIndex >= 0)) &&
+      (sdkUuid === undefined || typeof sdkUuid === 'string') &&
+      (parentToolUseId === undefined || typeof parentToolUseId === 'string') &&
+      (streamBlockId === undefined || typeof streamBlockId === 'string')
+    ) {
+      const ev: TextDeltaEvent = { type: 'text_delta', text };
+      if (blockIndex !== undefined) ev.blockIndex = blockIndex;
+      if (sdkUuid !== undefined) ev.sdkUuid = sdkUuid;
+      if (parentToolUseId !== undefined) ev.parentToolUseId = parentToolUseId;
+      if (streamBlockId !== undefined) ev.streamBlockId = streamBlockId;
+      return ev;
+    }
+  }
+  const res = chatEventSchema.safeParse(parsed);
+  return res.success ? res.data : null;
+}
 
 export function openSse<T>(url: string, schema: z.ZodType<T>, opts: SseOpts<T>): SseHandle {
   const source = new EventSource(url);
   let closed = false;
   let retries = 0;
   const active = () => !closed && (opts.isActive?.() ?? true);
+  const parse = opts.parse;
   const close = () => {
     if (closed) return;
     closed = true;
@@ -32,7 +69,7 @@ export function openSse<T>(url: string, schema: z.ZodType<T>, opts: SseOpts<T>):
   source.onmessage = (msg) => {
     if (!active()) return;
     retries = 0;
-    const ev = parseJsonAs(msg.data, schema);
+    const ev = parse ? parse(msg.data) : parseJsonAs(msg.data, schema);
     if (ev) opts.onMessage(ev);
   };
   source.onerror = () => {
@@ -62,6 +99,7 @@ export function openChatRunStream(
   const { onFirstEvent, onDeltas: _, onEvent, onError, onExhausted, ...base } = opts;
   const handle = openSse(url, chatEventSchema, {
     ...base,
+    parse: parseChatEventFast,
     onMessage: (ev) => {
       if (first) {
         first = false;

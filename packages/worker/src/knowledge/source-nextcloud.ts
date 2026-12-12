@@ -242,6 +242,8 @@ export async function readNextcloud({ config, signal, col }: K.ReadCtx): Promise
     }
     if (!requireSelf(results, auth, rel).collection) throw new Error('nextcloud directory stopped being a collection');
     const [reqUrl, seen] = [davUrl(auth, rel), K.once()];
+    const subdirs: string[] = [];
+    const files: Array<{ extId: string; title: string; child: string; mime: string; entry: DavEntry }> = [];
     for (const r of results) {
       signal?.throwIfAborted();
       if (!r.ok) {
@@ -260,7 +262,7 @@ export async function readNextcloud({ config, signal, col }: K.ReadCtx): Promise
         continue;
       }
       if (entry.collection) {
-        await walk(child);
+        subdirs.push(child);
         continue;
       }
       const extId = `nextcloud:file:${entry.id}`;
@@ -275,24 +277,33 @@ export async function readNextcloud({ config, signal, col }: K.ReadCtx): Promise
         col.unsupported(extId, title);
         continue;
       }
-      const ifMatch = strongEtag(entry.etag);
-      await col.guard(extId, title, signal, async () => {
-        const res = await auth.http.raw(davUrl(auth, child), {
-          headers: { authorization: auth.authHdr, ...(ifMatch ? { 'if-match': ifMatch } : {}) },
-          authFailure: 'item',
-        });
-        const bytes = await K.readBytesCapped(res, 'nextcloud file');
-        K.checkBytes(bytes, 'nextcloud file', entry.size);
-        const resEtag = res.headers.get('etag') ?? undefined;
-        if (entry.etag && resEtag && stripWeak(entry.etag) !== stripWeak(resEtag))
-          throw K.itemErr('nextcloud download ETag differs from the listing', 'fetch_failed', true);
-        const resStrong = strongEtag(resEtag);
-        if (!ifMatch || !resStrong || ifMatch !== resStrong) await revalidate(auth, child, entry);
-        col.bin(extId, title, child, bytes, mime, {
-          rev: entry.etag ?? (entry.modified ? `${entry.modified}:${entry.size}` : undefined),
-        });
-      });
+      files.push({ extId, title, child, mime, entry });
     }
+    await K.mapConcurrent(
+      files,
+      async ({ extId, title, child, mime, entry }) => {
+        const ifMatch = strongEtag(entry.etag);
+        await col.guard(extId, title, signal, async () => {
+          const res = await auth.http.raw(davUrl(auth, child), {
+            headers: { authorization: auth.authHdr, ...(ifMatch ? { 'if-match': ifMatch } : {}) },
+            authFailure: 'item',
+          });
+          const bytes = await K.readBytesCapped(res, 'nextcloud file');
+          K.checkBytes(bytes, 'nextcloud file', entry.size);
+          const resEtag = res.headers.get('etag') ?? undefined;
+          if (entry.etag && resEtag && stripWeak(entry.etag) !== stripWeak(resEtag))
+            throw K.itemErr('nextcloud download ETag differs from the listing', 'fetch_failed', true);
+          const resStrong = strongEtag(resEtag);
+          if (!ifMatch || !resStrong || ifMatch !== resStrong) await revalidate(auth, child, entry);
+          col.bin(extId, title, child, bytes, mime, {
+            rev: entry.etag ?? (entry.modified ? `${entry.modified}:${entry.size}` : undefined),
+          });
+        });
+      },
+      signal,
+      8,
+    );
+    for (const sub of subdirs) await walk(sub);
   };
   await walk(auth.relative);
 }

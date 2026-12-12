@@ -75,20 +75,57 @@ export interface RunMetrics {
 
 const DRAFTS_KEY = 'pace.chat.drafts';
 const OWNER_KEY = `${DRAFTS_KEY}.owner`;
+const DRAFT_FLUSH_MS = 250;
 let memoryOwner: string | null = null;
+let draftCache: Record<string, string> | null = null;
+let draftFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let draftListenersBound = false;
 
-function readDrafts(): Record<string, string> {
+function loadDrafts(): Record<string, string> {
+  if (draftCache !== null) return draftCache;
   const raw = readJsonStorage<unknown>(DRAFTS_KEY, {}, 'session');
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
-  return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string'));
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return (draftCache = {});
+  return (draftCache = Object.fromEntries(
+    Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string'),
+  ));
 }
-const readDraft = (cid: string | null) => readDrafts()[cid ?? ''] ?? '';
-function writeDraft(cid: string | null, input: string): void {
-  const drafts = readDrafts();
-  if (input) drafts[cid ?? ''] = input;
-  else delete drafts[cid ?? ''];
-  if (Object.keys(drafts).length === 0) removeStorage(DRAFTS_KEY, 'session');
-  else writeJsonStorage(DRAFTS_KEY, drafts, 'session');
+
+function flushDrafts(): void {
+  if (draftFlushTimer !== null) {
+    clearTimeout(draftFlushTimer);
+    draftFlushTimer = null;
+  }
+  if (draftCache === null) return;
+  if (Object.keys(draftCache).length === 0) removeStorage(DRAFTS_KEY, 'session');
+  else writeJsonStorage(DRAFTS_KEY, draftCache, 'session');
+}
+
+function ensureDraftListeners(): void {
+  if (draftListenersBound || typeof window === 'undefined') return;
+  draftListenersBound = true;
+  window.addEventListener('pagehide', flushDrafts);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushDrafts();
+    });
+  }
+}
+
+const readDraft = (cid: string | null) => loadDrafts()[cid ?? ''] ?? '';
+function writeDraft(cid: string | null, input: string, immediate = false): void {
+  const drafts = loadDrafts();
+  const key = cid ?? '';
+  if (input) {
+    if (drafts[key] === input) return;
+    drafts[key] = input;
+  } else {
+    if (!(key in drafts)) return;
+    delete drafts[key];
+  }
+  ensureDraftListeners();
+  if (immediate) return flushDrafts();
+  if (draftFlushTimer !== null) clearTimeout(draftFlushTimer);
+  draftFlushTimer = setTimeout(flushDrafts, DRAFT_FLUSH_MS);
 }
 
 interface ChatWorkspaceState {
@@ -136,8 +173,8 @@ export const useChatStore = create<ChatWorkspaceState>()((set) => ({
       if (s.conversationId === null && conversationId !== null) {
         const pending = readDraft(null);
         if (pending) {
-          writeDraft(conversationId, pending);
-          writeDraft(null, '');
+          writeDraft(conversationId, pending, true);
+          writeDraft(null, '', true);
         }
       }
       return {
@@ -152,7 +189,7 @@ export const useChatStore = create<ChatWorkspaceState>()((set) => ({
       return { input };
     }),
   clearDraft: (id, expected) => {
-    if (readDraft(id) === expected) writeDraft(id, '');
+    if (readDraft(id) === expected) writeDraft(id, '', true);
   },
   setPhase: (phase) => set({ phase }),
   setLastRun: (lastRun) => set({ lastRun }),
@@ -162,7 +199,7 @@ export const useChatStore = create<ChatWorkspaceState>()((set) => ({
   setHistoryOpen: (historyOpen) => set({ historyOpen }),
   resetConversation: (conversationId, carryInput = false) =>
     set((s) => {
-      if (carryInput && s.conversationId !== conversationId) writeDraft(conversationId, s.input);
+      if (carryInput && s.conversationId !== conversationId) writeDraft(conversationId, s.input, true);
       return {
         ...initial,
         historyOpen: s.historyOpen,
@@ -172,6 +209,11 @@ export const useChatStore = create<ChatWorkspaceState>()((set) => ({
     }),
   reset: () => {
     memoryOwner = null;
+    if (draftFlushTimer !== null) {
+      clearTimeout(draftFlushTimer);
+      draftFlushTimer = null;
+    }
+    draftCache = {};
     removeStorage(DRAFTS_KEY, 'session');
     removeStorage(OWNER_KEY, 'session');
     set((s) => ({ ...initial, input: '', accountEpoch: s.accountEpoch + 1 }));

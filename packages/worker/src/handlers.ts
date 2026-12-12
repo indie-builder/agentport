@@ -41,22 +41,27 @@ export function applyAgentDef(d: S.AgentDefinition): typeof schema.agents.$infer
 
 export async function loadChildren(db: Database, agentId: string, def: S.AgentDefinition | null) {
   const [AG, A] = [schema.agents, repo.agents];
-  const q = db.select({ id: AG.id, publishedVersion: AG.publishedVersion }).from(AG);
-  const refs = def ? def.resources.subAgents : await q.where(eq(AG.parentId, agentId)).orderBy(asc(AG.id));
-  const ids = refs.map((c) => c.id);
-  const live = def ? new Map((await A.getAgentsByIds(db, ids)).map((r) => [r.id, r])) : null;
-  const active = refs.filter(({ id }) => !live || live.get(id)?.enabled);
-  const rows = await Promise.all(
+  const liveRows = def
+    ? await A.getAgentsByIds(
+        db,
+        def.resources.subAgents.map((c) => c.id),
+      )
+    : await db.select().from(AG).where(eq(AG.parentId, agentId)).orderBy(asc(AG.id));
+  const liveById = new Map(liveRows.map((r) => [r.id, r]));
+  const refs = def
+    ? def.resources.subAgents
+    : liveRows.map((r) => ({ id: r.id, publishedVersion: r.publishedVersion }));
+  const active = refs.filter(({ id }) => liveById.get(id)?.enabled);
+  return Promise.all(
     active.map(async ({ id, publishedVersion: pv }) => {
       const ver = pv === null ? null : await A.getAgentVersion(db, id, pv);
       if (pv !== null && !ver) throw new Error(`agent ${id} version ${pv} not found`);
       if (ver?.definition) return { row: { ...applyAgentDef(ver.definition), enabled: true }, def: ver.definition };
-      const row = live?.get(id) ?? (await A.getAgent(db, id));
+      const row = liveById.get(id);
       if (!row) throw new Error(`agent ${id} not found`);
       return { row, def: null };
     }),
   );
-  return live ? rows : rows.filter(({ row }) => row.enabled);
 }
 
 export async function resolveAgentVersionSnapshot(

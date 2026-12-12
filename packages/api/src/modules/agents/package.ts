@@ -283,15 +283,14 @@ export async function packAgentPackage(pkg: PkgFiles): Promise<Buffer> {
     '专家包解压后超过 4 MiB，请减少提示词、技能或工具定义后重试',
   );
   const execs = new Set(pkg.executablePaths);
-  const body = Z.encodePackageEntries(
+  return Z.packTextZipVerified(
     Object.entries(pkg.files).map(([path, content]) => ({ path, content, executable: execs.has(path) })),
+    {
+      maxBytes: S.AGENT_PACKAGE_MAX_BYTES,
+      overMsg: '专家包超过 1 MiB，请减少提示词、技能或工具定义后重试',
+      verifyPrefix: '专家包无法通过导入校验：',
+    },
   );
-  return Z.packZipVerified(body, {
-    maxBytes: S.AGENT_PACKAGE_MAX_BYTES,
-    overMsg: '专家包超过 1 MiB，请减少提示词、技能或工具定义后重试',
-    verifyPrefix: '专家包无法通过导入校验：',
-    decodeText: true,
-  });
 }
 
 const isKnownPath = (p: string) =>

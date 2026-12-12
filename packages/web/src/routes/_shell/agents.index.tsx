@@ -1,14 +1,15 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { z } from 'zod';
 
-import { agentsSearchSchema as baseAgentsSearchSchema } from '../-search.js';
+import { agentsSearchShape, searchObj } from '../-search.js';
 import { AgentsPage } from '../../pages/agents/agents-page.js';
 
-const agentsSearchSchema = baseAgentsSearchSchema.extend({
-  tag: z.string().optional().catch(undefined),
-  favorite: z.enum(['1']).optional().catch(undefined),
-  lifecycle: z.enum(['active', 'archived', 'deleted']).optional().catch(undefined),
-  order: z.enum(['recent']).optional().catch(undefined),
+const agentsSearchSchema = searchObj({
+  ...agentsSearchShape,
+  tag: (v) => (typeof v === 'string' ? v : undefined),
+  favorite: (v): '1' | undefined => (v === '1' ? '1' : undefined),
+  lifecycle: (v): 'active' | 'archived' | 'deleted' | undefined =>
+    v === 'active' || v === 'archived' || v === 'deleted' ? v : undefined,
+  order: (v): 'recent' | undefined => (v === 'recent' ? 'recent' : undefined),
 });
 
 export const Route = createFileRoute('/_shell/agents/')({

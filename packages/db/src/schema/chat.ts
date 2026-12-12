@@ -90,13 +90,17 @@ export const messages = pgTable(
   ],
 );
 
-export const channels = pgTable('channels', {
-  id: idPk(),
-  ...txts('name createdBy'),
-  description: text('description'),
-  archivedAt: ts('archived_at'),
-  ...timestamps(),
-});
+export const channels = pgTable(
+  'channels',
+  {
+    id: idPk(),
+    ...txts('name createdBy'),
+    description: text('description'),
+    archivedAt: ts('archived_at'),
+    ...timestamps(),
+  },
+  (t) => [idx('channels_updated_idx', [t.updatedAt.desc().nullsFirst(), t.id.desc().nullsFirst()])],
+);
 
 export const channelMembers = pgTable(
   'channel_members',
@@ -241,7 +245,14 @@ export const agentRuns = pgTable(
     idx('agent_runs_trigger_idx', t.trigger),
     idx('agent_runs_model_token_idx', t.modelTokenHash, isNotNull(t.modelTokenHash)),
     idx('agent_runs_started_idx', [t.startedAt.desc().nullsLast(), t.id.desc()]),
-    idx('agent_runs_recent_idx', t.startedAt.desc().nullsFirst()),
+    idx('agent_runs_failed_ended_idx', t.endedAt.desc().nullsFirst(), sql`${t.status} in ('failed', 'timeout')`),
+    idx('agent_runs_agent_created_idx', [t.agentId, t.createdAt.desc().nullsFirst()]),
+    idx('agent_runs_conversation_active_idx', t.conversationId, sql`${t.status} in ('queued', 'running')`),
+    idx(
+      'agent_runs_channel_active_idx',
+      [t.channelId, t.createdAt, t.id],
+      sql`${t.channelId} is not null and ${t.status} in ('queued', 'running')`,
+    ),
     idx('agent_runs_agent_started_idx', [t.agentId, t.startedAt.desc().nullsLast(), t.id.desc()]),
     idx('agent_runs_running_idx', t.status, eq(t.status, 'running')),
     idx('agent_runs_status_started_idx', [t.status, t.startedAt.desc().nullsLast(), t.id.desc()]),
@@ -405,6 +416,21 @@ export const approvalRequests = pgTable(
       'approval_requests_openui_idx',
       [t.conversationId, t.serverId, t.toolName, t.decisionHash],
       sql`${t.runId} is null`,
+    ),
+    idx(
+      'approval_requests_pending_expires_idx',
+      t.expiresAt,
+      sql`${t.approvedAt} is null and ${t.deniedAt} is null and ${t.expiredAt} is null and ${t.expiresAt} is not null`,
+    ),
+    idx(
+      'approval_requests_pending_created_idx',
+      [t.createdAt, t.id],
+      sql`${t.runId} is not null and ${t.supersededAt} is null and ${t.approvedAt} is null and ${t.deniedAt} is null`,
+    ),
+    idx(
+      'approval_requests_channel_pending_idx',
+      [t.channelId, t.createdAt, t.id],
+      sql`${t.channelId} is not null and ${t.supersededAt} is null and ${t.approvedAt} is null and ${t.deniedAt} is null`,
     ),
   ],
 );

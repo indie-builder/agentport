@@ -80,6 +80,7 @@ export async function readIma({ config, signal, col }: K.ReadCtx): Promise<void>
       '',
       async (pageCursor) => {
         const res = await listKnowledge(auth, folder.id, pageCursor);
+        const mediaItems: Array<{ mediaId: string; title: string; extId: string }> = [];
         for (const raw of res.items) {
           if (!isRecord(raw)) {
             bad(raw, 'unknown item', 'ima knowledge item was not an object');
@@ -103,59 +104,67 @@ export async function readIma({ config, signal, col }: K.ReadCtx): Promise<void>
             continue;
           }
           const title = K.str(raw.title).trim() || mediaId;
-          const extId = `ima:media:${auth.kbId}:${mediaId}`;
-          await col.guard(extId, title, signal, async () => {
-            const info = await callIma(
-              auth,
-              '/openapi/wiki/v1/get_media_info',
-              { media_id: mediaId },
-              'get_media_info',
-            );
-            const mt = K.optNum(info.media_type);
-            if (mt === undefined || !Number.isInteger(mt))
-              throw K.itemErr('ima get_media_info response does not match the expected schema', 'invalid_response');
-            if (mt === 99) return enqueue(mediaId, title, folder.path);
-            if (mt === 11) {
-              const nbId = K.str(K.rec(info.notebook_ext_info)?.notebook_id).trim();
-              if (!nbId) throw K.itemErr('ima note had no notebook_id', 'invalid_response');
-              const note = await callIma(
-                auth,
-                '/openapi/note/v1/get_doc_content',
-                { note_id: nbId, target_content_format: 0 },
-                'get_doc_content',
-              );
-              const content = K.str(note.content);
-              if (!content.trim()) throw K.itemErr('ima note body was empty', 'empty_content');
-              const outTitle = K.titleWithExt(K.sanitizeSegment(title, mediaId), 'txt');
-              return col.bin(
-                extId,
-                outTitle,
-                col.path(folder.path, outTitle, mediaId),
-                Buffer.from(content, 'utf8'),
-                'text/plain',
-              );
-            }
-            const allowed = MEDIA_EXTS[mt];
-            if (!allowed) throw K.itemErr(`unsupported ima media type ${mt}`, 'unsupported_type');
-            const u = K.rec(info.url_info);
-            const url = K.optStr(u?.url)?.trim() ?? '';
-            if (!url) throw K.itemErr('ima media has no downloadable URL', 'content_unavailable');
-            const { bytes, contentType } = await K.fetchDownload(
-              config,
-              url,
-              K.strRec(u?.headers),
-              signal,
-              'ima media',
-            );
-            if (!bytes.length) throw K.itemErr('ima media download was empty', 'empty_content');
-            const name = K.sanitizeSegment(title, mediaId);
-            const ext = resolveExt(mt, contentType, name);
-            const outTitle = K.titleWithExt(name, ext);
-            const fbMime = allowed[0] ? K.mimeForExt(`.${allowed[0]}`) : undefined;
-            const mime = K.mimeForExt(`.${ext}`) ?? K.declaredMime(contentType) ?? fbMime ?? 'application/octet-stream';
-            col.bin(extId, outTitle, col.path(folder.path, outTitle, mediaId), bytes, mime);
-          });
+          mediaItems.push({ mediaId, title, extId: `ima:media:${auth.kbId}:${mediaId}` });
         }
+        await K.mapConcurrent(
+          mediaItems,
+          async ({ mediaId, title, extId }) => {
+            await col.guard(extId, title, signal, async () => {
+              const info = await callIma(
+                auth,
+                '/openapi/wiki/v1/get_media_info',
+                { media_id: mediaId },
+                'get_media_info',
+              );
+              const mt = K.optNum(info.media_type);
+              if (mt === undefined || !Number.isInteger(mt))
+                throw K.itemErr('ima get_media_info response does not match the expected schema', 'invalid_response');
+              if (mt === 99) return enqueue(mediaId, title, folder.path);
+              if (mt === 11) {
+                const nbId = K.str(K.rec(info.notebook_ext_info)?.notebook_id).trim();
+                if (!nbId) throw K.itemErr('ima note had no notebook_id', 'invalid_response');
+                const note = await callIma(
+                  auth,
+                  '/openapi/note/v1/get_doc_content',
+                  { note_id: nbId, target_content_format: 0 },
+                  'get_doc_content',
+                );
+                const content = K.str(note.content);
+                if (!content.trim()) throw K.itemErr('ima note body was empty', 'empty_content');
+                const outTitle = K.titleWithExt(K.sanitizeSegment(title, mediaId), 'txt');
+                return col.bin(
+                  extId,
+                  outTitle,
+                  col.path(folder.path, outTitle, mediaId),
+                  Buffer.from(content, 'utf8'),
+                  'text/plain',
+                );
+              }
+              const allowed = MEDIA_EXTS[mt];
+              if (!allowed) throw K.itemErr(`unsupported ima media type ${mt}`, 'unsupported_type');
+              const u = K.rec(info.url_info);
+              const url = K.optStr(u?.url)?.trim() ?? '';
+              if (!url) throw K.itemErr('ima media has no downloadable URL', 'content_unavailable');
+              const { bytes, contentType } = await K.fetchDownload(
+                config,
+                url,
+                K.strRec(u?.headers),
+                signal,
+                'ima media',
+              );
+              if (!bytes.length) throw K.itemErr('ima media download was empty', 'empty_content');
+              const name = K.sanitizeSegment(title, mediaId);
+              const ext = resolveExt(mt, contentType, name);
+              const outTitle = K.titleWithExt(name, ext);
+              const fbMime = allowed[0] ? K.mimeForExt(`.${allowed[0]}`) : undefined;
+              const mime =
+                K.mimeForExt(`.${ext}`) ?? K.declaredMime(contentType) ?? fbMime ?? 'application/octet-stream';
+              col.bin(extId, outTitle, col.path(folder.path, outTitle, mediaId), bytes, mime);
+            });
+          },
+          signal,
+          6,
+        );
         return { items: [], next: res.next, hasMore: !res.isEnd };
       },
       { cursorName: 'next_cursor' },

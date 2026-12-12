@@ -2,12 +2,35 @@ import { fail } from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
 import { repo } from '@agentport/db';
 import { type ChannelMessage, channelMessageCreatedEvent } from '@agentport/shared';
+import { LRUCache } from 'lru-cache';
 
 import { authorize, requireUser } from '../../http/access.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import * as E from '../../http/errors.js';
 import { publishChannelEventSafely } from '../../queue/producer.js';
 import { readConvOutput } from '../chat/access.js';
+
+const channelAccessEpochs = new LRUCache<string, number>({ max: 10_000, ttl: 60_000 });
+let nextChannelEpoch = 1;
+const bumpChannelEpoch = (key: string) => {
+  channelAccessEpochs.set(key, nextChannelEpoch);
+  nextChannelEpoch += 1;
+};
+
+export function invalidateChannelAccess(channelId: string, businessId?: string): void {
+  bumpChannelEpoch(businessId === undefined ? `c:${channelId}` : `cm:${channelId}\0${businessId}`);
+}
+
+export function invalidateChannelUserAccess(businessId: string): void {
+  bumpChannelEpoch(`u:${businessId}`);
+}
+
+export function channelAccessEpoch(channelId: string, businessId: string): string {
+  const c = channelAccessEpochs.get(`c:${channelId}`) ?? 0;
+  const cm = channelAccessEpochs.get(`cm:${channelId}\0${businessId}`) ?? 0;
+  const u = channelAccessEpochs.get(`u:${businessId}`) ?? 0;
+  return c === 0 && cm === 0 && u === 0 ? '0' : `${c}:${cm}:${u}`;
+}
 
 type RunRef = { id: string; runId: string };
 export const sub = (c: Ctx) => ({ businessId: requireUser(c).businessId });

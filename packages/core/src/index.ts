@@ -15,6 +15,7 @@ export * from './outputs.js';
 export * from './policies.js';
 export * from './runtime.js';
 export {
+  copyFileCow,
   ensureKnowledgeBlob,
   knowledgeBlobPath,
   knowledgeBlobsRoot,

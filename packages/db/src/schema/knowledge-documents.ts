@@ -64,6 +64,7 @@ export const knowledgeDocuments = pgTable(
   },
   (t) => [
     idx('knowledge_documents_base_status_idx', [t.baseId, t.status, t.updatedAt.desc()]),
+    idx('knowledge_documents_base_created_idx', [t.baseId, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst()]),
     idx('knowledge_documents_base_folder_idx', [t.baseId, t.folderId]),
     idx('knowledge_documents_base_kind_updated_idx', [t.baseId, t.contentKind, t.updatedAt]),
     idx('knowledge_documents_source_connection_idx', t.sourceConnectionId),
@@ -135,6 +136,11 @@ export const knowledgeChunks = pgTable(
     uidx('knowledge_chunks_version_ordinal_idx', [t.versionId, t.ordinal]),
     index('knowledge_chunks_search_idx').using('gin', t.searchVector),
     idx('knowledge_chunks_base_document_idx', [t.baseId, t.documentId]),
+    idx(
+      'knowledge_chunks_base_version_leaf_idx',
+      [t.baseId, t.versionId, t.documentId],
+      sql`${t.enabled} and ${t.indexRole} = 'leaf'`,
+    ),
     idx('knowledge_chunks_parent_lookup_idx', [t.versionId, t.parentOrdinal, t.ordinal, t.id], nn(t.parentOrdinal)),
     index('knowledge_chunks_embedding_idx')
       .using('hnsw', t.embedding.op('vector_cosine_ops'))

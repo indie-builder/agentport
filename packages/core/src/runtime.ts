@@ -4,6 +4,8 @@ import * as S from '@agentport/shared';
 import * as Bun from 'bun';
 import { LRUCache } from 'lru-cache';
 
+export { LRUCache };
+
 import { isRecord } from './record.js';
 
 export const sha256Hex = (data: Uint8Array | string) => new Bun.CryptoHasher('sha256').update(data).digest('hex');
@@ -47,9 +49,10 @@ export async function appendStreamEvent(
   },
   key: string,
   event: unknown,
-  opts?: { refreshTtl?: boolean; maxLen?: number },
+  opts?: { refreshTtl?: boolean; maxLen?: number; serialized?: string },
 ): Promise<void> {
-  const args = [key, 'MAXLEN', '~', String(opts?.maxLen ?? S.RUN_STREAM_MAXLEN), '*', 'payload', JSON.stringify(event)];
+  const payload = opts?.serialized ?? JSON.stringify(event);
+  const args = [key, 'MAXLEN', '~', String(opts?.maxLen ?? S.RUN_STREAM_MAXLEN), '*', 'payload', payload];
   const xadd = redis.send('XADD', args);
   await (opts?.refreshTtl === false ? xadd : Promise.all([xadd, redis.expire(key, S.STREAM_TTL_SECONDS)]));
 }

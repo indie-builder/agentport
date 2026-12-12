@@ -6,7 +6,7 @@ import { cachedSegmentOpenUi, type ChatItem } from '../../../lib/chat-state.js';
 import { cn } from '../../../lib/cn.js';
 import type { OpenUiApprovalInput, OpenUiStateSaveInput, OpenUiToolCallInput } from '../../../openui/renderer.js';
 import { CollapsibleText, LARGE_CONTENT_CHARS } from '../../code-block.js';
-import { Markdown } from '../../markdown.js';
+import { LazyMarkdown as Markdown } from '../../lazy-markdown.js';
 import { Bubble, BubbleContent } from '../../ui/bubble.js';
 import { Button } from '../../ui/button.js';
 import { Marker, MarkerContent, MarkerIcon } from '../../ui/marker.js';

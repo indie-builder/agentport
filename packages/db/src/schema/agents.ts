@@ -1,6 +1,6 @@
 import * as S from '@agentport/shared';
 import { eq, isNotNull, sql } from 'drizzle-orm';
-import { type AnyPgColumn, integer, jsonb, pgTable, primaryKey, text } from 'drizzle-orm/pg-core';
+import { type AnyPgColumn, index, integer, jsonb, pgTable, primaryKey, text } from 'drizzle-orm/pg-core';
 
 import * as H from './helpers.js';
 import { runtimeEnvironments, servers } from './platform.js';
@@ -107,6 +107,8 @@ export const agents = pgTable(
     uidx('agents_slug_idx', t.slug),
     uidx('agents_single_default_idx', t.isDefault, sql`${t.isDefault} = true`),
     idx('agents_owner_idx', t.ownerBusinessId),
+    idx('agents_created_by_idx', t.createdBy),
+    index('agents_tags_gin_idx').using('gin', t.tags.op('jsonb_path_ops')),
     idx('agents_parent_idx', t.parentId),
     idx('agents_runtime_environment_idx', t.runtimeEnvironmentId, isNotNull(t.runtimeEnvironmentId)),
     idx('agents_visibility_idx', t.visibility),

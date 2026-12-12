@@ -87,46 +87,51 @@ export async function readYuque({ config, signal, col }: K.ReadCtx): Promise<voi
     { cursorName: 'offset' },
   );
 
-  for (const s of summaries) {
-    const extId = `yuque:doc:${s.id}`;
-    const title = s.title.trim() || 'Untitled';
-    const skip = (type: string, status: string | number | undefined) =>
-      type !== 'Doc'
-        ? `unsupported yuque doc type ${type}`
-        : !isPub(status)
-          ? `yuque doc ${s.id} is not published`
-          : null;
-    const sReason = skip(s.type, s.status);
-    if (sReason) {
-      col.failRaw(extId, title, 'skipped', sReason);
-      continue;
-    }
-    await col.guard(extId, title, signal, async () => {
-      const d = parseDoc(
-        (await ctx.http.obj(`/api/v2/repos/${ctx.repoId}/docs/${s.id}`, 'yuque doc')).data,
-        'yuque doc',
-      );
-      if (d.id !== s.id) throw new Error(`yuque detail id ${d.id} did not match listed doc ${s.id}`);
-      const dReason = skip(d.type, d.status ?? s.status);
-      if (dReason) return col.failRaw(extId, title, 'skipped', dReason);
-      const clean = K.sanitizeSegment(d.title.trim() || title, String(s.id));
-      const path = col.uniquePath(`${clean}.md`, String(s.id));
-      const slug = d.slug ?? s.slug;
-      const url = d.bookNs && slug ? `${ctx.base}/${K.encodeSegments(d.bookNs)}/${K.enc(slug)}` : '';
-      const body = d.body?.trim() ? d.body : undefined;
-      const html = d.bodyHtml?.trim() ? d.bodyHtml : undefined;
-      const meta = { url, rev: d.updatedAt ?? s.updatedAt };
-      if (d.format === 'markdown' || d.format === 'lake') {
-        if (body) col.md(extId, clean, path, body, meta);
-        else if (html) col.bin(extId, clean, path, Buffer.from(html, 'utf8'), 'text/html', meta);
-        else throw new Error(`yuque doc ${s.id} has no readable body`);
-      } else if (d.format === 'html') {
-        const rawHtml = body ?? html;
-        if (!rawHtml) throw new Error(`yuque doc ${s.id} has no readable body`);
-        col.bin(extId, clean, path, Buffer.from(rawHtml, 'utf8'), 'text/html', meta);
-      } else throw new Error(`yuque doc ${s.id} has unsupported format ${d.format ?? '(missing)'}`);
-    });
-  }
+  await K.mapConcurrent(
+    summaries,
+    async (s) => {
+      const extId = `yuque:doc:${s.id}`;
+      const title = s.title.trim() || 'Untitled';
+      const skip = (type: string, status: string | number | undefined) =>
+        type !== 'Doc'
+          ? `unsupported yuque doc type ${type}`
+          : !isPub(status)
+            ? `yuque doc ${s.id} is not published`
+            : null;
+      const sReason = skip(s.type, s.status);
+      if (sReason) {
+        col.failRaw(extId, title, 'skipped', sReason);
+        return;
+      }
+      await col.guard(extId, title, signal, async () => {
+        const d = parseDoc(
+          (await ctx.http.obj(`/api/v2/repos/${ctx.repoId}/docs/${s.id}`, 'yuque doc')).data,
+          'yuque doc',
+        );
+        if (d.id !== s.id) throw new Error(`yuque detail id ${d.id} did not match listed doc ${s.id}`);
+        const dReason = skip(d.type, d.status ?? s.status);
+        if (dReason) return col.failRaw(extId, title, 'skipped', dReason);
+        const clean = K.sanitizeSegment(d.title.trim() || title, String(s.id));
+        const path = col.uniquePath(`${clean}.md`, String(s.id));
+        const slug = d.slug ?? s.slug;
+        const url = d.bookNs && slug ? `${ctx.base}/${K.encodeSegments(d.bookNs)}/${K.enc(slug)}` : '';
+        const body = d.body?.trim() ? d.body : undefined;
+        const html = d.bodyHtml?.trim() ? d.bodyHtml : undefined;
+        const meta = { url, rev: d.updatedAt ?? s.updatedAt };
+        if (d.format === 'markdown' || d.format === 'lake') {
+          if (body) col.md(extId, clean, path, body, meta);
+          else if (html) col.bin(extId, clean, path, Buffer.from(html, 'utf8'), 'text/html', meta);
+          else throw new Error(`yuque doc ${s.id} has no readable body`);
+        } else if (d.format === 'html') {
+          const rawHtml = body ?? html;
+          if (!rawHtml) throw new Error(`yuque doc ${s.id} has no readable body`);
+          col.bin(extId, clean, path, Buffer.from(rawHtml, 'utf8'), 'text/html', meta);
+        } else throw new Error(`yuque doc ${s.id} has unsupported format ${d.format ?? '(missing)'}`);
+      });
+    },
+    signal,
+    8,
+  );
 }
 
 export async function probeYuque(config: K.SourceConfig, signal?: AbortSignal): Promise<void> {

@@ -158,13 +158,11 @@ export async function finalizeRun(
     (msg: string, rid = id) =>
     (err: unknown) =>
       logger.warn({ err, runId: rid }, msg);
-  if (channelId !== null)
+  const publishChannel = async () => {
+    if (channelId === null) return;
     await repo.runs
       .requeueUndeliveredInstructionWakes(db, { runId: id, agentId })
       .catch(warn('requeue undelivered channel instructions failed'));
-  await notifyRunTerminal({ db, status: event.status }, row).catch(warn('run terminal notification failed'));
-  await clearRunCancel(runId, logger).catch(warn('clear run cancel failed', runId));
-  if (channelId !== null) {
     if (event.status !== 'succeeded') {
       const msg = { channelId, agentId, runId: id, allowArchived: true, body: CHANNEL_NOTICE[event.status] };
       const notice = await repo.channels.postSystemMessage(db, msg).catch((err: unknown) => {
@@ -178,8 +176,16 @@ export async function finalizeRun(
     }
     const finEv = S.channelRunFinishedEvent({ channelId, runId: id, agentId, status: event.status });
     await publishChannelEventSafely(channelId, finEv, logger, { runId: id });
-  }
-  await publishRunFinished(input);
+  };
+  await Promise.all([
+    publishRun(runId, event, logger),
+    clearRunCancel(runId, logger).catch(warn('clear run cancel failed', runId)),
+    publishChannel(),
+  ]);
+  void Promise.all([
+    writeWorkerAudit(db, logger, runId, input.audit).catch(warn('run finished audit failed', runId)),
+    notifyRunTerminal({ db, status: event.status }, row).catch(warn('run terminal notification failed')),
+  ]);
   return true;
 }
 

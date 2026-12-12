@@ -128,7 +128,11 @@ export const serviceEnvShape = {
     'KNOWLEDGE_PRIVATE_HOST_ALLOWLIST,MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST,WEBHOOK_PRIVATE_HOST_ALLOWLIST',
     s.default(''),
   ),
-  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(30),
+  DB_PREPARE: z.preprocess(
+    (v) => (v === 'false' || v === '0' ? false : v === 'true' || v === '1' ? true : v),
+    z.boolean().default(true),
+  ),
 };
 export function parseEnv<S extends z.ZodType>(schema: S, env: Record<string, string | undefined>): z.output<S> {
   const parsed = schema.safeParse(env);

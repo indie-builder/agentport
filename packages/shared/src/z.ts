@@ -249,7 +249,9 @@ export const parseUrl = (value: string): ParsedUrl | null => {
     return null;
   }
 };
+const gBuf = (globalThis as { Buffer?: { byteLength(value: string, encoding?: string): number } }).Buffer;
 export function utf8Bytes(value: string): number {
+  if (gBuf) return gBuf.byteLength(value, 'utf8');
   let bytes = 0;
   for (const ch of value) {
     const cp = ch.codePointAt(0) ?? 0;

@@ -16,6 +16,37 @@ export type HistoryTimeline = {
 };
 
 const EMPTY_STREAM_META = new Map<ChatItem, TimelineEntry>();
+const PART_REF_CACHE = new WeakMap<ChatItem, { id: string; item: ChatItem }>();
+const ANCHOR_REF_CACHE = new Map<string, ChatItem>();
+
+function stableStreamAnchor(runId: string, hasItems: boolean, status: 'running' | 'done'): ChatItem {
+  const key = `${runId}|${hasItems ? 1 : 0}|${status}`;
+  const hit = ANCHOR_REF_CACHE.get(key);
+  if (hit) return hit;
+  const anchor: ChatItem = hasItems
+    ? { kind: 'text', id: `${runId}:anchor`, text: '', runId }
+    : {
+        kind: 'notice',
+        id: `${runId}:anchor`,
+        tone: 'muted',
+        text: status === 'running' ? '等待回复…' : '运行已结束',
+      };
+  if (ANCHOR_REF_CACHE.size >= 64) {
+    const oldest = ANCHOR_REF_CACHE.keys().next().value;
+    if (oldest !== undefined) ANCHOR_REF_CACHE.delete(oldest);
+  }
+  ANCHOR_REF_CACHE.set(key, anchor);
+  return anchor;
+}
+
+function stableStreamPart(part: ChatItem, id: string): ChatItem {
+  if (part.id === id) return part;
+  const cached = PART_REF_CACHE.get(part);
+  if (cached && cached.id === id) return cached.item;
+  const item = { ...part, id } as ChatItem;
+  PART_REF_CACHE.set(part, { id, item });
+  return item;
+}
 
 export function buildHistoryTimeline(
   cid: string,
@@ -68,21 +99,17 @@ export function appendStreamsToTimeline(
   const streamMeta = new Map<ChatItem, TimelineEntry>();
   for (const s of values) {
     if (history.persisted.has(s.runId)) continue;
-    const anchor: ChatItem = s.items.length
-      ? { kind: 'text', id: `${s.runId}:anchor`, text: '', runId: s.runId }
-      : {
-          kind: 'notice',
-          id: `${s.runId}:anchor`,
-          tone: 'muted',
-          text: s.status === 'running' ? '等待回复…' : '运行已结束',
-        };
+    const anchor = stableStreamAnchor(s.runId, s.items.length > 0, s.status);
     streamItems.push(anchor);
     streamMeta.set(anchor, {
       headerAgentId: s.agentId,
       control: { runId: s.runId, active: s.status === 'running' },
       detailRunId: s.runId,
     });
-    for (const [idx, part] of s.items.entries()) streamItems.push({ ...part, id: `${s.runId}:${idx}` } as ChatItem);
+    for (let idx = 0; idx < s.items.length; idx += 1) {
+      const part = s.items[idx];
+      if (part) streamItems.push(stableStreamPart(part, `${s.runId}:${idx}`));
+    }
   }
   return streamItems.length
     ? { items: [...history.items, ...streamItems], streamMeta }

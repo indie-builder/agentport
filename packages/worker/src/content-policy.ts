@@ -71,19 +71,42 @@ export async function checkRunPromptPolicy(
   return action === 'block' ? null : hit.text;
 }
 
+export type EnabledContentPolicies = Awaited<ReturnType<typeof repo.security.listEnabledContentPolicies>>;
+
 export async function checkOutboundPolicy(
   db: Database,
   _logger: Logger,
-  input: { agentId: string; runId: string; text: string; sourceId: string; originalText?: string },
+  input: {
+    agentId: string;
+    runId: string;
+    text: string;
+    sourceId: string;
+    originalText?: string;
+    policies?: EnabledContentPolicies;
+  },
 ) {
   const { agentId, runId, sourceId, text } = input;
-  const policies = (await repo.security.listEnabledContentPolicies(db, agentId)).filter(
-    (p) => p.direction === 'outbound',
-  );
+  const loaded = input.policies ?? (await repo.security.listEnabledContentPolicies(db, agentId));
+  const policies = loaded.filter((p) => p.direction === 'outbound');
   if (!policies.length) return { blocked: false, text };
 
   const evalOut = (t: string) => evaluateContentPolicy({ text: t, policies, agentId, direction: 'outbound' });
   const orig = evalOut(input.originalText ?? text);
+  if (
+    input.originalText === undefined &&
+    orig.action === 'allow' &&
+    !text.includes('\\u') &&
+    !text.includes('\\/') &&
+    policies.every(
+      (p) =>
+        p.matchType === 'secret' ||
+        p.matchType === 'pii' ||
+        (p.matchType === 'keyword' && !/[\n\r\t"\\]/.test(p.pattern)) ||
+        (p.matchType === 'regex' && !/[\^$]/.test(p.pattern) && !text.includes('\\')),
+    ) &&
+    (!text.includes('\\') || evalOut(text.replace(/\\(?:\\|[nrtbf])/g, ' ')).action === 'allow')
+  )
+    return { blocked: false, text };
   let strongest: ContentPolicyDecision | undefined =
     orig.policy !== null && (orig.action === 'block' || orig.action === 'require_approval') ? orig : undefined;
   let body = text;

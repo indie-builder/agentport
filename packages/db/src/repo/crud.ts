@@ -645,7 +645,14 @@ export async function lockAgentTree(tx: Transaction, agentId: string, subAgentId
           ],
           orderBy: [asc(S.agents.id)],
         });
-  for (const id of [...new Set([agentId, ...children])].sort()) await lockXactShared(tx, `agent:${id}`);
+  const keys = [...new Set([agentId, ...children])].sort().map((id) => `agent:${id}`);
+  if (keys.length === 1 && keys[0] !== undefined) {
+    await lockXactShared(tx, keys[0]);
+  } else if (keys.length > 1) {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock_shared(hashtext(k)) from jsonb_array_elements_text(${JSON.stringify(keys)}::text::jsonb) as k`,
+    );
+  }
 }
 
 export async function lockRunResources(tx: Transaction, agentId: string, subAgentIds?: string[]) {

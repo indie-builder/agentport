@@ -6,6 +6,7 @@ import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import {
   agentAccess,
   authorizeResourceAccess,
+  getCachedUserAccess,
   hasPermission,
   requireUser,
   resourceAccessFilter,
@@ -176,7 +177,7 @@ function toVersionDefinition(def: S.AgentDefinition): S.AgentDefinition {
 export async function transferAgent(c: Ctx, row: allRepo.agents.AgentRow, ownerId: string) {
   const target = await allRepo.access.getIdentity(c.db, ownerId);
   if (!target?.accountActive) return fail('INVALID_INPUT', '新负责人必须是已登记且未停用的账户');
-  const { grants } = await allRepo.access.getUserAccess(c.db, ownerId);
+  const { grants } = await getCachedUserAccess(c.db, ownerId);
   if (!grants.some((g) => g.permissionId === 'agents.create' && (g.scope === 'own_data' || g.scope === 'platform')))
     return fail('INVALID_INPUT', '新负责人需要具备「创建专家」权限');
   if (!(await allRepo.access.transferAgent(c.db, row.id, ownerId))) return notFound('agent');

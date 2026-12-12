@@ -118,13 +118,6 @@ async function guardTargetMember(
 const LAST_COLS = ['id', 'seq', 'kind', 'authorBusinessId', 'agentId', 'createdAt'] as const;
 
 export function listChannels(db: Database, subject: Subject, o: { cursor?: string | undefined; limit: number }) {
-  const last = db
-    .select({ ...C.pickCols(chm, ...LAST_COLS), body: sql<string>`left(${chm.body}, 200)`.as('body') })
-    .from(chm)
-    .where(eq(chm.channelId, ch.id))
-    .orderBy(desc(chm.seq))
-    .limit(1)
-    .as('last_message');
   return C.keysetValuePage(db, {
     table: ch,
     column: ch.updatedAt,
@@ -132,23 +125,73 @@ export function listChannels(db: Database, subject: Subject, o: { cursor?: strin
     limit: o.limit,
     where: [readCond(subject.businessId, ch.id)],
     load: async ({ where, limit }) => {
+      const page = db.$with('page').as(
+        db
+          .select({
+            ...getTableColumns(ch),
+            cursorValue: C.cursorValueSql(ch.updatedAt).as('cursor_value'),
+            role: cm.role,
+            lastReadSeq: cm.lastReadSeq,
+          })
+          .from(ch)
+          .innerJoin(cm, and(eq(cm.channelId, ch.id), eq(cm.businessId, subject.businessId)))
+          .where(where)
+          .orderBy(...C.orderPair(ch.updatedAt, ch.id))
+          .limit(limit),
+      );
+      const mc = db.$with('mc').as(
+        db
+          .select({ channelId: cm.channelId, cnt: sql<number>`count(*)::int`.as('mc_cnt') })
+          .from(cm)
+          .where(inArray(cm.channelId, db.select({ id: page.id }).from(page)))
+          .groupBy(cm.channelId),
+      );
+      const ac = db.$with('ac').as(
+        db
+          .select({ channelId: cab.channelId, cnt: sql<number>`count(*)::int`.as('ac_cnt') })
+          .from(cab)
+          .where(inArray(cab.channelId, db.select({ id: page.id }).from(page)))
+          .groupBy(cab.channelId),
+      );
+      const uc = db.$with('uc').as(
+        db
+          .select({ channelId: chm.channelId, cnt: sql<number>`count(*)::int`.as('uc_cnt') })
+          .from(page)
+          .innerJoin(
+            chm,
+            and(
+              eq(chm.channelId, page.id),
+              gt(chm.seq, page.lastReadSeq),
+              sql`${chm.authorBusinessId} is distinct from ${subject.businessId}`,
+            ),
+          )
+          .groupBy(chm.channelId),
+      );
+      const last = db
+        .select({ ...C.pickCols(chm, ...LAST_COLS), body: sql<string>`left(${chm.body}, 200)`.as('body') })
+        .from(chm)
+        .where(eq(chm.channelId, page.id))
+        .orderBy(desc(chm.seq))
+        .limit(1)
+        .as('last_message');
       const rows = await db
+        .with(page, mc, ac, uc)
         .select({
-          ...getTableColumns(ch),
-          cursorValue: C.cursorValueSql(ch.updatedAt),
-          role: cm.role,
-          lastReadSeq: cm.lastReadSeq,
-          unreadCount: sql<number>`(select count(*)::int from ${chm} m where m.channel_id = ${ch.id} and m.seq > coalesce(${cm.lastReadSeq}, 0) and m.author_business_id is distinct from ${subject.businessId})`,
-          memberCount: sql<number>`(select count(*)::int from ${cm} x where x.channel_id = ${ch.id})`.mapWith(Number),
-          agentCount: sql<number>`(select count(*)::int from ${cab} x where x.channel_id = ${ch.id})`.mapWith(Number),
+          ...C.pickCols(page, 'id', 'name', 'createdBy', 'description', 'archivedAt', 'createdAt', 'updatedAt'),
+          cursorValue: page.cursorValue,
+          role: page.role,
+          lastReadSeq: page.lastReadSeq,
+          unreadCount: sql<number>`coalesce(${uc.cnt}, 0)::int`,
+          memberCount: sql<number>`coalesce(${mc.cnt}, 0)::int`,
+          agentCount: sql<number>`coalesce(${ac.cnt}, 0)::int`,
           lastMessage: C.pickCols(last, ...LAST_COLS, 'body'),
         })
-        .from(ch)
-        .leftJoin(cm, and(eq(cm.channelId, ch.id), eq(cm.businessId, subject.businessId)))
+        .from(page)
+        .leftJoin(mc, eq(mc.channelId, page.id))
+        .leftJoin(ac, eq(ac.channelId, page.id))
+        .leftJoin(uc, eq(uc.channelId, page.id))
         .leftJoinLateral(last, sql`true`)
-        .where(where)
-        .orderBy(...C.orderPair(ch.updatedAt, ch.id))
-        .limit(limit);
+        .orderBy(desc(page.updatedAt), desc(page.id));
       return rows.map(({ lastMessage: lm, ...r }) => ({
         ...r,
         lastReadSeq: r.lastReadSeq ?? 0,

@@ -1,7 +1,7 @@
 import { canonicalJson, sha256Hex } from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import type { AuditActorKind, AuditStatus } from '@agentport/shared';
-import { and, asc, desc, eq, getTableColumns, gt, gte, isNotNull, lt, type SQL, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNotNull, lt, type SQL, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
@@ -78,14 +78,7 @@ function chainHash(r: Omit<typeof al.$inferSelect, 'chainSeq' | 'hash' | 'detail
   return sha256Hex(JSON.stringify(r.detail == null ? base : [2, ...base, canonicalJson(r.detail)]));
 }
 
-export async function writeAuditInTx(tx: Transaction, event: AuditEvent) {
-  await lockAuditChain(tx);
-  const [last] = await tx
-    .select({ hash: al.hash })
-    .from(al)
-    .where(isNotNull(al.hash))
-    .orderBy(desc(al.chainSeq))
-    .limit(1);
+function buildAuditRow(event: AuditEvent, prevHash: string | null) {
   const chained = {
     id: event.dedupeKey ?? newId('audit'),
     actor: event.actor ?? 'system',
@@ -99,10 +92,118 @@ export async function writeAuditInTx(tx: Transaction, event: AuditEvent) {
     durationMs: event.durationMs ?? null,
     requestId: event.requestId ?? null,
     createdAt: new Date(),
-    prevHash: last?.hash ?? null,
+    prevHash,
   };
-  const q = tx.insert(al).values({ ...chained, hash: chainHash(chained) });
-  await (event.dedupeKey ? q.onConflictDoNothing() : q);
+  return { ...chained, hash: chainHash(chained) };
+}
+
+async function writeAuditBatchInTx(tx: Transaction, events: AuditEvent[]) {
+  if (!events.length) return;
+  await lockAuditChain(tx);
+  const dedupeKeys = [...new Set(events.flatMap((e) => (e.dedupeKey !== undefined ? [e.dedupeKey] : [])))];
+  const seenDedupe = new Set<string>(
+    dedupeKeys.length > 0
+      ? (await tx.select({ id: al.id }).from(al).where(inArray(al.id, dedupeKeys))).map((r) => r.id)
+      : [],
+  );
+  const toInsert: AuditEvent[] = [];
+  for (const event of events) {
+    if (event.dedupeKey !== undefined) {
+      if (seenDedupe.has(event.dedupeKey)) continue;
+      seenDedupe.add(event.dedupeKey);
+    }
+    toInsert.push(event);
+  }
+  if (!toInsert.length) return;
+  const [last] = await tx
+    .select({ hash: al.hash })
+    .from(al)
+    .where(isNotNull(al.hash))
+    .orderBy(desc(al.chainSeq))
+    .limit(1);
+  let prevHash = last?.hash ?? null;
+  const rows = toInsert.map((event) => {
+    const row = buildAuditRow(event, prevHash);
+    prevHash = row.hash;
+    return row;
+  });
+  await tx.insert(al).values(rows);
+}
+
+export async function writeAuditInTx(tx: Transaction, event: AuditEvent) {
+  await writeAuditBatchInTx(tx, [event]);
+}
+
+type PendingAudit = { event: AuditEvent; resolve: () => void; reject: (err: unknown) => void };
+type AuditBatcher = { queue: PendingAudit[]; scheduled: boolean; flushing: boolean };
+
+const AUDIT_BATCH_MAX = 100;
+const batchers = new WeakMap<object, AuditBatcher>();
+
+const isTransaction = (db: DbHandle): db is Transaction =>
+  'rollback' in db && typeof (db as { rollback?: unknown }).rollback === 'function';
+
+function getBatcher(db: Database): AuditBatcher {
+  let b = batchers.get(db);
+  if (!b) {
+    b = { queue: [], scheduled: false, flushing: false };
+    batchers.set(db, b);
+  }
+  return b;
+}
+
+async function flushBatcher(db: Database, b: AuditBatcher) {
+  b.scheduled = false;
+  if (b.flushing) return;
+  b.flushing = true;
+  try {
+    while (b.queue.length > 0) {
+      const batch = b.queue.splice(0, AUDIT_BATCH_MAX);
+      try {
+        await db.transaction((tx) =>
+          writeAuditBatchInTx(
+            tx,
+            batch.map((item) => item.event),
+          ),
+        );
+        for (const item of batch) item.resolve();
+      } catch (err) {
+        if (batch.length === 1) {
+          batch[0]?.reject(err);
+        } else {
+          for (const item of batch) {
+            try {
+              await db.transaction((tx) => writeAuditInTx(tx, item.event));
+              item.resolve();
+            } catch (itemErr) {
+              item.reject(itemErr);
+            }
+          }
+        }
+      }
+    }
+  } finally {
+    b.flushing = false;
+    if (b.queue.length > 0 && !b.scheduled) {
+      b.scheduled = true;
+      queueMicrotask(() => {
+        void flushBatcher(db, b);
+      });
+    }
+  }
+}
+
+function enqueueAudit(db: Database, event: AuditEvent): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const b = getBatcher(db);
+    b.queue.push({ event, resolve, reject });
+    if (!b.scheduled && !b.flushing) {
+      b.scheduled = true;
+      queueMicrotask(() => {
+        void flushBatcher(db, b);
+      });
+    }
+  });
 }
 
 export async function writeAudit(
@@ -111,7 +212,8 @@ export async function writeAudit(
   event: AuditEvent,
 ) {
   try {
-    await db.transaction((tx) => writeAuditInTx(tx, event));
+    if (isTransaction(db)) await db.transaction((tx) => writeAuditInTx(tx, event));
+    else await enqueueAudit(db, event);
   } catch (err) {
     logger.warn({ err, action: event.action }, 'audit write failed');
   }

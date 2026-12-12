@@ -1,10 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { z } from 'zod';
 
+import { searchObj } from '../-search.js';
 import { SearchPage } from '../../pages/search.js';
 
-const searchPageSchema = z.object({
-  q: z.string().optional().catch(undefined),
+const searchPageSchema = searchObj({
+  q: (v) => (typeof v === 'string' ? v : undefined),
 });
 
 export const Route = createFileRoute('/_shell/search')({

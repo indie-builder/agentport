@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ArrowLeft, EllipsisVertical } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { z } from 'zod';
 
 import { CursorListFooter } from '../../../components/cursor-list-footer.js';
 import { col, DataTable } from '../../../components/data-table.js';
@@ -49,7 +48,7 @@ import { DocumentsTab } from './documents-tab.js';
 import { SourcesTab } from './sources-tab.js';
 
 type TabId = (typeof tabs)[number]['id'];
-type DetailSearch = z.infer<typeof knowledgeDetailSearchSchema>;
+type DetailSearch = ReturnType<(typeof knowledgeDetailSearchSchema)['parse']>;
 
 export function KnowledgeDetailPage() {
   const { baseId } = useParams({ from: '/_shell/knowledge/$baseId' });

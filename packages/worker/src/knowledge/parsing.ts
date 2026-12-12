@@ -259,6 +259,20 @@ export async function parseKnowledgeFile({
   return one(`\`\`\`json\n${JSON.stringify(val, null, 2)}\n\`\`\``, { kind: 'json' });
 }
 
+function findPageAt(pageMap: core.ParsedDocument['pageMap'], offset: number) {
+  if (pageMap.length <= 8) return pageMap.find((e) => offset >= e.startOffset && offset < e.endOffset);
+  let [lo, hi] = [0, pageMap.length - 1];
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const e = pageMap[mid];
+    if (!e) break;
+    if (offset < e.startOffset) hi = mid - 1;
+    else if (offset >= e.endOffset) lo = mid + 1;
+    else return e;
+  }
+  return undefined;
+}
+
 export function chunkMarkdown(
   markdown: string,
   pageMap: core.ParsedDocument['pageMap'],
@@ -268,7 +282,7 @@ export function chunkMarkdown(
   const blocks = parsedBlocks?.length
     ? parsedBlocks
     : core.markdownBlocks(markdown, (line, startOffset = 0, endOffset) => {
-        const r = pageMap.find((e) => startOffset >= e.startOffset && startOffset < e.endOffset);
+        const r = findPageAt(pageMap, startOffset);
         return { line, startOffset, ...(endOffset !== undefined ? { endOffset } : {}), ...(r ? { page: r.page } : {}) };
       });
   return core.chunkBlocks(blocks, markdown, { chunkSize: opts.chunkTokens, chunkOverlap: opts.overlap }).map((c) => {
@@ -288,7 +302,7 @@ export function chunkMarkdown(
       ...(c.heading ? { headingPath: c.heading.split(' > ').filter(Boolean) } : {}),
     };
     return {
-      kind: core.isTableBlock(c.content) ? 'table' : 'text',
+      kind: (c.kind !== undefined ? c.kind === 'table' : core.isTableBlock(c.content)) ? 'table' : 'text',
       heading: c.heading || null,
       content: c.content,
       pageFrom: loc.pageFrom ?? null,

@@ -312,9 +312,10 @@ export function useRunQuestionsBase(
   active: boolean,
   key: QKey,
   load: () => Promise<RunQuestionList>,
-  o: { enabled?: boolean; staleTime: number },
+  o: { enabled?: boolean; staleTime: number; poll?: boolean },
 ) {
   const c = useQueryClient();
+  const { poll = active, ...rest } = o;
   useRefetchWhenRunEnds(id, active, key);
   return useQ<RunQuestionList>(
     key,
@@ -329,7 +330,7 @@ export function useRunQuestionsBase(
         [...(await load()).items],
       ),
     }),
-    { ...o, refetchInterval: active ? 2_000 : false },
+    { ...rest, refetchInterval: poll ? 2_000 : false },
   );
 }
 export const useRespondQuestionBase = <T extends PublicRunQuestion>(

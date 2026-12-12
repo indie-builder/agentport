@@ -1,5 +1,5 @@
 import type { Stats } from 'node:fs';
-import { chmod, cp, lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 import * as core from '@agentport/core';
@@ -96,9 +96,14 @@ async function atomicWriteWorkspaceFile(dst: string, content: string, mode: numb
   }
 }
 
-async function writeMcpJson(rootDir: string, content: string) {
+const EMPTY_MCP_JSON = '{\n  "mcpServers": {}\n}\n';
+async function syncMcpJson(rootDir: string, content: string) {
   const mcpPath = join(rootDir, '.mcp.json');
   const existing = await lstatSafe(mcpPath);
+  if (content === EMPTY_MCP_JSON) {
+    if (existing) await rm(mcpPath, { force: true });
+    return;
+  }
   if (existing && !isRegFile(existing))
     throw new Error(`Session .mcp.json must be a regular file without links: ${mcpPath}`);
   await atomicWriteWorkspaceFile(mcpPath, content, FILE_MODE);
@@ -140,7 +145,7 @@ export async function syncWorkspaceToSession(stableWs: string, f: core.Workspace
       if ((wsInfo.mode & 0o777) !== DIR_MODE) await chmod(stableWs, DIR_MODE);
       if (claudeInfo && (claudeInfo.mode & 0o777) !== DIR_MODE) await chmod(claudeDir, DIR_MODE);
       touchCache(cached);
-      await writeMcpJson(stableWs, f.mcpJson);
+      await syncMcpJson(stableWs, f.mcpJson);
       return treeHash;
     }
     syncCache.delete(stableWs);
@@ -184,7 +189,7 @@ export async function syncWorkspaceToSession(stableWs: string, f: core.Workspace
       },
       lim,
     );
-    await writeMcpJson(stableWs, f.mcpJson);
+    await syncMcpJson(stableWs, f.mcpJson);
     touchCache({ treeHash, files: fileMap });
     return treeHash;
   } catch (err) {
@@ -234,24 +239,69 @@ export async function ensureSessionWorkspace(
   return { ...paths, subAgentMemoryDirs };
 }
 
+async function copyTreeCow(
+  src: string,
+  dst: string,
+  lim: ReturnType<typeof core.createConcurrencyLimit>,
+): Promise<void> {
+  const info = await lim(() => lstat(src));
+  if (info.isDirectory()) {
+    await lim(() => mkdir(dst, { recursive: true }));
+    const names = await lim(() => readdir(src));
+    await Promise.all(names.map((n) => copyTreeCow(join(src, n), join(dst, n), lim)));
+    return;
+  }
+  await lim(() => core.copyFileCow(src, dst));
+}
+
 export async function refreshSessionDirectory(source: string, target: string, preserveMemoryMount = false) {
   const lim = core.createConcurrencyLimit(IO_LIMIT);
+  if (!preserveMemoryMount) {
+    const [srcInfo, dstInfo] = await Promise.all([lstat(source), lstat(target)]);
+    if (!isRealDir(srcInfo)) throw new Error(`Session copy requires regular files without links: ${source}`);
+    if (!isRealDir(dstInfo)) throw new Error(`Session target must be a real directory: ${target}`);
+    const [srcNames, dstNames] = await Promise.all([readdir(source), readdir(target)]);
+    if (!srcNames.length && !dstNames.length) return;
+    const dirs: string[] = [];
+    const files: Array<{ src: string; dst: string }> = [];
+    const scan = async (sDir: string, dDir: string, names: string[]): Promise<void> => {
+      await Promise.all(
+        names.map(async (n) => {
+          const [sPath, dPath] = [join(sDir, n), join(dDir, n)];
+          const info = await lim(() => lstat(sPath));
+          if (!isRealDir(info) && !isRegFile(info))
+            throw new Error(`Session copy requires regular files without links: ${sPath}`);
+          if (info.isDirectory()) {
+            dirs.push(dPath);
+            await scan(sPath, dPath, await lim(() => readdir(sPath)));
+          } else files.push({ src: sPath, dst: dPath });
+        }),
+      );
+    };
+    await scan(source, target, srcNames);
+    if (dstNames.length) await mapPool(dstNames, (n) => rmRf(join(target, n)), lim);
+    if (dirs.length) await forEachDepthLayer(dirs, sep, (d) => lim(() => mkdir(d, { recursive: true })).then(() => {}));
+    await mapPool(files, (f) => core.copyFileCow(f.src, f.dst), lim);
+    return;
+  }
   const check = async (p: string): Promise<void> => {
-    const info = await lstat(p);
+    const info = await lim(() => lstat(p));
     if (!isRealDir(info) && !isRegFile(info))
       throw new Error(`Session copy requires regular files without links: ${p}`);
-    if (info.isDirectory()) await mapPool(await readdir(p), (n) => check(join(p, n)), lim);
+    if (info.isDirectory()) {
+      const names = await lim(() => readdir(p));
+      await Promise.all(names.map((n) => check(join(p, n))));
+    }
   };
   await check(source);
   await assertRealDir(target, 'Session target must be a real directory');
-  const listExcept = async (dir: string, skip?: string) => (await readdir(dir)).filter((n) => n !== skip);
+  const listExcept = async (dir: string, skip?: string) => (await lim(() => readdir(dir))).filter((n) => n !== skip);
   const rmExcept = async (dir: string, skip?: string) =>
     mapPool(await listExcept(dir, skip), (n) => rmRf(join(dir, n)), lim);
   const replace = async (from: string, to: string, skip?: string) => {
     await rmExcept(to, skip);
-    await mapPool(await listExcept(from, skip), (n) => cp(join(from, n), join(to, n), { recursive: true }), lim);
+    await Promise.all((await listExcept(from, skip)).map((n) => copyTreeCow(join(from, n), join(to, n), lim)));
   };
-  if (!preserveMemoryMount) return replace(source, target);
 
   const [srcC, dstC] = [join(source, '.claude'), join(target, '.claude')];
   const [srcInfo, dstInfo] = await Promise.all([
@@ -351,14 +401,16 @@ export async function prepareRunWorkspace(input: PrepareRunWorkspaceInput) {
       rs.map(({ plugin, allowHooks, allowMcp }) => ({ pluginId: plugin.id, allowHooks, allowMcp })),
     );
   const [, liveTools, skillFiles, rules, styleRows, workflows, pluginBindings, hookFiles] = await Promise.all([
-    R.setRunMcpToken(
-      db,
-      runId,
-      core.hashMcpToken(runToken),
-      exp,
-      core.hashMcpToken(runId),
-      serverRows.map((s) => s.id),
-    ),
+    serverRows.length
+      ? R.setRunMcpToken(
+          db,
+          runId,
+          core.hashMcpToken(runToken),
+          exp,
+          core.hashMcpToken(runId),
+          serverRows.map((s) => s.id),
+        )
+      : Promise.resolve(),
     liveGenIds.length ? SV.listEnabledGeneratedToolNames(db, liveGenIds) : [],
     SV.getSkillFilesBySkillIds(db, liveSkillIds),
     memoryPolicy.injectRules ? (def?.rules ?? A.listRules(db, agentId)) : [],

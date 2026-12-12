@@ -40,6 +40,8 @@ import {
 import { WelcomeState, welcomeSuggestionsFor } from './welcome-state.js';
 
 const EMPTY_AGENTS: AgentSummary[] = [];
+const EMPTY_APPROVAL_ITEMS: ApprovalRequest[] = [];
+const EMPTY_QUESTIONS = new Map<string, never>();
 const GENERAL_AGENT = '__general__';
 const HISTORY_WIDTH_KEY = 'agentport:chat-history-width';
 const OPEN_UI_HANDLERS = {
@@ -78,8 +80,13 @@ const ChatRunStatus = () => (
 );
 
 function ChatRunFooter({ onRetry }: { onRetry: () => void }) {
-  const { phase, items } = useChatStore(useShallow((s) => ({ phase: s.phase, items: s.items })));
-  return phase.kind === 'idle' ? null : <RunFooter phase={phase} items={items} onRetry={onRetry} />;
+  const { phase, statusText } = useChatStore(
+    useShallow((s) => ({
+      phase: s.phase,
+      statusText: s.phase.kind !== 'idle' ? runStatusText(s.phase, s.items) : '',
+    })),
+  );
+  return phase.kind === 'idle' ? null : <RunFooter phase={phase} statusText={statusText} onRetry={onRetry} />;
 }
 
 const storedHistorySize = (): RS.ResizableSize => {
@@ -184,7 +191,11 @@ function ChatWorkspace(p: {
   const conversations = Q.useConversations(historyAgentId);
   const outputs = Q.useConversationOutputs(conversationId);
   const runApprovals = Q.useRunApprovals(runId || lastRunId, runId !== null);
-  const runQuestions = Q.useRunQuestions(runId || lastRunId, runId !== null);
+  const runQuestions = Q.useRunQuestions(
+    runId || lastRunId,
+    runId !== null,
+    runId !== null && phase.kind !== 'streaming',
+  );
   const [historyPanels] = useState(RS.createResizableController);
   const [historyCollapsed, setHistoryCollapsed] = useState(true);
   const lastHistorySize = useRef<RS.ResizableSize>(useState(storedHistorySize)[0]);
@@ -334,40 +345,106 @@ function ChatWorkspace(p: {
   const { mutate: cancelRun } = cancelMut;
   const handleCancel = useCallback(() => runId && cancelRun(runId, { onError: toastError }), [runId, cancelRun]);
 
-  const chatFeatures: ChatPaneFeatures = {
-    approvals: {
-      pending: approveMut.isPending ? (approveMut.variables?.approvalId ?? null) : null,
-      denying: denyMut.isPending ? (denyMut.variables?.approvalId ?? null) : null,
-      onApprove: (item) => decideApproval('approve', item),
-      onDeny: (item) => decideApproval('deny', item),
-    },
-    approvalItems: (runApprovals.data?.items ?? []).filter((a) => a.approvedAt === null && a.deniedAt === null),
-    questionsByToolUseId: new Map((runQuestions.data?.items ?? []).map((q) => [q.toolUseId, q])),
-    liveRunId: runId,
-    lastRun,
-    historyMetrics: buildHistoryMetrics(detail.data),
-    runFooter: phase.kind !== 'idle' ? <ChatRunFooter onRetry={retryStream} /> : null,
-    currentRunId: runId ?? lastRunId,
-    runOutputs: {
+  const actionsRef = useRef({ decideApproval, onSelectOutput, branch, loadOlder, refetchDetail: detail.refetch });
+  actionsRef.current = { decideApproval, onSelectOutput, branch, loadOlder, refetchDetail: detail.refetch };
+
+  const approvePendingId = approveMut.isPending ? (approveMut.variables?.approvalId ?? null) : null;
+  const denyPendingId = denyMut.isPending ? (denyMut.variables?.approvalId ?? null) : null;
+  const approvalsOps = useMemo(
+    () => ({
+      pending: approvePendingId,
+      denying: denyPendingId,
+      onApprove: (item: ApprovalRequest) => actionsRef.current.decideApproval('approve', item),
+      onDeny: (item: ApprovalRequest) => actionsRef.current.decideApproval('deny', item),
+    }),
+    [approvePendingId, denyPendingId],
+  );
+  const approvalItems = useMemo(() => {
+    const items = runApprovals.data?.items;
+    if (!items?.length) return EMPTY_APPROVAL_ITEMS;
+    const pending = items.filter((a) => a.approvedAt === null && a.deniedAt === null);
+    return pending.length ? pending : EMPTY_APPROVAL_ITEMS;
+  }, [runApprovals.data?.items]);
+  const questionsByToolUseId = useMemo(() => {
+    const items = runQuestions.data?.items;
+    return items?.length ? new Map(items.map((q) => [q.toolUseId, q])) : EMPTY_QUESTIONS;
+  }, [runQuestions.data?.items]);
+  const historyMetrics = useMemo(() => buildHistoryMetrics(detail.data), [detail.data]);
+  const runFooter = useMemo(
+    () => (phase.kind !== 'idle' ? <ChatRunFooter onRetry={retryStream} /> : null),
+    [phase.kind, retryStream],
+  );
+  const { fetchNextPage: fetchMoreOutputs } = outputs;
+  const runOutputs = useMemo(
+    () => ({
       ...buildOutputMaps(outputs.data?.items),
       hasNextPage: outputs.hasNextPage,
       loadingMore: outputs.isFetchingNextPage,
-      onLoadMore: () => void outputs.fetchNextPage(),
-    },
-    onSelectOutput: (s) => (setWorkspaceOpen(true), onSelectOutput(s)),
-    onBranchMessage: (msgId) => conversationId && branch(conversationId, msgId),
-    branchingMessageId: branchMut.isPending ? (branchMut.variables?.fromMessageId ?? null) : null,
-    onRegenerate: () => void streamRegenerate(),
-    regenerating: stream.regenerating,
-    openUi: agent?.uiFormat === 'openui',
-    onAction: openUiAction,
-    openUiSnapshot,
-  };
+      onLoadMore: () => void fetchMoreOutputs(),
+    }),
+    [outputs.data?.items, outputs.hasNextPage, outputs.isFetchingNextPage, fetchMoreOutputs],
+  );
+  const handleSelectOutput = useCallback((s: OutputSelection) => {
+    setWorkspaceOpen(true);
+    actionsRef.current.onSelectOutput(s);
+  }, []);
+  const handleBranchMessage = useCallback(
+    (msgId: string) => conversationId && actionsRef.current.branch(conversationId, msgId),
+    [conversationId],
+  );
+  const handleRegenerate = useCallback(() => void streamRegenerate(), [streamRegenerate]);
+  const handleRetryDetail = useCallback(() => void actionsRef.current.refetchDetail(), []);
+  const handleLoadOlder = useCallback(() => actionsRef.current.loadOlder(), []);
+  const branchingMessageId = branchMut.isPending ? (branchMut.variables?.fromMessageId ?? null) : null;
+  const openUiEnabled = agent?.uiFormat === 'openui';
+  const currentRunId = runId ?? lastRunId;
+
+  const chatFeatures = useMemo<ChatPaneFeatures>(
+    () => ({
+      approvals: approvalsOps,
+      approvalItems,
+      questionsByToolUseId,
+      liveRunId: runId,
+      lastRun,
+      historyMetrics,
+      runFooter,
+      currentRunId,
+      runOutputs,
+      onSelectOutput: handleSelectOutput,
+      onBranchMessage: handleBranchMessage,
+      branchingMessageId,
+      onRegenerate: handleRegenerate,
+      regenerating: stream.regenerating,
+      openUi: openUiEnabled,
+      onAction: openUiAction,
+      openUiSnapshot,
+    }),
+    [
+      approvalsOps,
+      approvalItems,
+      questionsByToolUseId,
+      runId,
+      lastRun,
+      historyMetrics,
+      runFooter,
+      currentRunId,
+      runOutputs,
+      handleSelectOutput,
+      handleBranchMessage,
+      branchingMessageId,
+      handleRegenerate,
+      stream.regenerating,
+      openUiEnabled,
+      openUiAction,
+      openUiSnapshot,
+    ],
+  );
 
   const hydrated = stream.hydratedRef.current === conversationId;
   const agentUnavailable = Boolean(conversationId && agentId && !agent && agentsQuery.isSuccess);
   const showWelcome = !hasItems && !running && !detail.isError && (conversationId === null || hydrated);
   const canShowWelcome = showWelcome && (agentId === null || agent !== null);
+  const welcomeNode = useMemo(() => (canShowWelcome ? <WelcomeState agent={agent} /> : null), [canShowWelcome, agent]);
   const agentCtx: AgentSelectCtx = {
     agent,
     agentId: agent && !agent.isDefault ? agent.id : GENERAL_AGENT,
@@ -487,15 +564,15 @@ function ChatWorkspace(p: {
         <ChatThread
           loading={conversationId !== null && !running && !hasItems && !hydrated}
           error={detail.isError ? detail.error : null}
-          onRetry={() => void detail.refetch()}
+          onRetry={handleRetryDetail}
           hasOlder={Boolean(stream.historyPrefix?.conversationId === conversationId && detail.hasNextPage)}
           loadingOlder={detail.isFetchingNextPage}
-          onLoadOlder={loadOlder}
+          onLoadOlder={handleLoadOlder}
           olderDisabled={detail.isFetching || running}
           running={running}
           streaming={running && phase.kind !== 'detached'}
           chat={chatFeatures}
-          welcome={canShowWelcome ? <WelcomeState agent={agent} /> : null}
+          welcome={welcomeNode}
         />
         <ChatRunStatus />
         {isActivePhase(phase) && <RunReconciliation phase={phase} reconcileRun={stream.reconcileRun} />}

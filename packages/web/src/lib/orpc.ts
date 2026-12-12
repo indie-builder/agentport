@@ -1,13 +1,14 @@
-import { apiContract } from '@agentport/contract';
-import { errorCodeForStatus } from '@agentport/contract/errors';
-import { problemSchema } from '@agentport/shared';
+import type { apiContract } from '@agentport/contract';
 import { createORPCClient, ORPCError } from '@orpc/client';
 import type { ContractRouterClient } from '@orpc/contract';
 import { OpenAPILink } from '@orpc/openapi-client/fetch';
+import { errorCodes, orpcRoutes, statusErrorCodes } from 'virtual:orpc-routes';
 
 import { loginPath } from './auth-redirect.js';
 
 export type ApiClient = ContractRouterClient<typeof apiContract>;
+
+const ERROR_CODE_SET = new Set(errorCodes);
 
 interface ApiErrorOptions {
   code?: string | undefined;
@@ -22,7 +23,7 @@ interface ApiErrorOptions {
 
 const codeForStatus = (s: number) => {
   if (s === 0) return 'NETWORK_ERROR';
-  const c = errorCodeForStatus(s);
+  const c = statusErrorCodes[s] ?? 'INTERNAL_ERROR';
   return c === 'INTERNAL_ERROR' && s < 500 ? 'UNKNOWN' : c;
 };
 
@@ -81,11 +82,51 @@ export function describeError(error: unknown): {
 
 export const errorMessage = (error: unknown): string => describeError(error).message;
 
+const isOptStr = (v: unknown): v is string | undefined => v === undefined || typeof v === 'string';
+
+function parseFieldErrors(v: unknown): { path: string; message: string }[] | undefined | null {
+  if (v === undefined) return undefined;
+  if (!Array.isArray(v)) return null;
+  const out: { path: string; message: string }[] = [];
+  for (const item of v) {
+    if (typeof item !== 'object' || item === null) return null;
+    const r = item as Record<string, unknown>;
+    if (typeof r.path !== 'string' || typeof r.message !== 'string') return null;
+    out.push({ path: r.path, message: r.message });
+  }
+  return out;
+}
+
 function problemToApiError(body: unknown, status?: number): ApiError | null {
-  const p = problemSchema.safeParse(body);
-  if (!p.success) return null;
-  const { code, message, status: s, ...rest } = p.data;
-  return new ApiError(status ?? s, message, { code, ...rest });
+  if (typeof body !== 'object' || body === null) return null;
+  const r = body as Record<string, unknown>;
+  if (
+    typeof r.code !== 'string' ||
+    !ERROR_CODE_SET.has(r.code) ||
+    typeof r.message !== 'string' ||
+    typeof r.requestId !== 'string' ||
+    typeof r.status !== 'number' ||
+    !Number.isInteger(r.status) ||
+    typeof r.retryable !== 'boolean' ||
+    !isOptStr(r.path) ||
+    !isOptStr(r.resource) ||
+    !isOptStr(r.resourceId) ||
+    !isOptStr(r.hint) ||
+    !isOptStr(r.docUrl)
+  )
+    return null;
+  const errors = parseFieldErrors(r.errors);
+  if (errors === null) return null;
+  return new ApiError(status ?? r.status, r.message, {
+    code: r.code,
+    requestId: r.requestId,
+    retryable: r.retryable,
+    ...(r.path !== undefined ? { path: r.path } : {}),
+    ...(r.resource !== undefined ? { resource: r.resource } : {}),
+    ...(r.resourceId !== undefined ? { resourceId: r.resourceId } : {}),
+    ...(r.hint !== undefined ? { hint: r.hint } : {}),
+    ...(errors !== undefined ? { errors } : {}),
+  });
 }
 
 export async function fetchResponse(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -136,7 +177,7 @@ function toApiError(e: unknown): unknown {
 }
 
 export const rpc: ApiClient = createORPCClient<ApiClient>(
-  new OpenAPILink(apiContract, {
+  new OpenAPILink(orpcRoutes, {
     url: `${globalThis.location.origin}/api`,
     fetch: authenticatedFetch,
     customErrorResponseBodyDecoder: (body) => problemToApiError(body),

@@ -95,35 +95,39 @@ async function readRss(
   const feedDir = K.sanitizeSegment(feedTitle, 'feed');
   const itemHashes: Record<string, string> = {};
 
-  for (const e of entries) {
-    signal?.throwIfAborted();
-    const title = e.title.trim() || 'untitled';
-    const extId = `${feedUrl.href}:${e.id}`;
-    let body = '';
-    let comp: 'full' | 'summary' = 'summary';
-    if (e.link) {
-      try {
-        const page = await K.fetchChecked(e.link, { ...net, ...K.signalOpt(signal) });
-        const pt = page.headers.get('content-type');
-        if (pt === null || K.textContentType(pt)) {
-          const html = await K.readCapped(page, 'article');
-          const part =
-            /<article\b[^>]*>([\s\S]*?)<\/article>/i.exec(html)?.[1] ??
-            /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html)?.[1] ??
-            html;
-          const md = htmlToMd(part);
-          if (!md) throw new Error('article page had no readable text');
-          [body, comp] = [md, 'full'];
-        } else await page.body?.cancel();
-      } catch (err) {
-        if (K.isAbort(err, signal)) throw err;
+  await K.mapConcurrent(
+    entries,
+    async (e) => {
+      const title = e.title.trim() || 'untitled';
+      const extId = `${feedUrl.href}:${e.id}`;
+      let body = '';
+      let comp: 'full' | 'summary' = 'summary';
+      if (e.link) {
+        try {
+          const page = await K.fetchChecked(e.link, { ...net, ...K.signalOpt(signal) });
+          const pt = page.headers.get('content-type');
+          if (pt === null || K.textContentType(pt)) {
+            const html = await K.readCapped(page, 'article');
+            const part =
+              /<article\b[^>]*>([\s\S]*?)<\/article>/i.exec(html)?.[1] ??
+              /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html)?.[1] ??
+              html;
+            const md = htmlToMd(part);
+            if (!md) throw new Error('article page had no readable text');
+            [body, comp] = [md, 'full'];
+          } else await page.body?.cancel();
+        } catch (err) {
+          if (K.isAbort(err, signal)) throw err;
+        }
       }
-    }
-    if (!body) body = htmlToMd(e.html) || htmlToMd(e.summary) || e.summary;
-    itemHashes[extId] = sha256Hex(`${title}\u0000${body}`).slice(0, 16);
-    const mdPath = col.uniquePath(`${feedDir}/${K.sanitizeSegment(title, 'untitled')}.md`, e.id);
-    col.md(extId, title, mdPath, body, { url: e.link || feedUrl.href, comp });
-  }
+      if (!body) body = htmlToMd(e.html) || htmlToMd(e.summary) || e.summary;
+      itemHashes[extId] = sha256Hex(`${title}\u0000${body}`).slice(0, 16);
+      const mdPath = col.uniquePath(`${feedDir}/${K.sanitizeSegment(title, 'untitled')}.md`, e.id);
+      col.md(extId, title, mdPath, body, { url: e.link || feedUrl.href, comp });
+    },
+    signal,
+    8,
+  );
   return col.snapshot(prev, { itemHashes }, false);
 }
 
@@ -188,19 +192,24 @@ async function readGitlab({ config, signal, col }: K.ReadCtx) {
     },
     { cursorName: 'page' },
   );
-  for (const e of entries) {
-    if (e.type !== 'blob' || !inScope(e.path, gl.paths)) continue;
-    const p = `/projects/${K.enc(gl.projectId)}/repository/files/${K.enc(e.path)}/raw?ref=${K.enc(gl.ref)}`;
-    const id = `gitlab:${gl.clean}:${gl.projectId}:${gl.ref}:${e.path}`;
-    await emitRepoBlob(
-      col,
-      e.path,
-      id,
-      `${gl.webUrl}/-/blob/${gl.ref}/${e.path}`,
-      () => gl.http.text(p, 'gitlab file'),
-      () => gl.http.bytes(p, 'gitlab file'),
-    );
-  }
+  const blobs = entries.filter((e) => e.type === 'blob' && inScope(e.path, gl.paths));
+  await K.mapConcurrent(
+    blobs,
+    async (e) => {
+      const p = `/projects/${K.enc(gl.projectId)}/repository/files/${K.enc(e.path)}/raw?ref=${K.enc(gl.ref)}`;
+      const id = `gitlab:${gl.clean}:${gl.projectId}:${gl.ref}:${e.path}`;
+      await emitRepoBlob(
+        col,
+        e.path,
+        id,
+        `${gl.webUrl}/-/blob/${gl.ref}/${e.path}`,
+        () => gl.http.text(p, 'gitlab file'),
+        () => gl.http.bytes(p, 'gitlab file'),
+      );
+    },
+    signal,
+    10,
+  );
 }
 
 async function initGithub(config: K.SourceConfig, signal?: AbortSignal) {
@@ -248,20 +257,25 @@ async function readGithub({ config, signal, col }: K.ReadCtx) {
   const gh = await initGithub(config, signal);
   if (gh.truncated) throw new Error('仓库树超过 100,000 条，无法完整枚举；请缩小仓库范围');
   const rawHdrs = { headers: gh.hdrs('application/vnd.github.raw+json') };
-  for (const e of gh.nodes) {
-    if (e.type !== 'blob' || e.mode === '120000' || !inScope(e.path, gh.paths)) continue;
-    const p = `/repos/${gh.project}/git/blobs/${K.enc(e.sha)}`;
-    const url = `${gh.htmlUrl}/blob/${K.encodeSegments(gh.ref)}/${K.encodeSegments(e.path)}`;
-    const id = `github:${gh.apiBase}:${gh.repoId}:${gh.ref}:${e.path}`;
-    await emitRepoBlob(
-      col,
-      e.path,
-      id,
-      url,
-      () => gh.http.text(p, 'github file', rawHdrs),
-      () => gh.http.bytes(p, 'github file', rawHdrs),
-    );
-  }
+  const blobs = gh.nodes.filter((e) => e.type === 'blob' && e.mode !== '120000' && inScope(e.path, gh.paths));
+  await K.mapConcurrent(
+    blobs,
+    async (e) => {
+      const p = `/repos/${gh.project}/git/blobs/${K.enc(e.sha)}`;
+      const url = `${gh.htmlUrl}/blob/${K.encodeSegments(gh.ref)}/${K.encodeSegments(e.path)}`;
+      const id = `github:${gh.apiBase}:${gh.repoId}:${gh.ref}:${e.path}`;
+      await emitRepoBlob(
+        col,
+        e.path,
+        id,
+        url,
+        () => gh.http.text(p, 'github file', rawHdrs),
+        () => gh.http.bytes(p, 'github file', rawHdrs),
+      );
+    },
+    signal,
+    10,
+  );
 }
 
 type Handler = {
@@ -400,7 +414,19 @@ export async function* syncSource(
       ...(type === 'gitlab' || type === 'github' || type === 'seafile' ? [r.paths.join(',')] : []),
     ].join('|');
     const cfg = toSourceConfig(type, inp.config, inp.secrets, r, inp.network);
-    const col = new K.SourceCollector(inp.connectionId, r.id);
+    const queue: K.SourceItem[] = [];
+    let [done, hasErr, head] = [false, false, 0];
+    let readErr: unknown;
+    let wake: (() => void) | null = null;
+    const notify = () => {
+      const w = wake;
+      wake = null;
+      w?.();
+    };
+    const col = new K.SourceCollector(inp.connectionId, r.id, (item) => {
+      queue.push(item);
+      notify();
+    });
     const cursor = inp.cursor[key] as Record<string, unknown> | undefined;
     let prev: { version: 1; initial: boolean } | undefined;
     if (cursor && Object.keys(cursor).length) {
@@ -408,10 +434,34 @@ export async function* syncSource(
         throw new Error(`invalid ${cfg.type} cursor; start from a cursor returned by readSource`);
       prev = { version: 1, initial: cursor.initial };
     }
-    const snap =
-      (await HANDLERS[cfg.type].read({ config: cfg, signal: inp.signal, col }, cursor, prev)) ?? col.snapshot(prev);
+    const readP = Promise.resolve()
+      .then(() => HANDLERS[cfg.type].read({ config: cfg, signal: inp.signal, col }, cursor, prev))
+      .then(
+        (s) => {
+          done = true;
+          notify();
+          return s ?? col.snapshot(prev);
+        },
+        (err: unknown) => {
+          [hasErr, readErr, done] = [true, err, true];
+          notify();
+          return undefined;
+        },
+      );
+    for (;;) {
+      while (head < queue.length) {
+        const item = queue[head++];
+        if (item !== undefined) yield item;
+      }
+      if (head > 0) [queue.length, head] = [0, 0];
+      if (done) break;
+      await new Promise<void>((res) => {
+        wake = res;
+      });
+    }
+    const snap = await readP;
+    if (hasErr || !snap) throw readErr;
     cursors[key] = snap.cursor;
-    yield* snap.items;
     complete &&= snap.complete;
     await inp.onCheckpoint({ ...cursors }, { complete: false });
   }

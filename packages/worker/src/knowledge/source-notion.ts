@@ -435,9 +435,10 @@ async function walkDatabase(ctx: NotionCtx, rawDbId: string, prefix: string[]): 
   if (!ctx.seenDb(dbId)) return;
   const { title, dsIds } = await fetchDb(ctx.http, dbId);
   const nextPrefix = title ? [...prefix, K.sanitizeSegment(title, dbId)] : prefix;
-  for (const dsId of dsIds)
-    for (const r of await queryDataSource(ctx, dsId))
-      if (r.archived !== true && r.in_trash !== true) await walkPage(ctx, r.id, nextPrefix, { knownPage: r });
+  for (const dsId of dsIds) {
+    const active = (await queryDataSource(ctx, dsId)).filter((r) => r.archived !== true && r.in_trash !== true);
+    await K.mapConcurrent(active, (r) => walkPage(ctx, r.id, nextPrefix, { knownPage: r }), ctx.signal, 3);
+  }
 }
 
 export async function readNotion({ config, signal, col }: K.ReadCtx): Promise<void> {
@@ -451,9 +452,12 @@ export async function readNotion({ config, signal, col }: K.ReadCtx): Promise<vo
   };
   if (ctx.rangeKind === 'notion_page') await walkPage(ctx, ctx.resourceId, [], { root: true });
   else if (ctx.rangeKind === 'notion_database') await walkDatabase(ctx, ctx.resourceId, []);
-  else
-    for (const r of await queryDataSource(ctx, ctx.resourceId))
-      if (r.archived !== true && r.in_trash !== true) await walkPage(ctx, r.id, [], { knownPage: r });
+  else {
+    const active = (await queryDataSource(ctx, ctx.resourceId)).filter(
+      (r) => r.archived !== true && r.in_trash !== true,
+    );
+    await K.mapConcurrent(active, (r) => walkPage(ctx, r.id, [], { knownPage: r }), ctx.signal, 3);
+  }
 }
 
 export async function probeNotion(config: K.SourceConfig, signal?: AbortSignal): Promise<void> {

@@ -19,6 +19,7 @@ import { Input } from '../components/ui/input.js';
 import { defined } from '../components/ui/part-class.js';
 import * as T from '../components/ui/table.js';
 import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group.js';
+import { SCOPE_LABELS, SCOPE_ORDER } from '../lib/access-scopes.js';
 import * as A from '../lib/access.js';
 import { ApiError, errorMessage, type Role, type RoleMatrix } from '../lib/api.js';
 import { useTriggerFocus } from '../lib/dialog-guard.js';
@@ -115,7 +116,7 @@ const flattenTree = (
         ]
       : [head];
   });
-const sortScopes = (sc: readonly S.AccessScope[]) => A.SCOPE_ORDER.filter((s) => sc.includes(s));
+const sortScopes = (sc: readonly S.AccessScope[]) => SCOPE_ORDER.filter((s) => sc.includes(s));
 const roleKey = (r: RoleField) => r.roleId ?? r.id;
 const displayOf = (n: string) => n.trim() || '未命名角色';
 const savedName = (id: string | null, b: Baseline) => (id === null ? undefined : b.get(id)?.name);
@@ -175,12 +176,8 @@ function useRoleDisplayName(i: number, roleId: string | null) {
 }
 
 export function RolesPage() {
-  const [me, matrix, catalog, save] = [
-    useQuery(Q.meQuery),
-    useQuery(Q.roleMatrixQuery),
-    useQuery(Q.permissionCatalogQuery),
-    Q.useSaveRoleMatrix(),
-  ];
+  const [me, matrix] = [useQuery(Q.meQuery), useQuery(Q.roleMatrixQuery)];
+  const [catalog, save] = [useQuery(Q.permissionCatalogQuery), Q.useSaveRoleMatrix()];
   const canManage = A.can(me.data, 'roles.manage');
   const navigate = useNavigate();
   const search = rolesSearchSchema.parse(useSearch({ strict: false }) ?? {});
@@ -809,9 +806,9 @@ function RoleSettingsBody({ role, i, onDelete }: RC & { onDelete: (key: string) 
           disabled={disabled || role.systemKey === 'admin'}
           onValueChange={(n) => act.current.scopes(i, leaf, n as S.AccessScope[])}
         >
-          {A.SCOPE_ORDER.filter((s) => leaf.scopes.includes(s)).map((s) => (
-            <ToggleGroupItem key={s} value={s} aria-label={`${A.SCOPE_LABELS[s]}范围`}>
-              {A.SCOPE_LABELS[s]}
+          {SCOPE_ORDER.filter((s) => leaf.scopes.includes(s)).map((s) => (
+            <ToggleGroupItem key={s} value={s} aria-label={`${SCOPE_LABELS[s]}范围`}>
+              {SCOPE_LABELS[s]}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>

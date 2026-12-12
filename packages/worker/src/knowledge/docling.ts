@@ -184,8 +184,20 @@ function markdownDisplaySource(content: string, srcStart = 0) {
   return { text: text.slice(lead, trail), ranges: ranges.slice(lead, trail) };
 }
 
-function fingerprint(content: string): string {
-  if (core.isTableBlock(content)) {
+const PLAIN_CELL_RE = /^[^*`[\]\\&<~\r\n]+$/;
+const EMPH_UNDERSCORE_RE = /(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/;
+const CELL_BLOCK_PREFIX_RE = /^\s*(?:#|>|[-+](?:\s|$)|\d+[.)](?:\s|$)|-{3,})/;
+const cellDisplayText = (c: string) => {
+  const trimmed = c.trim();
+  if (!trimmed) return '';
+  return PLAIN_CELL_RE.test(trimmed) && !EMPH_UNDERSCORE_RE.test(trimmed) && !CELL_BLOCK_PREFIX_RE.test(trimmed)
+    ? norm(trimmed)
+    : norm(markdownDisplaySource(c).text);
+};
+
+function fingerprint(content: string, knownKind?: 'table' | 'code' | 'text'): string {
+  const isTable = knownKind !== undefined ? knownKind === 'table' : core.isTableBlock(content);
+  if (isTable) {
     const rows = content
       .split('\n')
       .filter((l) => !core.isTableDelimiterLine(l))
@@ -194,7 +206,7 @@ function fingerprint(content: string): string {
           .trim()
           .replace(/^\||(?<!\\)\|$/g, '')
           .split(/(?<!\\)\|/)
-          .map((c) => norm(markdownDisplaySource(c).text)),
+          .map(cellDisplayText),
       );
     return JSON.stringify(rows);
   }
@@ -205,21 +217,27 @@ function fingerprint(content: string): string {
     : norm(content);
 }
 
+function lowerBound(arr: readonly number[], target: number): number {
+  let [lo, hi] = [0, arr.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if ((arr[mid] ?? 0) < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: string[]) {
   const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}_]/u.test(c);
-  const bKind = (c: string) =>
-    core.isTableBlock(c)
-      ? 'table'
-      : core.isFenceStart(c)
-        ? 'code'
-        : /^!\[[^\]]*\]\([^)]*\)$/.test(c)
-          ? 'image'
-          : 'text';
+  const bKind = (b: core.ParsedBlock) => {
+    const k = b.kind ?? (core.isTableBlock(b.content) ? 'table' : core.isFenceStart(b.content) ? 'code' : 'text');
+    return k === 'text' && /^!\[[^\]]*\]\([^)]*\)$/.test(b.content) ? 'image' : k;
+  };
   const regions = core
     .markdownBlocks(md, (_l, start = 0, end = start) => ({ start, end }))
     .map((b) => {
       const { start, end } = b.locator as Range;
-      const kind = bKind(b.content);
+      const kind = bKind(b);
       const display = kind === 'text' ? markdownDisplaySource(md.slice(start, end), start) : { text: '', ranges: [] };
       return {
         content: b.content,
@@ -231,32 +249,53 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
         claims: [] as Array<Range & { locator: core.ParsedBlock['locator'] }>,
       };
     });
+  const textRegions: typeof regions = [];
+  const regionsByFp = new Map<string, typeof regions>();
+  const fpCursor = new Map<string, number>();
+  for (const r of regions) {
+    if (r.kind === 'text') textRegions.push(r);
+    else if (r.kind === 'table' || r.kind === 'code') {
+      const key = `${r.kind}\0${fingerprint(r.content, r.kind)}`;
+      const list = regionsByFp.get(key);
+      if (list) list.push(r);
+      else regionsByFp.set(key, [r]);
+    }
+  }
   const lineStarts = core.splitLines(md).offsets;
   const unlocated: core.ParsedBlock[] = [];
   const matches = new Map<string, Range>();
 
   for (const b of blocks) {
-    const kind = core.isTableBlock(b.content) ? 'table' : core.isFenceStart(b.content) ? 'code' : 'text';
+    const kind = b.kind ?? (core.isTableBlock(b.content) ? 'table' : core.isFenceStart(b.content) ? 'code' : 'text');
+    if (kind === 'table' || kind === 'code') {
+      const key = `${kind}\0${fingerprint(b.content, kind)}`;
+      const list = regionsByFp.get(key);
+      const cur = fpCursor.get(key) ?? 0;
+      const r = list?.[cur];
+      if (r) {
+        fpCursor.set(key, cur + 1);
+        const range = { start: r.start, end: r.end };
+        r.claims.push({ ...range, locator: b.locator });
+        if (typeof b.locator.ref === 'string') matches.set(b.locator.ref, range);
+      } else unlocated.push(b);
+      continue;
+    }
+    const needle = norm(b.content);
     let hit = false;
-    for (const r of regions) {
-      if (r.kind !== kind) continue;
+    for (const r of textRegions) {
       let range: Range | null = null;
-      if (kind === 'text') {
-        const needle = norm(b.content);
-        const { text, ranges } = r.display;
-        for (let at = needle ? text.indexOf(needle) : -1; at !== -1; at = text.indexOf(needle, at + 1)) {
-          const end = at + needle.length;
-          const [f, l] = [ranges[at], ranges[end - 1]];
-          if (f?.start == null || l?.end == null) continue;
-          if ((isWord(needle[0]) && isWord(text[at - 1])) || (isWord(needle.at(-1)) && isWord(text[end]))) continue;
-          const cand = { start: f.start, end: l.end };
-          if (!r.claims.some((c) => cand.start < c.end && c.start < cand.end)) {
-            range = cand;
-            break;
-          }
+      const { text, ranges } = r.display;
+      for (let at = needle ? text.indexOf(needle) : -1; at !== -1; at = text.indexOf(needle, at + 1)) {
+        const end = at + needle.length;
+        const [f, l] = [ranges[at], ranges[end - 1]];
+        if (f?.start == null || l?.end == null) continue;
+        if ((isWord(needle[0]) && isWord(text[at - 1])) || (isWord(needle.at(-1)) && isWord(text[end]))) continue;
+        const cand = { start: f.start, end: l.end };
+        if (!r.claims.some((c) => cand.start < c.end && c.start < cand.end)) {
+          range = cand;
+          break;
         }
-      } else if (!r.claims.length && fingerprint(r.content) === fingerprint(b.content))
-        range = { start: r.start, end: r.end };
+      }
       if (!range) continue;
       r.claims.push({ ...range, locator: b.locator });
       if (typeof b.locator.ref === 'string') matches.set(b.locator.ref, range);
@@ -293,16 +332,32 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
 
   const between = new Map<string, core.ParsedBlock[]>();
   const trailing: core.ParsedBlock[] = [];
-  for (const b of unlocated) {
-    const idx = typeof b.locator.ref === 'string' ? order.indexOf(b.locator.ref) : -1;
-    const before = order.slice(0, Math.max(0, idx)).findLast((ref) => matches.has(ref));
-    const after = idx < 0 ? undefined : order.slice(idx + 1).find((ref) => matches.has(ref));
-    const [l, r] = [before ? matches.get(before) : undefined, after ? matches.get(after) : undefined];
-    if (after && l && r && l.end <= r.start) {
-      const list = between.get(after) ?? [];
-      list.push(b);
-      between.set(after, list);
-    } else trailing.push(b);
+  if (unlocated.length) {
+    const orderIdx = new Map<string, number>();
+    const matchedIdx: number[] = [];
+    for (let i = 0; i < order.length; i += 1) {
+      const ref = order[i];
+      if (ref === undefined) continue;
+      if (!orderIdx.has(ref)) orderIdx.set(ref, i);
+      if (matches.has(ref)) matchedIdx.push(i);
+    }
+    for (const b of unlocated) {
+      const idx = typeof b.locator.ref === 'string' ? (orderIdx.get(b.locator.ref) ?? -1) : -1;
+      if (idx < 0) {
+        trailing.push(b);
+        continue;
+      }
+      const pos = lowerBound(matchedIdx, idx);
+      const before = pos > 0 ? order[matchedIdx[pos - 1] ?? -1] : undefined;
+      const afterPos = matchedIdx[pos] === idx ? pos + 1 : pos;
+      const after = afterPos < matchedIdx.length ? order[matchedIdx[afterPos] ?? -1] : undefined;
+      const [l, r] = [before ? matches.get(before) : undefined, after ? matches.get(after) : undefined];
+      if (after && l && r && l.end <= r.start) {
+        const list = between.get(after) ?? [];
+        list.push(b);
+        between.set(after, list);
+      } else trailing.push(b);
+    }
   }
   const placed = anchored.flatMap((b) => [
     ...(typeof b.locator.ref === 'string' ? (between.get(b.locator.ref) ?? []) : []),

@@ -28,7 +28,7 @@ export async function enforceAccess(context: RequestContext, access: RouteAccess
 }
 
 export const access =
-  (routeAccess: RouteAccess): MiddlewareHandler<HttpEnv> =>
+  (routeAccess: RouteAccess, routeLimit?: { max: number; bucket: string }): MiddlewareHandler<HttpEnv> =>
   async (context, next) => {
     const req = context.get('context');
     try {
@@ -37,6 +37,7 @@ export const access =
       await req.limitGlobal();
       throw error;
     }
-    if (routeAccess.kind !== 'service') await req.limitGlobal();
+    if (routeAccess.kind !== 'service') await req.limitGlobal(routeLimit);
+    else if (routeLimit !== undefined) await req.limit(routeLimit.max, routeLimit.bucket);
     await next();
   };

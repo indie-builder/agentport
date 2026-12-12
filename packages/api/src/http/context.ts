@@ -28,7 +28,7 @@ export type RequestContext = AppContext & {
   startedAt: number;
   route?: string;
   limit: (max: number, bucket: string) => Promise<void>;
-  limitGlobal: () => Promise<void>;
+  limitGlobal: (routeLimit?: { max: number; bucket: string }) => Promise<void>;
 };
 
 export type HttpEnv = {

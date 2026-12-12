@@ -209,6 +209,8 @@ export const notifications = pgTable(
     uidx('notifications_dedupe_idx', [t.businessId, t.kind, t.sourceId]),
     idx('notifications_list_idx', [t.businessId, t.createdAt, t.id]),
     idx('notifications_unread_idx', [t.businessId, t.createdAt], sql`${t.readAt} is null`),
+    idx('notifications_source_unread_idx', [t.kind, t.sourceId], sql`${t.readAt} is null`),
+    idx('notifications_kind_created_source_idx', [t.kind, t.createdAt, t.sourceId]),
     inCheck('notifications_kind_check', t.kind, S.notificationKindSchema),
   ],
 );
@@ -318,6 +320,7 @@ export const policyApprovals = pgTable(
   (t) => [
     idx('policy_approvals_status_expires_idx', [t.status, t.expiresAt]),
     idx('policy_approvals_requester_hash_idx', [t.requestedBy, t.payloadHash]),
+    idx('policy_approvals_run_idx', t.runId, H.nn(t.runId)),
     inCheck('policy_approvals_status_check', t.status, S.policyApprovalStatusSchema),
     inCheck('policy_approvals_source_kind_check', t.sourceKind, S.policySourceKindSchema),
   ],

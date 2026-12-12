@@ -1,4 +1,4 @@
-import { readCappedBytes, readCappedText } from '@agentport/core';
+import { createConcurrencyLimit, readCappedBytes, readCappedText } from '@agentport/core';
 import { assertServerEndpoint, isLoopbackAddress } from '@agentport/core/net-guard';
 import { isRecord } from '@agentport/core/record';
 import { errorText } from '@agentport/shared';
@@ -477,6 +477,25 @@ type EmitOpt = {
   mime?: string | undefined;
 };
 
+const FETCH_CONCURRENCY = 8;
+export async function mapConcurrent<T>(
+  items: readonly T[],
+  fn: (item: T) => Promise<void>,
+  signal?: AbortSignal,
+  concurrency = FETCH_CONCURRENCY,
+): Promise<void> {
+  if (!items.length) return;
+  const limit = createConcurrencyLimit(concurrency);
+  await Promise.all(
+    items.map((item) =>
+      limit(async () => {
+        signal?.throwIfAborted();
+        await fn(item);
+      }),
+    ),
+  );
+}
+
 export class SourceCollector {
   readonly items: SourceItem[] = [];
   readonly usedPaths = new Set<string>();
@@ -484,6 +503,7 @@ export class SourceCollector {
   constructor(
     private readonly cid: string,
     private readonly rangeId?: string,
+    private readonly onEmit?: (item: SourceItem) => void,
   ) {}
 
   uniquePath = (p: string, tok: string) => uniquePath(p, this.usedPaths, tok);
@@ -502,7 +522,9 @@ export class SourceCollector {
       revision: id,
       content: { markdown: '' },
     };
-    this.items.push({ ...base, ...(this.rangeId ? { rangeId: this.rangeId } : {}), ...patch });
+    const item: SourceItem = { ...base, ...(this.rangeId ? { rangeId: this.rangeId } : {}), ...patch };
+    if (this.onEmit) this.onEmit(item);
+    else this.items.push(item);
   }
   private emit(id: string, title: string, p: string, content: SourceItem['content'], mimeType: string, opt: EmitOpt) {
     this.add(id, title, {

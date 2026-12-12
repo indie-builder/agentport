@@ -101,7 +101,7 @@ export async function selectProviderForModel(
   const providers = await db
     .select({ id: mp.id, monthlyBudgetUsd: mp.monthlyBudgetUsd })
     .from(mp)
-    .where(and(eq(mp.enabled, true), sql`${mp.models} @> ${JSON.stringify([model])}::jsonb`))
+    .where(and(eq(mp.enabled, true), sql`${mp.models} @> ${JSON.stringify([model])}::text::jsonb`))
     .orderBy(mp.priority, mp.id);
   if (opts.allowExhausted) return providers[0]?.id ?? null;
   const now = new Date();

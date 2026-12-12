@@ -38,13 +38,15 @@ const parseToolInput = (raw?: string): unknown => {
   }
 };
 
-function buildMessageRows(events: S.ChatEvent[]): MessageRow[] {
+function buildMessageRows(events: S.ChatEvent[], alreadyRedacted = false): MessageRow[] {
   const rows: MessageRow[] = [];
   const [tools, questions, answered] = [
     new Map<string, ToolMeta>(),
     new Map<string, S.PublicRunQuestion>(),
     new Set<string>(),
   ];
+  const redact = (t: string) => (alreadyRedacted ? t : S.redactSecrets(t));
+  const redactJ = (j: string) => (alreadyRedacted ? j : S.redactJson(j));
   const metaOf = (id: string) => {
     let m = tools.get(id);
     if (!m) tools.set(id, (m = {}));
@@ -70,7 +72,7 @@ function buildMessageRows(events: S.ChatEvent[]): MessageRow[] {
         parentToolUseId: e.parentToolUseId,
         truncated: e.truncated || undefined,
       });
-      const content = { type: 'text' as const, text: S.redactSecrets(e.text), ...opt };
+      const content = { type: 'text' as const, text: redact(e.text), ...opt };
       rows.push({
         role: 'assistant',
         content,
@@ -82,15 +84,15 @@ function buildMessageRows(events: S.ChatEvent[]): MessageRow[] {
       if (e.sdkUuid !== undefined) m.uuid = e.sdkUuid;
       if (e.parentToolUseId !== undefined) m.parent = e.parentToolUseId;
     } else if (e.type === 'tool_input') {
-      metaOf(e.toolUseId).input = S.redactJson(e.json);
+      metaOf(e.toolUseId).input = redactJ(e.json);
     } else if (e.type === 'tool_result') {
       const id = e.toolUseId;
       answered.add(id);
       const [m, q] = [tools.get(id), questions.get(id)];
       const [name, p, u] = [m?.name ?? null, e.parentToolUseId ?? m?.parent, e.sdkUuid ?? m?.uuid];
       const todos = e.todos?.map((t) => ({
-        content: S.redactSecrets(t.content),
-        activeForm: S.redactSecrets(t.activeForm),
+        content: redact(t.content),
+        activeForm: redact(t.activeForm),
         status: t.status,
       }));
       const extra = defined({ parentToolUseId: p, question: q });
@@ -98,7 +100,7 @@ function buildMessageRows(events: S.ChatEvent[]): MessageRow[] {
         type: 'tool_result',
         toolUseId: id,
         name,
-        content: S.redactSecrets(e.content),
+        content: redact(e.content),
         ...defined({ todos }),
         ...extra,
       };
@@ -134,13 +136,58 @@ export async function persistRunMessages(
     uiFormat?: 'markdown' | 'openui';
     projectChannelReply?: boolean;
     replacesRunId?: string;
+    alreadyRedacted?: boolean;
     logger?: { warn: (obj: Record<string, unknown>, msg: string) => void };
   },
 ) {
   const { agentId, conversationId, runId, events, replacesRunId, uiFormat = 'markdown' } = input;
-  const { sdkSessionId, uuidMap, modelExecuted, projectChannelReply = true } = input;
-  const rows = buildMessageRows(events);
-  const openuiDiags: ReturnType<typeof resolveOpenUiResponseDetailed>['diagnostics'] = [];
+  const { sdkSessionId, uuidMap, modelExecuted, projectChannelReply = true, alreadyRedacted = false } = input;
+  const rows = buildMessageRows(events, alreadyRedacted);
+  const excl = (replacesRunId ? [runId, replacesRunId] : [runId]).map((id) => sql`${MSG.runId} is distinct from ${id}`);
+  const prevUiW = and(
+    eq(MSG.conversationId, conversationId),
+    eq(MSG.role, 'assistant'),
+    isNotNull(MSG.uiProgram),
+    ...excl,
+    sql`${MSG.content}->>'parentToolUseId' is null`,
+  );
+  const isOpenUiCand = (row: MessageRow) =>
+    uiFormat === 'openui' &&
+    row.role === 'assistant' &&
+    row.content.parentToolUseId === undefined &&
+    !row.content.truncated &&
+    S.hasOpenUiSegment(row.content.text);
+  const resolveRows = (initialPrev: string) => {
+    let prev = initialPrev;
+    const diags: ReturnType<typeof resolveOpenUiResponseDetailed>['diagnostics'] = [];
+    const entries = rows.map((row) => {
+      let uiProgram: string | null = null;
+      if (row.role === 'assistant' && isOpenUiCand(row)) {
+        const r = resolveOpenUiResponseDetailed(prev, row.content.text);
+        if (r.diagnostics.length) diags.push(...r.diagnostics);
+        if (r.usable && r.text.trim()) uiProgram = prev = r.text;
+      }
+      return { id: newId('message'), row, uiProgram };
+    });
+    return { entries, diags };
+  };
+  const hasOpenUiCands = uiFormat === 'openui' && rows.some(isOpenUiCand);
+  let preResolved: {
+    basePrev: string;
+    entries: ReturnType<typeof resolveRows>['entries'];
+    diags: ReturnType<typeof resolveRows>['diags'];
+  } | null = null;
+  if (hasOpenUiCands) {
+    const [r] = await db
+      .select({ p: MSG.uiProgram })
+      .from(MSG)
+      .where(prevUiW)
+      .orderBy(desc(MSG.createdAt), desc(MSG.id))
+      .limit(1);
+    const basePrev = r?.p ?? '';
+    preResolved = { basePrev, ...resolveRows(basePrev) };
+  }
+  let openuiDiags: ReturnType<typeof resolveOpenUiResponseDetailed>['diagnostics'] = [];
   const result = await db.transaction(async (tx) => {
     const reject = {
       written: false,
@@ -175,21 +222,20 @@ export async function persistRunMessages(
       .for('update');
     if (!run) return reject;
 
-    let prev = '';
-    if (uiFormat === 'openui') {
-      const excl = (replacesRunId ? [runId, replacesRunId] : [runId]).map(
-        (id) => sql`${MSG.runId} is distinct from ${id}`,
-      );
-      const prevW = and(
-        eq(MSG.conversationId, conversationId),
-        eq(MSG.role, 'assistant'),
-        isNotNull(MSG.uiProgram),
-        ...excl,
-        sql`${MSG.content}->>'parentToolUseId' is null`,
-      );
-      const prevQ = tx.select({ p: MSG.uiProgram }).from(MSG).where(prevW);
-      const [r] = await prevQ.orderBy(desc(MSG.createdAt), desc(MSG.id)).limit(1);
-      prev = r?.p ?? '';
+    let entries: ReturnType<typeof resolveRows>['entries'];
+    if (hasOpenUiCands) {
+      const [r] = await tx
+        .select({ p: MSG.uiProgram })
+        .from(MSG)
+        .where(prevUiW)
+        .orderBy(desc(MSG.createdAt), desc(MSG.id))
+        .limit(1);
+      const curPrev = r?.p ?? '';
+      const resolved = preResolved && preResolved.basePrev === curPrev ? preResolved : resolveRows(curPrev);
+      entries = resolved.entries;
+      openuiDiags = resolved.diags;
+    } else {
+      entries = rows.map((row) => ({ id: newId('message'), row, uiProgram: null }));
     }
     await delOut(runId);
     if (replacesRunId !== undefined) {
@@ -199,21 +245,6 @@ export async function persistRunMessages(
         .set({ runId })
         .where(and(eq(MSG.runId, replacesRunId), eq(MSG.role, 'user')));
     }
-    const entries = rows.map((row) => {
-      let uiProgram: string | null = null;
-      if (
-        uiFormat === 'openui' &&
-        row.role === 'assistant' &&
-        row.content.parentToolUseId === undefined &&
-        !row.content.truncated &&
-        S.hasOpenUiSegment(row.content.text)
-      ) {
-        const r = resolveOpenUiResponseDetailed(prev, row.content.text);
-        if (r.diagnostics.length) openuiDiags.push(...r.diagnostics);
-        if (r.usable && r.text.trim()) uiProgram = prev = r.text;
-      }
-      return { id: newId('message'), row, uiProgram };
-    });
     const toRow = ({ id, row: { role, content, sdkMessageUuid }, uiProgram }: (typeof entries)[number]) => ({
       id,
       conversationId,

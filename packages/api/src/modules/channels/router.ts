@@ -18,7 +18,7 @@ import { answerRunQuestion } from '../runs/access.js';
 import { recheckRunApproval } from '../runs/approval-policy.js';
 import { requireRunQueueCapacity } from '../runs/capacity.js';
 import { cancelAgentRun } from '../runs/enqueue.js';
-import { auditChRead, memberRun, pubChMsg, readChOutput, runConv, sub } from './helpers.js';
+import { auditChRead, invalidateChannelAccess, memberRun, pubChMsg, readChOutput, runConv, sub } from './helpers.js';
 import { dispatchMessageWakes } from './wakes.js';
 
 const ch = repo.channels;
@@ -188,6 +188,7 @@ export const channelsRouter = os.router({
     const raw = await ch.addMember(c.db, sub(c), i.params.id, i.body);
     if (raw.kind === 'forbidden' && raw.reason === 'account_disabled') fail('CONFLICT', E.ACCOUNT_DISABLED_MESSAGE);
     const { member: m } = okOrFail(raw, own('授予'), { account: C.ACCOUNT_NOT_FOUND_MESSAGE }, '该账户已是频道成员');
+    invalidateChannelAccess(i.params.id, m.businessId);
     await auditMem(c, 'added', i.params.id, m.businessId, { role: i.body.role });
     return m;
   }),
@@ -195,12 +196,14 @@ export const channelsRouter = os.router({
     const { id, businessId } = i.params;
     const raw = await ch.updateMemberRole(c.db, sub(c), id, businessId, i.body.role);
     const { member: m } = okOrFail(raw, own('授予或修改'), MEM_MISS, '最后一个 owner 不能降级');
+    invalidateChannelAccess(id, m.businessId);
     await auditMem(c, 'role_updated', id, m.businessId, { role: i.body.role });
     return m;
   }),
   removeMember: os.removeMember.handler(async ({ input: { params: p }, context: c }) => {
     const raw = await ch.removeMember(c.db, sub(c), p.id, p.businessId);
     const { runs } = okOrFail(raw, own('移除'), MEM_MISS, '最后一个 owner 不能移除');
+    invalidateChannelAccess(p.id, p.businessId);
     const cancelledRuns = await stopRuns(c, p.id, runs, 'member removal');
     await auditMem(c, 'removed', p.id, p.businessId, { cancelledRuns });
     return undefined;
@@ -308,6 +311,7 @@ export const channelsRouter = os.router({
   close: os.close.handler(async ({ input: { params: p }, context: c }) => {
     const raw = await ch.closeChannel(c.db, uid(c), p.id);
     const { runs, archivedAt } = okOrFail(raw, '仅频道 owner 可以关闭频道', E.CHANNEL_MEMBER_MISSING_MESSAGE);
+    invalidateChannelAccess(p.id);
     await stopRuns(c, p.id, runs, 'close', ['channel.closed', p.id, {}, '频道已关闭，但部分运行未能停止，请重试']);
     return { id: p.id, archivedAt };
   }),

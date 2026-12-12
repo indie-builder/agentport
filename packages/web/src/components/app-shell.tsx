@@ -2,11 +2,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import { shortcuts, useShortcut, useShortcutHint } from '@ui-sdk/react/shortcuts';
 import * as L from 'lucide-react';
-import { type ComponentProps, lazy, type ReactElement, Suspense, useEffect, useRef, useState } from 'react';
+import { type ComponentProps, lazy, type ReactElement, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 
 import * as A from '../lib/access.js';
 import { cn } from '../lib/cn.js';
-import { logoutAccount, meQuery, useUnreadNotificationCount } from '../lib/queries.js';
+import { type DocumentTitleApi, DocumentTitleContext } from '../lib/document-title.js';
+import { useUnreadNotificationCount } from '../lib/queries/admin.js';
+import { logoutAccount, meQuery } from '../lib/queries/session.js';
 import { readStorage, writeStorage } from '../lib/storage.js';
 import { animateBrand, Brand } from './brand.js';
 import { Page, PageBody, PageHeader, PageTopbar } from './page.js';
@@ -278,20 +280,41 @@ export function AppShell() {
       void navigate({ to: '/login', search: { returnTo: locationHref }, replace: true });
   }, [me.data, navigate, locationHref]);
 
+  const titleStateRef = useRef<{ base: string; detail: boolean; owner: symbol | null; override: string | null }>({
+    base: baseTitle,
+    detail: isDetailRoute,
+    owner: null,
+    override: null,
+  });
+  titleStateRef.current.base = baseTitle;
+  titleStateRef.current.detail = isDetailRoute;
+
   useEffect(() => {
-    const apply = (h?: string) => {
-      const next = h ? `${h} · PACE` : baseTitle;
-      if (document.title !== next) document.title = next;
-    };
-    apply();
-    const main = isDetailRoute ? document.getElementById('main-content') : null;
-    if (!main) return;
-    const sync = () => apply(main.querySelector('h1')?.textContent?.trim() || undefined);
-    sync();
-    const obs = new MutationObserver(sync);
-    obs.observe(main, { childList: true, characterData: true, subtree: true });
-    return () => obs.disconnect();
-  }, [baseTitle, isDetailRoute, pathname, me.isPending]);
+    const st = titleStateRef.current;
+    st.owner = null;
+    st.override = null;
+    if (document.title !== baseTitle) document.title = baseTitle;
+  }, [baseTitle, isDetailRoute, pathname]);
+
+  const titleApi = useMemo<DocumentTitleApi>(
+    () => ({
+      active: isDetailRoute,
+      setTitle: (owner, title) => {
+        const st = titleStateRef.current;
+        if (title === null) {
+          if (st.owner !== owner) return;
+          st.owner = null;
+          st.override = null;
+        } else {
+          st.owner = owner;
+          st.override = title;
+        }
+        const next = st.detail && st.override ? `${st.override} · PACE` : st.base;
+        if (document.title !== next) document.title = next;
+      },
+    }),
+    [isDetailRoute],
+  );
 
   useEffect(() => {
     document.getElementById('main-content')?.focus();
@@ -685,13 +708,15 @@ export function AppShell() {
           </Button>
         </header>
         <main id="main-content" tabIndex={-1} className="min-h-0 flex-1 overflow-hidden">
-          {meta?.immersive ? (
-            <div className={cn('h-full', denied && 'p-6')}>{content}</div>
-          ) : (
-            <div className="h-full min-h-0 w-full px-6 pb-6">
-              <div className="h-full min-h-0 w-full min-w-0">{content}</div>
-            </div>
-          )}
+          <DocumentTitleContext.Provider value={titleApi}>
+            {meta?.immersive ? (
+              <div className={cn('h-full', denied && 'p-6')}>{content}</div>
+            ) : (
+              <div className="h-full min-h-0 w-full px-6 pb-6">
+                <div className="h-full min-h-0 w-full min-w-0">{content}</div>
+              </div>
+            )}
+          </DocumentTitleContext.Provider>
         </main>
       </div>
       {palette.mounted && (

@@ -22,7 +22,7 @@ import {
   useKnowledgeWikiCitationVersion,
 } from '../../lib/queries.js';
 import { DialogShell } from '../dialog-shell.js';
-import { Markdown } from '../markdown.js';
+import { LazyMarkdown as Markdown } from '../lazy-markdown.js';
 import { BlobPdf } from '../media/blob-pdf.js';
 import { LoadingState } from '../states.js';
 import { Button } from '../ui/button.js';

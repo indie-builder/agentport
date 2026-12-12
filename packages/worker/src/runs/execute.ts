@@ -110,19 +110,25 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
     await db.update(AR).set({ status: 'queued', startedAt: null }).where(runningW).catch(onErr);
     throw err;
   }
-  await Fin.writeWorkerAudit(db, runLog, runId, {
+  void Fin.writeWorkerAudit(db, runLog, runId, {
     action: 'agent.run.started',
     status: 'ok',
     dedupeKey: `aud_started_${idSuffix(runId)}`,
-  });
+  }).catch((err: unknown) => runLog.warn({ err }, 'run started audit failed'));
   if (channelId !== null)
-    await RC.publishChannelEventSafely(channelId, { type: 'run.started', channelId, runId, agentId }, runLog, {
+    void RC.publishChannelEventSafely(channelId, { type: 'run.started', channelId, runId, agentId }, runLog, {
       runId,
     });
 
   let lease: SessionSandboxLease | undefined;
   let [stableWs, stableOut]: [string?, string?] = [];
-  let [leaseReleased, reuseSession, outPrepared] = [false, false, false];
+  let [leaseReleased, reuseSession, outPrepared, mcpJsonWritten, runTokensWritten] = [
+    false,
+    false,
+    false,
+    false,
+    false,
+  ];
   let [slug, uiFormat]: [string, 'markdown' | 'openui'] = ['', 'markdown'];
   let [sessionsDir, userMsgId, outputsHostPath]: [string | null, string | null, string | null] = [null, null, null];
   let latencyMs: number | null = null;
@@ -135,11 +141,13 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
   };
 
   const execute = async (): Promise<RC.SandboxRunOutcome> => {
-    const [agent] = await db.select().from(AG).where(eq(AG.id, agentId)).limit(1);
-    if (!agent) throw new Error(`agent ${agentId} not found`);
     const snap = run.definitionSnapshot ?? null;
     const defRef = { agentId, agentVersion: run.agentVersion ?? null, definitionSnapshot: snap };
-    const def = await H.resolveAgentVersionSnapshot(db, defRef, { requireVersion: true, logger: runLog });
+    const [[agent], def] = await Promise.all([
+      db.select().from(AG).where(eq(AG.id, agentId)).limit(1),
+      H.resolveAgentVersionSnapshot(db, defRef, { requireVersion: true, logger: runLog }),
+    ]);
+    if (!agent) throw new Error(`agent ${agentId} not found`);
     if (def && !def.resources.runtimeEnvironment) throw new Error('运行定义缺少固定的运行环境');
     const eff = def ? H.applyAgentDef(def) : agent;
     slug = eff.slug;
@@ -225,6 +233,7 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       const setUuid = userMsg.sdkMessageUuid
         ? Promise.resolve()
         : db.update(MSG).set({ sdkMessageUuid: userMessageUuid }).where(eq(MSG.id, userMsg.id));
+      if (ws.serverRows.length > 0) [mcpJsonWritten, runTokensWritten] = [true, true];
       const prep = await Promise.allSettled([
         db.update(AR).set(runRte).where(eq(AR.id, runId)),
         setUuid,
@@ -288,6 +297,10 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
           ? core.sha256Hex(JSON.stringify({ task: stableTask, wsTreeHash }))
           : undefined;
       const task: S.SandboxTaskInput = persistentKey ? { ...baseTask, persistentKey } : baseTask;
+      if (!persistentKey && !runTokensWritten) {
+        await R.setRunModelTokenHash(db, runId, core.hashMcpToken(runId));
+        runTokensWritten = true;
+      }
       const env = H.buildSandboxEnv(config, modelProxy, apiUrl, runId, persistentKey ? l.sessionToken : undefined);
       if (persistentKey) modelProxy.bindSessionRun(l.sessionToken, { runId, conversationId, agentId });
       let outcome: RC.SandboxRunOutcome;
@@ -330,14 +343,15 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       await releaseNoReuse(outcome);
     }
 
-    if (stableWs) {
+    if (stableWs && mcpJsonWritten) {
       await rm(join(stableWs, '.mcp.json'), { force: true }).catch(async (err) => {
         reuseSession = false;
         runLog.error({ err }, 'failed to remove idle workspace mcp credentials');
         await releaseNoReuse(outcome, true);
       });
     }
-    await R.clearRunTokens(db, runId).catch((err) => runLog.warn({ err }, 'failed to clear run tokens'));
+    if (runTokensWritten)
+      await R.clearRunTokens(db, runId).catch((err) => runLog.warn({ err }, 'failed to clear run tokens'));
     modelProxy.revokeToken(runId);
 
     const oid = outId();
@@ -388,7 +402,16 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
           modelExecuted: channelId && modelExecuted ? true : undefined,
         });
         const [events, projectChannelReply] = [outcome.events, !willRetry];
-        const base = { agentId, conversationId, runId, events, uiFormat, projectChannelReply, logger: runLog };
+        const base = {
+          agentId,
+          conversationId,
+          runId,
+          events,
+          uiFormat,
+          projectChannelReply,
+          alreadyRedacted: true,
+          logger: runLog,
+        };
         persisted = await persistRunMessages(db, { ...base, ...opt });
         if (!persisted.written) msgSaveErr = '消息保存被拒绝，运行或会话已由外部终止';
       } catch (err) {

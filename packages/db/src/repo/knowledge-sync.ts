@@ -300,7 +300,7 @@ export const createDocumentRetryJob = (
       const bound = await C.updateExists(
         tx,
         kdv,
-        { metadata: sql`${kdv.metadata} || ${JSON.stringify({ [jobKey]: created.id })}::jsonb` },
+        { metadata: sql`${kdv.metadata} || ${JSON.stringify({ [jobKey]: created.id })}::text::jsonb` },
         eq(kdv.id, versionId),
         sql`${kdv.metadata} ->> 'publication' = 'draft'`,
         jobKey === 'indexingJobId'
