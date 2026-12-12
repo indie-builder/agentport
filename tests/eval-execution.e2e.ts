@@ -21,7 +21,7 @@ test(NAME, OPT, async ({ app, screen, browser }) => {
   const ag = await mkAgent(api, `e2e-eval-exec-${s}`, `E2E 评估执行 ${s}`);
   await api.post('/api/eval/cases', { agentId: ag.id, name: `case-${s}`, prompt, expectation: prompt });
   await app.open(`/eval?agent=${ag.id}`);
-  await u.tapTab('用例集');
+  await u.tapTab(/^用例集/);
   await u.vis(u.txt(`case-${s}`, true).first());
   await expect(u.btn('运行评估')).toBeEnabled({ timeout: 60_000 });
   await u.tap('运行评估');

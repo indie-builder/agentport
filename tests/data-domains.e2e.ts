@@ -25,6 +25,7 @@ type Named = Array<{ name: string }>;
 const names = (xs: Named) => xs.map((x) => x.name);
 let stack: DataDomainStackInfo | undefined;
 let stackProc: ChildProcessWithoutNullStreams | undefined;
+let prevEnv: [string | undefined, string | undefined] | undefined;
 let cleanStop = false;
 let adminCookie = '';
 const http = B.httpClient(() => {
@@ -63,6 +64,14 @@ async function startStack() {
 }
 
 async function stopStack() {
+  if (prevEnv) {
+    const [dbUrl, redisUrl] = prevEnv;
+    prevEnv = undefined;
+    if (dbUrl === undefined) delete process.env.E2E_DATABASE_URL;
+    else process.env.E2E_DATABASE_URL = dbUrl;
+    if (redisUrl === undefined) delete process.env.E2E_REDIS_URL;
+    else process.env.E2E_REDIS_URL = redisUrl;
+  }
   const [proc, info] = [stackProc, stack];
   stackProc = undefined;
   if (proc && proc.exitCode === null && proc.signalCode === null) {
@@ -101,10 +110,10 @@ const modelYml = (name: string, spec: string, extra = '') => {
     const [n, t, pk] = s.split(':');
     return `  - name: ${n}\n    type: ${t}\n    is_calculated: false\n    not_null: ${pk ? 'true\n    is_primary_key: true' : 'false'}`;
   };
-  return `name: ${name}\ntable_reference:\n  catalog: shop\n  schema: main\n  table: ${name}\ncolumns:\n${spec.split(',').map(col).join('\n')}\nprimary_key: id\n${extra}`;
+  return `name: ${name}\ntable_reference:\n  catalog: shop\n  schema: main\n  table: ${name}\ncolumns:\n${spec.split(';').map(col).join('\n')}\nprimary_key: id\n${extra}`;
 };
 const viewYml = (n: string, s: string, d: string) => `name: ${n}\nstatement: ${s}\nproperties:\n  description: ${d}\n`;
-const ORD_SPEC = 'id:INTEGER:1,customer_id:INTEGER,amount:DECIMAL(10, 2),status:VARCHAR';
+const ORD_SPEC = 'id:INTEGER:1;customer_id:INTEGER;amount:DECIMAL(10, 2);status:VARCHAR';
 const PAID_SQL = "SELECT id, customer_id, amount, status FROM orders WHERE status = 'paid'";
 const BASE_V5: Record<string, string> = {
   'wren_project.yml':
@@ -130,7 +139,7 @@ const RLAC_V = viewYml(
 );
 const BAD_V = viewYml('broken_view', 'SELECT * FROM nonexistent_table', 'Broken view for failure test');
 const v5Files = (o?: { withRlac?: boolean; brokenView?: boolean }): Record<string, string> => {
-  const cust = modelYml('customers', 'id:INTEGER:1,name:VARCHAR,region:VARCHAR', o?.withRlac ? RLAC_YML : '');
+  const cust = modelYml('customers', 'id:INTEGER:1;name:VARCHAR;region:VARCHAR', o?.withRlac ? RLAC_YML : '');
   const f: Record<string, string> = { ...BASE_V5, 'models/customers/metadata.yml': cust };
   if (o?.withRlac) f['views/rlac_customers/metadata.yml'] = RLAC_V;
   if (o?.brokenView) f['views/broken_view/metadata.yml'] = BAD_V;
@@ -192,6 +201,7 @@ describe(SUITE, { parallel: false, timeout: 180_000 }, () => {
     test.setTimeout(180_000);
     const started = await startStack();
     [stackProc, stack] = [started.proc, started.info];
+    prevEnv = [process.env.E2E_DATABASE_URL, process.env.E2E_REDIS_URL];
     [process.env.E2E_DATABASE_URL, process.env.E2E_REDIS_URL] = [stack.databaseUrl, stack.redisUrl];
     adminCookie = await http.login(stack.adminUser, stack.adminPassword);
   });

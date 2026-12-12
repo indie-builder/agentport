@@ -93,7 +93,7 @@ export const ui = (s: Screen, b?: Browser, defMs?: number) => {
   };
   const tap = (n: string | RegExp, ex?: boolean) => btn(n, ex).tap();
   const tap1 = (n: string | RegExp, ex?: boolean) => btn(n, ex).first().tap();
-  const tapTab = (n: string) => s.getByRole('tab', n, { exact: true }).tap();
+  const tapTab = (n: string | RegExp, ex = true) => s.getByRole('tab', { name: n, exact: ex }).tap();
   const see = (t: string | RegExp, ex?: boolean, ms = defMs) => vis(txt(t, ex), ms);
   const see1 = (t: string | RegExp, ex?: boolean, ms = defMs) => vis(txt(t, ex).first(), ms);
   const seeAll = async (xs: Array<string | [string | RegExp, boolean?]>, ms = defMs) => {

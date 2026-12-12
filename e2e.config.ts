@@ -17,6 +17,7 @@ export default {
     '!tests/eval-execution.e2e.ts',
     '!tests/schedule-lifecycle.e2e.ts',
     '!tests/governance.e2e.ts',
+    '!tests/deliverable-feedback.e2e.ts',
     '!tests/channels.e2e.ts',
   ],
   targets: [

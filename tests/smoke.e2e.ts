@@ -50,10 +50,16 @@ test('smoke: generated server, tool, connection test, agent files', ADM, async (
     const cat = u.dlg(`工具与试连「${srv}」`);
     for (const t of ['properties', 'integer']) await expect(cat).toContainText(t);
     await cat.getByRole('button', '关闭', { exact: true }).tap();
-    const a1 = { '#new-agent-slug': `e2e-agent-${run}`, '#new-agent-name': ag };
-    const af = { ...a1, '#new-agent-prompt': ' You help test Agentport.' };
-    agentId = await createUi(['/agents', '新建专家', () => u.tap('高级设置', true), af, /\/api\/agents$/]);
-    await u.tap('能力', false);
+    const fillAgent = async () => {
+      const dlg = u.dlg('新建专家');
+      await dlg.getByLabel(/^名称/).fill(ag);
+      await dlg.getByLabel('职责与工作方式').fill('You help test Agentport.');
+      await u.tap('高级设置', true);
+      await dlg.getByLabel('标识（可选）').fill(`e2e-agent-${run}`);
+    };
+    agentId = await createUi(['/agents', '新建专家', fillAgent, {}, /\/api\/agents$/]);
+    await u.tapTab('配置');
+    await u.tap('能力', true);
     await screen.getByRole('combobox', 'MCP Server').tap();
     await browser.locator('[role="option"]').filter({ hasText: srv }).first().click();
     await browser.keyboard.press('Escape');
@@ -70,7 +76,7 @@ test('smoke: generated server, tool, connection test, agent files', ADM, async (
     }
     await u.tapTab('配置');
     await u.tap('行为', false);
-    const prompt = browser.locator('#agent-prompt');
+    const prompt = screen.getByLabel('系统提示词');
     await prompt.fill('Unsaved expert draft');
     await u.tap('返回列表', true);
     await u.vis(screen.getByRole('heading', '放弃未保存的更改？'));
