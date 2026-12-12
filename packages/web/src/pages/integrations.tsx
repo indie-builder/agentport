@@ -248,7 +248,7 @@ export function IntegrationsPage() {
   const [creating, setCreating] = useState<'token' | 'webhook' | null>(null);
   const [rotating, setRotating] = useState<RotateTarget | null>(null);
   const doc = useInspector<true>();
-  const patch = (next: SearchPatch) => void navigate({ to: '/integrations', search: { ...s, ...next }, replace: true });
+  const patch = (next: SearchPatch) => navigate({ to: '/integrations', search: { ...s, ...next }, replace: true });
   const isTok = optTab === 'tokens';
 
   const tabsList = (

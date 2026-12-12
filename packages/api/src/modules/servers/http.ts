@@ -14,7 +14,7 @@ import { requestBodyLimit } from '../../http/body-limit.js';
 import type { AppContext, HttpEnv, RequestContext } from '../../http/context.js';
 import { INVALID_BEARER_TOKEN_MESSAGE, INVALID_JSON_BODY_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
-import { isRunCancelRequested } from '../../queue/producer.js';
+import { isRunCancelRequested, openApprovalWake } from '../../queue/producer.js';
 import { errText, mcpServerHandler, sleepAbort, textResult } from '../mcp-kit.js';
 import { checkPromptPolicy } from '../runs/access.js';
 import * as AP from '../runs/approval-policy.js';
@@ -215,6 +215,9 @@ async function handleToolApproval(c: Context<HttpEnv>) {
   if (!(await repo.runs.isRunActive(ctx.db, runId)) || (await isRunCancelRequested(runId)))
     return statusJson('cancelled');
   const boundId = c.req.method === 'GET' ? c.req.query('approvalId') : undefined;
+  const rawWait = c.req.method === 'GET' ? c.req.query('waitMs') : undefined;
+  const parsedWait = rawWait !== undefined && /^\d+$/.test(rawWait) ? Number(rawWait) : 0;
+  const waitMs = Math.min(S.APPROVAL_LONG_POLL_MAX_MS, Math.max(0, parsedWait));
   const invalidate = async (err?: unknown): Promise<never> => {
     if (err !== undefined) ctx.log.warn({ err, runId, serverId, toolName }, 'tool approval evaluation failed');
     await ctx.db.transaction(async (tx) => {
@@ -226,19 +229,63 @@ async function handleToolApproval(c: Context<HttpEnv>) {
   const key = ctx.config.APP_SECRET_KEY;
   const tool =
     (await AP.getRunApprovalTool(ctx.db, runId, serverId, toolName, key).catch(invalidate)) ?? (await invalidate());
-  const dec = await AP.createApprovalEvaluator({ db: ctx.db, runId, serverId, secretKey: key })(
-    tool,
-    undefined,
-    boundId,
-  ).catch(invalidate);
+  const evaluate = AP.createApprovalEvaluator({ db: ctx.db, runId, serverId, secretKey: key });
+  const checkBound = async (id: string) => {
+    if (!(await repo.runs.isRunActive(ctx.db, runId)) || (await isRunCancelRequested(runId)))
+      return { kind: 'cancelled' as const };
+    const d = await evaluate(tool, undefined, id).catch(invalidate);
+    if (d.effectiveMode === 'deny') {
+      await AP.auditToolPolicyDenial(ctx, { runId, serverId, toolName, matchedRuleIds: d.matchedRuleIds });
+    }
+    if (!d.approval || d.effectiveMode !== 'ask' || d.approval.id !== id) fail('CONFLICT', APPROVAL_STALE_MESSAGE);
+    return { kind: 'approval' as const, payload: approvalPayload(d.approval) };
+  };
+  if (boundId !== undefined) {
+    let cur = await checkBound(boundId);
+    if (cur.kind === 'cancelled') return statusJson('cancelled');
+    const sig = c.req.raw.signal;
+    if (cur.payload.status !== 'pending' || waitMs <= 0 || sig.aborted) return c.json(cur.payload);
+    const expiresAtMs = cur.payload.expiresAt ? Date.parse(cur.payload.expiresAt) : Number.POSITIVE_INFINITY;
+    const budgetMs = Math.min(waitMs, Math.max(0, expiresAtMs - Date.now()));
+    if (budgetMs <= 0) return c.json(cur.payload);
+    const woken = Promise.withResolvers<void>();
+    const wake = openApprovalWake(boundId, runId, () => woken.resolve());
+    const onAbort = () => woken.resolve();
+    sig.addEventListener('abort', onAbort, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const subState = await Promise.race([
+        wake.ready.then(
+          () => 'ready' as const,
+          (err) => (
+            ctx.log.warn({ err, runId, approvalId: boundId }, 'approval wake subscribe failed'),
+            'failed' as const
+          ),
+        ),
+        woken.promise.then(() => 'woken' as const),
+      ]);
+      if (subState === 'failed' || sig.aborted) return c.json(cur.payload);
+      if (subState === 'ready') {
+        cur = await checkBound(boundId);
+        if (cur.kind === 'cancelled') return statusJson('cancelled');
+        if (cur.payload.status !== 'pending' || sig.aborted) return c.json(cur.payload);
+        timer = setTimeout(() => woken.resolve(), budgetMs);
+        timer.unref();
+        await woken.promise;
+      }
+    } finally {
+      clearTimeout(timer);
+      sig.removeEventListener('abort', onAbort);
+      wake.close();
+    }
+    if (sig.aborted) return c.json(cur.payload);
+    const after = await checkBound(boundId);
+    return after.kind === 'cancelled' ? statusJson('cancelled') : c.json(after.payload);
+  }
+  const dec = await evaluate(tool, undefined, undefined).catch(invalidate);
   if (dec.effectiveMode === 'deny') {
     await AP.auditToolPolicyDenial(ctx, { runId, serverId, toolName, matchedRuleIds: dec.matchedRuleIds });
-    if (boundId === undefined) return statusJson('denied');
-  }
-  if (boundId !== undefined) {
-    if (!dec.approval || dec.effectiveMode !== 'ask' || dec.approval.id !== boundId)
-      fail('CONFLICT', APPROVAL_STALE_MESSAGE);
-    return c.json(approvalPayload(dec.approval));
+    return statusJson('denied');
   }
   if (dec.effectiveMode === 'allow') return statusJson('approved');
   const body =

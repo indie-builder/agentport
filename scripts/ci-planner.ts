@@ -55,6 +55,8 @@ const M = {
   des: /^(?:(?:packages\/web\/(?:\.oxlintrc|package|components|tsconfig)\.json|bun\.lock)$|packages\/web\/src\/.*\.(?:tsx?|css)$)/,
   con: /^(?:(?:scripts\/check-project-contract\.mjs|Dockerfile|docker-compose\.yml|package\.json|infra\/wren-runtime\/app\.py|skills-lock\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|\.pre-commit-config\.yaml|\.?lefthook\.ya?ml)$|(?:\.husky|\.lefthook)(?:\/|$)|(?:\.agents|\.claude)\/skills\/|scripts\/contract\/|packages\/[^/]+\/(?:package\.json$|test\/|src\/.*\.(?:tsx?|css)$))|\.(?:test|spec)\.[^/]+$/,
   db: new RegExp(String.raw`${S_DB}|^(?:packages/(?:shared|core)/package\.json|bun\.lock)$`),
+  openapi:
+    /^(?:(?:scripts\/check-openapi-v1\.ts|package\.json|bun\.lock)$|packages\/(?:contract\/(?:package\.json$|src\/)|shared\/(?:package\.json$|src\/)|api\/(?:package\.json$|src\/http\/(?:.*openapi|native-schemas|auth|context|middleware)\.ts$)))/,
   knip: /^(?:(?:knip|package)\.json$|bun\.lock$|packages\/web\/vite\.config\.ts$|packages\/[^/]+\/(?:package|tsconfig)\.json$|tsconfig(?:\.[^/]+)?\.json$|e2e(?:\.[^/]+)?\.config\.ts$|packages\/[^/]+\/src\/|packages\/db\/scripts\/|scripts\/|tests\/)/,
   rat: excl(`^packages/db/migrations/|${S_GEN}`, /\.(?:tsx?|m?js)$/, RAT_A),
   lin: excl(`^packages/db/migrations/meta/|${S_GEN}`, /\.(?:tsx?|m?js|json)$/, LIN_A),
@@ -162,7 +164,13 @@ export function planCi(input: {
   const tcBe = fullRun || anyPkg || db || ((openui || chg(/^tests\/support\//)) && !options.fast);
   const tcWeb = fullRun || webAff || (openui && !options.fast);
   const emitDist =
-    tcBe || db || webAff || openui || chg(/^scripts\/(?:emit-backend-dist|check-dist-fresh)\.ts$/) || options.e2e;
+    tcBe ||
+    db ||
+    webAff ||
+    openui ||
+    chg(M.openapi) ||
+    chg(/^scripts\/(?:emit-backend-dist|check-dist-fresh)\.ts$/) ||
+    options.e2e;
   const cpus = availableParallelism();
   const [beT, chkT, desT] = [Math.max(4, cpus >> 1), Math.max(2, Math.floor(cpus / 3)), Math.max(2, cpus >> 2)];
   const ox = `-c .oxlintrc.json --disable-nested-config --report-unused-disable-directives --type-aware --max-warnings 0 --threads ${chkT}`;
@@ -205,6 +213,7 @@ export function planCi(input: {
     s('lint:design', 80, `--max-warnings 0 --threads ${desT} src`, M.des, desO),
     s('lint:contract', 70, sc('check-project-contract.mjs'), M.con, { m: 1, extra: anyPkg }),
     s('lint:db', 60, sc('check-db-migrations.ts'), M.db, { act: db, fix: 'bun run db:generate', deps: D }),
+    s('lint:openapi', 55, sc('check-openapi-v1.ts'), M.openapi, { deps: D }),
     s('lint:deadcode', 65, knip, M.knip, { m: 1, extra: del(/^(?:packages|scripts|tests)\//) }),
     s('lint:ratchet', 40, sc('check-ratchets.mjs'), M.rat, fixR),
     s('lint:lines', 20, sc('check-file-lines.mjs'), M.lin, fixR),

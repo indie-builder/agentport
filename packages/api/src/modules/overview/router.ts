@@ -22,66 +22,95 @@ export const overviewRouter = os.router({
       const own = !access.scopes.includes('platform');
       const runScope = own ? eq(R.initiatedBy, access.businessId) : undefined;
       const inWin = sql`${R.startedAt} >= ${since}`;
-      const isFail = inArray(R.status, [...FAILED_RUN_STATUSES]);
-      const tok = sql`coalesce(${R.inputTokens},0)::bigint + coalesce(${R.outputTokens},0)::bigint`;
-      const stats = c.db
-        .select({
-          agentId: R.agentId,
-          lastRunStartTime: sql<Date | string | null>`max(${R.startedAt})`.as('last_run_start_time'),
-          runCount: sql<number>`count(${R.id})::int`.as('run_count'),
-          totalCost: sql<number>`coalesce(sum(${R.costUsd}), 0)::float`.as('total_cost'),
-          errorRate:
-            sql<number>`coalesce(count(*) filter (where ${isFail})::float / nullif(count(${R.id}), 0), 0)::float`.as(
-              'error_rate',
-            ),
-          latencyP50: sql<number | null>`percentile_cont(0.5) within group (order by ${R.latencyMs})`.as('latency_p50'),
-          latencyP99: sql<number | null>`percentile_cont(0.99) within group (order by ${R.latencyMs})`.as(
-            'latency_p99',
-          ),
-          totalTokens: sql<number>`coalesce(sum(${tok}), 0)::float8`.as('total_tokens'),
-        })
-        .from(R)
-        .where(and(inWin, runScope))
-        .groupBy(R.agentId)
-        .as('agent_run_stats');
-
-      const [[agg], agentRows, recent] = await Promise.all([
+      const scopedRuns = c.db.$with('scoped_runs').as(
         c.db
           .select({
-            servers: own
-              ? sql<number>`0::int`
-              : sql<number>`(select count(*)::int from ${S} where ${S.kind} not in ('knowledge', 'data_domain'))`,
-            agents: own
-              ? sql<number>`(select count(*)::int from ${A} where ${A.createdBy} = ${access.businessId} and ${A.isDefault} = false)`
-              : sql<number>`(select count(*)::int from ${A} where ${A.isDefault} = false)`,
-            running: sql<number>`count(*) filter (where ${R.status} = 'running')::int`,
-            total: sql<number>`count(*) filter (where ${inWin})::int`,
-            failed: sql<number>`count(*) filter (where ${inWin} and ${isFail})::int`,
-            tokens: sql<number>`coalesce(sum(${tok}) filter (where ${inWin}), 0)::float8`,
-            cost: sql<number>`coalesce(sum(${R.costUsd}) filter (where ${inWin}), 0)::float`,
-            avgLatency: sql<string | null>`avg(${R.latencyMs}) filter (where ${inWin})`,
+            id: R.id,
+            agentId: R.agentId,
+            status: R.status,
+            startedAt: R.startedAt,
+            costUsd: R.costUsd,
+            latencyMs: R.latencyMs,
+            tok: sql<number>`coalesce(${R.inputTokens},0)::bigint + coalesce(${R.outputTokens},0)::bigint`.as('tok'),
           })
           .from(R)
           .where(runScope ? and(or(inWin, eq(R.status, 'running')), runScope) : or(inWin, eq(R.status, 'running'))),
+      );
+      const inScopedWin = sql`${scopedRuns.startedAt} >= ${since}`;
+      const isScopedFail = inArray(scopedRuns.status, [...FAILED_RUN_STATUSES]);
+      const aggCte = c.db.$with('agg').as(
         c.db
           .select({
+            servers: (own
+              ? sql<number>`0::int`
+              : sql<number>`(select count(*)::int from ${S} where ${S.kind} not in ('knowledge', 'data_domain'))`
+            ).as('servers'),
+            running: sql<number>`count(*) filter (where ${scopedRuns.status} = 'running')::int`.as('running'),
+            total: sql<number>`count(*) filter (where ${inScopedWin})::int`.as('total'),
+            failed: sql<number>`count(*) filter (where ${inScopedWin} and ${isScopedFail})::int`.as('failed'),
+            tokens: sql<number>`coalesce(sum(${scopedRuns.tok}) filter (where ${inScopedWin}), 0)::float8`.as('tokens'),
+            cost: sql<number>`coalesce(sum(${scopedRuns.costUsd}) filter (where ${inScopedWin}), 0)::float`.as('cost'),
+            avgLatency: sql<string | null>`avg(${scopedRuns.latencyMs}) filter (where ${inScopedWin})`.as(
+              'avg_latency',
+            ),
+          })
+          .from(scopedRuns),
+      );
+      const agentStats = c.db.$with('agent_run_stats').as(
+        c.db
+          .select({
+            agentId: scopedRuns.agentId,
+            lastRunStartTime: sql<Date | string | null>`max(${scopedRuns.startedAt})`.as('last_run_start_time'),
+            runCount: sql<number>`count(${scopedRuns.id})::int`.as('run_count'),
+            totalCost: sql<number>`coalesce(sum(${scopedRuns.costUsd}), 0)::float`.as('total_cost'),
+            errorRate:
+              sql<number>`coalesce(count(*) filter (where ${isScopedFail})::float / nullif(count(${scopedRuns.id}), 0), 0)::float`.as(
+                'error_rate',
+              ),
+            latencyP50: sql<number | null>`percentile_cont(0.5) within group (order by ${scopedRuns.latencyMs})`.as(
+              'latency_p50',
+            ),
+            latencyP99: sql<number | null>`percentile_cont(0.99) within group (order by ${scopedRuns.latencyMs})`.as(
+              'latency_p99',
+            ),
+            totalTokens: sql<number>`coalesce(sum(${scopedRuns.tok}), 0)::float8`.as('total_tokens'),
+          })
+          .from(scopedRuns)
+          .where(inScopedWin)
+          .groupBy(scopedRuns.agentId),
+      );
+      const agentJoinOn = own
+        ? and(eq(A.isDefault, false), eq(A.createdBy, access.businessId))
+        : eq(A.isDefault, false);
+
+      const [combined, recent] = await Promise.all([
+        c.db
+          .with(scopedRuns, aggCte, agentStats)
+          .select({
+            servers: aggCte.servers,
+            running: aggCte.running,
+            total: aggCte.total,
+            failed: aggCte.failed,
+            tokens: aggCte.tokens,
+            cost: aggCte.cost,
+            avgLatency: aggCte.avgLatency,
             agentId: A.id,
             name: A.name,
             slug: A.slug,
             createdAt: A.createdAt,
             enabled: A.enabled,
-            lastRunStartTime: stats.lastRunStartTime,
-            runCount: sql<number>`coalesce(${stats.runCount}, 0)`,
-            totalCost: sql<number>`coalesce(${stats.totalCost}, 0)`,
-            errorRate: sql<number>`coalesce(${stats.errorRate}, 0)`,
-            latencyP50: stats.latencyP50,
-            latencyP99: stats.latencyP99,
-            totalTokens: sql<number>`coalesce(${stats.totalTokens}, 0)`,
+            lastRunStartTime: agentStats.lastRunStartTime,
+            runCount: sql<number>`coalesce(${agentStats.runCount}, 0)`,
+            totalCost: sql<number>`coalesce(${agentStats.totalCost}, 0)`,
+            errorRate: sql<number>`coalesce(${agentStats.errorRate}, 0)`,
+            latencyP50: agentStats.latencyP50,
+            latencyP99: agentStats.latencyP99,
+            totalTokens: sql<number>`coalesce(${agentStats.totalTokens}, 0)`,
           })
-          .from(A)
-          .leftJoin(stats, eq(stats.agentId, A.id))
-          .where(and(eq(A.isDefault, false), own ? eq(A.createdBy, access.businessId) : undefined))
-          .orderBy(desc(stats.lastRunStartTime)),
+          .from(aggCte)
+          .leftJoin(A, agentJoinOn)
+          .leftJoin(agentStats, eq(agentStats.agentId, A.id))
+          .orderBy(desc(agentStats.lastRunStartTime)),
         c.db
           .select({
             id: R.id,
@@ -98,28 +127,45 @@ export const overviewRouter = os.router({
           .from(R)
           .leftJoin(A, eq(A.id, R.agentId))
           .where(runScope)
-          .orderBy(desc(R.startedAt))
+          .orderBy(sql`${R.startedAt} desc nulls last`, desc(R.id))
           .limit(20),
       ]);
+
+      const agg = combined[0];
+      const agents = combined.flatMap((r) =>
+        r.agentId === null || r.name === null || r.slug === null || r.enabled === null
+          ? []
+          : [
+              {
+                agentId: r.agentId,
+                name: r.name,
+                slug: r.slug,
+                createdAt: r.createdAt,
+                enabled: r.enabled,
+                lastRunStartTime: r.lastRunStartTime == null ? null : new Date(r.lastRunStartTime),
+                runCount: r.runCount,
+                totalCost: r.totalCost,
+                errorRate: r.errorRate,
+                latencyP50: r.latencyP50 === null ? null : Math.round(Number(r.latencyP50)),
+                latencyP99: r.latencyP99 === null ? null : Math.round(Number(r.latencyP99)),
+                totalTokens: r.totalTokens,
+              },
+            ],
+      );
 
       return {
         window: { days, since },
         counts: {
           servers: agg?.servers ?? 0,
-          agents: agg?.agents ?? 0,
+          agents: agents.length,
           runs: Number(agg?.total ?? 0),
           running: agg?.running ?? 0,
           failed: Number(agg?.failed ?? 0),
           tokens: Number(agg?.tokens ?? 0),
           costUsd: Number(agg?.cost ?? 0),
-          avgLatencyMs: agg?.avgLatency === null ? null : Number(agg?.avgLatency ?? 0),
+          avgLatencyMs: agg?.avgLatency == null ? null : Number(agg.avgLatency),
         },
-        agents: agentRows.map((r) => ({
-          ...r,
-          lastRunStartTime: r.lastRunStartTime == null ? null : new Date(r.lastRunStartTime),
-          latencyP50: r.latencyP50 === null ? null : Math.round(Number(r.latencyP50)),
-          latencyP99: r.latencyP99 === null ? null : Math.round(Number(r.latencyP99)),
-        })),
+        agents,
         recent,
       };
     },

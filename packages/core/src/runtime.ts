@@ -11,17 +11,29 @@ import { isRecord } from './record.js';
 export const sha256Hex = (data: Uint8Array | string) => new Bun.CryptoHasher('sha256').update(data).digest('hex');
 export const hashMcpToken = (token: string) => new Bun.CryptoHasher('sha256').update(token).digest('base64url');
 export function canonicalJson(value: unknown): string {
-  const norm = (v: unknown): unknown =>
-    Array.isArray(v)
-      ? v.map(norm)
-      : isRecord(v)
-        ? Object.fromEntries(
-            Object.keys(v)
-              .sort()
-              .map((k) => [k, norm(v[k])]),
-          )
-        : v;
-  return JSON.stringify(norm(JSON.parse(JSON.stringify(value) ?? 'null')));
+  const serialize = (input: unknown, key = ''): string | undefined => {
+    let v = input;
+    if (v !== null && typeof v === 'object' && 'toJSON' in v && typeof v.toJSON === 'function')
+      v = (v as { toJSON: (k: string) => unknown }).toJSON(key);
+    if (v === null) return 'null';
+    if (typeof v === 'boolean') return v ? 'true' : 'false';
+    if (typeof v === 'number') return Number.isFinite(v) ? String(v) : 'null';
+    if (typeof v === 'string') return JSON.stringify(v);
+    if (typeof v !== 'object') return undefined;
+    if (v instanceof Number || v instanceof String || v instanceof Boolean) return JSON.stringify(v);
+    if (Array.isArray(v)) {
+      const items = v.map((item, idx) => serialize(item, String(idx)) ?? 'null');
+      return `[${items.join(',')}]`;
+    }
+    const entries: string[] = [];
+    const rec = v as Record<string, unknown>;
+    for (const k of Object.keys(rec).sort()) {
+      const rendered = serialize(rec[k], k);
+      if (rendered !== undefined) entries.push(`${JSON.stringify(k)}:${rendered}`);
+    }
+    return `{${entries.join(',')}}`;
+  };
+  return serialize(value) ?? 'null';
 }
 const zhSegmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 export const segmentForSearch = (text: string) =>

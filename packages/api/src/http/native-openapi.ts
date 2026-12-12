@@ -11,6 +11,7 @@ import {
   externalRunAcceptedSchema,
   inboundWebhookPayloadSchema,
   knowledgeFaqTransferDocumentSchema,
+  liveWebhookEventSchema,
   outputContentSchema,
   outputPathSchema,
   pluginSchema,
@@ -38,6 +39,7 @@ const oas = (s: z.ZodType) => toOpenAPISchema(conv.convert(s, { strategy: 'outpu
 export const nativeOpenAPISchemas: Record<string, OpenAPI.SchemaObject> = {
   ChatEvent: oas(chatEventSchema),
   ChannelEvent: oas(channelEventSchema),
+  LiveWebhookEvent: oas(liveWebhookEventSchema),
 };
 const ref = (name: string, s: z.ZodType): OpenAPI.ReferenceObject => {
   nativeOpenAPISchemas[name] = oas(s);
@@ -109,6 +111,7 @@ const RES: Record<string, OpenAPI.ResponseObject> = {
   zip: archive,
   sseChat: sse('ChatEvent'),
   sseChan: sse('ChannelEvent'),
+  sseLive: sse('LiveWebhookEvent'),
   accWh: resp(
     'Accepted',
     { 'application/json': { schema: ref('ExternalRunAccepted', externalRunAcceptedSchema) } },
@@ -247,6 +250,19 @@ const EXTRA: Record<string, Extra> = {
   importAgentZip: zipEx,
   exportAgentZip: c409,
   downloadAgentMemory: c409,
+  streamLiveWebhookEvents: {
+    sec: apiTok,
+    params: [
+      hp('Last-Event-ID'),
+      {
+        name: 'events',
+        in: 'query',
+        description: `逗号分隔的事件类型过滤，可选值：${webhookEventTypeSchema.options.join(', ')}`,
+        schema: strS,
+      },
+    ],
+    ec: [400, 401, 403, 429, 500, 503],
+  },
   streamExternalRunEvents: { sec: apiTok, ...sseHdr, ec: [400, 401, 403, 404, 429, 500, 503] },
   downloadExternalRunOutput: { sec: apiTok, ec: [400, 401, 403, 404, 429, 500, 503] },
   receiveInboundWebhook: {
@@ -292,6 +308,7 @@ const SPECS = [
   'get|/agents/{id}/export|exportAgentZip|agentExp||agents.export',
   'get|/agents/{id}/subagents/{childId}/file|downloadSubagentFile|md||agents.files.read',
   'get|/agents/{id}/memory/download|downloadAgentMemory|zip||agents.memory.read',
+  'get|/v1/events/stream|streamLiveWebhookEvents|sseLive||apiToken runs.read (SSE)',
   'get|/v1/runs/{id}/events|streamExternalRunEvents|sseChat||apiToken runs.read (SSE)',
   'get|/v1/runs/{id}/outputs/download|downloadExternalRunOutput|dl|out|apiToken runs.read (download)',
   'post|/webhooks/inbound/{id}|receiveInboundWebhook|accWh||HMAC-SHA256 (Agentport-Signature)',

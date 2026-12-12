@@ -11,13 +11,15 @@ import { access } from './middleware.js';
 import { externalWebhookOpenAPI, nativeOpenAPISchemas } from './native-openapi.js';
 
 const { version }: { version: string } = await Bun.file(new URL('../../../../package.json', import.meta.url)).json();
+const SCALAR_API_REFERENCE_VERSION = '1.88.0';
 const DOCS_CSP =
   "default-src 'self'; base-uri 'self'; font-src 'self' https: data:; form-action 'self'; frame-ancestors 'self'; img-src 'self' data:; object-src 'none'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net";
 const docsHtml = (specUrl: string) =>
-  `<!doctype html><html><head><title>Agentport API Reference</title><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body><script id="api-reference" data-url="${specUrl}"></script><script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script></body></html>`;
+  `<!doctype html><html><head><title>Agentport API Reference</title><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body><script id="api-reference" data-url="${specUrl}"></script><script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@${SCALAR_API_REFERENCE_VERSION}/dist/browser/standalone.js"></script></body></html>`;
 export const V1_DOCS_HTML = docsHtml('/api/v1/openapi.json');
 const BODYLESS = new Set(['204', '205', '304']);
 const EXTERNAL_NATIVE_PATHS = [
+  '/v1/events/stream',
   '/v1/runs/{id}/events',
   '/v1/runs/{id}/outputs/download',
   '/webhooks/inbound/{id}',

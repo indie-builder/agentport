@@ -71,15 +71,17 @@ export function ServersPage() {
     allow('servers.update'),
     allow('servers.test'),
   ];
+  const [modal, setModal] = useState<Modal>(null);
+  const testEnvOpen = modal?.k === 'testEnv';
   const [servers, catalog, agents, envs, test, importMcp] = [
     Q.useServers(),
     useQuery(Q.connectorCatalogQuery),
     Q.useAgents(),
-    Q.useRuntimeEnvironments(),
+    Q.useRuntimeEnvironments(testEnvOpen),
     Q.useTestServer(),
     Q.useImportMcpFile(),
   ];
-  Q.useDrainPages(envs);
+  Q.useDrainPages(envs, testEnvOpen);
   const [search, location, navigate] = [
     useSearch({ from: '/_shell/servers' }),
     useLocation(),
@@ -95,7 +97,6 @@ export function ServersPage() {
     void navigate({ to: '/servers', search: (prev) => ({ ...prev, ...patch }), replace });
 
   const inspector = useInspector<S.Server>();
-  const [modal, setModal] = useState<Modal>(null);
   const [tested, setTested] = useState<Map<string, LastTest>>(() => new Map());
   const [createBtnRef, moreRef] = [useRef<HTMLButtonElement>(null), useRef<HTMLButtonElement>(null)];
   const trigger = useTriggerFocus(createBtnRef);

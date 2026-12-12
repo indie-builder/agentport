@@ -299,6 +299,86 @@ export function buildCatalog(p: {
   return { serverOpts, kbOpts, ddOpts, skillCat, pluginCat, pluginCaps, runtimeCat, boundSubAgents };
 }
 
+const hasMissingId = (ids: readonly string[], loaded: readonly { id: string }[] | undefined) => {
+  if (!ids.length) return false;
+  const seen = new Set((loaded ?? []).map((x) => x.id));
+  return ids.some((id) => !seen.has(id));
+};
+
+function hasMissingDataDomain(p: {
+  canSrv: boolean;
+  idSet: ReadonlySet<string>;
+  servers: readonly Server[] | undefined;
+  options: AgentOptions | undefined;
+  dds: readonly DataDomain[] | undefined;
+}): boolean {
+  const dds = p.dds ?? [];
+  const hasMatch = (name: string, domainId?: string) =>
+    dds.some((d) => (domainId && d.id === domainId) || `dd-${d.slug}` === name);
+  if (p.canSrv) {
+    return (p.servers ?? []).some(
+      (s) => s.kind === 'data_domain' && p.idSet.has(s.id) && !hasMatch(s.name, s.config.dataDomainId),
+    );
+  }
+  return (p.options?.servers ?? []).some((s) => s.kind === 'data_domain' && p.idSet.has(s.id) && !hasMatch(s.name));
+}
+
+export function configDrainFlags(p: {
+  needCap: boolean;
+  needCapOrPreview: boolean;
+  isSubAgent: boolean;
+  perms: Record<'srv' | 'dd' | 'sk' | 'pl' | 'rt', boolean>;
+  need: Record<'srv' | 'dd' | 'sk' | 'pl' | 'rt', boolean>;
+  activated: ReadonlySet<string>;
+  serverIds: readonly string[];
+  skillIds: readonly string[];
+  subAgentIds: readonly string[];
+  pluginIds: readonly string[];
+  servers: readonly Server[] | undefined;
+  kbs: readonly KnowledgeBase[] | undefined;
+  dds: readonly DataDomain[] | undefined;
+  skills: readonly Skill[] | undefined;
+  plugins: readonly Plugin[] | undefined;
+  options: AgentOptions | undefined;
+  agents: readonly AgentSummary[] | undefined;
+  subDetails: ReadonlyArray<{ data?: Agent | undefined }>;
+  cat: { serverOpts: readonly unknown[]; ddOpts: readonly unknown[]; skillCat: readonly unknown[] };
+}) {
+  const idSet = new Set(p.serverIds);
+  const kbServerIds = new Set((p.kbs ?? []).map((b) => b.serverId));
+  const nonKbServerIds = p.serverIds.filter((id) => !kbServerIds.has(id));
+  const subSkillIds =
+    p.needCapOrPreview && !p.isSubAgent
+      ? [
+          ...p.subDetails.flatMap((q) => q.data?.skillIds ?? []),
+          ...(p.agents ?? []).flatMap((a) => (a.enabled && p.subAgentIds.includes(a.id) ? (a.skillIds ?? []) : [])),
+        ]
+      : [];
+  const needMoreServers =
+    p.needCap &&
+    p.servers !== undefined &&
+    (p.cat.serverOpts.length === 0 || (p.perms.dd && p.cat.ddOpts.length === 0));
+  return {
+    skills:
+      p.need.sk &&
+      (p.activated.has('skills') ||
+        (p.needCap && p.skills !== undefined && p.cat.skillCat.length === 0) ||
+        hasMissingId([...p.skillIds, ...subSkillIds], p.skills)),
+    plugins: p.need.pl && (p.activated.has('plugins') || hasMissingId(p.pluginIds, p.plugins)),
+    servers:
+      p.need.srv &&
+      (p.activated.has('servers') ||
+        p.activated.has('data-domains') ||
+        needMoreServers ||
+        hasMissingId(nonKbServerIds, p.servers)),
+    dataDomains:
+      p.need.dd &&
+      (p.activated.has('data-domains') ||
+        hasMissingDataDomain({ canSrv: p.perms.srv, idSet, servers: p.servers, options: p.options, dds: p.dds })),
+    runtimeEnvs: p.need.rt,
+  };
+}
+
 export const builtinOn = (d: Pick<AgentDraft, 'subAgentIds' | 'allowedTools' | 'disallowedTools'>, tool: string) =>
   (tool === 'Agent' || tool === 'TaskStop') && d.subAgentIds.length > 0
     ? true

@@ -1,6 +1,6 @@
 import { appendStreamEvent, fail } from '@agentport/core';
 import { logEvent, type Logger } from '@agentport/core/logger';
-import type * as S from '@agentport/shared';
+import * as S from '@agentport/shared';
 import {
   channelEventSchema,
   channelEventsConnectionName,
@@ -14,6 +14,7 @@ import {
   KNOWLEDGE_CANCEL_PAYLOAD,
   KNOWLEDGE_JOBS_QUEUE,
   knowledgeCancelKey,
+  liveWebhookEventSchema,
   parseJsonAs,
   RUN_CANCEL_PAYLOAD,
   runCancelKey,
@@ -24,6 +25,8 @@ import {
   SERVER_SHUTDOWN_MESSAGE,
   STREAM_INTERRUPTED_MESSAGE,
   STREAM_TTL_SECONDS,
+  webhookLiveConnectionName,
+  webhookLiveStreamKey,
 } from '@agentport/shared';
 import { createBunRedisClient, type JobsOptions, Queue } from 'bullmq';
 import { RedisClient } from 'bun';
@@ -88,6 +91,9 @@ const channelPool = createLazyRedis({ connectionTimeout: 1_000, idleTimeout: 1_0
 const queues = new Map<string, QueueEntry>();
 const subscriptions = new Set<() => void>();
 const READ_PAGE_SIZE = 128;
+const MAX_PENDING_ENTRIES = 1_024;
+const isRedisServerError = (err: unknown): boolean =>
+  err instanceof Error && 'code' in err && err.code === 'ERR_REDIS_SERVER_ERROR';
 
 const compareStreamIds = (a: string, b: string) => {
   const [aMs = 0, aSeq = 0] = a.split('-').map(Number);
@@ -272,6 +278,77 @@ export async function requestRunCancel(runId: string): Promise<boolean> {
   return setRes !== null;
 }
 export const isRunCancelRequested = (runId: string) => getClient().exists(runCancelKey(runId));
+const pubWake = (key: string) =>
+  getClient()
+    .publish(key, S.RUN_WAKE_PAYLOAD)
+    .then(() => undefined, logErr('redis'));
+export const publishRunWake = (runId: string) => pubWake(S.runWakeKey(runId));
+export const publishApprovalWake = (approvalId: string) => pubWake(S.approvalWakeKey(approvalId));
+
+const wakeHub = (() => {
+  type Entry = { listeners: Set<() => void>; onMsg: (m: string, ch: string) => void; ready: Promise<void> };
+  let [sub, connected]: [RedisClient | undefined, boolean] = [undefined, false];
+  const channels = new Map<string, Entry>();
+  const fire = (ls: Set<() => void>) => ls.forEach((fn) => fn());
+  const getSub = () => {
+    if (sub) return sub;
+    const c = (sub = new RedisClient(requireRedisUrl()));
+    connected = false;
+    c.onclose = (err) => channels.size > 0 && logErr('redis')(err);
+    c.onconnect = () => {
+      if (!connected) return void (connected = true);
+      channels.forEach((e, ch) => {
+        void c.subscribe(ch, e.onMsg).then(() => fire(e.listeners), logErr('redis'));
+      });
+    };
+    return c;
+  };
+  return {
+    open(keys: readonly string[], onWake: () => void) {
+      const c = getSub();
+      const readies = keys.map((ch) => {
+        let e = channels.get(ch);
+        if (!e) {
+          const listeners = new Set<() => void>();
+          const onMsg = () => fire(listeners);
+          const cur: Entry = { listeners, onMsg, ready: Promise.resolve() };
+          const drop = (err: unknown) => {
+            if (channels.get(ch) === cur) channels.delete(ch);
+            throw err;
+          };
+          cur.ready = c.subscribe(ch, onMsg).then(() => undefined, drop);
+          cur.ready.catch(() => undefined);
+          channels.set(ch, (e = cur));
+        }
+        e.listeners.add(onWake);
+        return e.ready;
+      });
+      let closed = false;
+      return {
+        ready: Promise.all(readies).then(() => undefined),
+        close() {
+          if (closed) return;
+          closed = true;
+          for (const ch of keys) {
+            const e = channels.get(ch);
+            if (!e || (e.listeners.delete(onWake), e.listeners.size > 0)) continue;
+            channels.delete(ch);
+            void sub?.unsubscribe(ch, e.onMsg).catch(() => {});
+          }
+        },
+      };
+    },
+    close() {
+      channels.forEach((e) => fire(e.listeners));
+      channels.clear();
+      if (sub) sub.onclose = () => undefined;
+      sub?.close();
+      [sub, connected] = [undefined, false];
+    },
+  };
+})();
+export const openApprovalWake = (approvalId: string, runId: string, onWake: () => void) =>
+  wakeHub.open([S.approvalWakeKey(approvalId), runCancelKey(runId)], onWake);
 
 export interface RunSubscription {
   close: () => void;
@@ -318,12 +395,30 @@ export const subscribeChannel = (
     lastEventId,
   });
 
+export const subscribeWebhookLive = (
+  ownerBusinessId: string,
+  cb: (e: S.LiveWebhookEvent, streamId?: string) => void | Promise<void>,
+  signal?: AbortSignal,
+  lastEventId?: string,
+  onDisconnect?: () => void,
+) =>
+  subscribeStream<S.LiveWebhookEvent>({
+    key: webhookLiveStreamKey(ownerBusinessId),
+    connName: webhookLiveConnectionName(ownerBusinessId),
+    parse: (p) => parseJsonAs(p, liveWebhookEventSchema),
+    cb,
+    signal,
+    lastEventId: lastEventId ?? '$',
+    onDisconnect,
+  });
+
 interface SubscribeStreamOptions<T> {
   key: string;
   connName: string;
   parse: (payload: string) => T | null;
-  shutdownEvent: T;
-  errorEvent: T;
+  shutdownEvent?: T | undefined;
+  errorEvent?: T | undefined;
+  onDisconnect?: ((reason: 'shutdown' | 'error' | 'backpressure') => void | Promise<void>) | undefined;
   cb: (event: T, streamId?: string) => void | Promise<void>;
   signal?: AbortSignal | undefined;
   getReplayClient?: (() => Promise<RedisClient>) | undefined;
@@ -344,7 +439,7 @@ type HubStream = {
 };
 
 const streamHub = (() => {
-  const wakeKey = `api:stream-hub:wake:${crypto.randomUUID()}`;
+  let wakeKey = `api:stream-hub:wake:${crypto.randomUUID()}`;
   const streams = new Map<string, HubStream>();
   let wakeId = '0-0';
   let reader: RedisClient | undefined;
@@ -352,6 +447,7 @@ const streamHub = (() => {
   let loopPromise: Promise<void> | undefined;
   let wakeSent = false;
   let closing = false;
+  let consecutiveUnisolatedErrors = 0;
 
   const openReader = () => {
     const c = new RedisClient(requireRedisUrl());
@@ -379,6 +475,28 @@ const streamHub = (() => {
         if (!closing) logErr('redis')(err);
       },
     );
+  };
+
+  const isolateServerError = async (entries: HubStream[]): Promise<boolean> => {
+    const probeClient = getClient();
+    const [wakeProbe, ...streamProbes] = await Promise.allSettled([
+      probeClient.send('XREAD', ['COUNT', '1', 'STREAMS', wakeKey, wakeId]),
+      ...entries.map((e) => probeClient.send('XREAD', ['COUNT', '1', 'STREAMS', e.key, e.lastId])),
+    ]);
+    let isolated = false;
+    if (wakeProbe?.status === 'rejected' && isRedisServerError(wakeProbe.reason)) {
+      wakeKey = `api:stream-hub:wake:${crypto.randomUUID()}`;
+      wakeId = '0-0';
+      isolated = true;
+    }
+    for (const [i, res] of streamProbes.entries()) {
+      const entry = entries[i];
+      if (!entry || res.status !== 'rejected' || !isRedisServerError(res.reason)) continue;
+      isolated = true;
+      if (streams.get(entry.key) === entry) streams.delete(entry.key);
+      for (const listener of entry.listeners) listener.onError();
+    }
+    return isolated;
   };
 
   const runLoop = async () => {
@@ -413,17 +531,29 @@ const streamHub = (() => {
           ...keys,
           ...ids,
         ])) as Record<string, StreamEntry[]> | null;
+        consecutiveUnisolatedErrors = 0;
       } catch (err) {
         if (closing || streams.size === 0 || reader !== activeReader) break;
-        if (err instanceof Error && 'code' in err && err.code === 'ERR_REDIS_SERVER_ERROR') {
-          logErr('redis')(err);
-          const all = [...streams.values()].flatMap((s) => [...s.listeners]);
-          streams.clear();
-          resetReader();
-          for (const listener of all) listener.onError();
-          break;
-        }
         logErr('redis')(err);
+        if (isRedisServerError(err)) {
+          const isolated = await isolateServerError(entries).catch(() => false);
+          if (closing || streams.size === 0 || reader !== activeReader) break;
+          if (isolated || entries.some((e) => streams.get(e.key) !== e)) {
+            consecutiveUnisolatedErrors = 0;
+            continue;
+          }
+          consecutiveUnisolatedErrors += 1;
+          if (consecutiveUnisolatedErrors >= 3) {
+            consecutiveUnisolatedErrors = 0;
+            for (const entry of entries) {
+              if (streams.get(entry.key) !== entry) continue;
+              streams.delete(entry.key);
+              for (const listener of entry.listeners) listener.onError();
+            }
+            resetReader();
+            continue;
+          }
+        }
         resetReader();
         await Bun.sleep(500);
         continue;
@@ -477,6 +607,7 @@ const streamHub = (() => {
       resetReader();
       wakeId = '0-0';
       wakeSent = false;
+      consecutiveUnisolatedErrors = 0;
       closing = false;
     },
   };
@@ -489,6 +620,7 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
     parse,
     shutdownEvent,
     errorEvent,
+    onDisconnect,
     cb,
     signal,
     getReplayClient,
@@ -500,8 +632,8 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
   let closed = false;
   let attached = false;
   let bridging = true;
-  const buffered: StreamEntry[] = [];
-  let deliveryTail = Promise.resolve();
+  let draining = false;
+  const pending: StreamEntry[] = [];
 
   const liveOnly = lastEventId === '$';
   const resumeId = !liveOnly && lastEventId !== undefined && isRedisStreamId(lastEventId) ? lastEventId : undefined;
@@ -517,30 +649,10 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
     }
   };
 
-  const onFatal = (err: unknown) => {
-    if (closed) return;
-    logErr('redis')(err);
-    void Promise.resolve(cb(errorEvent)).catch(logErr('redis')).finally(release);
-  };
-
-  const listener: StreamListener = {
-    push: (entries) => {
-      if (closed) return;
-      if (bridging) {
-        buffered.push(...entries);
-        return;
-      }
-      deliveryTail = deliveryTail.then(() => emit(entries)).catch(onFatal);
-    },
-    onError: () => {
-      if (closed) return;
-      void Promise.resolve(cb(errorEvent)).catch(logErr('redis')).finally(release);
-    },
-  };
-
   const release = () => {
     if (closed) return;
     closed = true;
+    pending.length = 0;
     signal?.removeEventListener('abort', release);
     subscriptions.delete(shutdown);
     if (attached) {
@@ -548,10 +660,51 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
       streamHub.detach(key, listener);
     }
   };
-  const shutdown = () => {
-    void Promise.resolve(cb(shutdownEvent)).catch(logErr('redis'));
+
+  const disconnect = (reason: 'shutdown' | 'error' | 'backpressure') => {
+    if (closed) return;
     release();
+    if (onDisconnect) {
+      void Promise.resolve(onDisconnect(reason)).catch(logErr('redis'));
+      return;
+    }
+    const ev = reason === 'shutdown' ? shutdownEvent : errorEvent;
+    if (ev !== undefined) void Promise.resolve(cb(ev)).catch(logErr('redis'));
   };
+
+  const drain = async () => {
+    draining = true;
+    try {
+      while (!closed && pending.length > 0) {
+        const batch = pending.splice(0, READ_PAGE_SIZE);
+        await emit(batch);
+      }
+    } catch (err) {
+      if (!closed) {
+        logErr('redis')(err);
+        disconnect('error');
+      }
+    } finally {
+      draining = false;
+      if (!closed && !bridging && pending.length > 0) void drain();
+    }
+  };
+
+  const listener: StreamListener = {
+    push: (entries) => {
+      if (closed) return;
+      if (pending.length + entries.length > MAX_PENDING_ENTRIES) {
+        logErr('redis')(new Error(`stream subscriber buffer exceeded (${MAX_PENDING_ENTRIES}) for ${key}`));
+        disconnect('backpressure');
+        return;
+      }
+      pending.push(...entries);
+      if (!bridging && !draining) void drain();
+    },
+    onError: () => disconnect('error'),
+  };
+
+  const shutdown = () => disconnect('shutdown');
   signal?.addEventListener('abort', release, { once: true });
   subscriptions.add(shutdown);
 
@@ -606,8 +759,8 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
     attached = true;
     streamHub.attach(key, connName, lastId, listener);
     await replayFrom(`(${lastId}`);
-    while (!closed && buffered.length > 0) {
-      const batch = buffered.splice(0);
+    while (!closed && pending.length > 0) {
+      const batch = pending.splice(0, READ_PAGE_SIZE);
       await emit(batch);
     }
     bridging = false;
@@ -615,6 +768,7 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
       release();
       return { close: release, atTerminalTail: false };
     }
+    if (pending.length > 0 && !draining) void drain();
   } catch (err) {
     release();
     throw err;
@@ -624,6 +778,7 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
 
 export async function closeProducer(): Promise<void> {
   streamHub.close();
+  wakeHub.close();
   channelPool.close();
   const openQueues = [...queues.values()].map((e) => e.queue);
   const [openClient, openConn] = [client, queueConnection];

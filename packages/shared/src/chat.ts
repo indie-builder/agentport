@@ -287,12 +287,17 @@ export const agentRunJobSchema = T(
   },
 );
 export type AgentRunJob = Inf<typeof agentRunJobSchema>;
+const dynamicHttpMcpServerSchema = TS('type:l:http,url:ne,headers:sr0');
+const dynamicMcpServersSchema = rec(dynamicHttpMcpServerSchema);
+export type DynamicMcpServers = Inf<typeof dynamicMcpServersSchema>;
+
 export const sandboxTaskSchema = TS(
   'prompt,model,maxTurns:pi,maxFieldBytes:pio,mcpServers:sa0,mcpServerIds:sr0,skills:sa0,hasWorkflows:b0,extraAllowedTools:sa0,extraDisallowedTools:sa0,allowSubAgents:b0,resumeSessionId:so,userMessageUuid:uuid,forkFromMessageUuid:uuido,tokenAccounting:e?:default|channel,persistentKey:neo:128',
   {
     maxBudgetUsd: n.positive(),
     permissionMode: permissionModeSchema.optional(),
     mcpApprovalTools: arr(T('server,tool')).default([]),
+    dynamicMcpServers: dynamicMcpServersSchema.optional(),
     effort: effortSchema.optional(),
     plugins: arr(T('path:ne,runtimeName:ne,skills:sa0,mcpServers:sa0,hasAgents:b0')).default([]),
     subAgents: arr(T('slug,servers:sa0,skills:sa0')).default([]),
@@ -556,7 +561,9 @@ export const supervisorOutputSchema = du('type', [
 ]);
 export type SupervisorOutput = Inf<typeof supervisorOutputSchema>;
 export const runnerOutputSchema = z.union([chatEventSchema, T('type:l:turn_idle,sessionId:so')]);
-const runnerNextTurnSchema = T('type:l:next_turn,runId:ne,prompt:s,userMessageUuid:uuid');
+const runnerNextTurnSchema = T('type:l:next_turn,runId:ne,prompt:s,userMessageUuid:uuid', {
+  dynamicMcpServers: dynamicMcpServersSchema.optional(),
+});
 export type RunnerNextTurn = Inf<typeof runnerNextTurnSchema>;
 export const runnerCommandSchema = z.union([sandboxInputCommandSchema, runnerNextTurnSchema]);
 export type RunnerCommand = Inf<typeof runnerCommandSchema>;

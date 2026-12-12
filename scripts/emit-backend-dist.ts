@@ -9,7 +9,13 @@ const DEFAULT_ROOT = resolve(import.meta.dir, '..');
 const define = { 'process.env.NODE_ENV': 'process.env.NODE_ENV' };
 const TRANSPILER = new Bun.Transpiler({ loader: 'ts', target: 'bun', define });
 const err = (msg: string) => new Error(`[emit-backend-dist] ${msg}`);
-type EmitOptions = { root?: string; packages?: readonly string[]; all?: boolean; force?: boolean };
+type EmitOptions = {
+  root?: string;
+  packages?: readonly string[];
+  all?: boolean;
+  force?: boolean;
+  skipUnchanged?: boolean;
+};
 
 function cleanStaleDist(distDir: string, expected: ReadonlySet<string>): number {
   const st = statSync(distDir, { throwIfNoEntry: false });
@@ -62,6 +68,12 @@ export async function emitBackendDist(opts: EmitOptions = {}) {
           const shebang = src?.startsWith('#!') ? `${src.match(/^#![^\n]*/)?.[0] ?? ''}\n` : '';
           const body = src !== undefined ? TRANSPILER.transformSync(src) || 'export {};\n' : await file.bytes();
           const out = typeof body === 'string' && shebang && !body.startsWith('#!') ? `${shebang}${body}` : body;
+          if (opts.skipUnchanged && outStat?.isFile() && (!shebang || Boolean(outStat.mode & 0o111))) {
+            const cur = Bun.file(input.outPath);
+            const same =
+              typeof out === 'string' ? (await cur.text()) === out : Buffer.from(await cur.bytes()).equals(out);
+            if (same) return void (stats.skipped += 1);
+          }
           await Bun.write(tmp, out);
           if (shebang) chmodSync(tmp, 0o755);
           renameSync(tmp, input.outPath);
@@ -94,7 +106,7 @@ async function watchBackendDist(opts: EmitOptions) {
         const batch = [...dirty];
         dirty.clear();
         try {
-          const res = await emitBackendDist({ root, packages: batch, force: true });
+          const res = await emitBackendDist({ root, packages: batch, skipUnchanged: true });
           if (res.emitted || res.copied || res.removed) console.log(fmt(res));
         } catch (e) {
           console.error('[emit-backend-dist] watch emit failed:', e);

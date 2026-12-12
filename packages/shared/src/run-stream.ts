@@ -1,6 +1,8 @@
 export const RUNS_QUEUE = 'agent-runs';
 export const EVAL_RUNS_QUEUE = 'eval-runs';
 export const RUN_CANCEL_PAYLOAD = '1';
+export const RUN_WAKE_PAYLOAD = '1';
+export const APPROVAL_LONG_POLL_MAX_MS = 25_000;
 const ACTIVE_JOB_STATES: ReadonlySet<string> = new Set([
   'waiting',
   'active',
@@ -21,11 +23,16 @@ export const RUN_TRANSIENT_MAX_BYTES = 32 * 1024 * 1024;
 export const RUN_PERSISTED_MAX_EVENTS = 2_000;
 export const RUN_PERSISTED_MAX_BYTES = 32 * 1024 * 1024;
 export const RUN_STREAM_MAXLEN = RUN_TRANSIENT_MAX_EVENTS + RUN_PERSISTED_MAX_EVENTS;
+export const WEBHOOK_LIVE_STREAM_MAXLEN = 1_000;
 const REDIS_STREAM_ID_RE = /^\d+-\d+$/;
 export const isRedisStreamId = (value: string): boolean => REDIS_STREAM_ID_RE.test(value);
 export const runStreamKey = (runId: string): string => `run:${runId}:events`;
 export const runEventsConnectionName = (runId: string): string => `run-events:${runId}`;
+export const webhookLiveStreamKey = (ownerBusinessId: string): string => `webhook:live:${ownerBusinessId}:events`;
+export const webhookLiveConnectionName = (ownerBusinessId: string): string => `webhook-live:${ownerBusinessId}`;
 export const runCancelKey = (runId: string): string => `run:${runId}:cancel`;
+export const runWakeKey = (runId: string): string => `run:${runId}:wake`;
+export const approvalWakeKey = (approvalId: string): string => `approval:${approvalId}:wake`;
 export const runEnqueueOptions = (jobId: string) => ({
   jobId,
   attempts: 2,

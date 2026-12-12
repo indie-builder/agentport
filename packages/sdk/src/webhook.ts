@@ -8,6 +8,8 @@ export {
 export type VerifyWebhookSignatureOptions = { toleranceSeconds?: number | undefined; nowSeconds?: number | undefined };
 
 const enc = new TextEncoder();
+const MAX_CACHED_KEYS = 256;
+const keyCache = new Map<string, Promise<CryptoKey>>();
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 const fromHex = (hex: string) =>
   Uint8Array.from({ length: hex.length / 2 }, (_, i) => Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16));
@@ -19,10 +21,29 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
+function getHmacKey(secret: string): Promise<CryptoKey> {
+  const cached = keyCache.get(secret);
+  if (cached) {
+    keyCache.delete(secret);
+    keyCache.set(secret, cached);
+    return cached;
+  }
+  const pending = crypto.subtle
+    .importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+    .catch((err) => {
+      if (keyCache.get(secret) === pending) keyCache.delete(secret);
+      throw err;
+    });
+  if (keyCache.size >= MAX_CACHED_KEYS) {
+    const oldest = keyCache.keys().next().value;
+    if (oldest !== undefined) keyCache.delete(oldest);
+  }
+  keyCache.set(secret, pending);
+  return pending;
+}
+
 async function hmacBytes(secret: string, ts: number, rawBody: string): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, [
-    'sign',
-  ]);
+  const key = await getHmacKey(secret);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${ts}.${rawBody}`)));
 }
 

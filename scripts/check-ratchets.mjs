@@ -1,5 +1,7 @@
 import { join } from 'node:path';
 
+import { parseSync, Visitor } from 'oxc-parser';
+
 import { finishRatchet, listRepoFiles, loadBaseline, parseRatchetArgs, sortRec } from './check-utils.mjs';
 
 const EXCL_D = ['packages/db/migrations/', 'packages/core/src/generated/', 'scripts/baselines/'];
@@ -14,25 +16,14 @@ const RULES = [
   [/(@ts-expect-error)\b(.*)$/, (s) => s.replace(/^[\s:-]+/, '').replace(/\s+/g, '').length >= 4],
 ];
 
-let babelParse;
-const getParse = () => (babelParse ??= import('@babel/parser').then((m) => m.parse));
+const lineAt = (s, off) => s.slice(0, off).split('\n').length;
 
-function collectDoubleCasts(node, out) {
-  if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) return node.forEach((n) => collectDoubleCasts(n, out));
-  const inner = node.type === 'TSAsExpression' ? node.expression : null;
-  if (inner?.type === 'TSAsExpression' && inner.typeAnnotation?.type === 'TSUnknownKeyword' && node.loc)
-    out.push(node.loc.start.line);
-  for (const [k, v] of Object.entries(node))
-    if (k !== 'loc' && k !== 'tokens' && k !== 'comments' && v && typeof v === 'object') collectDoubleCasts(v, out);
-}
-
-async function inspectFile(file, src, checkCast) {
-  const plugins = ['typescript', ...(file.endsWith('.tsx') ? ['jsx'] : []), 'decorators-legacy'];
-  const ast = (await getParse())(src, { sourceType: 'unambiguous', errorRecovery: true, plugins });
+function inspectFile(file, src, checkCast) {
+  const lang = file.endsWith('.tsx') ? 'tsx' : file.endsWith('.ts') ? 'ts' : 'js';
+  const ast = parseSync(file, src, { sourceType: 'unambiguous', lang });
   const [problems, supLines, castLines] = [[], [], []];
-  for (const c of ast.comments ?? []) {
-    const start = c.loc?.start.line ?? 1;
+  for (const c of ast.comments) {
+    const start = lineAt(src, c.start);
     for (const [off, text] of c.value.split('\n').entries()) {
       const [ln, at, bad] = [start + off, `${file}:${start + off}`, text.match(FORBID_RE)];
       if (bad) {
@@ -47,7 +38,16 @@ async function inspectFile(file, src, checkCast) {
       }
     }
   }
-  if (checkCast) collectDoubleCasts(ast.program, castLines);
+  if (checkCast) {
+    new Visitor({
+      TSAsExpression(node) {
+        let inner = node.expression;
+        while (inner?.type === 'ParenthesizedExpression') inner = inner.expression;
+        if (inner?.type === 'TSAsExpression' && inner.typeAnnotation?.type === 'TSUnknownKeyword')
+          castLines.push(lineAt(src, node.start));
+      },
+    }).visit(ast.program);
+  }
   return { problems, supLines, castLines };
 }
 

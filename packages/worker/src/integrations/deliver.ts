@@ -1,8 +1,14 @@
-import { decryptSecrets, isAppError, readCappedText, signWebhookPayload } from '@agentport/core';
+import { appendStreamEvent, decryptSecrets, isAppError, readCappedText, signWebhookPayload } from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
 import { assertServerEndpoint } from '@agentport/core/net-guard';
 import { type Database, repo } from '@agentport/db';
-import { type LiveWebhookEvent, parseRetryAfterMs, WEBHOOK_SIGNATURE_HEADER } from '@agentport/shared';
+import {
+  type LiveWebhookEvent,
+  parseRetryAfterMs,
+  WEBHOOK_LIVE_STREAM_MAXLEN,
+  WEBHOOK_SIGNATURE_HEADER,
+  webhookLiveStreamKey,
+} from '@agentport/shared';
 import { RedisClient } from 'bun';
 
 import { startIntervalTicker } from '../interval-ticker.js';
@@ -107,11 +113,11 @@ async function deliverOne(
       payload: row.payload,
       timestamp: tsSec,
     };
-    await pub
-      .publish(`webhook:live:${row.ownerBusinessId}`, JSON.stringify(ev))
-      .catch((err: unknown) =>
-        d.logger.warn({ err, deliveryId: row.id, eventType: row.eventType }, 'webhook live publish failed'),
-      );
+    await appendStreamEvent(pub, webhookLiveStreamKey(row.ownerBusinessId), ev, {
+      maxLen: WEBHOOK_LIVE_STREAM_MAXLEN,
+    }).catch((err: unknown) =>
+      d.logger.warn({ err, deliveryId: row.id, eventType: row.eventType }, 'webhook live publish failed'),
+    );
   }
 
   const startedAt = performance.now();

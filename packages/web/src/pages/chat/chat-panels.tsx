@@ -1,4 +1,4 @@
-import { type AgentSummary, openUiStateEnvelopeSchema, type OutputFile } from '@agentport/shared';
+import type { AgentSummary, OutputFile } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import {
@@ -25,6 +25,7 @@ import * as DM from '../../components/ui/dropdown-menu.js';
 import { defined } from '../../components/ui/part-class.js';
 import { can } from '../../lib/access.js';
 import { api } from '../../lib/api.js';
+import { parseOpenUiStateBlocks } from '../../lib/chat-state.js';
 import { type RunMetrics, useChatStore } from '../../lib/chat-store.js';
 import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import { formatRelative } from '../../lib/format.js';
@@ -55,12 +56,12 @@ export async function saveOpenUiBlockState(input: OpenUiStateSaveInput) {
       const next = prev.map((item) => {
         if (item.kind !== 'text' || (item.messageId ?? item.id?.split(':')[0]) !== input.messageId) return item;
         changed = true;
-        const p = openUiStateEnvelopeSchema.safeParse(item.uiState);
+        const blocks = parseOpenUiStateBlocks(item.uiState);
         return {
           ...item,
           uiState: {
             version: 1 as const,
-            blocks: { ...(p.success ? p.data.blocks : {}), [input.blockKey]: input.state },
+            blocks: { ...blocks, [input.blockKey]: input.state },
           },
         };
       });

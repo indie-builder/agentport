@@ -6,7 +6,7 @@ import type { Queue } from 'bullmq';
 
 import type { RequestContext as Ctx } from '../../http/context.js';
 import { AppError } from '../../http/errors.js';
-import { getQueue } from '../../queue/producer.js';
+import { getQueue, publishRunWake } from '../../queue/producer.js';
 import { checkPromptPolicy } from '../runs/access.js';
 import { cleanupQueuedRunEnqueue } from '../runs/enqueue.js';
 import { pubChMsg } from './helpers.js';
@@ -127,7 +127,10 @@ async function dispatchWake(x: WakeCtx, w: WakeRow): Promise<keyof WakeRes> {
       const pApr = pol.approvalId !== null ? { consumePolicyApprovalId: pol.approvalId } : {};
       const ins1 = { runId: targetRunId, channelMessageId, body: pol.payload, createdBy: actor };
       const app = await repo.runs.createRunInstruction(db, { ...ins1, fallbackDestination, wake: ref(w), ...pApr });
-      if (app === 'enqueued') return 'enqueued';
+      if (app === 'enqueued') {
+        await publishRunWake(targetRunId);
+        return 'enqueued';
+      }
       if (app === 'claim_lost') return 'skipped';
       pol = await checkPol();
     }

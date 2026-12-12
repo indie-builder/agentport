@@ -108,7 +108,7 @@ export function AgentsPage() {
   const [sort, favoriteOnly] = [order === 'recent' ? 'recent' : (sortParam ?? 'newest'), favParam === '1'];
 
   const setSearch = (patch: Partial<typeof search>, replace = false) =>
-    void navigate({ to: '/agents', search: { ...search, ...patch }, replace });
+    navigate({ to: '/agents', search: { ...search, ...patch }, replace });
   const goDetail = (agentId: string, extra?: { tab?: 'config'; state?: { importWarnings: string[] } }) =>
     void navigate({
       to: '/agents/$agentId',
@@ -124,20 +124,20 @@ export function AgentsPage() {
     ...(favoriteOnly ? { favorite: 'true' as const } : {}),
     ...(sort === 'name' || sort === 'recent' ? { sort } : {}),
   });
+  const [pendingImport, setPendingImport] = useState<File | null>(null);
   const [agentTags, favorite, archive, restore, remove, runtimeEnvs] = [
     Q.useAgentTags(),
     Q.useSetAgentFavorite(),
     Q.useArchiveAgent(),
     Q.useRestoreAgent(),
     Q.useDeleteAgent(),
-    Q.useRuntimeEnvironments(),
+    Q.useRuntimeEnvironments(pendingImport !== null),
   ];
-  Q.useDrainPages(runtimeEnvs);
+  Q.useDrainPages(runtimeEnvs, pendingImport !== null);
 
   const [createRole, setCreateRole] = useState<S.AgentInput['role'] | null>(null);
   const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
   const [importing, setImporting] = useState(false);
-  const [pendingImport, setPendingImport] = useState<File | null>(null);
   const [pendingFavs, setPendingFavs] = useState<Set<string>>(() => new Set());
   const [badgeId, setBadgeId] = useState<string | null>(null);
   const [importCtrl] = useState(createFileInputController);
@@ -220,7 +220,7 @@ export function AgentsPage() {
     label: string,
     value: string,
     options: Opts,
-    onValueChange: (n: string) => void,
+    onValueChange: (n: string) => unknown,
     className = 'w-full',
   ) => (
     <FilterSelect

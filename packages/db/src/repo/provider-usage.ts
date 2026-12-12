@@ -1,5 +1,5 @@
 import { utcMonthStart } from '@agentport/shared';
-import { and, eq, gte, lt, type SQL, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, type SQL, sql, type SQLWrapper } from 'drizzle-orm';
 
 import type { DbHandle } from '../client.js';
 import * as S from '../schema.js';
@@ -57,12 +57,15 @@ export function providerUsageByPeriod(db: DbHandle, start: Date, end: Date) {
     .groupBy(pid);
 }
 
-export async function providerMonthlyCostUsd(
+async function providerMonthlyCostsUsd(
   db: DbHandle,
-  providerId: string,
+  providerIds: readonly string[],
   start: Date,
   end: Date,
-): Promise<number> {
+): Promise<Map<string, number>> {
+  const costs = new Map<string, number>();
+  if (providerIds.length === 0) return costs;
+  const ids = [...providerIds];
   const ok = db
     .select({
       providerId: prl.providerId,
@@ -73,23 +76,44 @@ export async function providerMonthlyCostUsd(
     .where(and(eq(prl.runId, ar.id), PRL_OK))
     .groupBy(prl.providerId)
     .as('successes');
-  const eff = sql`coalesce(${ok.providerId}, ${attrExpr(ar.servedProviderId, ar.status, ar.providerFailovers, ar.providerId)})`;
+  const eff = sql<string>`coalesce(${ok.providerId}, ${attrExpr(ar.servedProviderId, ar.status, ar.providerFailovers, ar.providerId)})`;
   const [reqs, total] = reqPair(ok);
   const range = and(gte(ar.startedAt, start), lt(ar.startedAt, end), sql`${ar.costUsd} > 0`);
-  const [[fast], [fallback]] = await Promise.all([
+  const [fastRows, fallbackRows] = await Promise.all([
     db
-      .select({ cost: sql<number>`coalesce(sum(${ar.costUsd}), 0)::float` })
+      .select({
+        providerId: ar.servedProviderId,
+        cost: sql<number>`coalesce(sum(${ar.costUsd}), 0)::float`,
+      })
       .from(ar)
-      .where(and(range, sql`${ar.providerFailovers} = 0`, eq(ar.servedProviderId, providerId))),
+      .where(and(range, sql`${ar.providerFailovers} = 0`, inArray(ar.servedProviderId, ids)))
+      .groupBy(ar.servedProviderId),
     db
-      .select({ cost: ratioSum(ar.costUsd, reqs, total) })
+      .select({
+        providerId: eff.as('provider_id'),
+        cost: ratioSum(ar.costUsd, reqs, total),
+      })
       .from(ar)
       .leftJoinLateral(ok, sql`true`)
-      .where(
-        and(range, sql`(${ar.providerFailovers} > 0 or ${ar.servedProviderId} is null)`, sql`${eff} = ${providerId}`),
-      ),
+      .where(and(range, sql`(${ar.providerFailovers} > 0 or ${ar.servedProviderId} is null)`, inArray(eff, ids)))
+      .groupBy(eff),
   ]);
-  return Number(fast?.cost ?? 0) + Number(fallback?.cost ?? 0);
+  for (const row of fastRows) {
+    if (row.providerId !== null) costs.set(row.providerId, (costs.get(row.providerId) ?? 0) + Number(row.cost ?? 0));
+  }
+  for (const row of fallbackRows) {
+    if (row.providerId) costs.set(row.providerId, (costs.get(row.providerId) ?? 0) + Number(row.cost ?? 0));
+  }
+  return costs;
+}
+
+export async function providerMonthlyCostUsd(
+  db: DbHandle,
+  providerId: string,
+  start: Date,
+  end: Date,
+): Promise<number> {
+  return (await providerMonthlyCostsUsd(db, [providerId], start, end)).get(providerId) ?? 0;
 }
 
 export async function selectProviderForModel(
@@ -103,14 +127,22 @@ export async function selectProviderForModel(
     .from(mp)
     .where(and(eq(mp.enabled, true), sql`${mp.models} @> ${JSON.stringify([model])}::text::jsonb`))
     .orderBy(mp.priority, mp.id);
-  if (opts.allowExhausted) return providers[0]?.id ?? null;
+  if (opts.allowExhausted || providers.length === 0) return providers[0]?.id ?? null;
+  const firstUnlimitedIdx = providers.findIndex((p) => p.monthlyBudgetUsd === null);
+  const budgeted = (firstUnlimitedIdx === -1 ? providers : providers.slice(0, firstUnlimitedIdx)).filter(
+    (p) => p.monthlyBudgetUsd !== null,
+  );
+  if (budgeted.length === 0) return providers[0]?.id ?? null;
   const now = new Date();
   const monthStart = utcMonthStart(now);
-  for (const p of providers)
-    if (
-      p.monthlyBudgetUsd === null ||
-      (await providerMonthlyCostUsd(db, p.id, monthStart, now)) < Number(p.monthlyBudgetUsd)
-    )
-      return p.id;
+  const costs = await providerMonthlyCostsUsd(
+    db,
+    budgeted.map((p) => p.id),
+    monthStart,
+    now,
+  );
+  for (const p of providers) {
+    if (p.monthlyBudgetUsd === null || (costs.get(p.id) ?? 0) < Number(p.monthlyBudgetUsd)) return p.id;
+  }
   return null;
 }

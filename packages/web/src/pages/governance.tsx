@@ -488,7 +488,7 @@ export function GovernancePage() {
   const [creatingDepartment, setCreatingDepartment] = useState(false);
   const createBudgetRef = useRef<HTMLButtonElement | null>(null);
   const go = (patch: Partial<typeof search>) =>
-    void navigate({ to: '/governance', search: { ...search, ...patch }, replace: true });
+    navigate({ to: '/governance', search: { ...search, ...patch }, replace: true });
   const actions =
     canManage && (tab === 'budgets' || tab === 'departments') ? (
       <Button
@@ -506,7 +506,7 @@ export function GovernancePage() {
         onValueChange={(next, details) => {
           details.cancel();
           const parsed = parseGovernanceTab(next);
-          if (parsed !== undefined && parsed !== tab) go({ tab: parsed });
+          if (parsed !== undefined && parsed !== tab) void go({ tab: parsed });
         }}
         className="min-h-0 flex-1"
       >

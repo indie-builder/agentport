@@ -193,6 +193,12 @@ export default defineConfig(({ mode }) => ({
               priority: 40,
             },
             {
+              name: 'vendor-ui-sdk',
+              test: /[\\/]node_modules[\\/]@ui-sdk[\\/](?:core[\\/]dist[\\/](?:foundation[\\/](?:kernel|popups|focus|motion|platform|shortcuts|disclosure|preferences|storage|direct-manipulation|text|forms)[\\/]|page[\\/](?:overlays|shortcuts|observe)[\\/]|components[\\/](?:button|drawer|popover|separator|toast|tooltip)[\\/])|react[\\/]dist[\\/](?:button|drawer|popover|separator|toast|toast-parts|tooltip|shortcuts|primitive|render-element|use-primitive|part-attributes|children|controller-target|overlays|popup|observe|preferences|gesture)\.js)/,
+              priority: 30,
+              includeDependenciesRecursively: false,
+            },
+            {
               name: 'vendor-markdown',
               test: /[\\/]node_modules[\\/](?:streamdown|parse5|marked|micromark|mdast|hast|rehype|remark|unified|remend|entities|property-information|unist-util-|vfile|trough|zwitch|stringify-entities|character-entities-|comma-separated-tokens|space-separated-tokens|web-namespaces|html-void-elements|ccount|escape-string-regexp|markdown-table|longest-streak|estree-util-|inline-style-parser|style-to-object|trim-lines|bail|extend|is-plain-obj|devlop|decode-named-character-reference|html-url-attributes|@ungap[\\/]structured-clone|tailwind-merge)/,
               priority: 20,

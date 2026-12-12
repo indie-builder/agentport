@@ -109,7 +109,12 @@ async function syncMcpJson(rootDir: string, content: string) {
   await atomicWriteWorkspaceFile(mcpPath, content, FILE_MODE);
 }
 
-export async function syncWorkspaceToSession(stableWs: string, f: core.WorkspaceFiles): Promise<string> {
+export async function syncWorkspaceToSession(
+  stableWs: string,
+  f: core.WorkspaceFiles,
+  opts?: { omitMcpJson?: boolean },
+): Promise<string> {
+  const mcpContent = opts?.omitMcpJson ? EMPTY_MCP_JSON : f.mcpJson;
   const { entries, fileMap, desiredDirs, treeHash } = expandStaticWorkspace(f);
   const claudeDir = join(stableWs, '.claude');
   const lim = core.createConcurrencyLimit(IO_LIMIT);
@@ -145,7 +150,7 @@ export async function syncWorkspaceToSession(stableWs: string, f: core.Workspace
       if ((wsInfo.mode & 0o777) !== DIR_MODE) await chmod(stableWs, DIR_MODE);
       if (claudeInfo && (claudeInfo.mode & 0o777) !== DIR_MODE) await chmod(claudeDir, DIR_MODE);
       touchCache(cached);
-      await syncMcpJson(stableWs, f.mcpJson);
+      await syncMcpJson(stableWs, mcpContent);
       return treeHash;
     }
     syncCache.delete(stableWs);
@@ -189,7 +194,7 @@ export async function syncWorkspaceToSession(stableWs: string, f: core.Workspace
       },
       lim,
     );
-    await syncMcpJson(stableWs, f.mcpJson);
+    await syncMcpJson(stableWs, mcpContent);
     touchCache({ treeHash, files: fileMap });
     return treeHash;
   } catch (err) {
@@ -472,7 +477,7 @@ export async function prepareRunWorkspace(input: PrepareRunWorkspaceInput) {
   const [parentServers, skillsWithFiles] = [serverNames.get(agentId) ?? [], skillsByAgent.get(agentId) ?? []];
   const [runPlugins, servers, openuiTools] = await Promise.all([
     loadPlugins(),
-    Promise.all(serverRows.map(async (s) => ({ name: s.name, kind: s.kind, entry: await toMcpEntry(s) }))),
+    Promise.all(serverRows.map(async (s) => ({ id: s.id, name: s.name, kind: s.kind, entry: await toMcpEntry(s) }))),
     uiFormat !== 'openui'
       ? []
       : def
@@ -500,6 +505,7 @@ export async function prepareRunWorkspace(input: PrepareRunWorkspaceInput) {
   );
   return {
     files,
+    servers,
     parentServers,
     serverRows,
     serverNames,
@@ -510,4 +516,59 @@ export async function prepareRunWorkspace(input: PrepareRunWorkspaceInput) {
     hasSubAgents: files.subAgents.length > 0,
     hasWorkflows: files.workflows.length > 0,
   };
+}
+
+type WorkspaceServerKind = S.AgentDefinitionServer['kind'];
+const PER_RUN_MCP_HEADER_KEYS = new Set(['authorization', S.APPROVAL_RUN_ID_HEADER]);
+const isPlatformPerRunKind = (kind: WorkspaceServerKind) =>
+  kind === 'knowledge' || kind === 'data_domain' || kind === 'generated';
+
+export type DynamicMcpResolution =
+  | { eligible: false }
+  | {
+      eligible: true;
+      dynamicMcpServers: S.DynamicMcpServers | undefined;
+      topology: Array<{
+        id: string;
+        name: string;
+        kind: WorkspaceServerKind;
+        url: string;
+        headers: Array<[string, string]>;
+      }>;
+    };
+
+export function resolveDynamicMcp(input: {
+  servers: Array<{ id: string; name: string; kind: WorkspaceServerKind; entry: S.McpJsonArtifactEntry }>;
+  hasPluginMcp: boolean;
+  hasSubAgentMcp: boolean;
+  replacesRunId?: string | undefined;
+  forkFrom?: string | undefined;
+}): DynamicMcpResolution {
+  const { servers, hasPluginMcp, hasSubAgentMcp, replacesRunId, forkFrom } = input;
+  if (replacesRunId !== undefined || forkFrom !== undefined || hasPluginMcp || hasSubAgentMcp)
+    return { eligible: false };
+  const httpServers: Array<{
+    id: string;
+    name: string;
+    kind: WorkspaceServerKind;
+    url: string;
+    headers: Record<string, string>;
+  }> = [];
+  for (const s of servers) {
+    if (s.entry.type !== 'http') return { eligible: false };
+    httpServers.push({ id: s.id, name: s.name, kind: s.kind, url: s.entry.url, headers: s.entry.headers });
+  }
+  if (httpServers.length === 0) return { eligible: true, dynamicMcpServers: undefined, topology: [] };
+  const sorted = [...httpServers].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const dynamicMcpServers: S.DynamicMcpServers = Object.fromEntries(
+    sorted.map((s) => [s.name, { type: 'http' as const, url: s.url, headers: s.headers }]),
+  );
+  const topology = sorted.map((s) => {
+    const stripPerRun = isPlatformPerRunKind(s.kind);
+    const headers = Object.entries(s.headers)
+      .filter(([k]) => !stripPerRun || !PER_RUN_MCP_HEADER_KEYS.has(k.toLowerCase()))
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return { id: s.id, name: s.name, kind: s.kind, url: s.url, headers };
+  });
+  return { eligible: true, dynamicMcpServers, topology };
 }

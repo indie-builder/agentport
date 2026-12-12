@@ -1,13 +1,6 @@
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 
-import {
-  AgentportClient,
-  AgentportError,
-  type ChatEvent,
-  signWebhookPayload,
-  verifyWebhookSignature,
-  WEBHOOK_SIGNATURE_HEADER,
-} from '@agentport/sdk';
+import { AgentportClient, signWebhookPayload, verifyWebhookSignature, WEBHOOK_SIGNATURE_HEADER } from '@agentport/sdk';
 import { runStatusSchema, webhookEventTypeSchema } from '@agentport/shared';
 
 import {
@@ -19,6 +12,25 @@ import {
   resolveConfigPath,
   writeCliConfig,
 } from './config.js';
+import {
+  errOut,
+  fmtCost,
+  fmtNum,
+  isJson,
+  out,
+  outKv,
+  outPage,
+  printError,
+  printJson,
+  printNdjson,
+  printRunDetail,
+  printTable,
+  readMessageInput,
+  resolveDownloadTarget,
+  streamRunToOutput,
+  writeStreamToFile,
+  writeStreamToStdout,
+} from './io.js';
 
 type OptionDefs = NonNullable<ParseArgsConfig['options']>;
 interface Ctx {
@@ -28,6 +40,7 @@ interface Ctx {
   json: boolean;
   arg: (usage?: string) => string;
   pair: (usage?: string) => [string, string];
+  msgPair: (usage?: string) => Promise<[string, string]>;
 }
 interface CommandSpec {
   path: readonly string[];
@@ -35,51 +48,6 @@ interface CommandSpec {
   summary: string;
   options: OptionDefs;
   run: (ctx: Ctx) => Promise<number | void>;
-}
-
-const isJson = (flag: boolean) => flag || !process.stdout.isTTY;
-const out = (t: string) => void process.stdout.write(t.endsWith('\n') ? t : `${t}\n`);
-const errOut = (t: string) => void process.stderr.write(t.endsWith('\n') ? t : `${t}\n`);
-const printJson = (v: unknown) => out(JSON.stringify(v, null, 2));
-const printNdjson = (v: unknown) => out(JSON.stringify(v));
-const fmtNum = (n: number | null) => (n === null ? '-' : String(n));
-const fmtCost = (n: number | null) => (n === null ? '-' : `$${n.toFixed(4)}`);
-
-function printTable(headersSpec: string, rows: readonly (readonly string[])[]): void {
-  if (!rows.length) return errOut('(无记录)');
-  const headers = headersSpec.split(' ');
-  const widths = headers.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? '').length)));
-  const fmt = (cells: readonly string[]) => cells.map((c, i) => c.padEnd(widths[i] ?? 0)).join('  ');
-  out(fmt(headers));
-  out(widths.map((w) => '-'.repeat(w)).join('  '));
-  for (const row of rows) out(fmt(row));
-}
-
-function printKv(entries: Record<string, string>): void {
-  const pairs = Object.entries(entries);
-  const maxKey = Math.max(0, ...pairs.map(([k]) => k.length));
-  for (const [k, v] of pairs) out(`${`${k}:`.padEnd(maxKey + 2)}${v}`);
-}
-
-function printError(err: unknown, jsonMode: boolean): void {
-  if (!(err instanceof AgentportError)) {
-    const message = err instanceof Error ? err.message : String(err);
-    return errOut(jsonMode ? JSON.stringify({ error: { message } }) : `Error: ${message}`);
-  }
-  if (jsonMode) {
-    const { code, status, message, retryable, requestId, hint, path, resource, resourceId, errors } = err;
-    return errOut(
-      JSON.stringify({
-        error: { code, status, message, retryable, requestId, hint, path, resource, resourceId, errors },
-      }),
-    );
-  }
-  errOut(`Error [${err.code}] (HTTP ${err.status}): ${err.message}`);
-  if (err.requestId) errOut(`  requestId: ${err.requestId}`);
-  if (err.path) errOut(`  path: ${err.path}`);
-  if (err.resource) errOut(`  resource: ${err.resource}${err.resourceId ? ` (${err.resourceId})` : ''}`);
-  for (const item of err.errors ?? []) errOut(`  - ${item.path}: ${item.message}`);
-  if (err.hint) errOut(`  hint: ${err.hint}`);
 }
 
 const parseOpts = (spec?: string): OptionDefs =>
@@ -197,67 +165,12 @@ async function withSignal<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T
   }
 }
 
-function outPage<T>(
-  page: { items: readonly T[]; nextCursor: string | null },
-  json: boolean,
-  headers: string,
-  row: (item: T) => readonly string[],
-) {
-  if (json) return printJson(page);
-  printTable(headers, page.items.map(row));
-  if (page.nextCursor) errOut(`nextCursor: ${page.nextCursor}`);
-}
-
-const outKv = (data: unknown, json: boolean, kv: Record<string, string>) => (json ? printJson(data) : printKv(kv));
-
-async function streamRunToOutput(
-  stream: AsyncGenerator<{ id?: string | undefined; event: ChatEvent }>,
-  json: boolean,
-): Promise<number> {
-  let delta = false;
-  let code = 0;
-  const endDelta = () => {
-    if (!delta) return;
-    process.stdout.write('\n');
-    delta = false;
-  };
-  for await (const item of stream) {
-    const ev = item.event;
-    if (json) {
-      printNdjson(item);
-      if (ev.type === 'error' || ev.type === 'run_unavailable') code = 1;
-      continue;
-    }
-    if (ev.type === 'text_delta') {
-      process.stdout.write(ev.text);
-      delta = true;
-    } else if (ev.type === 'assistant_text') {
-      if (delta) endDelta();
-      else out(ev.text);
-    } else if (ev.type === 'tool_start') {
-      endDelta();
-      errOut(`[tool:start] ${ev.name} (${ev.toolUseId})`);
-    } else if (ev.type === 'tool_result') errOut(`[tool:result] ${ev.toolUseId}`);
-    else if (ev.type === 'question_requested')
-      errOut(`[question] requestId=${ev.requestId} (${ev.questions.length} questions)`);
-    else if (ev.type === 'run_warning') errOut(`[warning] ${ev.message}`);
-    else if (ev.type === 'run_finished') {
-      endDelta();
-      const parts = [
-        `status=${ev.status}`,
-        ev.turns !== undefined ? `turns=${ev.turns}` : '',
-        ev.costUsd !== undefined ? `costUsd=$${ev.costUsd.toFixed(4)}` : '',
-        ev.error !== undefined ? `error=${ev.error}` : '',
-      ].filter(Boolean);
-      errOut(`[done] ${parts.join(' ')}`);
-    } else if (ev.type === 'error' || ev.type === 'run_unavailable') {
-      endDelta();
-      errOut(`[${ev.type}] ${ev.message}`);
-      code = 1;
-    }
-  }
-  return code;
-}
+const parseExpandOpt = (raw: string | undefined) =>
+  parseCsvList(
+    raw,
+    ['messages', 'outputs'] as const,
+    (x) => `不支持的 --expand 字段 "${x}"，仅允许 messages 或 outputs`,
+  );
 
 const COMMANDS: readonly CommandSpec[] = [
   cmd(
@@ -311,20 +224,29 @@ const COMMANDS: readonly CommandSpec[] = [
   }),
   apiCmd(
     'agents list',
-    '[--limit <n>] [--cursor <c>]',
+    '[--limit <n>] [--cursor <c>] [--all]',
     '列出当前 API token 可访问的已启用专家',
-    async ({ s, json, c }) => {
-      const page = await c.agents.list({ limit: parseIntOpt(s('limit'), '--limit', 1), cursor: s('cursor') });
+    async ({ s, b, json, c }) => {
+      const query = { limit: parseIntOpt(s('limit'), '--limit', 1), cursor: s('cursor') };
+      const page = b('all')
+        ? await withSignal(async (signal) => {
+            const items = [];
+            for await (const item of c.agents.listAutoPaging(query, { signal })) items.push(item);
+            return { items, nextCursor: null };
+          })
+        : await c.agents.list(query);
       outPage(page, json, 'ID SLUG NAME ROLE UPDATED', (a) => [a.id, a.slug, a.name, a.role, a.updatedAt]);
     },
-    'limit,cursor',
+    'limit,cursor,all?',
   ),
   apiCmd(
     'runs create',
-    '<agentId> <message> [--conversation <id>] [--metadata k=v] [--idempotency-key <k>] [--stream]',
+    '<agentId> [<message>] [--message-file <path|->] [--conversation <id>] [--metadata k=v] [--idempotency-key <k>] [--stream]',
     '发起一次专家运行（自动携带 Idempotency-Key）',
-    async ({ s, b, arr, pair, json, c }) => {
-      const [agentId, message] = pair('agentport runs create <agentId> <message> [options]');
+    async ({ s, b, arr, msgPair, json, c }) => {
+      const [agentId, message] = await msgPair(
+        'agentport runs create <agentId> [<message> | --message-file <path|->] [options]',
+      );
       const metadata = parseMetadata(arr('metadata'));
       const conversationId = s('conversation');
       const { data, requestId, idempotencyKey, replayed } = await c.runs.create(
@@ -352,25 +274,32 @@ const COMMANDS: readonly CommandSpec[] = [
       else errOut(`Run ${data.runId} (${data.status}) [conversation=${data.conversationId}, replayed=${replayed}]`);
       return withSignal((signal) => streamRunToOutput(c.runs.streamEvents(data.runId, { signal }), json));
     },
-    'conversation,metadata*,idempotency-key,stream?',
+    'message-file,conversation,metadata*,idempotency-key,stream?',
   ),
   apiCmd(
     'runs list',
-    '[--agent <id>] [--conversation <id>] [--status <s>] [--limit <n>] [--cursor <c>]',
+    '[--agent <id>] [--conversation <id>] [--status <s>] [--limit <n>] [--cursor <c>] [--all]',
     '分页列出运行记录',
-    async ({ s, json, c }) => {
+    async ({ s, b, json, c }) => {
       const rawStatus = s('status');
       const parsed = rawStatus !== undefined ? runStatusSchema.safeParse(rawStatus) : undefined;
       if (parsed && !parsed.success) {
         throw new Error(`无效的 --status "${rawStatus}"，可选: ${runStatusSchema.options.join(', ')}`);
       }
-      const page = await c.runs.list({
+      const query = {
         agentId: s('agent'),
         conversationId: s('conversation'),
         status: parsed?.data,
         limit: parseIntOpt(s('limit'), '--limit', 1),
         cursor: s('cursor'),
-      });
+      };
+      const page = b('all')
+        ? await withSignal(async (signal) => {
+            const items = [];
+            for await (const item of c.runs.listAutoPaging(query, { signal })) items.push(item);
+            return { items, nextCursor: null };
+          })
+        : await c.runs.list(query);
       const row = (r: (typeof page.items)[number]) => [
         r.id,
         r.agentId,
@@ -381,60 +310,75 @@ const COMMANDS: readonly CommandSpec[] = [
       ];
       outPage(page, json, 'ID AGENT STATUS TURNS COST_USD CREATED', row);
     },
-    'agent,conversation,status,limit,cursor',
+    'agent,conversation,status,limit,cursor,all?',
   ),
   apiCmd(
     'runs get',
     '<runId> [--expand messages,outputs]',
     '查询单次运行详情（可选展开消息与产出清单）',
     async ({ s, arg, json, c }) => {
-      const expand = parseCsvList(
-        s('expand'),
-        ['messages', 'outputs'] as const,
-        (x) => `不支持的 --expand 字段 "${x}"，仅允许 messages 或 outputs`,
-      );
-      const run = await c.runs.get(arg(), { expand });
-      if (json) return printJson(run);
-      const { id, agentId, conversationId, status, trigger, turns, costUsd, createdAt, endedAt, error } = run;
-      printKv({
-        id,
-        agentId,
-        conversationId,
-        status,
-        trigger,
-        turns: fmtNum(turns),
-        costUsd: fmtCost(costUsd),
-        createdAt,
-        endedAt: endedAt ?? '-',
-        ...(error !== null ? { error } : {}),
-      });
-      if (run.outputText) out(`\n--- outputText ---\n${run.outputText}`);
-      if (run.outputs) {
-        out('\n--- outputs ---');
-        printTable(
-          'PATH MEDIA_TYPE SIZE SHA256',
-          run.outputs.map((o) => [o.path, o.mediaType, String(o.size), o.sha256]),
-        );
-      }
-      if (run.messages) {
-        out('\n--- messages ---');
-        printTable(
-          'ID ROLE CREATED TEXT',
-          run.messages.map((m) => [m.id, m.role, m.createdAt, (m.text ?? '').replace(/\s+/g, ' ').slice(0, 80)]),
-        );
-      }
+      const run = await c.runs.get(arg(), { expand: parseExpandOpt(s('expand')) });
+      printRunDetail(run, json);
     },
     'expand',
+  ),
+  apiCmd(
+    'runs wait',
+    '<runId> [--expand messages,outputs] [--timeout <ms>] [--poll-interval <ms>]',
+    '等待运行到达终态并返回最终结果',
+    async ({ s, arg, json, c }) => {
+      const run = await withSignal((signal) =>
+        c.runs.wait(arg(), {
+          expand: parseExpandOpt(s('expand')),
+          timeoutMs: parseIntOpt(s('timeout'), '--timeout', 1),
+          pollIntervalMs: parseIntOpt(s('poll-interval'), '--poll-interval', 1),
+          signal,
+        }),
+      );
+      printRunDetail(run, json);
+      return run.status === 'succeeded' ? 0 : 1;
+    },
+    'expand,timeout,poll-interval',
+  ),
+  apiCmd(
+    'runs download',
+    '<runId> <path> [--out <file|->]',
+    '流式下载运行产物文件（支持 --out <path|-> 写入文件或 stdout）',
+    async ({ s, b, pair, json, c }) => {
+      const [runId, remotePath] = pair();
+      const outOpt = s('out');
+      if (outOpt === '-' && b('json')) throw new Error('--out - 不能与 --json 同时使用');
+      return withSignal(async (signal) => {
+        const res = await c.runs.downloadOutputStream(runId, remotePath, { signal });
+        if (outOpt === '-') {
+          await writeStreamToStdout(res.stream);
+          return 0;
+        }
+        const outPath = await resolveDownloadTarget(outOpt, res.filename, remotePath);
+        const bytes = await writeStreamToFile(res.stream, outPath);
+        if (json)
+          printJson({ runId, path: remotePath, outPath, bytes, contentType: res.contentType, filename: res.filename });
+        else errOut(`已保存 ${outPath} (${bytes} bytes, ${res.contentType})`);
+        return 0;
+      });
+    },
+    'out',
   ),
   apiCmd('runs cancel', '<runId>', '取消正在排队或运行中的运行', async ({ arg, json, c }) => {
     const res = await c.runs.cancel(arg());
     outKv(res, json, { id: res.id, status: res.status, cancelled: String(res.cancelled) });
   }),
-  apiCmd('runs instruct', '<runId> <message>', '向进行中的运行追加指令', async ({ pair, json, c }) => {
-    const [runId, msg] = pair();
-    const res = await c.runs.addInstruction(runId, msg);
-    outKv(res, json, { id: res.id, runId: res.runId, createdAt: res.createdAt });
-  }),
+  apiCmd(
+    'runs instruct',
+    '<runId> [<message>] [--message-file <path|->]',
+    '向进行中的运行追加指令',
+    async ({ msgPair, json, c }) => {
+      const [runId, msg] = await msgPair('agentport runs instruct <runId> [<message> | --message-file <path|->]');
+      const res = await c.runs.addInstruction(runId, msg);
+      outKv(res, json, { id: res.id, runId: res.runId, createdAt: res.createdAt });
+    },
+    'message-file',
+  ),
   apiCmd(
     'runs logs',
     '<runId> [--last-event-id <id>]',
@@ -462,12 +406,15 @@ const COMMANDS: readonly CommandSpec[] = [
       );
       const provided = s('secret')?.trim();
       const secret = provided || randomWebhookSecret();
+      const userAgent = `Agentport-CLI/${await readCliVersion()}`;
       errOut(`Ready! Forwarding events to ${forwardTo}`);
       if (!provided) errOut(`Signing secret (ephemeral): ${secret}`);
       if (events?.length) errOut(`Filtering events: ${events.join(', ')}`);
 
+      const LISTEN_CONCURRENCY = 8;
       await withSignal(async (signal) => {
-        for await (const ev of c.events.stream({ events, signal })) {
+        const inFlight = new Set<Promise<void>>();
+        const forwardEvent = async (ev: { eventId: string; eventType: string; payload: string }) => {
           const sig = await signWebhookPayload([secret], Math.floor(Date.now() / 1000), ev.payload);
           const t0 = performance.now();
           let status: number | null = null;
@@ -478,7 +425,7 @@ const COMMANDS: readonly CommandSpec[] = [
               method: 'POST',
               headers: {
                 'content-type': 'application/json',
-                'user-agent': 'Agentport-CLI/1.0',
+                'user-agent': userAgent,
                 'X-Agentport-Event': ev.eventType,
                 'X-Agentport-Delivery': ev.eventId,
                 [WEBHOOK_SIGNATURE_HEADER]: sig,
@@ -488,7 +435,7 @@ const COMMANDS: readonly CommandSpec[] = [
             });
             status = res.status;
           } catch (err) {
-            if (signal.aborted) break;
+            if (signal.aborted) return;
             error = err instanceof Error ? err.message : String(err);
           } finally {
             await res?.body?.cancel().catch(() => undefined);
@@ -499,6 +446,20 @@ const COMMANDS: readonly CommandSpec[] = [
             const st = status !== null ? `HTTP ${status}` : `ERROR (${error ?? 'failed'})`;
             out(`${new Date().toISOString()}  ${ev.eventType}  ${ev.eventId}  -> ${st} (${latencyMs}ms)`);
           }
+        };
+
+        try {
+          for await (const ev of c.events.stream({ events, signal })) {
+            if (signal.aborted) break;
+            while (inFlight.size >= LISTEN_CONCURRENCY) await Promise.race(inFlight);
+            if (signal.aborted) break;
+            const task = forwardEvent(ev).finally(() => {
+              inFlight.delete(task);
+            });
+            inFlight.add(task);
+          }
+        } finally {
+          await Promise.allSettled(inFlight);
         }
       });
     },
@@ -532,8 +493,24 @@ const COMMANDS: readonly CommandSpec[] = [
   ),
 ];
 
+const serializeOptions = (options: OptionDefs) =>
+  Object.entries(options).map(([name, def]) => ({
+    name,
+    ...(def.short ? { short: def.short } : {}),
+    type: def.type,
+    multiple: def.multiple === true,
+  }));
+
+const serializeCommand = (c: CommandSpec) => ({
+  name: c.path.join(' '),
+  path: [...c.path],
+  usage: c.usage,
+  summary: c.summary,
+  options: serializeOptions(c.options),
+});
+
 const formatGlobalHelp = (version: string) =>
-  `agentport CLI v${version}\n\nUsage:\n  agentport <command> [options]\n\nCommands:\n${COMMANDS.map((c) => `  ${c.path.join(' ').padEnd(18)} ${c.summary}`).join('\n')}\n\nGlobal Options:\n  --url <url>        服务端地址（优先于 AGENTPORT_URL 与配置文件）\n  --token <atk_...>  API token（优先于 AGENTPORT_TOKEN 与配置文件）\n  --profile <name>   使用的配置 profile\n  --json             以 JSON / NDJSON 格式输出结果到 stdout\n  -h, --help         显示帮助信息\n  -v, --version      显示版本号`;
+  `agentport CLI v${version}\n\nUsage:\n  agentport <command> [options]\n\nCommands:\n${COMMANDS.map((c) => `  ${c.path.join(' ').padEnd(18)} ${c.summary}`).join('\n')}\n\nGlobal Options:\n  --url <url>        服务端地址（优先于 AGENTPORT_URL 与配置文件）\n  --token <atk_...>  API token（优先于 AGENTPORT_TOKEN 与配置文件）\n  --profile <name>   使用的配置 profile\n  --json             以 JSON / NDJSON 格式输出结果到 stdout（与 --help 联用输出命令结构）\n  -h, --help         显示帮助信息\n  -v, --version      显示版本号`;
 
 function matchCommand(argv: readonly string[]) {
   const pos: { i: number; v: string }[] = [];
@@ -560,7 +537,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const defaultJson = isJson(hasJson);
   try {
     if (!command) {
-      const { values } = parseArgs({ args: [...argv], options: GLOBAL_OPTIONS, allowPositionals: true, strict: false });
+      const { values, positionals } = parseArgs({
+        args: [...argv],
+        options: GLOBAL_OPTIONS,
+        allowPositionals: true,
+        strict: false,
+      });
       const version = await readCliVersion();
       if (values.version === true) {
         if (isJson(values.json === true)) printJson({ version });
@@ -568,7 +550,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return 0;
       }
       if (values.help === true || !argv.length) {
-        out(formatGlobalHelp(version));
+        if (values.json === true) {
+          const group = positionals[0];
+          const scoped = group ? COMMANDS.filter((c) => c.path[0] === group) : COMMANDS;
+          printJson({
+            name: 'agentport',
+            version,
+            globalOptions: serializeOptions(GLOBAL_OPTIONS),
+            commands: (scoped.length ? scoped : COMMANDS).map(serializeCommand),
+          });
+        } else {
+          out(formatGlobalHelp(version));
+        }
         return 0;
       }
       throw new Error(`未知命令: ${argv[0]}（运行 \`agentport --help\` 查看全部命令）`);
@@ -581,7 +574,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     });
     const json = isJson(values.json === true);
     if (values.help === true) {
-      out(`${command.usage}\n\n${command.summary}`);
+      if (values.json === true) {
+        printJson({
+          ...serializeCommand(command),
+          globalOptions: serializeOptions(GLOBAL_OPTIONS),
+        });
+      } else {
+        out(`${command.usage}\n\n${command.summary}`);
+      }
       return 0;
     }
     const s = (k: string) => (typeof values[k] === 'string' ? values[k] : undefined);
@@ -609,6 +609,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           if (!first || !msg) throw new Error(`用法: ${u}`);
           return [first, msg];
         },
+        msgPair: (u = command.usage) => readMessageInput(args, s('message-file'), u),
       })) ?? 0
     );
   } catch (err) {

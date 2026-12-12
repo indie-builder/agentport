@@ -16,7 +16,13 @@ import { startKnowledgeReconciler } from './knowledge/reconcile.js';
 import { startKnowledgeScheduler } from './knowledge/scheduler.js';
 import { startMaintenanceWorker } from './maintenance.js';
 import { startWorkerModelProxy } from './model-proxy.js';
-import { runShutdown, type ShutdownStep, startRedisWorker, WORKER_RUNS_CLOSE_TIMEOUT_MS } from './queue-worker.js';
+import {
+  closeSharedQueueConnections,
+  runShutdown,
+  type ShutdownStep,
+  startRedisWorker,
+  WORKER_RUNS_CLOSE_TIMEOUT_MS,
+} from './queue-worker.js';
 import { closeRunnerClient, configureRunnerClient } from './runner-client.js';
 import { runAgentJob } from './runs/execute.js';
 import { startRuntimeEnvironmentBuildWorker } from './runtime-environments/build.js';
@@ -94,7 +100,6 @@ const runDeps = {
   modelProxy,
 };
 const judgeConfig = {
-  knowledgeDir: c.KNOWLEDGE_DIR,
   evalJudgeModel: c.EVAL_JUDGE_MODEL,
   summaryModel: c.KNOWLEDGE_SUMMARY_MODEL,
   anthropicBaseUrl: c.ANTHROPIC_BASE_URL,
@@ -216,6 +221,7 @@ const shutdown = async () => {
     steps,
     finalSteps: [
       ['eval queue', closeEvalRunQueue],
+      ['shared queue redis', closeSharedQueueConnections],
       ['model proxy', modelProxy.close],
       ['runner client', closeRunnerClient],
     ],

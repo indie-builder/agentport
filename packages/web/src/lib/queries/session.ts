@@ -1,4 +1,5 @@
-import { queryOptions } from '@tanstack/react-query';
+import type { AuthMe, PermissionId } from '@agentport/shared';
+import { type QueryClient, queryOptions } from '@tanstack/react-query';
 
 import { rpc } from '../orpc.js';
 import { queryClient } from './client.js';
@@ -15,6 +16,27 @@ export const meQuery = queryOptions({
   },
   staleTime: 30_000,
 });
+
+export function prefetchWhenAuthed(
+  client: QueryClient,
+  permissions: readonly PermissionId[],
+  run: (me: Extract<AuthMe, { authenticated: true }>) => void,
+): void {
+  const dispatch = (me: AuthMe | undefined) => {
+    if (!me?.authenticated) return;
+    if (permissions.length > 0 && !permissions.some((id) => me.grants.some((g) => g.permissionId === id))) return;
+    run(me);
+  };
+  const cached = client.getQueryData<AuthMe>(meQuery.queryKey);
+  if (cached !== undefined) {
+    dispatch(cached);
+    return;
+  }
+  void client
+    .ensureQueryData(meQuery)
+    .then(dispatch)
+    .catch(() => undefined);
+}
 
 export async function logoutAccount(): Promise<void> {
   await rpc.auth.logout().catch(() => undefined);

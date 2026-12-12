@@ -64,6 +64,8 @@ type MessagePaneProps = {
   renderItemFooter?: (item: ChatItem) => ReactNode;
   onVisibleMessageIdsChange?: (ids: string[]) => void;
   scrollPreviousItemPeek?: number;
+  tail?: ReactNode;
+  hasTail?: boolean;
 };
 
 const HAS_ROOT = /^\s*root\s*=/m;
@@ -71,6 +73,64 @@ const REVEAL_CLS =
   'inline-flex shrink-0 opacity-0 transition-opacity duration-150 ease-out-soft group-hover/turn:opacity-100 group-focus-within/turn:opacity-100 has-focus-visible:opacity-100 motion-reduce:transition-none';
 const EMPTY_APPROVALS: ApprovalRequest[] = [];
 const EMPTY_APPROVAL_STATE = { hosts: new Map<string, ApprovalRequest>(), placed: new Set<string>() };
+const EMPTY_TURNS: Turn[] = [];
+const EMPTY_TOOLS: TR.ToolItem[] = [];
+
+type PanePrefixCache = {
+  prefixItems: ChatItem[];
+  prefixLen: number;
+  historyTurns: Turn[];
+  historyTools: TR.ToolItem[];
+  historyPrevUi: string | undefined;
+  tailTurn: Turn | null;
+  trailingTurn: Turn | null;
+  tailTools: TR.ToolItem[];
+  allTools: TR.ToolItem[];
+};
+
+const sameTurn = (a: Turn | undefined, b: Turn) =>
+  a !== undefined &&
+  a.id === b.id &&
+  a.user === b.user &&
+  a.items.length === b.items.length &&
+  a.items.every((it, j) => it === b.items[j]);
+
+function findTailStart(items: readonly ChatItem[]): number {
+  const n = items.length;
+  if (n === 0) return 0;
+  if (items[n - 1]?.kind === 'user') return n - 1;
+  let i = n - 1;
+  while (i > 0 && items[i - 1]?.kind !== 'user') i -= 1;
+  return i;
+}
+
+function findPrevUiInTurns(turns: readonly Turn[]): string | undefined {
+  for (let ti = turns.length - 1; ti >= 0; ti -= 1) {
+    const t = turns[ti];
+    if (!t || t.user) continue;
+    for (let ii = t.items.length - 1; ii >= 0; ii -= 1) {
+      const it = t.items[ii];
+      if (it?.kind === 'text' && it.parentToolUseId === undefined && it.uiProgram) return it.uiProgram;
+    }
+  }
+  return undefined;
+}
+
+function buildTurnsRange(items: readonly ChatItem[], end: number, prev: readonly Turn[]): Turn[] {
+  if (end === 0) return EMPTY_TURNS;
+  const out: Turn[] = [];
+  for (let i = 0; i < end; i += 1) {
+    const item = items[i] as ChatItem;
+    const last = out.at(-1);
+    if (item.kind !== 'user' && last && !last.user) last.items.push(item);
+    else out.push({ id: item.id ?? `turn-${i}`, user: item.kind === 'user', items: [item] });
+  }
+  for (let i = 0; i < out.length; i += 1) {
+    const next = out[i] as Turn;
+    if (sameTurn(prev[i], next)) out[i] = prev[i] as Turn;
+  }
+  return out;
+}
 
 function VisibleTracker({ onChange }: { onChange: (ids: string[]) => void }) {
   const { visibleMessageIds } = MS.useMessageScrollerVisibility();
@@ -344,53 +404,113 @@ export function MessagePane(p: MessagePaneProps) {
   const approvalItems = c?.approvalItems ?? EMPTY_APPROVALS;
   const running = p.running ?? false;
   const streaming = p.streaming ?? false;
-  const prevTurns = useRef<Turn[]>([]);
-  const turns = useMemo(() => {
-    const out: Turn[] = [];
-    for (const [i, item] of p.items.entries()) {
-      const prev = out.at(-1);
-      if (item.kind !== 'user' && prev && !prev.user) prev.items.push(item);
-      else out.push({ id: item.id ?? `turn-${i}`, user: item.kind === 'user', items: [item] });
-    }
-    if ((Boolean(c?.lastRun) || running || approvalItems.length > 0) && out.at(-1)?.user)
-      out.push({ id: `turn-${p.items.length}`, user: false, items: [] });
-    for (let i = 0; i < out.length; i += 1) {
-      const [next, prev] = [out[i] as Turn, prevTurns.current[i]];
-      if (
-        prev &&
-        prev.id === next.id &&
-        prev.user === next.user &&
-        prev.items.length === next.items.length &&
-        prev.items.every((it, j) => it === next.items[j])
-      )
-        out[i] = prev;
-    }
-    return (prevTurns.current = out);
-  }, [p.items, c?.lastRun, running, approvalItems]);
-  const prevTools = useRef<TR.ToolItem[]>([]);
-  const tools = useMemo(() => (prevTools.current = TR.stableTools(p.items, prevTools.current)), [p.items]);
-  const structure = useMemo(() => TR.buildStructure(tools), [tools]);
-  const latestTurn = turns.at(-1);
-  const { prevUi, latestSnap } = useMemo(() => {
-    let prev: string | undefined;
-    if (streaming) {
-      outer: for (let ti = turns.length - 2; ti >= 0; ti -= 1) {
-        const t = turns[ti];
-        if (!t || t.user) continue;
-        for (let ii = t.items.length - 1; ii >= 0; ii -= 1) {
-          const it = t.items[ii];
-          if (it?.kind === 'text' && it.parentToolUseId === undefined && it.uiProgram) {
-            prev = it.uiProgram;
-            break outer;
-          }
+  const needTrailingTurn = !p.hasTail && (Boolean(c?.lastRun) || running || approvalItems.length > 0);
+  const prefixCache = useRef<PanePrefixCache>({
+    prefixItems: [],
+    prefixLen: 0,
+    historyTurns: EMPTY_TURNS,
+    historyTools: EMPTY_TOOLS,
+    historyPrevUi: undefined,
+    tailTurn: null,
+    trailingTurn: null,
+    tailTools: EMPTY_TOOLS,
+    allTools: EMPTY_TOOLS,
+  });
+
+  const { turns, tools, historyPrevUi } = useMemo(() => {
+    const items = p.items;
+    const prev = prefixCache.current;
+    const tailStart = findTailStart(items);
+    let prefixMatched = prev.prefixLen === tailStart;
+    if (prefixMatched) {
+      for (let i = 0; i < tailStart; i += 1) {
+        if (items[i] !== prev.prefixItems[i]) {
+          prefixMatched = false;
+          break;
         }
       }
     }
+
+    let historyTurns: Turn[];
+    let historyTools: TR.ToolItem[];
+    let historyPrevUi: string | undefined;
+    if (prefixMatched) {
+      historyTurns = prev.historyTurns;
+      historyTools = prev.historyTools;
+      historyPrevUi = prev.historyPrevUi;
+    } else {
+      historyTurns = buildTurnsRange(items, tailStart, prev.historyTurns);
+      const nextHistTools: TR.ToolItem[] = [];
+      for (let i = 0; i < tailStart; i += 1) {
+        const it = items[i];
+        if (it?.kind === 'tool') nextHistTools.push(it);
+      }
+      historyTools =
+        nextHistTools.length === prev.historyTools.length && nextHistTools.every((t, i) => t === prev.historyTools[i])
+          ? prev.historyTools
+          : nextHistTools;
+      historyPrevUi = findPrevUiInTurns(historyTurns);
+    }
+
+    let tailTurn: Turn | null = null;
+    const tailTools: TR.ToolItem[] = [];
+    if (tailStart < items.length) {
+      const first = items[tailStart] as ChatItem;
+      const tailItems = items.slice(tailStart);
+      const nextTail: Turn = { id: first.id ?? `turn-${tailStart}`, user: first.kind === 'user', items: tailItems };
+      tailTurn = sameTurn(prev.tailTurn ?? undefined, nextTail) ? prev.tailTurn : nextTail;
+      for (const it of tailItems) if (it.kind === 'tool') tailTools.push(it);
+    }
+
+    const tailToolsSame =
+      tailTools.length === prev.tailTools.length && tailTools.every((t, i) => t === prev.tailTools[i]);
+    const stableTailTools = tailToolsSame ? prev.tailTools : tailTools;
+    const allTools =
+      historyTools === prev.historyTools && tailToolsSame
+        ? prev.allTools
+        : stableTailTools.length
+          ? [...historyTools, ...stableTailTools]
+          : historyTools;
+
+    const addTrailing = needTrailingTurn && tailTurn?.user === true;
+    let trailingTurn: Turn | null = null;
+    if (addTrailing) {
+      const id = `turn-${items.length}`;
+      trailingTurn =
+        prev.trailingTurn && prev.trailingTurn.id === id ? prev.trailingTurn : { id, user: false, items: [] };
+    }
+
+    const turns =
+      tailTurn === null
+        ? historyTurns
+        : trailingTurn !== null
+          ? [...historyTurns, tailTurn, trailingTurn]
+          : [...historyTurns, tailTurn];
+
+    prefixCache.current = {
+      prefixItems: items,
+      prefixLen: tailStart,
+      historyTurns,
+      historyTools,
+      historyPrevUi,
+      tailTurn,
+      trailingTurn,
+      tailTools: stableTailTools,
+      allTools,
+    };
+
+    return { turns, tools: allTools, historyPrevUi };
+  }, [p.items, needTrailingTurn]);
+
+  const structure = useMemo(() => TR.buildStructure(tools), [tools]);
+  const latestTurn = turns.at(-1);
+  const { prevUi, latestSnap } = useMemo(() => {
+    const prev = streaming ? historyPrevUi : undefined;
     return {
       prevUi: prev,
       latestSnap: prev === undefined ? c?.openUiSnapshot : { ...c?.openUiSnapshot, previousUiProgram: prev },
     };
-  }, [turns, streaming, c?.openUiSnapshot]);
+  }, [historyPrevUi, streaming, c?.openUiSnapshot]);
   const { hosts: approvalHosts, placed } = useMemo(() => {
     if (!c?.approvals || approvalItems.length === 0 || !latestTurn || latestTurn.user) return EMPTY_APPROVAL_STATE;
     const hosts = TR.assignApprovals(TR.stableTools(latestTurn.items, TR.NO_KIDS), approvalItems);
@@ -416,8 +536,12 @@ export function MessagePane(p: MessagePaneProps) {
     }),
     [structure, toolCtx, running, c, p.renderItemHeader, p.renderItemFooter],
   );
-  const latestCtx: LatestCtx = { streaming, prevUi, latestSnap, placed, approvalItems };
+  const latestCtx = useMemo<LatestCtx>(
+    () => ({ streaming, prevUi, latestSnap, placed, approvalItems }),
+    [streaming, prevUi, latestSnap, placed, approvalItems],
+  );
   const tail = p.items.at(-1);
+  const hasContent = p.items.length > 0 || Boolean(p.hasTail);
 
   return (
     <MS.MessageScrollerProvider
@@ -453,7 +577,7 @@ export function MessagePane(p: MessagePaneProps) {
                 <ErrorState error={p.error} onRetry={p.onRetry} />
               </MS.MessageScrollerItem>
             ) : null}
-            {!p.loading && !p.error && p.items.length === 0 && p.welcome && (
+            {!p.loading && !p.error && !hasContent && p.welcome && (
               <MS.MessageScrollerItem messageId="welcome" className="flex flex-1 flex-col">
                 {p.welcome}
               </MS.MessageScrollerItem>
@@ -466,14 +590,15 @@ export function MessagePane(p: MessagePaneProps) {
                   ctx={turnCtx}
                   turn={turn}
                   index={i}
-                  latest={i === turns.length - 1}
+                  latest={i === turns.length - 1 && !p.hasTail}
                   nextIsUser={turns[i + 1]?.user === true}
-                  latestCtx={i === turns.length - 1 ? latestCtx : undefined}
+                  latestCtx={i === turns.length - 1 && !p.hasTail ? latestCtx : undefined}
                 />
               ))}
+            {!p.loading && p.tail}
           </MS.MessageScrollerContent>
         </MS.MessageScrollerViewport>
-        {p.items.length > 0 && (
+        {hasContent && (
           <MS.MessageScrollerButton variant="outline" size="sm" behavior={reduce ? 'instant' : 'smooth'}>
             <ArrowDown className="size-3.5" /> 回到底部
           </MS.MessageScrollerButton>

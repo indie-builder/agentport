@@ -12,7 +12,7 @@ import { accessFilter, authorizeObject, requireUser } from '../../http/access.js
 import { domainAudit } from '../../http/audit.js';
 import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
 import { cursorOption } from '../../http/pagination.js';
-import { isRunCancelRequested } from '../../queue/producer.js';
+import { isRunCancelRequested, publishRunWake } from '../../queue/producer.js';
 import { enforceContentPolicy } from '../security/policy-gate.js';
 
 export const RUN_MISSING = '运行记录不存在，可能已被清理；请刷新运行列表';
@@ -92,6 +92,7 @@ export async function answerRunQuestion(
     }
   }
   const q = (await repo.runs.respondToQuestion(c.db, runId, reqId, body)) ?? fail('NOT_FOUND', QUESTION_MISSING);
+  await publishRunWake(runId);
   const warn = (err: unknown) => c.log.warn({ err, runId, requestId: reqId }, 'question notification mark-read failed');
   await repo.notifications.markBySource(c.db, 'question', sourceId).catch(warn);
   await auditQ(c, 'responded', runId, { requestId: reqId, status: q.status });

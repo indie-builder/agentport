@@ -1,7 +1,7 @@
 import type { OutputRef, TerminalRunStatus } from '@agentport/shared';
 import { create } from 'zustand';
 
-import type { ChatItem } from './chat-state.js';
+import { applyTextDeltas as mergeTextDeltas, type ChatItem, type TextDeltaEvent } from './chat-state.js';
 import { readJsonStorage, readStorage, removeStorage, writeJsonStorage, writeStorage } from './storage.js';
 
 export type RunOutcome = TerminalRunStatus;
@@ -128,9 +128,19 @@ function writeDraft(cid: string | null, input: string, immediate = false): void 
   draftFlushTimer = setTimeout(flushDrafts, DRAFT_FLUSH_MS);
 }
 
+function findActiveToolName(items: readonly ChatItem[]): string | null {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (item?.kind === 'user') break;
+    if (item?.kind === 'tool' && item.result === undefined) return item.name;
+  }
+  return null;
+}
+
 interface ChatWorkspaceState {
   conversationId: string | null;
   items: ChatItem[];
+  activeToolName: string | null;
   input: string;
   phase: ChatPhase;
   lastRun: RunMetrics | null;
@@ -141,6 +151,7 @@ interface ChatWorkspaceState {
   accountEpoch: number;
   setConversationId: (id: string | null) => void;
   setItems: (items: ChatItem[] | ((prev: ChatItem[]) => ChatItem[])) => void;
+  applyTextDeltas: (deltas: readonly TextDeltaEvent[]) => void;
   setInput: (input: string, persist?: boolean) => void;
   clearDraft: (id: string | null, expectedInput: string) => void;
   setPhase: (phase: ChatPhase) => void;
@@ -156,6 +167,7 @@ interface ChatWorkspaceState {
 const initial = {
   conversationId: null,
   items: [] as ChatItem[],
+  activeToolName: null as string | null,
   phase: { kind: 'idle' } as ChatPhase,
   lastRun: null,
   lastRunId: null,
@@ -182,7 +194,18 @@ export const useChatStore = create<ChatWorkspaceState>()((set) => ({
         ...(s.conversationId !== null && s.conversationId !== conversationId ? { pendingAttachments: [] } : {}),
       };
     }),
-  setItems: (items) => set((s) => ({ items: typeof items === 'function' ? items(s.items) : items })),
+  setItems: (items) =>
+    set((s) => {
+      const next = typeof items === 'function' ? items(s.items) : items;
+      if (next === s.items) return s;
+      const activeToolName = findActiveToolName(next);
+      return activeToolName === s.activeToolName ? { items: next } : { items: next, activeToolName };
+    }),
+  applyTextDeltas: (deltas) =>
+    set((s) => {
+      const next = mergeTextDeltas(s.items, deltas);
+      return next === s.items ? s : { items: next };
+    }),
   setInput: (input, persist = true) =>
     set((s) => {
       if (persist) writeDraft(s.conversationId, input);

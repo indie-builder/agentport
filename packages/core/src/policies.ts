@@ -19,17 +19,327 @@ const SECRET_RULES = [
   { pattern: S.SECRET_PATTERNS.bearer, replacement: 'Bearer ***', priority: 0 },
   ...S.SECRET_PATTERNS.providerKeys.map((pattern) => ({ pattern, replacement: '[REDACTED]', priority: 1 })),
 ];
-const EMAIL_RE = /[A-Za-z0-9._%+-]+(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?/g;
+const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const PII_PATTERNS = [/(?<!\d)1[3-9]\d{9}(?!\d)/g, /(?<!\d)\d{17}[\dXx](?!\d)/g, /(?<!\d)\d{16,19}(?!\d)/g];
-const regexCache = new LRUCache<string, RegExp>({ max: 512 });
+const UNSAFE_REGEX = { safe: false as const };
+const regexCache = new LRUCache<string, RegExp | typeof UNSAFE_REGEX>({ max: 512 });
+
+const MAX_REGEX_LENGTH = 1_000;
+const MAX_REGEX_DEPTH = 8;
+const MAX_REGEX_QUANTIFIER_BOUND = 100;
+const MAX_REGEX_UNBOUNDED = 6;
+const [B_DIGIT, B_ALPHA, B_SPACE, B_OTHER, B_ALL] = [1, 2, 4, 8, 15];
+
+type AtomShape = { mask: number; literal?: string };
+
+const charBucket = (ch: string): number => {
+  if (ch >= '0' && ch <= '9') return B_DIGIT;
+  if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_') return B_ALPHA;
+  if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\v') return B_SPACE;
+  return B_OTHER;
+};
+
+const escapeMask = (next: string): number => {
+  if (next === 'd') return B_DIGIT;
+  if (next === 'D') return B_ALPHA | B_SPACE | B_OTHER;
+  if (next === 'w') return B_DIGIT | B_ALPHA;
+  if (next === 'W') return B_SPACE | B_OTHER;
+  if (next === 's') return B_SPACE;
+  if (next === 'S') return B_DIGIT | B_ALPHA | B_OTHER;
+  if (next === 'p' || next === 'P') return B_ALL;
+  if (next === 't' || next === 'r' || next === 'n' || next === 'f' || next === 'v') return B_SPACE;
+  return charBucket(next);
+};
+
+function charClassMask(source: string, start: number, end: number): number {
+  if (source[start + 1] === '^') return B_ALL;
+  let mask = 0;
+  for (let i = start + 1; i < end; i += 1) {
+    const ch = source[i] ?? '';
+    if (ch === '\\' && i + 1 < end) {
+      i += 1;
+      mask |= escapeMask(source[i] ?? '');
+      continue;
+    }
+    if (i + 2 < end && source[i + 1] === '-') {
+      const from = ch.charCodeAt(0);
+      const to = (source[i + 2] ?? '').charCodeAt(0);
+      if (from <= 0x39 && to >= 0x30) mask |= B_DIGIT;
+      if ((from <= 0x5a && to >= 0x41) || (from <= 0x7a && to >= 0x61) || (from <= 0x5f && to >= 0x5f)) mask |= B_ALPHA;
+      if (from <= 0x20 && to >= 0x09) mask |= B_SPACE;
+      mask |= charBucket(ch) | charBucket(source[i + 2] ?? '');
+      i += 2;
+      continue;
+    }
+    mask |= charBucket(ch);
+  }
+  return mask || B_ALL;
+}
+
+const atomsOverlap = (a: AtomShape, b: AtomShape): boolean =>
+  a.literal !== undefined && b.literal !== undefined ? a.literal === b.literal : (a.mask & b.mask) !== 0;
+
+// 静态校验自定义正则复杂度，阻断嵌套量词、歧义交替量词（含 i 标志大小写折叠）、反向引用与相邻重叠无界量词等 ReDoS 模式。
+function isSafeRegexPattern(source: string, caseInsensitive: boolean): boolean {
+  if (!source || source.length > MAX_REGEX_LENGTH) return false;
+  type GroupFrame = {
+    hasQuantifier: boolean;
+    hasAlt: boolean;
+    ambiguousAlt: boolean;
+    altFirsts: Set<string>;
+    curFirst: string | null;
+    atAltStart: boolean;
+    isLookaround: boolean;
+  };
+  const makeFrame = (isLookaround: boolean): GroupFrame => ({
+    hasQuantifier: false,
+    hasAlt: false,
+    ambiguousAlt: false,
+    altFirsts: new Set(),
+    curFirst: null,
+    atAltStart: true,
+    isLookaround,
+  });
+  const normLit = (s: string) => (caseInsensitive ? s.toLowerCase() : s);
+  const stack: GroupFrame[] = [makeFrame(false)];
+  let unboundedCount = 0;
+  const seq = {
+    lastGroup: null as GroupFrame | null,
+    lastAtom: null as AtomShape | null,
+    prevUnbounded: null as AtomShape | null,
+    curUnbounded: null as AtomShape | null,
+    hasAtom: false,
+  };
+
+  const advanceAtom = (atom: AtomShape | null, group: GroupFrame | null = null) => {
+    seq.prevUnbounded = seq.curUnbounded;
+    seq.curUnbounded = null;
+    seq.lastAtom = atom;
+    seq.lastGroup = group;
+    seq.hasAtom = atom !== null;
+  };
+  const resetSequence = () => {
+    seq.prevUnbounded = null;
+    seq.curUnbounded = null;
+    seq.lastAtom = null;
+    seq.lastGroup = null;
+    seq.hasAtom = false;
+  };
+  const recordAltFirst = (frame: GroupFrame, token: string) => {
+    if (!frame.atAltStart) return;
+    frame.atAltStart = false;
+    frame.curFirst = token;
+  };
+  const closeBranch = (frame: GroupFrame) => {
+    const key = frame.atAltStart || frame.curFirst === null ? '*' : frame.curFirst;
+    if (key === '*' || frame.altFirsts.has(key)) frame.ambiguousAlt = true;
+    else frame.altFirsts.add(key);
+    frame.curFirst = null;
+    frame.atAltStart = true;
+  };
+
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i] ?? '';
+    const top = stack.at(-1);
+    if (!top) return false;
+
+    if (ch === '\\') {
+      const next = source[i + 1];
+      if (next === undefined) return false;
+      if ((next >= '1' && next <= '9') || next === 'k') return false;
+      i += 1;
+      if (next === 'b' || next === 'B') {
+        resetSequence();
+        continue;
+      }
+      const isClassEscape = 'dDwWsSpP'.includes(next);
+      let literal: string | undefined;
+      if (next === 'x') i += 2;
+      else if (next === 'u') {
+        if (source[i + 1] === '{') {
+          const end = source.indexOf('}', i + 2);
+          if (end < 0) return false;
+          i = end;
+        } else i += 4;
+      } else if (next === 'p' || next === 'P') {
+        if (source[i + 1] === '{') {
+          const end = source.indexOf('}', i + 2);
+          if (end < 0) return false;
+          i = end;
+        }
+      } else if (next === 'c') i += 1;
+      else if (!isClassEscape) literal = normLit(`\\${next}`);
+      if (i >= source.length) return false;
+      const mask = escapeMask(next);
+      recordAltFirst(top, isClassEscape || literal === undefined ? '*' : literal);
+      advanceAtom(literal !== undefined ? { mask, literal } : { mask });
+      continue;
+    }
+
+    if (ch === '[') {
+      const start = i;
+      i += 1;
+      if (source[i] === '^') i += 1;
+      if (source[i] === ']') i += 1;
+      while (i < source.length && source[i] !== ']') {
+        if (source[i] === '\\') i += 1;
+        i += 1;
+      }
+      if (i >= source.length) return false;
+      recordAltFirst(top, '*');
+      advanceAtom({ mask: charClassMask(source, start, i) });
+      continue;
+    }
+
+    if (ch === '(') {
+      if (stack.length >= MAX_REGEX_DEPTH + 1) return false;
+      let isLookaround = false;
+      if (source[i + 1] === '?') {
+        const c2 = source[i + 2];
+        const c3 = source[i + 3];
+        if (c2 === '=' || c2 === '!') {
+          isLookaround = true;
+          i += 2;
+        } else if (c2 === '<' && (c3 === '=' || c3 === '!')) {
+          isLookaround = true;
+          i += 3;
+        } else if (c2 === ':') {
+          i += 2;
+        } else if (c2 === '<') {
+          const end = source.indexOf('>', i + 3);
+          if (end < 0) return false;
+          i = end;
+        }
+      }
+      stack.push(makeFrame(isLookaround));
+      resetSequence();
+      continue;
+    }
+
+    if (ch === '|') {
+      top.hasAlt = true;
+      closeBranch(top);
+      resetSequence();
+      continue;
+    }
+
+    if (ch === ')') {
+      if (stack.length <= 1) return false;
+      const frame = stack.pop();
+      if (!frame) return false;
+      if (frame.hasAlt) closeBranch(frame);
+      const parent = stack.at(-1);
+      if (!parent) return false;
+      if (frame.hasQuantifier) parent.hasQuantifier = true;
+      recordAltFirst(parent, frame.hasAlt || frame.curFirst === null ? '*' : frame.curFirst);
+      advanceAtom({ mask: B_ALL }, frame);
+      continue;
+    }
+
+    if (ch === '*' || ch === '+' || ch === '?' || ch === '{') {
+      let min = 0;
+      let max = Number.POSITIVE_INFINITY;
+      let isQuantifier = true;
+      if (ch === '+') min = 1;
+      else if (ch === '?') max = 1;
+      else if (ch === '{') {
+        const m = /^\{(\d+)(?:,(\d*))?\}/.exec(source.slice(i));
+        if (!m) {
+          isQuantifier = false;
+        } else {
+          min = Number(m[1]);
+          max = m[2] === undefined ? min : m[2] === '' ? Number.POSITIVE_INFINITY : Number(m[2]);
+          if (min > MAX_REGEX_QUANTIFIER_BOUND || (Number.isFinite(max) && max > MAX_REGEX_QUANTIFIER_BOUND))
+            return false;
+          if (Number.isFinite(max) && max < min) return false;
+          i += m[0].length - 1;
+        }
+      }
+      if (isQuantifier) {
+        if (!seq.hasAtom) return false;
+        if (source[i + 1] === '?') i += 1;
+        const isRepeating = max > 1;
+        const isUnbounded = !Number.isFinite(max);
+        if (isUnbounded) {
+          unboundedCount += 1;
+          if (unboundedCount > MAX_REGEX_UNBOUNDED) return false;
+        }
+        if (
+          seq.lastGroup &&
+          isRepeating &&
+          (seq.lastGroup.hasQuantifier || seq.lastGroup.isLookaround || seq.lastGroup.ambiguousAlt)
+        )
+          return false;
+        if (isRepeating || min !== max) top.hasQuantifier = true;
+        if (
+          isUnbounded &&
+          seq.prevUnbounded !== null &&
+          seq.lastAtom !== null &&
+          atomsOverlap(seq.prevUnbounded, seq.lastAtom)
+        )
+          return false;
+        seq.curUnbounded = isUnbounded ? seq.lastAtom : null;
+        seq.prevUnbounded = null;
+        seq.lastGroup = null;
+        seq.hasAtom = false;
+        continue;
+      }
+    }
+
+    if (ch === '^' || ch === '$') {
+      resetSequence();
+      continue;
+    }
+
+    if (ch === '.') {
+      recordAltFirst(top, '*');
+      advanceAtom({ mask: B_ALL });
+    } else {
+      const lit = normLit(ch);
+      recordAltFirst(top, lit);
+      advanceAtom({ mask: charBucket(ch), literal: lit });
+    }
+  }
+
+  return stack.length === 1;
+}
 
 function cachedRegExp(source: string, flags: string): RegExp {
   const key = `${flags}\0${source}`;
-  const compiled = regexCache.get(key) ?? new RegExp(source, flags);
+  const hit = regexCache.get(key);
+  if (hit instanceof RegExp) {
+    hit.lastIndex = 0;
+    return hit;
+  }
+  const compiled = new RegExp(source, flags);
   regexCache.set(key, compiled);
   compiled.lastIndex = 0;
   return compiled;
 }
+
+function safeCustomRegExp(source: string, flags: string): RegExp | null {
+  const key = `custom\0${flags}\0${source}`;
+  const hit = regexCache.get(key);
+  if (hit !== undefined) {
+    if (!(hit instanceof RegExp)) return null;
+    hit.lastIndex = 0;
+    return hit;
+  }
+  if (!isSafeRegexPattern(source, flags.includes('i'))) {
+    regexCache.set(key, UNSAFE_REGEX);
+    return null;
+  }
+  try {
+    const compiled = new RegExp(source, flags);
+    regexCache.set(key, compiled);
+    compiled.lastIndex = 0;
+    return compiled;
+  } catch {
+    regexCache.set(key, UNSAFE_REGEX);
+    return null;
+  }
+}
+
 function patternSpans(re: RegExp, text: string, replacement = '[REDACTED]', priority = 1): Span[] {
   const compiled = re.flags.includes('g') ? re : cachedRegExp(re.source, `${re.flags}g`);
   compiled.lastIndex = 0;
@@ -41,17 +351,15 @@ function policySpans(p: PolicyRule, text: string): Span[] {
   const flags = p.caseSensitive ? 'g' : 'gi';
   if (p.matchType === 'keyword')
     return p.pattern ? patternSpans(cachedRegExp(S.escapeRegExp(p.pattern), flags), text) : [];
-  if (p.matchType === 'regex') return patternSpans(cachedRegExp(p.pattern, flags), text);
+  if (p.matchType === 'regex') {
+    const re = safeCustomRegExp(p.pattern, flags);
+    return re ? patternSpans(re, text) : [];
+  }
   if (p.matchType === 'secret')
     return SECRET_RULES.flatMap((r) => patternSpans(r.pattern, text, r.replacement, r.priority));
-  EMAIL_RE.lastIndex = 0;
   return [
     ...PII_PATTERNS.flatMap((re) => patternSpans(re, text)),
-    ...[...text.matchAll(EMAIL_RE)].flatMap((m) =>
-      m[1] !== undefined
-        ? [{ start: m.index, end: m.index + m[0].length, replacement: '[REDACTED]', priority: 1 }]
-        : [],
-    ),
+    ...(text.includes('@') ? patternSpans(EMAIL_RE, text) : []),
   ];
 }
 function applySpans(text: string, spans: Span[]): string {

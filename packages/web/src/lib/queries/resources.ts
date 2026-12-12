@@ -1,5 +1,5 @@
 import type * as S from '@agentport/shared';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import { api, ApiError, type EvalSampleCandidate, type EvalTarget } from '../api.js';
@@ -7,6 +7,9 @@ import { type ApiClient, rpc } from '../orpc.js';
 import { toast, toastError, toastSuccess } from '../toast.js';
 import { useDebouncedValue } from '../use-debounced-value.js';
 import * as F from './_factory.js';
+import { runQuery, runsInfiniteQuery } from './preload.js';
+
+export { runQuery };
 
 export type RunQuestionList = F.RunQuestionList;
 
@@ -22,18 +25,11 @@ const RK = {
 };
 export const runQuestionsQueryKey = k('run-questions');
 export const useRuns = (q: RunQuery = {}, enabled = true) =>
-  F.usePage(
-    ['runs', q.agentId ?? null, q.status ?? null, q.trigger ?? null, q.since ?? null, q.limit ?? 50],
-    rpc.runs.list,
-    0,
-    q,
-    {
-      enabled,
-      staleTime: 5_000,
-      refetchInterval: F.pollPages(5_000, F.isActive),
-    },
-  );
-export const runQuery = F.qOpt(RK.detail, rpc.runs.detail, { staleTime: 5_000 });
+  useInfiniteQuery({
+    ...runsInfiniteQuery(q),
+    enabled,
+    refetchInterval: F.pollPages(5_000, F.isActive),
+  });
 export const useRun = (id: string, poll = true) =>
   useQuery({ ...runQuery(id), refetchInterval: F.poll(2_000, (d) => poll && F.isActive(d.run)) });
 export const useRunApprovals = (runId: string | null, active = true) => {

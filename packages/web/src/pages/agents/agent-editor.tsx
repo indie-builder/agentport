@@ -630,7 +630,7 @@ export function AgentEditor(p: {
             id="agent-files-detail"
             agentId={agentId}
             activeFile={search.file}
-            onFileChange={(file) => void navigateSearch({ file })}
+            onFileChange={(file) => navigateSearch({ file })}
             dirty={dirty}
             headerAction={
               full && allow('agents.versions.read') ? (

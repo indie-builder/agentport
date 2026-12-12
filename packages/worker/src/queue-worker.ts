@@ -26,14 +26,32 @@ export function createBullConnection(redisUrl: string) {
   };
 }
 
+// BullMQ 最佳实践：非阻塞 Queue 实例共享同一连接，仅阻塞型 Worker / QueueEvents 保留独立连接。
+const sharedQueueConns = new Map<string, ReturnType<typeof createBullConnection>>();
+
+export function getSharedQueueConnection(redisUrl: string) {
+  let conn = sharedQueueConns.get(redisUrl);
+  if (!conn) {
+    conn = createBullConnection(redisUrl);
+    sharedQueueConns.set(redisUrl, conn);
+  }
+  return conn.connection;
+}
+
+export async function closeSharedQueueConnections(): Promise<void> {
+  const conns = [...sharedQueueConns.values()];
+  sharedQueueConns.clear();
+  await Promise.allSettled(conns.map((c) => c.close()));
+}
+
 export function openQueue<T = unknown>(
   redisUrl: string,
   name: string,
   opts?: { prefix?: string; onError?: (err: Error) => void; logger?: Logger },
 ) {
-  const conn = createBullConnection(redisUrl);
+  const connection = getSharedQueueConnection(redisUrl);
   const queue = new Queue<T>(name, {
-    connection: conn.connection,
+    connection,
     ...(opts?.prefix === undefined ? {} : { prefix: opts.prefix }),
   });
   const log = opts?.logger;
@@ -44,10 +62,9 @@ export function openQueue<T = unknown>(
   );
   return {
     queue,
-    connection: conn.connection,
+    connection,
     close: async () => {
       await queue.close().catch(() => undefined);
-      await conn.close();
     },
   };
 }

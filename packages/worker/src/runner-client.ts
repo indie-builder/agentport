@@ -73,8 +73,14 @@ const unconfirmed = (e: unknown): S.ExecutionSettlement => ({ state: 'unconfirme
 
 let redisUrl = 'redis://localhost:6379';
 let [serviceLogger, publisher, cancelSub]: [Logger?, RedisClient?, RedisClient?] = [];
-const [cancelHandlers, runStreamCounts] = [
+type WakeChannelEntry = {
+  listeners: Set<() => void>;
+  onMsg: (msg: string, ch: string) => void;
+  ready: Promise<void>;
+};
+const [cancelHandlers, wakeHandlers, runStreamCounts] = [
   new Map<string, Set<(msg: string, ch: string) => void>>(),
+  new Map<string, WakeChannelEntry>(),
   new Map<string, number>(),
 ];
 
@@ -103,6 +109,12 @@ function getCancelSub(logger: Logger) {
         };
         void sub.subscribe(ch, fn).then(check).catch(onErr);
       }
+    }
+    const onWakeErr = (err: unknown) => (serviceLogger ?? logger).warn({ err }, 'wake resubscribe failed');
+    for (const [ch, entry] of wakeHandlers) {
+      void sub.subscribe(ch, entry.onMsg).then(() => {
+        for (const fn of entry.listeners) fn();
+      }, onWakeErr);
     }
   };
   return sub;
@@ -162,12 +174,51 @@ export async function closeRunnerClient() {
   const clients = [publisher, cancelSub];
   publisher = cancelSub = undefined;
   cancelHandlers.clear();
+  wakeHandlers.clear();
   runStreamCounts.clear();
   for (const c of clients) {
     if (!c) continue;
     c.onclose = () => undefined;
     c.close();
   }
+}
+
+function openRunWake(runId: string, onWake: () => void, logger: Logger) {
+  const [redis, ch] = [getCancelSub(logger), S.runWakeKey(runId)];
+  let entry = wakeHandlers.get(ch);
+  if (!entry) {
+    const listeners = new Set<() => void>();
+    const onMsg = () => {
+      for (const fn of listeners) fn();
+    };
+    const cur: WakeChannelEntry = { listeners, onMsg, ready: Promise.resolve() };
+    cur.ready = redis.subscribe(ch, onMsg).then(
+      () => undefined,
+      (err) => {
+        if (wakeHandlers.get(ch) === cur) wakeHandlers.delete(ch);
+        logger.warn({ err, runId }, 'run wake subscribe failed');
+      },
+    );
+    wakeHandlers.set(ch, (entry = cur));
+  }
+  entry.listeners.add(onWake);
+  let closed = false;
+  return {
+    ready: entry.ready,
+    close() {
+      if (closed) return;
+      closed = true;
+      const cur = wakeHandlers.get(ch);
+      if (!cur) return;
+      cur.listeners.delete(onWake);
+      if (cur.listeners.size === 0) {
+        wakeHandlers.delete(ch);
+        void Promise.resolve()
+          .then(() => redis.unsubscribe(ch, cur.onMsg))
+          .catch((err) => logger.warn({ err, runId }, 'run wake unsubscribe failed'));
+      }
+    },
+  };
 }
 
 export function openRunCancel(runId: string, logger: Logger, signal?: AbortSignal): RunCancelHandle {
@@ -319,14 +370,16 @@ export async function runInSandbox(input: {
     publish(e, serialized);
   };
   const qFailed = Promise.withResolvers<string>();
+  const subscribeWake = (fn: () => void) => openRunWake(runId, fn, logger);
   const qRt = createQuestionRuntime(
     db,
     run,
     logger,
     (e) => accept(true, e),
     (m) => qFailed.resolve(m),
+    subscribeWake,
   );
-  const iRt = createInstructionRuntime(db, runId, run.channelId !== null, logger);
+  const iRt = createInstructionRuntime(db, runId, run.channelId !== null, logger, subscribeWake);
   const mkOut = (
     status: S.TerminalRunStatus,
     settlement: S.ExecutionSettlement,

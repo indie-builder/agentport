@@ -66,6 +66,23 @@ const fmIssueText = (p: Exclude<FrontmatterResult, { kind: 'ok' }>): string | un
         ? `frontmatter 不是合法 YAML：${p.message}`
         : FM_STATIC_ISSUES[p.kind];
 
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else bytes += 3;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
 export function parseMarkdownFrontmatter(
   content: string,
   label: string,
@@ -74,7 +91,7 @@ export function parseMarkdownFrontmatter(
 ): { fields: Map<string, unknown>; body: string } {
   const maxBytes = options?.maxBytes ?? MARKDOWN_FILE_MAX_BYTES;
   const text = stripBom(content);
-  if (new TextEncoder().encode(text).byteLength > maxBytes) invalidInput(`${label} 超过 ${maxBytes} 字节上限`, path);
+  if (utf8ByteLength(text) > maxBytes) invalidInput(`${label} 超过 ${maxBytes} 字节上限`, path);
   const parsed = parseYamlFrontmatter(text, true);
   if (parsed.kind === 'toJsError') throw parsed.error;
   if (parsed.kind !== 'ok') {

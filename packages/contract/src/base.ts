@@ -137,7 +137,7 @@ type StripDefault<T> = T extends z.ZodDefault<infer Inner> ? Inner : T;
 export const stripDefaults = <T extends z.ZodRawShape>(schema: z.ZodObject<T>) =>
   obj(
     Object.fromEntries(
-      Object.entries(schema.shape).map(([k, v]) => [k, v instanceof z.ZodDefault ? v.removeDefault() : v]),
+      Object.entries(schema.shape).map(([k, v]) => [k, v instanceof z.ZodDefault ? v.unwrap() : v]),
     ) as { [K in keyof T]: StripDefault<T[K]> },
   );
 

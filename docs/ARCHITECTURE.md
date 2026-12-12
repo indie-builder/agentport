@@ -50,7 +50,7 @@
 2. **原生任务清单（`TodoWrite`）**：按运行配置启用，快照随 SSE 与消息持久化，停止/失败不改写步骤状态。
 3. **会话成果**：沙盒写 `/mnt/outputs`（`session-sandboxes/<convId>/outputs`），停稳后 `captureOutputDraft` 发布不可变快照到 `conversation-outputs/<convId>/runs/<runId>/`；支持预览（Markdown/源码/PNG·JPEG·GIF·WebP/PDF，HTML·SVG 仅源码）、下载、版本切换、基于旧版修改与固定版本公开分享 `/s/<shareId>#<token>`（`output_shares` 校验 token + 未撤销 + sha256）。
 4. **澄清提问与附件**：`AskUserQuestion` 走 `canUseTool` 挂起同一次调用（`dontAsk` 拒绝）；随消息上传的文本/图片/PDF 持久化于 `conversation-inputs/<convId>/` 并只读挂 `/mnt/inputs`（合计 ≤10 MiB）。
-5. **频道、通知与外部集成**：频道支持多人与多专家 `@` 唤醒（`channel_wakes` 幂等键）、消息追加 seq 流与强制 `proposal_only` 只读记忆；全局通知/待办按 `businessId` 隔离；定时任务走 BullMQ Job Scheduler（队列积压 >100 跳过）；外部集成提供受限 API token（`atk_`）、`/api/v1/*` 闭环端点、统一 `WebhookEvent` 信封（`object: "event"`、`apiVersion`）、`Agentport-Signature` 多密钥轮换签名、实时事件流 `GET /api/integrations/events/stream` 与 `@agentport/sdk` / `@agentport/cli`。
+5. **频道、通知与外部集成**：频道支持多人与多专家 `@` 唤醒（`channel_wakes` 幂等键）、消息追加 seq 流与强制 `proposal_only` 只读记忆；全局通知/待办按 `businessId` 隔离；定时任务走 BullMQ Job Scheduler（队列积压 >100 跳过）；外部集成提供受限 API token（`atk_`）、`/api/v1/*` 闭环端点、统一 `WebhookEvent` 信封（`object: "event"`、`apiVersion`）、`Agentport-Signature` 多密钥轮换签名、实时事件流 `GET /api/v1/events/stream` 与 `@agentport/sdk` / `@agentport/cli`。
 6. **发布与发现**：专家发布冻结不可变定义快照，支持回滚、收藏、标签、归档与软删除恢复；统一搜索 `GET /api/search` 按资源类型独立过滤权限。
 
 ## 4. 三类 MCP 与 Wren 数据语义层

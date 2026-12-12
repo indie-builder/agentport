@@ -316,8 +316,22 @@ export function AppShell() {
     [isDetailRoute],
   );
 
+  const prevPathname = useRef<string | null>(null);
+  const [routeAnnouncement, setRouteAnnouncement] = useState('');
+
   useEffect(() => {
-    document.getElementById('main-content')?.focus();
+    if (prevPathname.current !== null && prevPathname.current !== pathname) {
+      setRouteAnnouncement(`已切换到${pageTitle}`);
+    }
+    prevPathname.current = pathname;
+  }, [pathname, pageTitle]);
+
+  useEffect(() => {
+    const main = document.getElementById('main-content');
+    if (!main) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== main && main.contains(active)) return;
+    main.focus();
   }, [pathname]);
   useEffect(() => {
     if (sidebarMode !== 'rail' && restoreToggleFocus.current) {
@@ -669,6 +683,9 @@ export function AppShell() {
       <a href="#main-content" className="skip-link">
         跳到主要内容
       </a>
+      <div aria-live="polite" aria-atomic="true" role="status" className="sr-only">
+        {routeAnnouncement}
+      </div>
       <div className={railSlotCls}>{renderSidebar(false)}</div>
       <Sh.Sheet side="left" open={mobileOpen} onOpenChange={setMobileOpen}>
         <Sh.SheetContent

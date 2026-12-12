@@ -75,6 +75,7 @@ type PickerSpec = {
   emptyTitle?: string | undefined;
   emptyDesc?: string | undefined;
   emptyLink?: EmptyLink | undefined;
+  onActivate?: (() => void) | undefined;
   extra?: ReactNode;
   after?: ReactNode;
 };
@@ -121,7 +122,13 @@ function BindingPicker({ spec: s, disabled }: { spec: PickerSpec; disabled: bool
           )}
           {s.options.length > 0 && (
             <>
-              <Cmb.Combobox disabled={disabled} multiple value={s.value} onValueChange={s.onChange}>
+              <Cmb.Combobox
+                disabled={disabled}
+                multiple
+                value={s.value}
+                onValueChange={s.onChange}
+                onOpenChange={(open) => open && s.onActivate?.()}
+              >
                 <Cmb.ComboboxChips aria-label={s.chipsLabel ?? `已选${noun}`} data-disabled={disabled} ref={setAnchor}>
                   {s.value.flatMap((id) => {
                     const o = byId.get(id);
@@ -279,6 +286,10 @@ export function AgentConfigSection(p: {
   canManageBindings: boolean;
 }) {
   const { section, full, isSubAgent, control, set, configDisabled: cDis, bindingsDisabled: bDis } = p;
+  const [behaviorPreviewOpen, setBehaviorPreviewOpen] = useState(false);
+  const [activatedPickers, setActivatedPickers] = useState<ReadonlySet<string>>(() => new Set());
+  const activatePicker = (key: string) =>
+    setActivatedPickers((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
   const me = useQuery(Q.meQuery);
   const perm = (id: PermissionId) => can(me.data, id);
   const perms = {
@@ -289,21 +300,32 @@ export function AgentConfigSection(p: {
     pl: perm('plugins.read'),
     rt: perm('runtime_environments.read'),
   };
-  const options = Q.useAgentOptions(p.canManageBindings);
+  const needCap = section === 'capability';
+  const needPreview = section === 'behavior' && behaviorPreviewOpen;
+  const needCapOrPreview = needCap || needPreview;
+  const needLimitsRuntime = section === 'limits' && !isSubAgent;
+  const needServers = needCapOrPreview && perms.srv;
+  const needKb = needCapOrPreview && perms.kb;
+  const needDd = needCapOrPreview && perms.dd;
+  const needSkills = needCapOrPreview && perms.sk;
+  const needPlugins = needCap && !isSubAgent && perms.pl;
+  const needRuntimeEnvs = needLimitsRuntime && perms.rt;
+  const needOptions =
+    p.canManageBindings &&
+    ((needCap && (!perms.srv || !perms.kb || !perms.dd || !perms.sk || (!isSubAgent && !perms.pl))) ||
+      (needPreview && (!perms.srv || !perms.kb || !perms.dd || !perms.sk)) ||
+      (needLimitsRuntime && !perms.rt));
+
+  const options = Q.useAgentOptions(needOptions);
   const [servers, knowledgeBases, dataDomains, skills, plugins, agents, runtimeEnvs] = [
-    Q.useServers(perms.srv),
-    Q.useKnowledgeBases(perms.kb),
-    Q.useDataDomains(perms.dd),
-    Q.useSkills({ enabled: perms.sk }),
-    Q.usePlugins({ enabled: perms.pl }),
+    Q.useServers(needServers),
+    Q.useKnowledgeBases(needKb),
+    Q.useDataDomains(needDd),
+    Q.useSkills({ status: 'published', enabled: needSkills }),
+    Q.usePlugins({ enabled: needPlugins }),
     Q.useExperts(),
-    Q.useRuntimeEnvironments(perms.rt),
+    Q.useRuntimeEnvironments(needRuntimeEnvs),
   ];
-  Q.useDrainPages(skills);
-  Q.useDrainPages(plugins);
-  Q.useDrainPages(servers);
-  Q.useDrainPages(dataDomains);
-  Q.useDrainPages(runtimeEnvs);
 
   const [roleVal, serverIds, skillIds, subAgentIds, pluginBindings, allowedToolsDraft, disallowedTools, runtimeEnvVal] =
     useWatch({
@@ -319,7 +341,9 @@ export function AgentConfigSection(p: {
         'runtimeEnvironmentId',
       ],
     });
-  const subDetails = useQueries({ queries: subAgentIds.map((id) => Q.agentDetailQuery(id, true)) });
+  const subDetails = useQueries({
+    queries: needCapOrPreview && !isSubAgent ? subAgentIds.map((id) => Q.agentDetailQuery(id, true)) : [],
+  });
   const cat = Sh.buildCatalog({
     can: perms,
     options: options.data,
@@ -335,6 +359,33 @@ export function AgentConfigSection(p: {
   });
 
   const idSet = new Set(serverIds);
+  const drain = Sh.configDrainFlags({
+    needCap,
+    needCapOrPreview,
+    isSubAgent,
+    perms,
+    need: { srv: needServers, dd: needDd, sk: needSkills, pl: needPlugins, rt: needRuntimeEnvs },
+    activated: activatedPickers,
+    serverIds,
+    skillIds,
+    subAgentIds,
+    pluginIds: pluginBindings.map((b) => b.pluginId),
+    servers: servers.data,
+    kbs: knowledgeBases.data,
+    dds: dataDomains.data,
+    skills: skills.data,
+    plugins: plugins.data,
+    options: options.data,
+    agents: agents.data,
+    subDetails,
+    cat,
+  });
+  Q.useDrainPages(skills, drain.skills);
+  Q.useDrainPages(plugins, drain.plugins);
+  Q.useDrainPages(servers, drain.servers);
+  Q.useDrainPages(dataDomains, drain.dataDomains);
+  Q.useDrainPages(runtimeEnvs, drain.runtimeEnvs);
+
   const previewServers = [
     ...(perms.srv ? (servers.data ?? []).filter((s) => idSet.has(s.id)).map(previewServerEntry) : []),
     ...cat.kbOpts.filter((o) => idSet.has(o.id)).map((o) => previewVirtualServer(`kb-${o.hint}`, o.id)),
@@ -347,7 +398,7 @@ export function AgentConfigSection(p: {
     (s) => idSet.has(s.id) && s.kind !== 'knowledge' && s.kind !== 'data_domain',
   );
   const generatedIds = plainBound.filter((s) => s.kind === 'generated').map((s) => s.id);
-  const toolQueries = useQueries({ queries: generatedIds.map((id) => Q.toolsQuery(id)) });
+  const toolQueries = useQueries({ queries: needCap ? generatedIds.map((id) => Q.toolsQuery(id)) : [] });
 
   const ff = (
     name: FieldPath<Sh.AgentDraft>,
@@ -446,7 +497,7 @@ export function AgentConfigSection(p: {
           placeholder="描述角色、边界与工作方式"
           disabled={cDis}
         />
-        <DraftPreview title="CLAUDE.md 草稿" view="claude" {...previewProps} />
+        <DraftPreview title="CLAUDE.md 草稿" view="claude" onOpenChange={setBehaviorPreviewOpen} {...previewProps} />
       </Section>
     );
   }
@@ -529,7 +580,16 @@ export function AgentConfigSection(p: {
       opts: PickerOption[],
       bind: { value: string[]; onChange: (n: string[]) => void },
       extra?: Partial<PickerSpec>,
-    ): PickerSpec => ({ key, icon, title, state, options: opts, ...bind, ...extra });
+    ): PickerSpec => ({
+      key,
+      icon,
+      title,
+      state,
+      options: opts,
+      onActivate: () => activatePicker(key),
+      ...bind,
+      ...extra,
+    });
     const subOpts = (agents.data ?? [])
       .filter((a) => a.id !== full.id && (a.parentId === null || a.parentId === full.id))
       .map((a) => ({ id: a.id, label: a.name, hint: a.slug }));

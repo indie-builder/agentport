@@ -10,6 +10,7 @@ import { RUN_NOT_FOUND_MESSAGE } from '../../http/errors.js';
 import { routerFor } from '../../http/orpc.js';
 import { requireCursorPage } from '../../http/pagination.js';
 import { readWorkspaceOutput } from '../../lib/outputs.js';
+import { publishApprovalWake } from '../../queue/producer.js';
 import { toApi as toApiSkill } from '../skills/api.js';
 import { answerRunQuestion, authorizeRun, authorizeRunFeedback, RUN_MISSING, runListOpts } from './access.js';
 import { recheckRunApproval } from './approval-policy.js';
@@ -25,6 +26,7 @@ async function decide(c: Ctx, id: string, aprId: string, dec: 'approve' | 'deny'
   if (res.kind === 'not_found') notFound('approval');
   if (res.kind === 'conflict') fail('CONFLICT', '工具审批已失效、被拒绝或运行已结束，请刷新后重试');
   const { serverId, toolName, approvedAt, deniedAt } = res.approval;
+  await publishApprovalWake(aprId);
   const warn = (err: unknown) =>
     c.log.warn({ err, runId: id, approvalId: aprId }, 'approval notification mark-read failed');
   await repo.notifications.markBySource(c.db, 'approval', `approval:${id}:${aprId}`).catch(warn);

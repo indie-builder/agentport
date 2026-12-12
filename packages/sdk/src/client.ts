@@ -4,11 +4,12 @@ import {
   type CursorPage,
   type ErrorCode,
   type ExternalAgent,
-  externalRunAcceptedSchema,
+  type ExternalRunAccepted,
   type ExternalRunCancelResult,
-  externalRunInputSchema,
+  type ExternalRunInput,
   type ExternalRunInstructionResult,
   type ExternalRunStatus,
+  isTerminalRunStatus,
   liveWebhookEventSchema,
   parseDispositionFilename,
   parseRetryAfterMs,
@@ -22,8 +23,19 @@ import {
 import { parseSseStream, type SseEvent } from './sse.js';
 import { parseWebhookSignatureHeader, signWebhookPayload, verifyWebhookSignature } from './webhook.js';
 
-export type ExternalRunInput = typeof externalRunInputSchema._input;
-export type ExternalRunAccepted = typeof externalRunAcceptedSchema._output;
+export type { ExternalRunAccepted, ExternalRunInput };
+export type DownloadedOutputStream = {
+  stream: ReadableStream<Uint8Array>;
+  contentType: string;
+  filename: string | null;
+  contentLength: number | null;
+};
+export type RunWaitOptions = RequestOptions & {
+  expand?: readonly ('messages' | 'outputs')[] | undefined;
+  timeoutMs?: number | undefined;
+  pollIntervalMs?: number | undefined;
+  onEvent?: ((item: { id?: string | undefined; event: ChatEvent }) => void) | undefined;
+};
 export type AgentportErrorOptions = Omit<Problem, 'code' | 'requestId'> & {
   code: ErrorCode | (string & {});
   requestId: string | null;
@@ -136,7 +148,7 @@ export class AgentportClient {
     list: (query?: PageQueryOptions, opts?: RequestOptions) =>
       this.json<CursorPage<ExternalAgent>>('GET', `/api/v1/agents${queryStr(query)}`, opts),
     listAutoPaging: (query?: PageQueryOptions, opts?: RequestOptions) =>
-      this.autoPage((cursor) => this.agents.list({ ...query, cursor }, opts)),
+      this.autoPage((cursor) => this.agents.list({ ...query, cursor }, opts), query?.cursor),
   };
 
   readonly runs = {
@@ -157,7 +169,7 @@ export class AgentportClient {
     list: (query?: RunListQueryOptions, opts?: RequestOptions) =>
       this.json<CursorPage<ExternalRunStatus>>('GET', `/api/v1/runs${queryStr(query)}`, opts),
     listAutoPaging: (query?: RunListQueryOptions, opts?: RequestOptions) =>
-      this.autoPage((cursor) => this.runs.list({ ...query, cursor }, opts)),
+      this.autoPage((cursor) => this.runs.list({ ...query, cursor }, opts), query?.cursor),
     get: (id: string, opts?: RequestOptions & { expand?: readonly ('messages' | 'outputs')[] | undefined }) =>
       this.json<ExternalRunStatus>('GET', `${runPath(id)}${queryStr({ expand: csvOpt(opts?.expand) })}`, opts),
     cancel: (id: string, opts?: RequestOptions) =>
@@ -194,17 +206,79 @@ export class AgentportClient {
         filename: parseDispositionFilename(res.headers.get('content-disposition')),
       };
     },
+    downloadOutputStream: async (id: string, path: string, opts?: RequestOptions): Promise<DownloadedOutputStream> => {
+      const res = await this.request('GET', `${runPath(id, '/outputs/download')}${queryStr({ path })}`, {
+        accept: '*/*',
+        signal: opts?.signal,
+        applyTimeout: false,
+      });
+      if (!res.body) throw new Error('Output download response did not include a readable body');
+      const rawLength = res.headers.get('content-length');
+      const parsedLength = rawLength !== null && /^\d+$/.test(rawLength) ? Number(rawLength) : null;
+      return {
+        stream: res.body as ReadableStream<Uint8Array>,
+        contentType: res.headers.get('content-type') ?? 'application/octet-stream',
+        filename: parseDispositionFilename(res.headers.get('content-disposition')),
+        contentLength: parsedLength !== null && Number.isSafeInteger(parsedLength) ? parsedLength : null,
+      };
+    },
+    wait: async (id: string, opts?: RunWaitOptions): Promise<ExternalRunStatus> => {
+      const timeout =
+        opts?.timeoutMs !== undefined && opts.timeoutMs > 0 ? AbortSignal.timeout(opts.timeoutMs) : undefined;
+      const signal = opts?.signal && timeout ? AbortSignal.any([opts.signal, timeout]) : (opts?.signal ?? timeout);
+      const pollIntervalMs = Math.max(100, opts?.pollIntervalMs ?? 1_000);
+      const load = () => this.runs.get(id, { expand: opts?.expand, signal });
+      let run = await load();
+      if (isTerminalRunStatus(run.status)) return run;
+      let callbackErr: { value: unknown } | undefined;
+      try {
+        for await (const item of this.runs.streamEvents(id, { signal })) {
+          try {
+            opts?.onEvent?.(item);
+          } catch (err) {
+            callbackErr = { value: err };
+            throw err;
+          }
+        }
+      } catch (err) {
+        if (callbackErr !== undefined) throw callbackErr.value;
+        if (signal?.aborted) throw err;
+        if (err instanceof AgentportError && !isRetryable(err.status, err.code)) throw err;
+      }
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError');
+      }
+      run = await load();
+      while (!isTerminalRunStatus(run.status)) {
+        await sleepAborted(pollIntervalMs, signal);
+        run = await load();
+      }
+      return run;
+    },
   };
 
   readonly events = {
     stream: (
-      opts?: RequestOptions & { events?: readonly WebhookEventType[] | undefined; maxReconnects?: number | undefined },
-    ) =>
-      this.streamSse(
-        `/api/integrations/events/stream${queryStr({ events: csvOpt(opts?.events) })}`,
+      opts?: RequestOptions & {
+        events?: readonly WebhookEventType[] | undefined;
+        lastEventId?: string | undefined;
+        maxReconnects?: number | undefined;
+      },
+    ) => {
+      let lastEventId = opts?.lastEventId;
+      return this.streamSse(
+        `/api/v1/events/stream${queryStr({ events: csvOpt(opts?.events) })}`,
         liveWebhookEventSchema,
-        { ...opts, map: (ev) => ev },
-      ),
+        {
+          ...opts,
+          headers: () => (lastEventId ? { 'last-event-id': lastEventId } : undefined),
+          onSse: (sse) => {
+            if (sse.id !== undefined) lastEventId = sse.id;
+          },
+          map: (ev) => ev,
+        },
+      );
+    },
   };
 
   constructor(options: AgentportClientOptions) {
@@ -219,8 +293,11 @@ export class AgentportClient {
     this.timeoutMs = options.timeoutMs ?? 30_000;
   }
 
-  private async *autoPage<T>(fetchPage: (cursor: string | undefined) => Promise<CursorPage<T>>): AsyncGenerator<T> {
-    let cursor: string | undefined;
+  private async *autoPage<T>(
+    fetchPage: (cursor: string | undefined) => Promise<CursorPage<T>>,
+    initialCursor: string | undefined,
+  ): AsyncGenerator<T> {
+    let cursor = initialCursor;
     for (;;) {
       const page = await fetchPage(cursor);
       yield* page.items;
@@ -283,7 +360,9 @@ export class AgentportClient {
     },
   ): AsyncGenerator<R> {
     const maxReconnects = Math.max(0, cfg.maxReconnects ?? 5);
-    for (let reconnect = 0; ; reconnect += 1) {
+    let serverRetryMs: number | undefined;
+    let reconnect = 0;
+    for (;;) {
       if (cfg.signal?.aborted) return;
       let received = 0;
       try {
@@ -295,11 +374,17 @@ export class AgentportClient {
           maxRetries: this.maxRetries,
         });
         if (!res.body) throw new Error('SSE response did not include a readable body');
-        for await (const sse of parseSseStream(res.body)) {
+        for await (const sse of parseSseStream(res.body, {
+          onRetry: (ms) => {
+            serverRetryMs = Math.min(60_000, ms);
+          },
+        })) {
+          if (sse.retry !== undefined) serverRetryMs = Math.min(60_000, sse.retry);
           cfg.onSse?.(sse);
           const parsed = parseJsonSchema(sse.data, schema);
           if (!parsed) continue;
           received += 1;
+          reconnect = 0;
           yield cfg.map(parsed, sse);
           if (cfg.isTerminal?.(parsed)) return;
         }
@@ -310,8 +395,10 @@ export class AgentportClient {
         if (reconnect >= maxReconnects) throw err;
       }
       if (cfg.signal?.aborted || reconnect >= maxReconnects) return;
+      const delayMs = retryDelayMs(reconnect, serverRetryMs);
+      reconnect += 1;
       try {
-        await sleepAborted(retryDelayMs(reconnect), cfg.signal);
+        await sleepAborted(delayMs, cfg.signal);
       } catch (err) {
         if (cfg.signal?.aborted || isAbort(err)) return;
         throw err;

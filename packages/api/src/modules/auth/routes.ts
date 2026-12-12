@@ -9,22 +9,11 @@ import { ACCOUNT_DISABLED_MESSAGE, SERVICE_UNAVAILABLE_MESSAGE } from '../../htt
 import { access } from '../../http/middleware.js';
 import { requireTrustedOrigin } from '../../http/origin.js';
 import { invalidateSessionCache } from './better-auth.js';
-import { forwardSetCookie, normalizeSession } from './session.js';
+import { forwardSetCookie, normalizeAuthUser, normalizeSession } from './session.js';
 
 type AuthAud = { actor: string; actorKind?: 'anonymous' | 'user'; status: 'ok' | 'denied'; input?: unknown };
 const audAuth = (c: Ctx, action: string, o: AuthAud) =>
   repo.audit.writeAudit(c.db, c.log, { ...o, action, requestId: c.requestId });
-async function sessFromRes(c: Ctx, h: Headers) {
-  const cookie = h
-    .getSetCookie()
-    .map((x) => x.split(';')[0])
-    .filter(Boolean)
-    .join('; ');
-  if (!cookie) return null;
-  return normalizeSession(
-    await c.auth.api.getSession({ headers: new Headers({ cookie }), query: { disableRefresh: true } }),
-  );
-}
 
 export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<void>): void {
   const [loginA, logoutA] = [
@@ -52,16 +41,12 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
         await c.req.json().catch((cause) => fail('INVALID_INPUT', '请求体不是合法 JSON', { cause })),
       );
       await bootstrap();
-      const signIn = () =>
-        ctx.auth.api.signInUsername({ body: { username, password }, headers: ctx.request.headers, asResponse: true });
-      let res = await signIn();
-      let sess = res.ok ? await sessFromRes(ctx, res.headers) : null;
+      const res = await ctx.auth.api.signInUsername({
+        body: { username, password },
+        headers: ctx.request.headers,
+        asResponse: true,
+      });
       const h = { usernameHash: sha256Hex(username) };
-      if (res.ok && !sess) {
-        ctx.log.warn(h, 'login session missing after sign-in, retrying once');
-        res = await signIn();
-        if (res.ok) sess = await sessFromRes(ctx, res.headers);
-      }
       const denied: AuthAud = { actor: 'anonymous', actorKind: 'anonymous', status: 'denied', input: { username } };
       if (!res.ok) {
         ctx.log.warn(h, 'login failed');
@@ -69,15 +54,19 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
         if (res.status >= 400 && res.status < 500) fail('UNAUTHORIZED', '用户名或密码错误');
         fail('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { retryable: true });
       }
-      if (!sess) fail('INTERNAL_ERROR', 'better-auth sign-in did not persist a session');
-      if (sess.user.disabled) {
-        await repo.access.revokeAuthUserSessions(ctx.db, sess.user.id);
-        invalidateSessionCache({ userId: sess.user.id, businessId: sess.user.businessId });
+      const payload = (await res.json().catch(() => null)) as { user?: unknown } | null;
+      const user = normalizeAuthUser(payload?.user);
+      if (!user || res.headers.getSetCookie().length === 0) {
+        fail('INTERNAL_ERROR', 'better-auth sign-in did not persist a session');
+      }
+      if (user.disabled) {
+        await repo.access.revokeAuthUserSessions(ctx.db, user.id);
+        invalidateSessionCache({ userId: user.id, businessId: user.businessId });
         await audAuth(ctx, 'auth.login.failed', denied);
         fail('UNAUTHORIZED', ACCOUNT_DISABLED_MESSAGE);
       }
       forwardSetCookie(res.headers, ctx);
-      await audAuth(ctx, 'auth.login.succeeded', { actor: sess.user.businessId, status: 'ok' });
+      await audAuth(ctx, 'auth.login.succeeded', { actor: user.businessId, status: 'ok' });
       return c.json({ ok: true });
     },
   );
@@ -86,12 +75,10 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
     const ctx = c.get('context');
     requireTrustedOrigin(ctx);
     const { headers } = ctx.request;
-    const sess = normalizeSession(await ctx.auth.api.getSession({ headers }));
+    const sess = normalizeSession(await ctx.auth.api.getSession({ headers, query: { disableRefresh: true } }));
     const res = await ctx.auth.api.signOut({ headers, asResponse: true });
     if (!res.ok) fail('SERVICE_UNAVAILABLE', SERVICE_UNAVAILABLE_MESSAGE, { retryable: true });
-    invalidateSessionCache({ sessionId: sess?.session.id });
-    if (await ctx.auth.api.getSession({ headers, query: { disableCookieCache: true } }))
-      fail('INTERNAL_ERROR', 'better-auth session revocation failed');
+    if (sess) invalidateSessionCache({ sessionId: sess.session.id });
     forwardSetCookie(res.headers, ctx);
     await audAuth(ctx, 'auth.logout', {
       actor: sess?.user.businessId ?? 'anonymous',

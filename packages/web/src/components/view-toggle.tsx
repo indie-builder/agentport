@@ -18,7 +18,7 @@ export function SegmentedToggle<T extends string>({
   label: string;
   value: T;
   options: readonly { value: T; label: string; icon?: LucideIcon }[];
-  onChange: (value: T) => void;
+  onChange: (value: T) => unknown;
 }) {
   const [opt, commit] = useOptimisticValue(value);
   return (
@@ -40,6 +40,6 @@ export function SegmentedToggle<T extends string>({
   );
 }
 
-export const ViewToggle = ({ value, onChange }: { value: ListView; onChange: (value: ListView) => void }) => (
+export const ViewToggle = ({ value, onChange }: { value: ListView; onChange: (value: ListView) => unknown }) => (
   <SegmentedToggle label="切换视图" value={value} options={VIEWS} onChange={onChange} />
 );

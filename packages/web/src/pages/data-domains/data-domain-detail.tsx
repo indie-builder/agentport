@@ -79,7 +79,8 @@ function DataDomainDetailInner({ dataDomainId }: { dataDomainId: string }) {
     can(me, 'servers.read'),
   ];
   const servers = Q.useServers(canServers);
-  Q.useDrainPages(servers);
+  const matchedServer = servers.data?.find((s) => s.kind === 'data_domain' && s.config.dataDomainId === dataDomainId);
+  Q.useDrainPages(servers, canServers && !matchedServer);
   const backTo = search.backTo ?? '/data-domains';
   const [editing, setEditing] = useState(false);
   const [confirm, setConfirm] = useState<{
@@ -137,9 +138,7 @@ function DataDomainDetailInner({ dataDomainId }: { dataDomainId: string }) {
   }
 
   const current = domain.data;
-  const connectorName =
-    servers.data?.find((s) => s.kind === 'data_domain' && s.config.dataDomainId === current.id)?.name ??
-    `dd-${current.slug}`;
+  const connectorName = matchedServer?.name ?? `dd-${current.slug}`;
   const interacting =
     importPending || generateMdl.isPending || publish.isPending || remove.isPending || rebuildVersion.isPending;
   const defaultWorkbenchVersionId =

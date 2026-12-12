@@ -1,6 +1,5 @@
 import { fail } from '@agentport/core';
 import { repo } from '@agentport/db';
-import { z } from 'zod';
 
 import { principalOf } from '../../http/access.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
@@ -9,14 +8,44 @@ import { invalidateSessionCache } from './better-auth.js';
 
 export { principalOf };
 
-const s = z.string();
-const disabled = z.boolean().optional().default(false);
-const userS = z.object({ id: s, name: s, username: s.nullish(), businessId: s, disabled });
-const sessS = z.object({ session: z.object({ id: s }), user: userS });
-export const normalizeSession = (v: unknown) => {
-  const r = sessS.safeParse(v);
-  return r.success ? r.data : null;
+type NormalizedAuthUser = {
+  id: string;
+  name: string;
+  username?: string | null | undefined;
+  businessId: string;
+  disabled: boolean;
 };
+
+export function normalizeAuthUser(v: unknown): NormalizedAuthUser | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const u = v as { id?: unknown; name?: unknown; username?: unknown; businessId?: unknown; disabled?: unknown };
+  if (
+    typeof u.id !== 'string' ||
+    typeof u.name !== 'string' ||
+    typeof u.businessId !== 'string' ||
+    (u.username !== undefined && u.username !== null && typeof u.username !== 'string') ||
+    (u.disabled !== undefined && typeof u.disabled !== 'boolean')
+  ) {
+    return null;
+  }
+  return {
+    id: u.id,
+    name: u.name,
+    username: u.username,
+    businessId: u.businessId,
+    disabled: u.disabled ?? false,
+  };
+}
+
+export function normalizeSession(v: unknown): { session: { id: string }; user: NormalizedAuthUser } | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const { session, user } = v as { session?: unknown; user?: unknown };
+  if (typeof session !== 'object' || session === null) return null;
+  const sid = (session as { id?: unknown }).id;
+  if (typeof sid !== 'string') return null;
+  const normalizedUser = normalizeAuthUser(user);
+  return normalizedUser ? { session: { id: sid }, user: normalizedUser } : null;
+}
 export const forwardSetCookie = (headers: Headers, ctx: Ctx) => {
   for (const c of headers.getSetCookie()) ctx.responseHeaders.append('set-cookie', c);
 };

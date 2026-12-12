@@ -21,17 +21,15 @@ const agMb = scopeA('/agents/{id}/members/{businessId}', 'agents.members.manage'
   p: obj({ id: ne, businessId: S.businessIdSchema }),
 });
 const ruleB = B.pick(S.ruleInputSchema, 'content globs').extend({
-  content: S.ruleInputSchema.shape.content.removeDefault(),
+  content: S.ruleInputSchema.shape.content.unwrap(),
 });
-const agentPatch = B.stripDefaults(S.agentInputSchema)
-  .partial()
-  .extend({
-    model: B.oId,
-    runtimeEnvironmentId: B.nId.optional(),
-    effort: S.agentInputSchema.shape.effort.nullable().optional(),
-    expectedUpdatedAt: S.expectedUpdatedAtSchema,
-  })
-  .strict();
+const agentPatch = z.strictObject({
+  ...B.stripDefaults(S.agentInputSchema).partial().shape,
+  model: B.oId,
+  runtimeEnvironmentId: B.nId.optional(),
+  effort: S.agentInputSchema.shape.effort.nullable().optional(),
+  expectedUpdatedAt: S.expectedUpdatedAtSchema,
+});
 const writeOut = z.discriminatedUnion('kind', [
   obj({ kind: z.literal('detail'), agent: agS }),
   obj({ kind: z.literal('summary'), agent: agSum }),
@@ -60,7 +58,7 @@ export const agentsContract = {
   favorite: agId('PUT /favorite', 'use', favObj, { b: favObj }),
   archive: agId('POST /archive', 'delete', agSum),
   restore: agId('POST /restore', 'delete', agSum),
-  create: ag('POST:201', 'create', agS, { b: S.agentInputSchema.strict(), e: E_RC }),
+  create: ag('POST:201', 'create', agS, { b: z.strictObject(S.agentInputSchema.shape), e: E_RC }),
   duplicate: agId('POST:201 /duplicate', 'clone', agS, { b: S.agentDuplicateInputSchema, e: E_RC }),
   importFile: ag('POST:201 /import-file', 'import', obj({ agent: agS, warnings: B.strArr }), {
     b: obj({ agentMd: str.max(S.MARKDOWN_FILE_MAX_CODE_POINTS) }),
@@ -118,7 +116,7 @@ export const agentsContract = {
   members: agId('GET /members', 'members.manage', obj({ ownerBusinessId: str, members: arr(S.agentMemberSchema) })),
   setMember: agMb('PUT', S.agentMemberSchema, { b: S.agentMemberInputSchema }),
   deleteMember: agMb('DELETE', voidOut),
-  transfer: agId('POST /transfer', 'transfer', agS, { b: obj({ ownerBusinessId: S.businessIdSchema }).strict() }),
+  transfer: agId('POST /transfer', 'transfer', agS, { b: z.strictObject({ ownerBusinessId: S.businessIdSchema }) }),
   identities: ep(
     'GET /identities',
     'auth',
@@ -210,7 +208,7 @@ export const pluginsContract = {
 };
 
 const memVer = pageOf(S.memoryChangeSchema);
-const polObj = obj({ policy: S.memoryPolicySchema }).strict();
+const polObj = z.strictObject({ policy: S.memoryPolicySchema });
 const PMR = 'personal_memory.read';
 const PMW = 'personal_memory.write';
 export const memoryContract = {

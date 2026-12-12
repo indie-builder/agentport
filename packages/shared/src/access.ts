@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { offsetQuerySchema } from './base.js';
-import { arr, du, E, en, type Inf, L, obj, T, TS } from './z.js';
+import { arr, du, E, en, type Inf, L, sobj, T, TS } from './z.js';
 
 export function isValidBusinessId(value: string): boolean {
   const len = Array.from(value).length;
@@ -158,12 +158,12 @@ export function validateGrants(grants: readonly PermissionGrant[]): string | nul
 }
 
 export const permissionIdSchema = en(PERMISSION_IDS);
-const permissionGrantSchema = obj({ permissionId: permissionIdSchema, scope: accessScopeSchema })
-  .strict()
-  .superRefine((g, ctx) => {
+const permissionGrantSchema = sobj({ permissionId: permissionIdSchema, scope: accessScopeSchema }).superRefine(
+  (g, ctx) => {
     if (!(permById.get(g.permissionId)?.scopes ?? []).includes(g.scope))
       ctx.addIssue({ code: 'custom', message: `${g.permissionId} 不支持范围 ${g.scope}` });
-  });
+  },
+);
 const permissionGrantsSchema = arr(permissionGrantSchema).superRefine((grants, ctx) => {
   const msg = validateGrants(grants);
   if (msg) ctx.addIssue({ code: 'custom', message: msg });
@@ -210,10 +210,11 @@ export const accountCreateSchema = TS('roleIds:neao,restore:bo', {
   name: accountNameSchema,
   password: passwordSchema,
 });
-export const accountUpdateSchema = obj({ username: usernameSchema.optional(), name: accountNameSchema.optional() })
-  .strict()
-  .refine((v) => v.username !== undefined || v.name !== undefined, { message: '至少修改一项' });
-export const accountPasswordSchema = obj({ password: passwordSchema }).strict();
+export const accountUpdateSchema = sobj({
+  username: usernameSchema.optional(),
+  name: accountNameSchema.optional(),
+}).refine((v) => v.username !== undefined || v.name !== undefined, { message: '至少修改一项' });
+export const accountPasswordSchema = sobj({ password: passwordSchema });
 export const accountRolesSchema = TS('roleIds:nea');
 export const accountStatusSchema = E('active,disabled');
 export const accountSchema = T('businessId,username,name,createdAt:iso,status:e:active|disabled', {
@@ -227,9 +228,10 @@ export const agentMemberInputSchema = TS('canUse:b,canMaintain:b').refine((v) =>
   message: '至少授予使用或维护权限',
 });
 export const listQuerySchema = offsetQuerySchema().extend({ q: z.string().max(128).optional() });
-export const updatePersonalProfileInputSchema = obj({ name: accountNameSchema })
-  .strict()
-  .refine((v) => v.name.trim().length > 0, { message: '姓名不能只包含空白字符', path: ['name'] });
+export const updatePersonalProfileInputSchema = sobj({ name: accountNameSchema }).refine(
+  (v) => v.name.trim().length > 0,
+  { message: '姓名不能只包含空白字符', path: ['name'] },
+);
 export const personalProfileSchema = T('businessId,username,name');
 export const authMeSchema = du('authenticated', [
   T('authenticated:lb:false'),

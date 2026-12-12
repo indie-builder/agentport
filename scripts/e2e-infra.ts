@@ -4,12 +4,28 @@ import { createDb, isPgCode } from '@agentport/db';
 import { RedisClient } from 'bun';
 import { migrate } from 'drizzle-orm/bun-sql/migrator';
 
-const REDIS_IMAGE = 'redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2';
+const COMPOSE_PATH = Bun.fileURLToPath(new URL('../docker-compose.yml', import.meta.url));
 const MIGRATIONS_DIR = Bun.fileURLToPath(new URL('../packages/db/migrations', import.meta.url));
 const randHex = () => crypto.randomUUID().replaceAll('-', '').slice(0, 16);
 const firstLine = (s: string) => s.trim().split('\n')[0] ?? '';
 const dbUrl = (base: string, name: string) => Object.assign(new URL(base), { pathname: `/${name}` }).toString();
 let cachedHash: Promise<string> | undefined;
+let cachedRedisImage: Promise<string> | undefined;
+
+const redisImage = () =>
+  (cachedRedisImage ??= Bun.file(COMPOSE_PATH)
+    .text()
+    .then((raw) => {
+      const doc = Bun.YAML.parse(raw) as { services?: { redis?: { image?: unknown } } } | null;
+      const image = doc?.services?.redis?.image;
+      if (typeof image !== 'string' || !image.trim())
+        throw new Error('e2e infra: missing services.redis.image in docker-compose.yml');
+      return image.trim();
+    })
+    .catch((e: unknown) => {
+      cachedRedisImage = undefined;
+      throw e;
+    }));
 
 export interface IsolatedRedis {
   readonly name: string;
@@ -68,9 +84,10 @@ async function waitForRedis(port: number) {
 }
 
 export async function startRedisContainer(redisDb = 9): Promise<IsolatedRedis | null> {
+  const image = await redisImage();
   const name = `backend_test_redis_${randHex()}`;
   const args = `run -d --name ${name} --label agentport.test.ephemeral=1 --pull=never -p 127.0.0.1::6379`.split(' ');
-  const res = await docker([...args, REDIS_IMAGE, 'redis-server', '--save', '', '--appendonly', 'no']);
+  const res = await docker([...args, image, 'redis-server', '--save', '', '--appendonly', 'no']);
   if (res.code !== 0) {
     const err = firstLine(res.stderr) || `exit ${res.code}`;
     if (

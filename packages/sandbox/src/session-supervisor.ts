@@ -106,9 +106,16 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
     let turnStartP: Promise<void> = startP.promise;
     let [startError, outputError] = [undefined as string | undefined, undefined as string | undefined];
 
-    const send = async (v: unknown) => {
-      await proc.stdin.write(`${JSON.stringify(v)}\n`);
-      await proc.stdin.flush();
+    let sendChain: Promise<void> = Promise.resolve();
+    const send = (v: unknown): Promise<void> => {
+      const payload = `${JSON.stringify(v)}\n`;
+      const run = async () => {
+        await proc.stdin.write(payload);
+        await proc.stdin.flush();
+      };
+      const next = sendChain.then(run, run);
+      sendChain = next.catch(() => undefined);
+      return next;
     };
     const term = () => quietly(() => proc.kill('SIGTERM'));
     const cancelProc = () => ((cancelling = true), term());
@@ -198,7 +205,7 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
       },
       canReuseFor(next: StartInput) {
         const alive = !exited && proc.exitCode === null && proc.signalCode === null && !cancelling && !outputError;
-        const sameSess = !next.task.resumeSessionId || !sessionId || next.task.resumeSessionId === sessionId;
+        const sameSess = sessionId !== undefined && next.task.resumeSessionId === sessionId;
         const sameKey = persistentKey !== undefined && next.task.persistentKey === persistentKey;
         return alive && !turnActive && sameKey && sameSess && envEquals(baseEnv, next.env);
       },
@@ -209,8 +216,14 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
         const turnP = Promise.withResolvers<void>();
         turnStartP = turnP.promise;
         try {
-          const { prompt, userMessageUuid } = next.task;
-          await send({ type: 'next_turn', runId: next.runId, prompt, userMessageUuid } satisfies S.RunnerNextTurn);
+          const { prompt, userMessageUuid, dynamicMcpServers } = next.task;
+          await send({
+            type: 'next_turn',
+            runId: next.runId,
+            prompt,
+            userMessageUuid,
+            ...(dynamicMcpServers ? { dynamicMcpServers } : {}),
+          } satisfies S.RunnerNextTurn);
           if (exited || cancelling) {
             turnActive = false;
             return false;

@@ -6,9 +6,15 @@
 .ego
 .impeccable
 .migration
+.cache
 .tmp
+tmp
+.visual
+.loopx
 .github
 docs
+formal
+infra
 tests
 backups
 .e2e

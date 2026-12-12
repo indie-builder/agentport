@@ -236,7 +236,7 @@ const srvPatch = B.stripDefaults(S.stdioServerSchema)
     kind: editKind,
     url: S.httpServerSchema.shape.url,
     baseUrl: S.generatedServerSchema.shape.baseUrl,
-    headers: S.httpServerSchema.shape.headers.removeDefault(),
+    headers: S.httpServerSchema.shape.headers.unwrap(),
   })
   .partial()
   .extend({ expectedUpdatedAt: S.expectedUpdatedAtSchema });
@@ -269,7 +269,7 @@ export const serversContract = {
   delete: svId('DELETE', 'delete', voidOut),
   impact: svId('GET /impact', 'delete', srvImpactOut),
   test: svId('POST /test', 'test', S.serverTestResultSchema, {
-    b: obj({ runtimeEnvironmentId: B.nId.optional() }).strict().nullish(),
+    b: z.strictObject({ runtimeEnvironmentId: B.nId.optional() }).nullish(),
     rl: 20,
   }),
   tools: {

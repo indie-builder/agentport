@@ -6,14 +6,14 @@ import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
 import { getAgentRelation, getAuthUserForPrincipal, getUserAccess, ownerScopeWhere } from './access.js';
-import { getAgentsByIds, getAgentVersion, getBoundServersByAgentIds } from './agents.js';
+import { getAgentVersion, getBoundServersByAgentIds } from './agents.js';
 import * as C from './crud.js';
 import { markBySource } from './ops.js';
 import { consumeInstructionPolicyApproval } from './runs-policy.js';
 import { enqueueWebhookEvent } from './security.js';
 
 const { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, or, sql } = D;
-const { agentRuns: ar, agentServers: asv, agents: ag, approvalRequests: apr, channelWakes: cw } = S;
+const { agentRuns: ar, agentServers: asv, agents: ag, agentVersions: av, approvalRequests: apr, channelWakes: cw } = S;
 const { conversations: cv, messages: msg, runFeedback: rf, runInstructions: ri, runQuestions: rq, servers: sv } = S;
 
 const arCrud = C.entityCrud(ar);
@@ -159,7 +159,10 @@ export async function getRunServerSnapshot(
   const runColsSnap = C.pickCols(ar, 'agentId', 'agentVersion', 'definitionSnapshot', 'startedAt', 'serverIds');
   const [run] = await db.select(runColsSnap).from(ar).where(eq(ar.id, runId)).limit(1);
   if (!run) return null;
-  const ver = run.agentVersion !== null ? await getAgentVersion(db, run.agentId, run.agentVersion) : null;
+  const ver =
+    run.definitionSnapshot === null && run.agentVersion !== null
+      ? await getAgentVersion(db, run.agentId, run.agentVersion)
+      : null;
   if (run.definitionSnapshot === null && run.agentVersion !== null && !ver?.definition)
     fail('FORBIDDEN', '主智能体发布版本不存在，无法确认工具定义');
   const def = run.definitionSnapshot ?? ver?.definition ?? null;
@@ -169,22 +172,41 @@ export async function getRunServerSnapshot(
     : await db.select(agCols).from(ag).where(eq(ag.parentId, run.agentId)).orderBy(asc(ag.id));
   const rawRefs = def ? def.resources.subAgents : (liveRefs ?? []);
   const subIds = rawRefs.map((c) => c.id);
-  const liveRows = liveRefs ?? (subIds.length ? await getAgentsByIds(db, subIds) : []);
+  const versionPairs = rawRefs.flatMap((r) =>
+    r.publishedVersion !== null ? [[r.id, r.publishedVersion] as const] : [],
+  );
+  const [liveRows, versionRows] = await Promise.all([
+    liveRefs !== null
+      ? Promise.resolve(liveRefs)
+      : subIds.length
+        ? db.select({ id: ag.id, enabled: ag.enabled }).from(ag).where(inArray(ag.id, subIds))
+        : Promise.resolve([]),
+    versionPairs.length
+      ? db
+          .select({ agentId: av.agentId, version: av.version, definition: av.definition })
+          .from(av)
+          .where(or(...versionPairs.map(([agentId, version]) => and(eq(av.agentId, agentId), eq(av.version, version)))))
+      : Promise.resolve([]),
+  ]);
   const liveMap = new Map(liveRows.map((c) => [c.id, c.enabled]));
+  const versionMap = new Map(versionRows.map((v) => [`${v.agentId}:${v.version}`, v.definition]));
   const children: { agentId: string; definition: SH.AgentDefinition | null }[] = [];
   let failReason: string | null = null;
   for (const ref of rawRefs) {
     const pv = ref.publishedVersion;
-    const cVer = pv === null ? null : await getAgentVersion(db, ref.id, pv);
+    const cDef = pv === null ? null : (versionMap.get(`${ref.id}:${pv}`) ?? null);
     const pubAt = 'publishedAt' in ref ? ref.publishedAt : null;
     if (liveMap.get(ref.id) !== true) failReason ??= '子专家已停用或移除，无法确认工具定义';
     else if (def !== null && pv === null) failReason ??= '子专家未固定发布版本，无法确认工具定义';
-    else if (pv !== null && !cVer?.definition) failReason ??= '子专家发布版本不存在，无法确认工具定义';
+    else if (pv !== null && !cDef) failReason ??= '子专家发布版本不存在，无法确认工具定义';
     else if (def === null && pv !== null && (!run.startedAt || !pubAt || pubAt > run.startedAt))
       failReason ??= '子专家在运行开始后重新发布，无法确认工具定义';
-    else children.push({ agentId: ref.id, definition: cVer?.definition ?? null });
+    else children.push({ agentId: ref.id, definition: cDef });
   }
-  const liveIds = [run.agentId, ...children.filter((c) => c.definition === null).map((c) => c.agentId)];
+  const liveIds = [
+    ...(def === null ? [run.agentId] : []),
+    ...children.filter((c) => c.definition === null).map((c) => c.agentId),
+  ];
   const live = liveIds.length ? await getBoundServersByAgentIds(db, liveIds) : null;
   const of = (aid: string, d: SH.AgentDefinition | null): SH.AgentDefinitionServer[] =>
     d ? d.resources.servers : (live?.get(aid) ?? []).map((r) => ({ ...r, updatedAt: r.updatedAt.toISOString() }));

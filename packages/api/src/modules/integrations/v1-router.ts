@@ -10,6 +10,7 @@ import { readIdempotencyKey } from '../../http/idempotency.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
 import { collectPages, cursorOption, invalidCursor, mapPage, requireCursorPage } from '../../http/pagination.js';
 import { listWorkspaceOutputs } from '../../lib/outputs.js';
+import { publishRunWake } from '../../queue/producer.js';
 import { checkPromptPolicy } from '../runs/access.js';
 import { cancelAgentRun } from '../runs/enqueue.js';
 import { authApiToken, authorizeExternalRun, submitExternalRun } from './auth.js';
@@ -42,27 +43,17 @@ export const v1Router = os.router({
       if (q.cursor !== undefined && (!anchor?.[1] || anchor[0] !== 'name' || anchor.some((p) => p.includes('\0'))))
         return invalidCursor();
       const access = accessFilter(c, 'agents.read');
-      if (tok.allowedAgentIds === null) {
-        const cur = anchor ? { cursor: anchor[1], cursorSort: anchor[0] } : {};
-        return requireCursorPage(
-          await repo.agents.listAgents(c.db, { access, enabled: true, sort: 'name', limit: q.limit, ...cur }),
-        );
-      }
-      const allowed = new Set(tok.allowedAgentIds);
-      const all = allowed.size
-        ? (await repo.agents.listAgents(c.db, access, undefined, { enabled: true, sort: 'name' })).filter((a) =>
-            allowed.has(a.id),
-          )
-        : [];
-      let start = 0;
-      if (anchor?.[1] !== undefined) {
-        const idx = all.findIndex((a) => a.id === anchor[1]);
-        if (idx === -1) return invalidCursor();
-        start = idx + 1;
-      }
-      const items = all.slice(start, start + q.limit);
-      const last = start + q.limit < all.length ? items.at(-1) : undefined;
-      return { items, nextCursor: last ? S.encodeCursor(['name', last.id]) : null };
+      const cur = anchor ? { cursor: anchor[1], cursorSort: anchor[0] } : {};
+      return requireCursorPage(
+        await repo.agents.listAgents(c.db, {
+          access,
+          enabled: true,
+          sort: 'name',
+          limit: q.limit,
+          allowedAgentIds: tok.allowedAgentIds,
+          ...cur,
+        }),
+      );
     }),
   },
   runs: {
@@ -143,6 +134,7 @@ export const v1Router = os.router({
       const ins = { runId: run.id, body: policy.payload, createdBy: tok.ownerBusinessId, fallbackDestination };
       const apr = policy.approvalId !== null ? { consumePolicyApprovalId: policy.approvalId } : {};
       const created = requireFound(await repo.runs.createExternalRunInstruction(c.db, { ...ins, ...apr }), 'run');
+      await publishRunWake(run.id);
       await auditIntegration(c, 'run.instruction_added', run.id, { instructionId: created.id, tokenId: tok.id });
       return created;
     }),

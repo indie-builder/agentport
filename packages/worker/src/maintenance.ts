@@ -6,7 +6,7 @@ import { Queue } from 'bullmq';
 import { eq } from 'drizzle-orm';
 
 import { createWorkerLogger, loadConfig } from './config.js';
-import { createBullConnection, startRedisWorker, withQueue } from './queue-worker.js';
+import { getSharedQueueConnection, startRedisWorker, withQueue } from './queue-worker.js';
 
 const [DAY_MS, OPS_ALERT_MS] = [86_400_000, 300_000];
 type Retention = { runDays: number; messageDays: number; agentVersions: number };
@@ -20,9 +20,9 @@ async function runOpsAlerts({ db, logger: log, redisUrl }: { db: Database; logge
     : 0;
   let qCounts: Array<{ name: string; failed: number; waiting: number; oldestWaitingMs: number | null }> = [];
   if (st.queueFailed.enabled || st.queueWaiting.enabled || slo.enabled) {
-    const conn = createBullConnection(redisUrl);
+    const connection = getSharedQueueConnection(redisUrl);
     const queues = S.QUEUE_REGISTRY.map(({ name }) => {
-      const q = new Queue(name, { connection: conn.connection });
+      const q = new Queue(name, { connection });
       q.on('error', (err) => logEvent(log, 'queue error', { queue: name }, 'error', { err }));
       return q;
     });
@@ -45,7 +45,7 @@ async function runOpsAlerts({ db, logger: log, redisUrl }: { db: Database; logge
     } catch (err) {
       log.error({ err }, 'ops alert queue counts failed');
     } finally {
-      await Promise.all(queues.map((q) => q.close())).finally(() => conn.close());
+      await Promise.allSettled(queues.map((q) => q.close()));
     }
   }
 
