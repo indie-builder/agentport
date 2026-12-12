@@ -23,11 +23,16 @@ jobs:
       - uses: docker/build-push-action@v7.4.0
         with:
           context: .
+          target: runtime
           push: true
           tags: ghcr.io/${{ github.repository }}/api:${{ github.ref_name }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
       - uses: docker/build-push-action@v7.4.0
         with:
           context: .
           target: sandbox
           push: true
           tags: ghcr.io/${{ github.repository }}/sandbox:${{ github.ref_name }}
+          cache-from: type=gha,scope=sandbox
+          cache-to: type=gha,mode=max,scope=sandbox

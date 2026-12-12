@@ -17,7 +17,7 @@ COPY packages/web/package.json packages/web/
 COPY packages/worker/package.json packages/worker/
 
 FROM manifests AS deps
-RUN bun install --frozen-lockfile
+RUN --mount=type=cache,id=bun-cache,target=/root/.bun/install/cache bun install --frozen-lockfile
 
 FROM deps AS source
 COPY tsconfig.base.json tsconfig.json ./
@@ -27,11 +27,15 @@ COPY packages ./packages
 FROM source AS build
 RUN bun run build
 
-FROM source AS build-sandbox
-RUN bun run --filter @agentport/sandbox build
+FROM bun AS build-sandbox
+WORKDIR /repo
+COPY scripts/emit-backend-dist.ts scripts/check-dist-fresh.ts ./scripts/
+COPY packages/shared ./packages/shared
+COPY packages/sandbox ./packages/sandbox
+RUN bun scripts/emit-backend-dist.ts --packages=shared,sandbox
 
 FROM manifests AS production-deps
-RUN bun install --production --frozen-lockfile --filter @agentport/api --filter @agentport/worker
+RUN --mount=type=cache,id=bun-cache,target=/root/.bun/install/cache bun install --production --frozen-lockfile --filter @agentport/api --filter @agentport/worker
 
 FROM production-deps AS production-app
 COPY --from=build /repo/packages/api/dist packages/api/dist
@@ -44,7 +48,7 @@ COPY --from=build /repo/packages/shared/dist packages/shared/dist
 COPY --from=build /repo/packages/worker/dist packages/worker/dist
 
 FROM manifests AS production-sandbox
-RUN bun install --production --frozen-lockfile --filter @agentport/sandbox
+RUN --mount=type=cache,id=bun-cache,target=/root/.bun/install/cache bun install --production --frozen-lockfile --filter @agentport/sandbox
 COPY --from=build-sandbox /repo/packages/sandbox/dist packages/sandbox/dist
 COPY --from=build-sandbox /repo/packages/shared/dist packages/shared/dist
 
