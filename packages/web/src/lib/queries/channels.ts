@@ -1,22 +1,21 @@
 import type * as S from '@agentport/shared';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type { z } from 'zod';
 
 import { mergeChannelMessages } from '../channel-state.js';
 import { type ApiClient, rpc } from '../orpc.js';
 import * as F from './_factory.js';
+import {
+  CHANNEL_MESSAGES_PAGE_SIZE,
+  channelApprovalsQuery,
+  channelDetailQuery,
+  channelKeys,
+  channelMessagesQuery,
+  channelRunsQuery,
+} from './preload.js';
 
-export const CHANNEL_MESSAGES_PAGE_SIZE = 200;
-export const channelKeys = {
-  all: ['channels'] as const,
-  detail: F.k('channel'),
-  messages: F.k('channel-messages'),
-  runs: F.k('channel-runs'),
-  approvals: F.k('channel-approvals'),
-  runQuestions: (c: string, r: string) => ['channel-run-questions', c, r] as const,
-  runOutputs: (c: string, r: string | null) => ['channel-run-outputs', c, r] as const,
-};
+export { CHANNEL_MESSAGES_PAGE_SIZE, channelKeys };
 
 type RunOutputContent = Awaited<ReturnType<ApiClient['channels']['runOutputContent']>>;
 const ch = rpc.channels;
@@ -26,35 +25,13 @@ const outPath = (id: string, r: string, p: string | null, kind: 'content' | 'dow
   `/channels/${id}/runs/${enc(r)}/outputs/${kind}?path=${enc(p ?? '')}`;
 
 export const useChannels = F.flatQ(channelKeys.all, ch.list, undefined, F.ST0);
-export const useChannel = F.idQ(channelKeys.detail, ch.detail, F.ST0);
+export const useChannel = (id: string) => useQuery(channelDetailQuery(id));
 export const useChannelMessages = (id: string) => {
   const c = useQueryClient();
-  const key = channelKeys.messages(id);
-  const query = { before: Number.MAX_SAFE_INTEGER, limit: CHANNEL_MESSAGES_PAGE_SIZE };
-  return F.useQ(
-    key,
-    async ({ signal }) =>
-      mergeChannelMessages(
-        c.getQueryData<S.ChannelMessage[]>(key) ?? [],
-        await ch.messages({ params: { id }, query }, F.sig(signal)),
-      ),
-    F.ST0,
-  );
+  return useQuery(channelMessagesQuery(id, c));
 };
-export const useChannelRuns = (id: string) =>
-  F.useQ(
-    channelKeys.runs(id),
-    async ({ signal }) => (await ch.activeRuns({ params: { id }, query: { status: 'active' } }, F.sig(signal))).items,
-    {
-      refetchInterval: 15_000,
-    },
-  );
-export const useChannelApprovals = (id: string) =>
-  F.useQ(
-    channelKeys.approvals(id),
-    async ({ signal }) => (await ch.approvals({ params: { id } }, F.sig(signal))).items,
-    { refetchInterval: 15_000 },
-  );
+export const useChannelRuns = (id: string) => useQuery({ ...channelRunsQuery(id), refetchInterval: 15_000 });
+export const useChannelApprovals = (id: string) => useQuery({ ...channelApprovalsQuery(id), refetchInterval: 15_000 });
 export const useCreateChannel = F.bodyM(ch.create, [channelKeys.all]);
 export const useUpdateChannel = F.sBodyM(ch.update, chInv);
 export const useAddChannelMember = F.sBodyM(ch.addMember, chInv);

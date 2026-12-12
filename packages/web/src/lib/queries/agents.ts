@@ -1,9 +1,12 @@
 import type * as S from '@agentport/shared';
-import { type QueryClient, useQuery } from '@tanstack/react-query';
+import { type QueryClient, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 
 import type { AgentSummary } from '../api.js';
 import { type ApiClient, rpc } from '../orpc.js';
 import * as F from './_factory.js';
+import { agentDetailQuery, agentsBrowseInfiniteQuery, agentsQuery, agentTagsQuery } from './preload.js';
+
+export { agentDetailQuery, agentsQuery };
 
 export const AGENTS_QUERY_KEY = F.AGENTS_QUERY_KEY;
 const k = F.k;
@@ -32,9 +35,6 @@ const a = rpc.agents;
 const m = rpc.memory;
 const mr = rpc.memoryReviews;
 
-export const agentsQuery = F.qO(AK.all, ({ signal }) => a.reference({}, F.sig(signal)));
-export const agentDetailQuery = (id: string, enabled = true) =>
-  F.qO(AK.detail(id), ({ signal }) => a.get({ params: { id } }, F.sig(signal)), { enabled, staleTime: 0 });
 export const agentStatsQuery = (id: string, days: number) =>
   F.qO(['agent-stats', id, days], () => rpc.ops.agentStats({ params: { id }, query: { days } }), F.M1);
 
@@ -42,11 +42,12 @@ export const useAgentOptions = F.sQ(F.AGENT_OPTIONS_QUERY_KEY, () => a.options({
 export const useAgents = () => useQuery({ ...agentsQuery, select: (p) => p.items });
 export const useAgentsTruncated = () => useQuery({ ...agentsQuery, select: (p) => p.truncated });
 export const useAgentsBrowse = (filters: Omit<Parameters<AG['list']>[0]['query'], 'cursor' | 'limit'>) =>
-  F.usePage([...AK.browse, filters], a.list, 0, filters, {
+  useInfiniteQuery({
+    ...agentsBrowseInfiniteQuery(filters),
     select: ({ pages }) => pages.flatMap(({ items }) => items.filter((x) => !x.isDefault)),
   });
 export const useExperts = () => useQuery({ ...agentsQuery, select: (p) => p.items.filter((x) => !x.isDefault) });
-export const useAgentTags = F.sQ(AK.tags, () => a.tags({}));
+export const useAgentTags = (enabled = true) => useQuery({ ...agentTagsQuery, enabled });
 export const useSetAgentFavorite = F.asIdBodyM(
   'id',
   a.favorite,

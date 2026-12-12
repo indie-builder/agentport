@@ -16,7 +16,6 @@ import { type ComponentProps, memo, type ReactNode, useEffect, useState } from '
 
 import { can } from '../../../lib/access.js';
 import { type ApprovalRequest, errorMessage } from '../../../lib/api.js';
-import type { ChatItem } from '../../../lib/chat-state.js';
 import type { ActiveChatPhase, LiveChatPhase, RunMetrics, RunOutcome } from '../../../lib/chat-store.js';
 import { cn } from '../../../lib/cn.js';
 import * as F from '../../../lib/format.js';
@@ -340,16 +339,12 @@ export function RunFooter({
   );
 }
 
-export function runStatusText(phase: LiveChatPhase, items: ChatItem[]): string {
+export function runStatusText(phase: LiveChatPhase, activeToolName: string | null): string {
   if (phase.kind === 'submitting') return '任务已提交，正在准备';
   if (phase.kind === 'connecting') return phase.attempt <= 1 ? '正在连接…' : '连接已中断，正在重连';
   if (phase.kind === 'recovering') return '正在读取已保存结果…';
   if (phase.kind === 'detached') return '连接已中断 · 运行状态未知';
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    const item = items[i];
-    if (item?.kind === 'user') break;
-    if (item?.kind === 'tool' && item.result === undefined)
-      return item.name === 'AskUserQuestion' ? '等待你的回答' : `正在调用 ${item.name}`;
-  }
+  if (activeToolName !== null)
+    return activeToolName === 'AskUserQuestion' ? '等待你的回答' : `正在调用 ${activeToolName}`;
   return '等待回复';
 }

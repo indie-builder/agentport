@@ -1,11 +1,22 @@
 import type * as S from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 
-import { type Account, api, ApiError, type AuditQuery } from '../api.js';
+import { type Account, ApiError, type AuditQuery } from '../api.js';
 import { rpc } from '../orpc.js';
 import { toastError } from '../toast.js';
 import * as F from './_factory.js';
+import {
+  attentionQuery,
+  healthLiveQuery,
+  healthMetricsQuery,
+  healthReadyQuery,
+  observabilitySnapshotQuery,
+  overviewQuery,
+  overviewTimeseriesQuery,
+} from './preload.js';
 import { ME_QUERY_KEY, meQuery } from './session.js';
+
+export { healthLiveQuery, healthMetricsQuery, healthReadyQuery };
 
 // --- Audit, Search & Overview ---
 export const OVERVIEW_QUERY_KEY = F.OVERVIEW_QUERY_KEY;
@@ -20,13 +31,10 @@ export const searchQuery = (q: string, limit: number) => {
     ...S15,
   });
 };
-export const useAttention = F.sQ(['attention'], () => rpc.ops.attention(), { refetchInterval: 15_000 });
-export const useOverview = F.sQ(OVERVIEW_QUERY_KEY, () => rpc.overview.snapshot({ query: {} }), S15);
+export const useAttention = (enabled = true) => useQuery({ ...attentionQuery, enabled, refetchInterval: 15_000 });
+export const useOverview = (enabled = true) => useQuery({ ...overviewQuery, enabled });
 export const useOverviewTimeseries = (days = 7, enabled = true) =>
-  F.useQ([...OVERVIEW_QUERY_KEY, 'timeseries', days], () => rpc.overview.timeseries({ query: { days } }), {
-    enabled,
-    ...S15,
-  });
+  useQuery({ ...overviewTimeseriesQuery(days), enabled });
 
 // --- Auth, Accounts & Roles ---
 type AccountsQuery = { q: string; status?: Account['status']; roleId?: string; limit: number; offset: number };
@@ -156,8 +164,7 @@ export const useRemoveWebhookEndpoint = F.idM(wh.remove, [WH]);
 
 const obsAll = ['observability'] as const;
 const obsSlo = ['observability', 'slo'] as const;
-export const useObservabilitySnapshot = (w: number) =>
-  F.useQ(['observability', 'snapshot', w], () => rpc.observability.snapshot({ query: { windowMinutes: w } }), S15);
+export const useObservabilitySnapshot = (w: number) => useQuery(observabilitySnapshotQuery(w));
 export const useSloSettings = F.sQ(obsSlo, () => rpc.observability.slo.get(), F.ST0);
 export const useUpdateSloSettings = F.bodyM(rpc.observability.slo.update, (c, s) => {
   c.setQueryData(obsSlo, s);
@@ -198,18 +205,6 @@ export const useMarkAllNotificationsRead = F.mut(() => notif.markAllRead({}), [n
 export const opsKeys = { schedules: ['schedules'] as const };
 const RET = ['retention'] as const;
 const scRuns = (id: string) => ['schedules', id, 'runs'] as const;
-const H10 = { refetchInterval: 10_000, staleTime: 0 } as const;
-export const healthMetricsQuery = F.qO(
-  ['health-metrics'],
-  async () => {
-    const data = await api.healthMetrics();
-    if (!data) throw new Error('指标端点不可达或返回非 200');
-    return data;
-  },
-  { refetchInterval: 30_000, staleTime: 0 },
-);
-export const healthLiveQuery = F.qO(['health-live'], api.healthLive, H10);
-export const healthReadyQuery = F.qO(['health-ready'], api.healthReady, H10);
 const sc = rpc.ops.schedules;
 const scSet = { settled: [opsKeys.schedules] } as const;
 export const useSchedules = () => F.usePage(opsKeys.schedules, sc.list, 50);

@@ -1,11 +1,25 @@
-import { channelEventSchema, type ChannelMessage, type ChatEvent, type TerminalRunStatus } from '@agentport/shared';
-import { useQueryClient } from '@tanstack/react-query';
+import {
+  channelEventSchema,
+  type ChannelListItem,
+  type ChannelMessage,
+  type ChatEvent,
+  type CursorPage,
+  type TerminalRunStatus,
+} from '@agentport/shared';
+import { type InfiniteData, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 
+import type { ChannelApproval } from './api.js';
 import { mergeChannelMessages } from './channel-state.js';
 import { type ChannelRunStream, useChannelStreamStore } from './channel-stream-store.js';
 import { applyEvent, applyTextDeltas } from './chat-state.js';
-import { channelKeys, type useChannelMessages, type useChannelRuns } from './queries.js';
+import {
+  channelKeys,
+  type RunQuestionList,
+  type useChannelMessages,
+  type useChannelRuns,
+  withRunQuestion,
+} from './queries.js';
 import { openChatRunStream, openSse, type SseHandle } from './sse-stream.js';
 
 const EMPTY_MESSAGES: ChannelMessage[] = [];
@@ -31,10 +45,27 @@ export function useChannelStream(
   const terminalRunsRef = useRef(new Set<string>());
   const setStreams = useChannelStreamStore.getState().setStreams;
 
-  const refreshChannel = useCallback(() => {
+  const refreshRuns = useCallback(() => {
     void client.invalidateQueries({ queryKey: channelKeys.runs(channelId) });
+  }, [channelId, client]);
+
+  const refreshApprovals = useCallback(() => {
     void client.invalidateQueries({ queryKey: channelKeys.approvals(channelId) });
   }, [channelId, client]);
+
+  const refreshChannel = useCallback(() => {
+    refreshRuns();
+    refreshApprovals();
+  }, [refreshRuns, refreshApprovals]);
+
+  const finishRunSync = useCallback(
+    (rid: string) => {
+      refreshRuns();
+      const approvals = client.getQueryData<ChannelApproval[]>(channelKeys.approvals(channelId));
+      if (approvals?.some((a) => a.runId === rid)) refreshApprovals();
+    },
+    [channelId, client, refreshRuns, refreshApprovals],
+  );
 
   const closeRuns = useCallback(() => {
     for (const h of runHandles.current.values()) h.close();
@@ -74,14 +105,44 @@ export function useChannelStream(
                 const { [rid]: _, ...rest } = p;
                 return rest;
               });
-            void client.invalidateQueries({ queryKey: channelKeys.all });
+            client.setQueryData<InfiniteData<CursorPage<ChannelListItem>, string | undefined>>(
+              channelKeys.all,
+              (prev) => {
+                if (!prev) return prev;
+                let updated = false;
+                const pages = prev.pages.map((page) => ({
+                  ...page,
+                  items: page.items.map((item) => {
+                    if (item.id !== channelId) return item;
+                    if (item.lastMessage && item.lastMessage.seq >= ev.message.seq) return item;
+                    updated = true;
+                    return {
+                      ...item,
+                      updatedAt: ev.message.createdAt,
+                      lastMessage: {
+                        id: ev.message.id,
+                        createdAt: ev.message.createdAt,
+                        authorBusinessId: ev.message.authorBusinessId,
+                        agentId: ev.message.agentId,
+                        seq: ev.message.seq,
+                        kind: ev.message.kind,
+                        body: ev.message.body.slice(0, 200),
+                      },
+                    };
+                  }),
+                }));
+                return updated ? { ...prev, pages } : prev;
+              },
+            );
           } else if (ev.type === 'run.finished') {
             setStreams((p) =>
               p[ev.runId] ? { ...p, [ev.runId]: { ...(p[ev.runId] as ChannelRunStream), status: 'done' } } : p,
             );
-            refreshChannel();
-          } else if (ev.type === 'run.started' || ev.type === 'approval.requested') {
-            refreshChannel();
+            finishRunSync(ev.runId);
+          } else if (ev.type === 'run.started') {
+            refreshRuns();
+          } else if (ev.type === 'approval.requested') {
+            refreshApprovals();
           } else if (ev.type === 'error' && ev.code === 'FORBIDDEN') {
             handle.close();
           }
@@ -131,7 +192,7 @@ export function useChannelStream(
           const cur = p[rid];
           return !cur || cur.status === 'done' ? p : { ...p, [rid]: { ...cur, status: 'done' } };
         });
-        refreshChannel();
+        finishRunSync(rid);
       };
       const handle = openChatRunStream(
         `/api/channels/${encodeURIComponent(channelId)}/runs/${encodeURIComponent(rid)}/events`,
@@ -147,7 +208,13 @@ export function useChannelStream(
               return items === cur.items ? p : { ...p, [rid]: { ...cur, items } };
             }),
           onEvent: (ev) => {
-            if (ev.type === 'question_requested' || ev.type === 'question_updated' || ev.type === 'question_closed') {
+            if (ev.type === 'question_updated') {
+              client.setQueryData<RunQuestionList>(channelKeys.runQuestions(channelId, rid), (p) => ({
+                items: withRunQuestion(p?.items, ev.question),
+              }));
+              return;
+            }
+            if (ev.type === 'question_requested' || ev.type === 'question_closed') {
               void client.invalidateQueries({ queryKey: channelKeys.runQuestions(channelId, rid) });
               return;
             }
@@ -169,7 +236,7 @@ export function useChannelStream(
       );
       runHandles.current.set(rid, handle);
     }
-  }, [channelId, client, runs.data, refreshChannel, setStreams]);
+  }, [channelId, client, runs.data, finishRunSync, setStreams]);
 
   useEffect(() => {
     return () => {

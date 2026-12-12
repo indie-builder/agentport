@@ -75,7 +75,7 @@ const ChatThread = memo(function ChatThread(p: Omit<ComponentProps<typeof Messag
 
 const ChatRunStatus = () => (
   <div aria-live="polite" role="status" className="sr-only">
-    {useChatStore((s) => (s.phase.kind !== 'idle' ? runStatusText(s.phase, s.items) : ''))}
+    {useChatStore((s) => (s.phase.kind !== 'idle' ? runStatusText(s.phase, s.activeToolName) : ''))}
   </div>
 );
 
@@ -83,7 +83,7 @@ function ChatRunFooter({ onRetry }: { onRetry: () => void }) {
   const { phase, statusText } = useChatStore(
     useShallow((s) => ({
       phase: s.phase,
-      statusText: s.phase.kind !== 'idle' ? runStatusText(s.phase, s.items) : '',
+      statusText: s.phase.kind !== 'idle' ? runStatusText(s.phase, s.activeToolName) : '',
     })),
   );
   return phase.kind === 'idle' ? null : <RunFooter phase={phase} statusText={statusText} onRetry={onRetry} />;

@@ -1,15 +1,16 @@
-import { noop } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 
 import { pluginDetailSearchSchema } from '../-search.js';
-import { queryClient } from '../../lib/queries/client.js';
-import { pluginQuery } from '../../lib/queries/plugins.js';
+import { pluginQuery } from '../../lib/queries/preload.js';
+import { prefetchWhenAuthed } from '../../lib/queries/session.js';
 import { PluginDetailPage } from '../../pages/plugins/plugin-detail.js';
 
 export const Route = createFileRoute('/_shell/plugins/$pluginId')({
   validateSearch: pluginDetailSearchSchema,
-  loader: async ({ params }) => {
-    await queryClient.query({ ...pluginQuery(params.pluginId), staleTime: 'static' }).catch(noop);
+  loader: ({ context, params }) => {
+    prefetchWhenAuthed(context.queryClient, ['plugins.read'], () => {
+      void context.queryClient.prefetchQuery({ ...pluginQuery(params.pluginId), staleTime: 'static' });
+    });
   },
   component: PluginDetailPage,
 });

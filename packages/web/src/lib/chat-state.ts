@@ -3,9 +3,7 @@ import {
   type ConversationMessage,
   messageAttachments,
   type ProgressTodo,
-  progressTodoSchema,
   type PublicRunQuestion,
-  publicRunQuestionSchema,
   segmentOpenUi,
   streamBlockIdOf,
 } from '@agentport/shared';
@@ -268,10 +266,108 @@ const blockText = (b: unknown): string | null => {
   return r?.type === 'text' ? (asStr(r.text) ?? null) : null;
 };
 
+const QUESTION_STATUSES = new Set(['pending', 'answered', 'declined', 'closed', 'expired']);
+const TODO_STATUSES = new Set(['pending', 'in_progress', 'completed']);
+const Q_IDX_RE = /^[0-3]$/;
+const isOptNullStr = (v: unknown, max?: number): v is string | null =>
+  v === null || (typeof v === 'string' && (max === undefined || v.length <= max));
+const isNonEmptyStr = (v: unknown, max?: number): v is string =>
+  typeof v === 'string' && v.length > 0 && (max === undefined || v.length <= max);
+
+function parsePublicRunQuestion(v: unknown): PublicRunQuestion | undefined {
+  const r = asRec(v);
+  if (
+    !r ||
+    !isNonEmptyStr(r.requestId, 256) ||
+    !isNonEmptyStr(r.runId) ||
+    !isNonEmptyStr(r.toolUseId, 256) ||
+    typeof r.createdAt !== 'string' ||
+    !isOptNullStr(r.resolvedAt) ||
+    typeof r.expiresAt !== 'string' ||
+    !isOptNullStr(r.closeReason, 1000) ||
+    typeof r.status !== 'string' ||
+    !QUESTION_STATUSES.has(r.status) ||
+    !Array.isArray(r.questions)
+  )
+    return undefined;
+  const questions: PublicRunQuestion['questions'] = [];
+  for (const rawQ of r.questions) {
+    const q = asRec(rawQ);
+    if (
+      !q ||
+      typeof q.question !== 'string' ||
+      typeof q.header !== 'string' ||
+      typeof q.multiSelect !== 'boolean' ||
+      !Array.isArray(q.options)
+    )
+      return undefined;
+    const options: PublicRunQuestion['questions'][number]['options'] = [];
+    for (const rawO of q.options) {
+      const o = asRec(rawO);
+      if (
+        !o ||
+        typeof o.value !== 'string' ||
+        !Q_IDX_RE.test(o.value) ||
+        typeof o.label !== 'string' ||
+        typeof o.description !== 'string'
+      )
+        return undefined;
+      options.push({ value: o.value, label: o.label, description: o.description });
+    }
+    questions.push({ question: q.question, header: q.header, multiSelect: q.multiSelect, options });
+  }
+  let answers: Record<string, string> | null = null;
+  if (r.answers !== null) {
+    const a = asRec(r.answers);
+    if (!a || Array.isArray(a)) return undefined;
+    answers = {};
+    for (const [k, val] of Object.entries(a)) {
+      if (!Q_IDX_RE.test(k) || typeof val !== 'string') return undefined;
+      answers[k] = val;
+    }
+  }
+  return {
+    requestId: r.requestId,
+    runId: r.runId,
+    toolUseId: r.toolUseId,
+    createdAt: r.createdAt,
+    resolvedAt: r.resolvedAt,
+    expiresAt: r.expiresAt,
+    closeReason: r.closeReason,
+    status: r.status as PublicRunQuestion['status'],
+    questions,
+    answers,
+  };
+}
+
+function parseProgressTodos(v: unknown): ProgressTodo[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: ProgressTodo[] = [];
+  for (const item of v) {
+    const r = asRec(item);
+    if (
+      !r ||
+      typeof r.content !== 'string' ||
+      typeof r.activeForm !== 'string' ||
+      typeof r.status !== 'string' ||
+      !TODO_STATUSES.has(r.status)
+    )
+      return undefined;
+    out.push({ content: r.content, activeForm: r.activeForm, status: r.status as ProgressTodo['status'] });
+  }
+  return out;
+}
+
+export const parseOpenUiStateBlocks = (v: unknown): Record<string, unknown> | null => {
+  const r = asRec(v);
+  if (!r || r.version !== 1) return null;
+  const blocks = asRec(r.blocks);
+  return blocks && !Array.isArray(blocks) ? blocks : null;
+};
+
 export const questionFromContent = (content: unknown): PublicRunQuestion | undefined => {
   const r = asRec(content);
-  const parsed = r ? publicRunQuestionSchema.safeParse(r.question) : null;
-  return parsed?.success ? parsed.data : undefined;
+  return r ? parsePublicRunQuestion(r.question) : undefined;
 };
 
 export const attachmentDownloadUrl = (cid: string, aid: string): string =>
@@ -349,8 +445,8 @@ export function historyToItems(messages: ConversationMessage[]): ChatItem[] {
       } else if (r.type === 'tool_result') {
         const tid = asStr(r.toolUseId) ?? asStr(r.tool_use_id) ?? '';
         const result = blockText(r.content) ?? '';
-        const parsed = r.todos === undefined ? null : progressTodoSchema.array().safeParse(r.todos);
-        const todoProps = parsed?.success ? { todos: parsed.data, todoSeq: ++todoSeq } : {};
+        const todos = r.todos === undefined ? undefined : parseProgressTodos(r.todos);
+        const todoProps = todos !== undefined ? { todos, todoSeq: ++todoSeq } : {};
         const idx = toolIdx.get(tid);
         const ex = idx === undefined ? undefined : items[idx];
         if (idx !== undefined && ex?.kind === 'tool') {

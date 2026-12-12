@@ -6,15 +6,9 @@ import { api, ApiError } from '../api.js';
 import { type ApiClient, rpc } from '../orpc.js';
 import type { SharePreviewKind } from '../output-preview.js';
 import * as F from './_factory.js';
+import { chatKeys, conversationInfiniteQuery, conversationsInfiniteQuery } from './preload.js';
 
-export const chatKeys = {
-  conversations: (...ids: [] | [string | null]) => ['conversations', ...ids] as const,
-  conversation: F.kn('conversation'),
-  outputs: F.kn('conversation-outputs'),
-  runOutputs: (id: string | null, r: string) => ['run-outputs', id, r] as const,
-  outputShares: (c: string | null, r: string | null, p: string | null) => ['output-shares', c, r, p] as const,
-  outputSharesAll: ['output-shares'] as const,
-};
+export { chatKeys };
 
 type OutputShareList = Awaited<ReturnType<ApiClient['outputShares']['list']>>;
 const ch = rpc.chat;
@@ -25,20 +19,15 @@ const pubOpts = { retry: false, staleTime: 0, gcTime: 0 } as const;
 const hasAll = (a: string | null, b: string | null, c: string | null) => a !== null && b !== null && c !== null;
 
 export const useConversations = (agentId: string | null) =>
-  F.usePage(chatKeys.conversations(agentId), ch.listConversations, 0, agentId ? { agentId } : {}, {
+  useInfiniteQuery({
+    ...conversationsInfiniteQuery(agentId),
     enabled: agentId !== null,
-    staleTime: 0,
     select: F.flat,
   });
 export const useConversation = (id: string | null) =>
   useInfiniteQuery({
-    queryKey: chatKeys.conversation(id),
-    queryFn: ({ pageParam, signal }) =>
-      ch.conversation({ params: { id: id ?? '' }, query: F.pg(50, pageParam ?? undefined) }, F.sig(signal)),
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last?.nextCursor ?? undefined,
+    ...conversationInfiniteQuery(id),
     enabled: id !== null,
-    staleTime: 0,
     refetchOnMount: 'always',
     select: (d): ConversationDetail => {
       const first = d.pages[0];
@@ -86,7 +75,6 @@ export const useCreateOutputShare = F.asIdBodyM('conversationId', rpc.outputShar
   c.setQueryData<OutputShareList>(key, (o) => ({
     items: [share, ...(o?.items ?? []).filter((x) => x.id !== share.id)],
   }));
-  F.inv(c, key);
 });
 export const useRevokeOutputShare = F.idM(rpc.outputShares.revoke, [chatKeys.outputSharesAll]);
 export const useBranchConversation = F.mut(

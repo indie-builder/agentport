@@ -2,11 +2,31 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { Toast, ToastAction, ToastClose, ToastDescription, ToastRegion, ToastTitle } from '@ui-sdk/react/toast';
 import { CircleAlert, CircleCheck, Info, Loader2, LucideProvider, TriangleAlert, X } from 'lucide-react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 
-import { UiAgentHost } from './components/ui-agent-host.js';
 import { queryClient } from './lib/queries/client.js';
 import { toast } from './lib/toast.js';
 import { router } from './router.js';
+
+const LazyUiAgentHost = lazy(() => import('./components/ui-agent-host.js').then((m) => ({ default: m.UiAgentHost })));
+
+function IdleUiAgentHost() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(() => setReady(true), { timeout: 2_000 });
+      return () => cancelIdleCallback(id);
+    }
+    const id = setTimeout(() => setReady(true), 200);
+    return () => clearTimeout(id);
+  }, []);
+  if (!ready) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyUiAgentHost />
+    </Suspense>
+  );
+}
 
 export function App() {
   return (
@@ -49,7 +69,7 @@ export function App() {
             </Toast>
           )}
         </ToastRegion>
-        <UiAgentHost />
+        <IdleUiAgentHost />
       </QueryClientProvider>
     </LucideProvider>
   );

@@ -7,6 +7,7 @@ import { ApiError, type KnowledgeFaqBatchResult, type KnowledgeFaqDetail, native
 import { type ApiClient, rpc } from '../orpc.js';
 import * as F from './_factory.js';
 import { useDrainPages } from './client.js';
+import { knowledgeBaseQuery, knowledgeFoldersQuery, knowledgeTagsQuery } from './preload.js';
 
 const kr = rpc.knowledge;
 const { bases: kb, documents: kd, jobs: kj, faqs: kf, sources: ks, wiki: kw } = kr;
@@ -132,7 +133,7 @@ async function runFaqBatch(id: string, body: FaqBatchInput): Promise<KnowledgeFa
 export const useKnowledgeBases = F.flatQ(K.bases, kb.list);
 export const useKnowledgeBasePins = F.sQ(PINS, (o) => kb.pins({}, o), { retry: false });
 export const useSetKnowledgeBasePin = F.asIdBodyM('baseId', kb.setPin, [PINS]);
-export const useKnowledgeBase = F.idQ(kBase, kb.get, F.ST0);
+export const useKnowledgeBase = (id: string) => useQuery(knowledgeBaseQuery(id));
 export const useKnowledgeBaseSummary = F.idQ(k('base-summary'), kb.summary, {
   staleTime: 0,
   refetchInterval: F.poll(3_000, (d) => knowledgeShouldPoll(d.lastJob ? [d.lastJob] : [])),
@@ -150,11 +151,11 @@ export const useUpdateKnowledgeBase = F.pBM('id', 'baseId', 'patch', kb.update, 
   F.inv(c, K.bases, kBase(v.baseId)),
 );
 export const useDeleteKnowledgeBase = F.idM(kb.remove, [K.bases]);
-export const useKnowledgeFolders = F.idQ(kFld, kb.folders);
+export const useKnowledgeFolders = (id: string) => useQuery(knowledgeFoldersQuery(id));
 export const useCreateKnowledgeFolder = F.sBodyM(kb.createFolder, structKeys);
 export const useUpdateKnowledgeFolder = F.sPatchM('folderId', kr.folders.update, structKeys);
 export const useDeleteKnowledgeFolder = F.sPM('folderId', kr.folders.remove, structKeys);
-export const useKnowledgeTags = F.idQ(kTag, kb.tags);
+export const useKnowledgeTags = (id: string) => useQuery(knowledgeTagsQuery(id));
 export const useCreateKnowledgeTag = F.sFieldM('name', kb.createTag, structKeys);
 export const useRenameKnowledgeTag = F.sPFieldM('tagId', 'name', kr.tags.update, structKeys);
 export const useDeleteKnowledgeTag = F.sPM('tagId', kr.tags.remove, structKeys);

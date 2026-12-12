@@ -4,14 +4,13 @@ import { useQuery } from '@tanstack/react-query';
 import { nativeRequest } from '../api.js';
 import { rpc } from '../orpc.js';
 import * as F from './_factory.js';
+import { pluginQuery } from './preload.js';
 
 const ALL = ['plugins'] as const;
 const NATIVE = ['plugins-native'] as const;
 const p = rpc.plugins;
 const both = [NATIVE, ALL] as const;
 
-export const pluginQuery = (id: string) =>
-  F.qO<S.PluginWithAgentCount>(['plugins', id], () => p.get({ params: { id } }));
 export const connectorCatalogQuery = F.qO(['connector-catalog'], () => rpc.servers.catalog(), F.M5);
 export const usePlugins = (o: { enabled?: boolean | undefined } = {}) =>
   F.usePage(ALL, p.list, 0, {}, { enabled: o.enabled ?? true, select: F.flat });

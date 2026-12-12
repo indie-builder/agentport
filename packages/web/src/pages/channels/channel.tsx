@@ -44,6 +44,7 @@ import { toastError } from '../../lib/toast.js';
 import { useChannelStream } from '../../lib/use-channel-stream.js';
 import { ChannelRunControls, ChannelRunSheet } from './channel-run-sheet.js';
 import { ChannelHandoffDialog, ChannelSettingsButton, ROLE_LABEL } from './channel-settings.js';
+import { ChannelStreamRun, type StreamRunCtx } from './channel-stream-run.js';
 
 type MentionTarget = { agentId: string; name: string };
 const EMPTY_APPROVALS: never[] = [];
@@ -132,6 +133,8 @@ export function ChannelPage({ channelId }: { channelId: string }) {
 
 const ChannelThread = memo(function ChannelThread(p: {
   historyTimeline: CS.HistoryTimeline;
+  liveRunIds: readonly string[];
+  streamCtx: StreamRunCtx;
   loading: boolean;
   error: unknown;
   onRetry: () => void;
@@ -141,30 +144,31 @@ const ChannelThread = memo(function ChannelThread(p: {
   olderDisabled: boolean;
   welcome: ReactNode;
   running: boolean;
-  renderHeader: (item: ChatItem, streamMeta: ReadonlyMap<ChatItem, CS.TimelineEntry>) => ReactNode;
-  renderFooter: (item: ChatItem, streamMeta: ReadonlyMap<ChatItem, CS.TimelineEntry>) => ReactNode;
+  renderHeader: (item: ChatItem) => ReactNode;
+  renderFooter: (item: ChatItem) => ReactNode;
   onVisibleRead: (ids: string[], items: readonly ChatItem[]) => void;
 }) {
-  const streams = useChannelStreamStore((s) => s.streams);
-  const timeline = useMemo(() => CS.appendStreamsToTimeline(p.historyTimeline, streams), [p.historyTimeline, streams]);
-  const timelineRef = useRef(timeline);
-  timelineRef.current = timeline;
-  const { renderHeader, renderFooter, onVisibleRead } = p;
-  const renderItemHeader = useCallback(
-    (item: ChatItem) => renderHeader(item, timelineRef.current.streamMeta),
-    [renderHeader],
-  );
-  const renderItemFooter = useCallback(
-    (item: ChatItem) => renderFooter(item, timelineRef.current.streamMeta),
-    [renderFooter],
-  );
+  const historyRef = useRef(p.historyTimeline.items);
+  historyRef.current = p.historyTimeline.items;
+  const { onVisibleRead } = p;
   const onVisibleMessageIdsChange = useCallback(
-    (ids: string[]) => onVisibleRead(ids, timelineRef.current.items),
+    (ids: string[]) => onVisibleRead(ids, historyRef.current),
     [onVisibleRead],
   );
+  const hasHistory = p.historyTimeline.items.length > 0;
+  const liveTail =
+    p.liveRunIds.length > 0 ? (
+      <>
+        {p.liveRunIds.map((rid, idx) => (
+          <ChannelStreamRun key={rid} runId={rid} ctx={p.streamCtx} hasPriorItems={hasHistory || idx > 0} />
+        ))}
+      </>
+    ) : null;
   return (
     <MessagePane
-      items={timeline.items}
+      items={p.historyTimeline.items}
+      tail={liveTail}
+      hasTail={p.liveRunIds.length > 0}
       loading={p.loading}
       error={p.error}
       onRetry={p.onRetry}
@@ -176,8 +180,8 @@ const ChannelThread = memo(function ChannelThread(p: {
       running={p.running}
       streaming={p.running}
       scrollPreviousItemPeek={0}
-      renderItemHeader={renderItemHeader}
-      renderItemFooter={renderItemFooter}
+      renderItemHeader={p.renderHeader}
+      renderItemFooter={p.renderFooter}
       onVisibleMessageIdsChange={onVisibleMessageIdsChange}
     />
   );
@@ -427,8 +431,21 @@ function ChannelWorkspace(p: {
     [],
   );
 
+  const renderAgentHeader = useCallback(
+    (id: string) => {
+      const a = agById.get(id);
+      return (
+        <div className={HDR_ROW}>
+          <AgentAvatar agent={a ?? { name: shortId(id), description: '' }} className="size-5" />
+          <span className="min-w-0 truncate font-medium text-fg">{a?.name ?? shortId(id)}</span>
+        </div>
+      );
+    },
+    [agById],
+  );
+
   const renderHeader = useCallback(
-    (item: ChatItem, streamMeta: ReadonlyMap<ChatItem, CS.TimelineEntry>) => {
+    (item: ChatItem) => {
       if (item.kind === 'user') {
         if (item.self !== false) return null;
         const m = item.authorBusinessId ? memById.get(item.authorBusinessId) : undefined;
@@ -445,44 +462,59 @@ function ChannelWorkspace(p: {
           </div>
         );
       }
-      const id = (streamMeta.get(item) ?? liveRef.current.historyMeta.get(item))?.headerAgentId;
-      if (!id) return null;
-      const a = agById.get(id);
-      return (
-        <div className={HDR_ROW}>
-          <AgentAvatar agent={a ?? { name: shortId(id), description: '' }} className="size-5" />
-          <span className="min-w-0 truncate font-medium text-fg">{a?.name ?? shortId(id)}</span>
-        </div>
-      );
+      const id = liveRef.current.historyMeta.get(item)?.headerAgentId;
+      return id ? renderAgentHeader(id) : null;
     },
-    [memById, agById],
+    [memById, renderAgentHeader],
   );
 
   const openRunSheet = useCallback(
     (rid: string, el: HTMLElement) => (captureRunTrigger(el), setRunSheetId(rid)),
     [captureRunTrigger],
   );
+  const canHandoffFrom = useCallback(
+    (src: string) => Boolean(canPost && bound.some((a) => a.agentId !== src)),
+    [canPost, bound],
+  );
+  const openHandoff = useCallback((runId: string, sourceAgentId: string) => {
+    setHandoff({ runId, sourceAgentId });
+  }, []);
   const renderFooter = useCallback(
-    (item: ChatItem, streamMeta: ReadonlyMap<ChatItem, CS.TimelineEntry>) => {
-      const e = streamMeta.get(item) ?? liveRef.current.historyMeta.get(item);
-      const rid = e?.detailRunId ?? e?.control?.runId;
+    (item: ChatItem) => {
+      const e = liveRef.current.historyMeta.get(item);
+      const rid = e?.detailRunId;
       if (!e || !rid) return null;
-      const active = e.control?.active ?? false;
       const src = e.headerAgentId;
       return (
         <ChannelRunControls
           cid={ch.id}
           rid={rid}
-          active={active}
+          active={false}
           canAnswer={canAnswerFor(rid)}
-          canHandoff={Boolean(canPost && !active && src && bound.some((a) => a.agentId !== src))}
-          approvals={e.control ? pendingApprovals : EMPTY_APPROVALS}
+          canHandoff={Boolean(src && canHandoffFrom(src))}
+          approvals={EMPTY_APPROVALS}
           onOpen={openRunSheet}
           onHandoff={() => src && setHandoff({ runId: rid, sourceAgentId: src })}
         />
       );
     },
-    [ch.id, canAnswerFor, canPost, bound, pendingApprovals, openRunSheet],
+    [ch.id, canAnswerFor, canHandoffFrom, openRunSheet],
+  );
+  const liveRunIds = useMemo(
+    () => Object.keys(streamMetaByRun).filter((rid) => !historyTimeline.persisted.has(rid)),
+    [streamMetaByRun, historyTimeline.persisted],
+  );
+  const streamCtx = useMemo<StreamRunCtx>(
+    () => ({
+      channelId: ch.id,
+      renderAgentHeader,
+      canAnswerFor,
+      canHandoffFrom,
+      pendingApprovals,
+      onOpenRun: openRunSheet,
+      onHandoff: openHandoff,
+    }),
+    [ch.id, renderAgentHeader, canAnswerFor, canHandoffFrom, pendingApprovals, openRunSheet, openHandoff],
   );
 
   const mq = stream.messagesQuery;
@@ -587,6 +619,8 @@ function ChannelWorkspace(p: {
 
         <ChannelThread
           historyTimeline={historyTimeline}
+          liveRunIds={liveRunIds}
+          streamCtx={streamCtx}
           loading={mq.isPending}
           error={mq.isError ? mq.error : null}
           onRetry={retryMessages}
