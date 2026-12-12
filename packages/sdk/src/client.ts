@@ -230,11 +230,18 @@ export class AgentportClient {
       const load = () => this.runs.get(id, { expand: opts?.expand, signal });
       let run = await load();
       if (isTerminalRunStatus(run.status)) return run;
+      let callbackErr: { value: unknown } | undefined;
       try {
         for await (const item of this.runs.streamEvents(id, { signal })) {
-          opts?.onEvent?.(item);
+          try {
+            opts?.onEvent?.(item);
+          } catch (err) {
+            callbackErr = { value: err };
+            throw err;
+          }
         }
       } catch (err) {
+        if (callbackErr !== undefined) throw callbackErr.value;
         if (signal?.aborted) throw err;
         if (err instanceof AgentportError && !isRetryable(err.status, err.code)) throw err;
       }
