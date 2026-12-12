@@ -242,7 +242,6 @@ export const agentRuns = pgTable(
     ),
     idx('agent_runs_provider_idx', t.providerId, nn(t.providerId)),
     idx('agent_runs_initiated_agent_created_idx', [t.initiatedBy, t.agentId, t.createdAt.desc()], nn(t.initiatedBy)),
-    idx('agent_runs_trigger_idx', t.trigger),
     idx('agent_runs_model_token_idx', t.modelTokenHash, isNotNull(t.modelTokenHash)),
     idx('agent_runs_started_idx', [t.startedAt.desc().nullsLast(), t.id.desc()]),
     idx('agent_runs_failed_ended_idx', t.endedAt.desc().nullsFirst(), sql`${t.status} in ('failed', 'timeout')`),

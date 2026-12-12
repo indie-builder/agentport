@@ -134,7 +134,9 @@ export const knowledgeChunks = pgTable(
   },
   (t) => [
     uidx('knowledge_chunks_version_ordinal_idx', [t.versionId, t.ordinal]),
-    index('knowledge_chunks_search_idx').using('gin', t.searchVector),
+    index('knowledge_chunks_search_idx')
+      .using('gin', t.searchVector)
+      .where(sql`${t.enabled} and ${t.indexRole} = 'leaf'`),
     idx('knowledge_chunks_base_document_idx', [t.baseId, t.documentId]),
     idx(
       'knowledge_chunks_base_version_leaf_idx',

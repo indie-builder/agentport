@@ -139,17 +139,23 @@ export async function keysetPage<T extends { id: string }>(
         ? null
         : { v: '', id: cursor };
     if (!decoded) return null;
+    const needCol = valueCursor === undefined && col !== id;
+    const isTsTz = needCol && col.getSQLType() === 'timestamp with time zone';
     const [anchor] = await db
-      .select({ id })
+      .select(needCol ? { id, v: isTsTz ? cursorValueSql(col) : col } : { id })
       .from(table)
       .where(and(...filters, eq(id, decoded.id)))
       .limit(1);
     if (!anchor) return null;
-    if (valueCursor === undefined) {
-      filters.push(keysetBound(table, cursor, col, direction, id));
+    if (valueCursor === undefined && col === id) {
+      filters.push(direction === 'asc' ? gt(id, cursor) : lt(id, cursor));
     } else {
+      const anchorVal = valueCursor !== undefined ? decoded.v : (anchor as { id: unknown; v: unknown }).v;
+      if (anchorVal === null || anchorVal === undefined) return { items: [], nextCursor: null };
       const op = direction === 'asc' ? sql.raw('>') : sql.raw('<');
-      const val = kind === 'timestamp' ? sql`${decoded.v}::timestamptz` : sql`${decoded.v}`;
+      const val = (valueCursor !== undefined ? kind === 'timestamp' : isTsTz)
+        ? sql`${anchorVal}::timestamptz`
+        : sql`${anchorVal}`;
       filters.push(sql`(${col}, ${id}) ${op} (${val}, ${decoded.id})`);
     }
   }
@@ -448,13 +454,12 @@ export const updateCount = async <T extends AnyPgTable>(
   set: PgUpdateSetSource<T>,
   ...where: (SQL | undefined)[]
 ) =>
-  (
+  execCount(
     await db
       .update(table)
       .set(set)
-      .where(whereAnd(...where))
-      .returning({ _: sql<number>`1` })
-  ).length;
+      .where(whereAnd(...where)),
+  );
 
 export const updateExists = async <T extends AnyPgTable>(
   db: DbHandle,
@@ -476,12 +481,7 @@ export const deleteOne = async <T extends AnyPgTable>(
   )[0] as RowOf<T> | undefined) ?? null;
 
 export const deleteWhere = async <T extends AnyPgTable>(db: DbHandle, table: T, ...where: (SQL | undefined)[]) =>
-  (
-    await db
-      .delete(table)
-      .where(whereAnd(...where))
-      .returning({ _: sql<number>`1` })
-  ).length > 0;
+  execCount(await db.delete(table).where(whereAnd(...where))) > 0;
 
 export function entityCrud<T extends IdTable>(table: T) {
   return {
