@@ -184,7 +184,7 @@ const TurnView = memo(function TurnView(p: {
 
   return (
     <MS.MessageScrollerItem messageId={turn.id}>
-      <div className={cn('group/turn message-fade-up', p.index > 0 && 'pt-2')}>
+      <div className={cn('group/turn message-fade-up', p.index > 0 && 'pt-2', !latest && 'cv-turn')}>
         <Message align={turn.user && turnSelf ? 'end' : 'start'} size="base">
           <MessageContent gap="lg" className="min-w-0 max-w-full [overflow-wrap:anywhere]">
             <span className="sr-only">{turn.user ? (turnSelf ? '我' : '成员') : '助手'}</span>

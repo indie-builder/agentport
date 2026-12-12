@@ -64,29 +64,42 @@ type DateAwareImplementer<T> =
       : T;
 
 function serializeDates(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
   if (value instanceof Date) return value.toISOString();
   if (Array.isArray(value)) {
-    let changed = false;
-    const out = value.map((item) => {
-      const next = serializeDates(item);
-      if (next !== item) changed = true;
-      return next;
-    });
-    return changed ? out : value;
-  }
-  if (value !== null && typeof value === 'object') {
-    const proto: unknown = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) return value;
-    let changed = false;
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      const next = serializeDates(v);
-      if (next !== v) changed = true;
-      out[k] = next;
+    let out: unknown[] | undefined;
+    for (let i = 0; i < value.length; i += 1) {
+      const item: unknown = value[i];
+      const next = item !== null && typeof item === 'object' ? serializeDates(item) : item;
+      if (next !== item) {
+        out ??= value.slice();
+        out[i] = next;
+      }
     }
-    return changed ? out : value;
+    return out ?? value;
   }
-  return value;
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const rec = value as Record<string, unknown>;
+  let out: Record<string, unknown> | undefined;
+  for (const k in rec) {
+    if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+    const v = rec[k];
+    const next = v !== null && typeof v === 'object' ? serializeDates(v) : v;
+    if (next !== v) {
+      if (out === undefined) {
+        out = proto === null ? (Object.create(null) as Record<string, unknown>) : {};
+        for (const prev in rec) {
+          if (prev === k) break;
+          if (Object.prototype.hasOwnProperty.call(rec, prev)) out[prev] = rec[prev];
+        }
+      }
+      out[k] = next;
+    } else if (out !== undefined) {
+      out[k] = v;
+    }
+  }
+  return out ?? value;
 }
 
 function wrapDateHandler(fn: AnyHandler): AnyHandler {
@@ -148,9 +161,10 @@ export function createOpenAPIHandler(router: AnyRouter) {
         if (def.handler && !wrappedHandlers.has(def.handler)) def.handler = wrapDateHandler(def.handler);
         context.route = def.route.path ?? 'orpc';
         try {
+          const routeLimit =
+            def.meta.rateLimit !== undefined ? { max: def.meta.rateLimit, bucket: context.route } : undefined;
           if (access.kind === 'public') {
-            await context.limitGlobal();
-            if (def.meta.rateLimit !== undefined) await context.limit(def.meta.rateLimit, context.route);
+            await context.limitGlobal(routeLimit);
             await enforceAccess(context, access);
           } else {
             try {
@@ -159,8 +173,8 @@ export function createOpenAPIHandler(router: AnyRouter) {
               await context.limitGlobal();
               throw error;
             }
-            if (access.kind !== 'service') await context.limitGlobal();
-            if (def.meta.rateLimit !== undefined) await context.limit(def.meta.rateLimit, context.route);
+            if (access.kind !== 'service') await context.limitGlobal(routeLimit);
+            else if (routeLimit !== undefined) await context.limit(routeLimit.max, routeLimit.bucket);
           }
           return await opts.next();
         } catch (error) {

@@ -14,10 +14,10 @@ import { beginSse } from '../../http/sse.js';
 import { subscribeChannel } from '../../queue/producer.js';
 import { ATTACHMENT_MISSING_MESSAGE, sendAttachmentFile, sendOutputDownload } from '../chat/access.js';
 import { openSse, sseUnavail, streamRunSse } from '../runs/stream.js';
-import { auditChRead, readChOutput, sub } from './helpers.js';
+import { auditChRead, channelAccessEpoch, readChOutput, sub } from './helpers.js';
 
 const ch = repo.channels;
-const [BATCH, POLL_MS, FALLBACK_MS] = [200, 3000, 30_000];
+const [BATCH, POLL_MS, FALLBACK_MS, GUARD_CACHE_TTL_MS] = [200, 3000, 30_000, 3000];
 const authOnly = access({ kind: 'authenticated' });
 const idStr = z.string().min(1);
 const p2 = z.object({ id: idStr, runId: idStr });
@@ -44,7 +44,20 @@ async function streamChannelEvents(
 ) {
   const s = await openSse(stream, signal);
   let [pollMs, polling, tail] = [FALLBACK_MS, false, Promise.resolve()];
-  const canRead = () => ch.getChannelReadAccess(db, subj, id);
+  let lastReadOkAt = Date.now();
+  let lastReadEpoch = channelAccessEpoch(id, subj.businessId);
+  const canRead = async () => {
+    const epoch = channelAccessEpoch(id, subj.businessId);
+    if (epoch === lastReadEpoch && Date.now() - lastReadOkAt < GUARD_CACHE_TTL_MS) return true;
+    const acc = await ch.getChannelReadAccess(db, subj, id);
+    if (acc) {
+      lastReadOkAt = Date.now();
+      lastReadEpoch = epoch;
+      return true;
+    }
+    lastReadOkAt = 0;
+    return false;
+  };
   const die = (msg: string, err: unknown) => (log.error({ err, channelId: id }, msg), s.finish());
   const lost = () =>
     writeEv(stream, { type: 'error', code: 'FORBIDDEN', message: '当前账户已无权读取该频道，已停止接收。' }).finally(
@@ -142,18 +155,40 @@ export function registerChannelsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDep
   });
   app.get('/api/channels/:id/runs/:runId/events', authOnly, async (c) => {
     const [ctx, { id, runId }] = [H.requestContext(c), H.parseRequest(c, runReq).params];
-    const load = () => ch.getChannelRunForMember(ctx.db, requireUser(ctx).businessId, id, runId);
+    const businessId = requireUser(ctx).businessId;
+    const load = () => ch.getChannelRunForMember(ctx.db, businessId, id, runId);
     const found = (await load()) ?? fail('NOT_FOUND', E.RUN_NOT_IN_CHANNEL_MESSAGE);
+    let lastGuardOkAt = Date.now();
+    let lastGuardEpoch = channelAccessEpoch(id, businessId);
     return streamRunSse(c, deps, runId, found.run, {
       load: async () => {
+        const epoch = channelAccessEpoch(id, businessId);
         const r = await load();
-        return r ? { kind: 'run' as const, run: r.run } : sseUnavail('missing');
+        if (r) {
+          lastGuardOkAt = Date.now();
+          lastGuardEpoch = epoch;
+          return { kind: 'run' as const, run: r.run };
+        }
+        lastGuardOkAt = 0;
+        return sseUnavail('missing');
       },
-      guard: () =>
-        load().then(
-          (r) => (r ? ('ok' as const) : ('forbidden' as const)),
-          () => 'error' as const,
-        ),
+      guard: async () => {
+        const epoch = channelAccessEpoch(id, businessId);
+        if (epoch === lastGuardEpoch && Date.now() - lastGuardOkAt < GUARD_CACHE_TTL_MS) return 'ok' as const;
+        try {
+          const r = await load();
+          if (r) {
+            lastGuardOkAt = Date.now();
+            lastGuardEpoch = epoch;
+            return 'ok' as const;
+          }
+          lastGuardOkAt = 0;
+          return 'forbidden' as const;
+        } catch {
+          lastGuardOkAt = 0;
+          return 'error' as const;
+        }
+      },
       unavailableMsg: () => '运行记录已不存在，或当前账户已无权读取该频道运行，已停止接收。',
       prefix: 'channel run sse',
     });

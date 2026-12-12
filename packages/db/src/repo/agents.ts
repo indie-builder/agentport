@@ -347,7 +347,7 @@ export async function listAgents(
         sql`exists (select 1 from jsonb_array_elements_text(${ag.tags}) as tag(value) where strpos(lower(tag.value), lower(${q})) > 0)`,
       )
     : undefined;
-  const tagW = o.tag === undefined ? undefined : sql`${ag.tags} @> ${JSON.stringify([o.tag])}::jsonb`;
+  const tagW = o.tag === undefined ? undefined : sql`${ag.tags} @> ${JSON.stringify([o.tag])}::text::jsonb`;
   const favW = o.favorite === undefined ? undefined : o.favorite ? fav : sql`not ${fav}`;
   const scope = and(listScope(acc), lifeWhere[status], lifeVis, C.optEq(ag.enabled, o.enabled), matchQ, tagW, favW);
   let bound: SQL | undefined;

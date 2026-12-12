@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { cn } from '../lib/cn.js';
+import { useDocumentTitle } from '../lib/document-title.js';
 
 export const Page = ({ children, className }: { children: ReactNode; className?: string }) => (
   <div data-slot="page" className={cn('flex h-full min-h-0 min-w-0 flex-col gap-4', className)}>
@@ -46,6 +47,7 @@ export function PageHeader({
   actions?: ReactNode;
   className?: string;
 }) {
+  useDocumentTitle(title);
   const heading = (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <h1 className="min-w-0 break-words text-lg font-medium tracking-heading text-fg">{title}</h1>

@@ -1,19 +1,15 @@
 import { channelEventSchema, type ChannelMessage, type ChatEvent, type TerminalRunStatus } from '@agentport/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import { mergeChannelMessages } from './channel-state.js';
-import { applyEvent, applyTextDeltas, type ChatItem } from './chat-state.js';
-import { channelKeys, useChannelMessages, useChannelRuns } from './queries.js';
+import { type ChannelRunStream, useChannelStreamStore } from './channel-stream-store.js';
+import { applyEvent, applyTextDeltas } from './chat-state.js';
+import { channelKeys, type useChannelMessages, type useChannelRuns } from './queries.js';
 import { openChatRunStream, openSse, type SseHandle } from './sse-stream.js';
 
-interface ChannelRunStream {
-  runId: string;
-  agentId: string;
-  initiatedBy: string | null;
-  status: 'running' | 'done';
-  items: ChatItem[];
-}
+const EMPTY_MESSAGES: ChannelMessage[] = [];
+const EMPTY_RUNS: NonNullable<ReturnType<typeof useChannelRuns>['data']> = [];
 
 const OUTCOME_TEXT: Record<TerminalRunStatus, string> = {
   succeeded: '',
@@ -24,14 +20,16 @@ const OUTCOME_TEXT: Record<TerminalRunStatus, string> = {
 const runErr = (e: Extract<ChatEvent, { type: 'run_finished' }>) =>
   e.status === 'failed' && e.error ? e.error : OUTCOME_TEXT[e.status];
 
-export function useChannelStream(channelId: string) {
+export function useChannelStream(
+  channelId: string,
+  messages: ReturnType<typeof useChannelMessages>,
+  runs: ReturnType<typeof useChannelRuns>,
+) {
   const client = useQueryClient();
-  const messages = useChannelMessages(channelId);
-  const runs = useChannelRuns(channelId);
-  const [streams, setStreams] = useState<Record<string, ChannelRunStream>>({});
   const cursorRef = useRef({ channelId: '', after: -1 });
   const runHandles = useRef(new Map<string, SseHandle>());
   const terminalRunsRef = useRef(new Set<string>());
+  const setStreams = useChannelStreamStore.getState().setStreams;
 
   const refreshChannel = useCallback(() => {
     void client.invalidateQueries({ queryKey: channelKeys.runs(channelId) });
@@ -45,7 +43,7 @@ export function useChannelStream(channelId: string) {
   }, []);
 
   useEffect(() => {
-    setStreams({});
+    useChannelStreamStore.getState().reset();
     closeRuns();
     cursorRef.current = { channelId: '', after: -1 };
   }, [channelId, closeRuns]);
@@ -171,15 +169,18 @@ export function useChannelStream(channelId: string) {
       );
       runHandles.current.set(rid, handle);
     }
-  }, [channelId, client, runs.data, refreshChannel]);
+  }, [channelId, client, runs.data, refreshChannel, setStreams]);
 
-  useEffect(() => closeRuns, [closeRuns]);
+  useEffect(() => {
+    return () => {
+      closeRuns();
+      useChannelStreamStore.getState().reset();
+    };
+  }, [closeRuns]);
 
   return {
-    messages: messages.data ?? [],
+    messages: messages.data ?? EMPTY_MESSAGES,
     messagesQuery: messages,
-    activeRuns: runs.data ?? [],
-    streams,
-    lastSeq: messages.data?.findLast((m) => !m.id.startsWith('local-'))?.seq ?? 0,
+    activeRuns: runs.data ?? EMPTY_RUNS,
   };
 }

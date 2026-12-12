@@ -378,7 +378,7 @@ export const branchConversation = (
 // ── Attachments, Channel Context & Runs ──
 
 export async function findConversationAttachment(db: Database, cid: string, attachmentId: string) {
-  const hasAtt = sql`${msg.content}->'attachments' @> ${JSON.stringify([{ id: attachmentId }])}::jsonb`;
+  const hasAtt = sql`${msg.content}->'attachments' @> ${JSON.stringify([{ id: attachmentId }])}::text::jsonb`;
   const content = await C.val(db, msg, msg.content, eq(msg.conversationId, cid), hasAtt);
   return SH.messageAttachments(content).find((a) => a.id === attachmentId) ?? null;
 }
@@ -584,12 +584,13 @@ export async function admitChatRun(db: Database, i: AdmitInput): Promise<AdmitRe
     if (isAgentInactive(owner)) fail('AGENT_DISABLED', '该智能体已归档或删除，无法发起新对话');
     if (!owner.enabled && i.allowDisabled !== true) fail('AGENT_DISABLED', SH.CHAT_AGENT_DISABLED_MESSAGE);
     if (!i.channel && i.trigger === 'channel') fail('INVALID_INPUT', '频道触发必须带频道与来源消息');
-    if (!i.budgetExempt) await assertRunBudget(tx, { agentId: i.agentId, initiatedBy, definition: def });
-
+    const departmentId = !i.budgetExempt
+      ? await assertRunBudget(tx, { agentId: i.agentId, initiatedBy, definition: def })
+      : initiatedBy !== null
+        ? await getDepartmentIdForBusinessId(tx, initiatedBy)
+        : null;
     const title = i.title ?? i.message.slice(0, 80);
-    let cid: string;
-    let convSdkSessionId: string | null = null;
-    let chCtx: string | null = null;
+    let [cid, convSdkSessionId, chCtx] = ['', null as string | null, null as string | null];
     if (i.channel) {
       ({ conversationId: cid, channelContext: chCtx } = await resolveChannelAdmission(tx, i.channel, i, title));
     } else if (i.conversationId === undefined) {
@@ -612,7 +613,6 @@ export async function admitChatRun(db: Database, i: AdmitInput): Promise<AdmitRe
     const chMeta = { trigger, channelId: i.channel?.channelId, channelTriggerMessageId: i.channel?.channelMessageId };
     const runPatch = C.patchFields({ ...C.pickCols(i, 'evalRunId', 'agentVersion', 'definitionSnapshot'), ...chMeta });
     const providerId = await selectProviderForModel(tx, model ?? null);
-    const departmentId = initiatedBy !== null ? await getDepartmentIdForBusinessId(tx, initiatedBy) : null;
     const serverIds = def === null ? await getAgentServerIds(tx, i.agentId) : def.agent.serverIds;
     const runBase = { id: newId('run'), conversationId: cid, agentId: i.agentId, status: 'queued' as const, model };
     const runCtx = { providerId, departmentId, serverIds, metadata: i.metadata ?? {} };
@@ -783,7 +783,7 @@ export async function cacheServerToolCatalog(db: Database, serverId: string, too
     inputSchema: t.inputSchema ?? emptySchema,
     ...optOut(t.outputSchema),
   }));
-  const config = sql`jsonb_set(${sv.config}, '{toolCatalog}', ${JSON.stringify(catalog)}::jsonb, true)`;
+  const config = sql`jsonb_set(${sv.config}, '{toolCatalog}', ${JSON.stringify(catalog)}::text::jsonb, true)`;
   await db.update(sv).set({ config }).where(eq(sv.id, serverId));
 }
 

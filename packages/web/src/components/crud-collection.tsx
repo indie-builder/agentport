@@ -181,6 +181,7 @@ export type CrudCollectionProps<T> = {
   onRowClick?: ((row: T, trigger: HTMLElement) => void) | undefined;
   rowInteractive?: ((row: T) => boolean) | undefined;
   renderExpanded?: ((row: T) => ReactNode | null) | undefined;
+  canExpand?: ((row: T) => boolean) | undefined;
   view?: ListView | undefined;
   onViewChange?: ((view: ListView) => void) | undefined;
   card?: CrudCardSpec<T> | undefined;
@@ -306,6 +307,7 @@ export function CrudCollection<T>(p: CrudCollectionProps<T>) {
             onRowClick: p.onRowClick,
             rowInteractive: p.rowInteractive,
             renderExpanded: p.renderExpanded,
+            canExpand: p.canExpand,
           })}
         />
       )}

@@ -28,7 +28,7 @@ import type { securitySearchSchema } from '../../routes/-search.js';
 
 type Tone = Exclude<ComponentProps<typeof StatusBadge>['tone'], undefined>;
 type Pair = readonly [string, Tone];
-export type SecSearch = z.infer<typeof securitySearchSchema>;
+export type SecSearch = ReturnType<(typeof securitySearchSchema)['parse']>;
 export type SecCtx = { s: SecSearch; go: (p: Partial<SecSearch>) => void; backTo: string };
 
 export const DIR: Record<S.ContentPolicyDirection, string> = { inbound: '入站', outbound: '出站' };

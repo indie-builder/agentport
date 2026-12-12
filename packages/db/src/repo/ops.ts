@@ -33,7 +33,7 @@ import * as S from '../schema.js';
 import { maintainedAgentScopeWhere } from './access.js';
 import { getAgentServerIds, getAgentVersion, isAgentInactive } from './agents.js';
 import * as C from './crud.js';
-import { assertRunBudget, getDepartmentIdForBusinessId } from './governance.js';
+import { assertRunBudget } from './governance.js';
 import { providerUsageByPeriod } from './platform.js';
 import { consumePolicyApproval, linkPolicyApprovalToRun, POLICY_APPROVAL_STALE_MESSAGE } from './security.js';
 
@@ -566,8 +566,9 @@ function admitScheduleRun(
     if (i.mode === 'trigger' && inactive) return 'agent_disabled' as const;
     if (!schedule) return 'duplicate' as const;
     if (inactive) return 'agent_disabled' as const;
+    let departmentId: string | null;
     try {
-      await assertRunBudget(tx, {
+      departmentId = await assertRunBudget(tx, {
         agentId: schedule.agentId,
         initiatedBy: schedule.executeAsBusinessId,
         definition: def,
@@ -593,7 +594,7 @@ function admitScheduleRun(
       initiatedBy: schedule.executeAsBusinessId,
       agentVersion: publishedVersion,
       model: def?.agent.model ?? agent.model,
-      departmentId: await getDepartmentIdForBusinessId(tx, schedule.executeAsBusinessId),
+      departmentId,
       serverIds: def === null ? await getAgentServerIds(tx, schedule.agentId) : def.agent.serverIds,
       ...(i.mode === 'retry' ? { retryOfRunId: i.previousRunId } : {}),
     };

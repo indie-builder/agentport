@@ -81,7 +81,7 @@ export async function buildApp(
       remoteAddress,
       startedAt: performance.now(),
       limit: (max, bucket) => security.limit(c, max, bucket),
-      limitGlobal: () => security.limitGlobal(c),
+      limitGlobal: (routeLimit) => security.limitGlobal(c, routeLimit),
     };
     c.set('context', req);
     await next();

@@ -7,14 +7,27 @@ type CookieAttributes = Omit<NonNullable<Parameters<typeof generateCookie>[2]>, 
 };
 
 export interface AuthService {
-  $context: Promise<{ authCookies: { sessionToken: { name: string; attributes: CookieAttributes } } }>;
+  $context: Promise<{
+    authCookies: {
+      sessionToken: { name: string; attributes: CookieAttributes };
+      sessionData?: { name: string; attributes: CookieAttributes };
+    };
+  }>;
   api: {
     getSession: {
-      (input: { headers: Headers; query?: { disableRefresh?: boolean }; returnHeaders: true }): Promise<{
+      (input: {
+        headers: Headers;
+        query?: { disableRefresh?: boolean; disableCookieCache?: boolean };
+        returnHeaders: true;
+      }): Promise<{
         response: unknown;
         headers: Headers;
       }>;
-      (input: { headers: Headers; query?: { disableRefresh?: boolean }; returnHeaders?: false }): Promise<unknown>;
+      (input: {
+        headers: Headers;
+        query?: { disableRefresh?: boolean; disableCookieCache?: boolean };
+        returnHeaders?: false;
+      }): Promise<unknown>;
     };
     signInUsername(input: {
       body: { username: string; password: string };

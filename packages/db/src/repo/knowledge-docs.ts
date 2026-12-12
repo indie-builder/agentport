@@ -11,7 +11,6 @@ import {
   encodeCursor,
   knowledgeBaseSettingsSchema,
   type KnowledgeFaq,
-  type KnowledgeFaqImportMetadata,
   knowledgeFaqImportMetadataSchema,
   type KnowledgeFaqImportMode,
   type KnowledgeFaqImportState,
@@ -24,7 +23,7 @@ import { newId } from '../id.js';
 import * as S from '../schema.js';
 import * as C from './crud.js';
 import * as KB from './knowledge-bases.js';
-import { createJob } from './knowledge-sync.js';
+import { bulkPublishFaqDocsTx, type FaqImportDraftInput, insertFaqDraftBatchTx } from './knowledge-faq-batch.js';
 import { containsPattern } from './like.js';
 
 const { knowledgeBases: kb, knowledgeChunks: kc, knowledgeDocuments: kd } = S;
@@ -62,7 +61,7 @@ const DISABLED_MANUAL = { status: 'disabled' as const, disabledReason: 'manual' 
 const readableDocSql = KB.readableDocumentSql('knowledge_documents');
 const isDraftSql = sql`${kdv.metadata} ->> 'publication' = 'draft'`;
 const setDraftPubTx = (tx: Transaction, pub: 'published' | 'superseded', ...where: SQL[]) => {
-  const metadata = sql`${kdv.metadata} || ${JSON.stringify({ publication: pub })}::jsonb`;
+  const metadata = sql`${kdv.metadata} || ${JSON.stringify({ publication: pub })}::text::jsonb`;
   return tx
     .update(kdv)
     .set({ metadata })
@@ -768,18 +767,7 @@ const assertFaqStatesMatch = (
     msg,
   );
 
-export type FaqImportDraftInput = {
-  operation: 'add' | 'merge';
-  documentId: string;
-  faq: KnowledgeFaq;
-  enabled: boolean;
-  version: Omit<
-    CreateVersionInput,
-    'documentId' | 'origin' | 'parentVersionId' | 'metadata' | 'faq' | 'embeddingProfileId'
-  > & { id: string };
-  title?: string;
-  folderId?: string | null;
-};
+export type { FaqImportDraftInput };
 
 export const saveFaqImportDrafts = (
   db: Database,
@@ -819,22 +807,16 @@ export const saveFaqImportDrafts = (
         addRows.push({ ...docDef, id, folderId, title, mimeType, sizeBytes, metadata: { originalFilename } });
       }
       if (addRows.length) await C.insertBatched(tx, kd, addRows);
-      const baseMeta = { batchId: i.importBatchId, mode: i.mode, ...(replaceTargets && { replaceTargets }) };
-      const jobDef = { type: 'ingest' as const, baseId: i.baseId, sourceId: null };
-      const verDef = { origin: 'faq' as const, embeddingProfileId: base.embeddingProfileId };
-      const items: Array<{ documentId: string; expectedVersionId: string | null; jobId: string }> = [];
-      for (const d of i.drafts) {
-        const { documentId, faq, version: ver } = d;
-        const expectedVersionId = existById.get(documentId)?.currentVersionId ?? null;
-        const parentVersionId =
-          d.operation === 'merge' ? (snapById.get(documentId)?.latestDraftVersionId ?? expectedVersionId) : null;
-        const payload = { type: 'ingest' as const, documentId, publish: 'draft' as const, versionId: ver.id };
-        const job = await createJob(tx, { ...jobDef, documentId, payload });
-        const faqImport: KnowledgeFaqImportMetadata = { ...baseMeta, enabled: d.enabled, expectedVersionId };
-        const metadata = { publication: 'draft', faqImport, faqImportJobId: job.id };
-        await createVersion(tx, { ...ver, ...verDef, documentId, parentVersionId, faq, metadata });
-        items.push({ documentId, expectedVersionId, jobId: job.id });
-      }
+      const items = await insertFaqDraftBatchTx(tx, {
+        baseId: i.baseId,
+        importBatchId: i.importBatchId,
+        mode: i.mode,
+        embeddingProfileId: base.embeddingProfileId,
+        replaceTargets,
+        drafts: i.drafts,
+        existById,
+        snapById,
+      });
       return { items };
     },
     () => assertFaqBatch(i.drafts, '导入批次没有可写入的 FAQ', '导入批次存在重复 FAQ 文档', FAQ_MAX),
@@ -903,13 +885,16 @@ export const publishFaqImport = (
     await setDraftPubTx(tx, 'published', inArray(kdv.id, verIds));
     await setDraftPubTx(tx, 'superseded', inArray(kdv.documentId, [...itemIds]), notInArray(kdv.id, verIds));
     const now = new Date();
-    const published: DocRow[] = [];
-    for (const { item, doc, ver, meta } of ready) {
+    const updRows = ready.map(({ item, doc, ver, meta }) => {
       const on = !(doc.status === 'disabled' && doc.disabledReason === 'manual') && meta.enabled;
-      const st = on ? READY_CLEAR : DISABLED_MANUAL;
-      const set = { currentVersionId: item.versionId, contentHash: ver.blobSha256, ...st, updatedAt: now };
-      published.push((await docs.update(tx, item.documentId, set)) ?? fail('NOT_FOUND', 'FAQ 不存在，可能已被删除'));
-    }
+      return {
+        id: item.documentId,
+        versionId: item.versionId,
+        contentHash: ver.blobSha256,
+        ...(on ? READY_CLEAR : DISABLED_MANUAL),
+      };
+    });
+    const published = await bulkPublishFaqDocsTx(tx, updRows, now);
     await KB.markWikiStaleByDocumentsTx(tx, [...published.map((r) => r.id), ...delIds]);
     if (delIds.length) await tx.delete(kd).where(inArray(kd.id, delIds));
     return published;

@@ -2,7 +2,6 @@ import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-route
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { ChevronDown, Download, GitCompare, Play, Plus, Shuffle } from 'lucide-react';
 import { lazy, type RefObject, Suspense, useState } from 'react';
-import type { z } from 'zod';
 
 import { CodeBlock } from '../../components/code-block.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
@@ -26,7 +25,8 @@ export type EvalTab = 'runs' | 'cases' | 'compare';
 export type EvalDiffFilter = 'changed' | 'regressed' | 'all';
 export type EvalCaseFilter = 'all' | 'llm' | 'contains' | 'tools';
 export type EvalSearchPatch = {
-  [K in keyof z.infer<typeof evalSearchSchema>]?: z.infer<typeof evalSearchSchema>[K] | undefined;
+  [K in keyof ReturnType<(typeof evalSearchSchema)['parse']>]?:
+    ReturnType<(typeof evalSearchSchema)['parse']>[K] | undefined;
 };
 
 export type EvalCtx = {

@@ -57,7 +57,7 @@ async function enqueueRun(
     jobId: id,
     payload,
     jobOptions: runEnqueueOptions(id),
-    verifyActive: true,
+    verifyActive: !opts?.fresh,
     isProgressedInDb: () => isPermanentlyDoneInDb(d.db, id),
     ...(opts?.onEnqueueError && { onError: opts.onEnqueueError }),
     failureMessage: opts?.errorMessage ?? '运行入队失败，请稍后重试',
@@ -73,7 +73,7 @@ async function enqueueRun(
       await opts?.onRolledBack?.(err);
     },
   });
-  await repo.chat.requeueInfraFailedRun(d.db, id);
+  if (!opts?.fresh) await repo.chat.requeueInfraFailedRun(d.db, id);
 }
 export const enqueueRunOrRollback = (d: { db: Database; log: Logger }, payload: RunJobPayload, o?: RollbackOpts) =>
   enqueueRun(d, payload, { ...o, fresh: true });

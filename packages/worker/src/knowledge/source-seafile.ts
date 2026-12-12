@@ -47,6 +47,16 @@ export async function readSeafile({ config, signal, col }: K.ReadCtx): Promise<v
       return col.fail(extId('dir', auth.repoId, rel), rel || '/', err);
     }
     const [seenName, dirId] = [K.once(), extId('dir', auth.repoId, rel)];
+    const subdirs: string[] = [];
+    const files: Array<{
+      fid: string;
+      name: string;
+      child: string;
+      mime: string;
+      size: number | undefined;
+      mtime: number | undefined;
+      listedOid: string | undefined;
+    }> = [];
     for (const raw of entries) {
       signal?.throwIfAborted();
       const o = K.asObj(raw, 'seafile directory');
@@ -62,7 +72,7 @@ export async function readSeafile({ config, signal, col }: K.ReadCtx): Promise<v
       }
       const child = rel ? `${rel}/${name}` : name;
       if (type === 'dir') {
-        await walk(child, false);
+        subdirs.push(child);
         continue;
       }
       if (type !== 'file') {
@@ -75,25 +85,34 @@ export async function readSeafile({ config, signal, col }: K.ReadCtx): Promise<v
         col.unsupported(fid, name);
         continue;
       }
-      await col.guard(fid, name, signal, async () => {
-        const linkRes = await auth.http.raw(`/repos/${K.enc(auth.repoId)}/file/?p=${K.enc(absPath(child))}&reuse=1`);
-        const [linkOid, linkUrl] = [
-          linkRes.headers.get('oid'),
-          K.reqStr(await K.jsonRes(linkRes, 'seafile download link'), 'seafile download link'),
-        ];
-        if (listedOid !== undefined && linkOid === null)
-          throw K.itemErr('seafile download link did not return an object ID', 'invalid_response');
-        if (listedOid !== undefined && linkOid !== null && linkOid !== listedOid)
-          throw K.itemErr('seafile download link object ID differs from the listing', 'fetch_failed', true);
-        const dl = await K.fetchChecked(linkUrl, { authFailure: 'item', ...auth.network, ...K.signalOpt(signal) });
-        const [dlOid, bytes] = [dl.headers.get('x-seafile-object-id'), await K.readBytesCapped(dl, 'seafile file')];
-        if (listedOid !== undefined && dlOid !== null && dlOid !== listedOid)
-          throw K.itemErr('seafile downloaded object ID differs from the listing', 'fetch_failed', true);
-        K.checkBytes(bytes, 'seafile file', size);
-        const parts = [listedOid ?? '', mtime, size].map((v) => (v === undefined ? '' : String(v)));
-        col.bin(fid, name, child, bytes, mime, { rev: parts.some(Boolean) ? parts.join(':') : undefined });
-      });
+      files.push({ fid, name, child, mime, size, mtime, listedOid });
     }
+    await K.mapConcurrent(
+      files,
+      async ({ fid, name, child, mime, size, mtime, listedOid }) => {
+        await col.guard(fid, name, signal, async () => {
+          const linkRes = await auth.http.raw(`/repos/${K.enc(auth.repoId)}/file/?p=${K.enc(absPath(child))}&reuse=1`);
+          const [linkOid, linkUrl] = [
+            linkRes.headers.get('oid'),
+            K.reqStr(await K.jsonRes(linkRes, 'seafile download link'), 'seafile download link'),
+          ];
+          if (listedOid !== undefined && linkOid === null)
+            throw K.itemErr('seafile download link did not return an object ID', 'invalid_response');
+          if (listedOid !== undefined && linkOid !== null && linkOid !== listedOid)
+            throw K.itemErr('seafile download link object ID differs from the listing', 'fetch_failed', true);
+          const dl = await K.fetchChecked(linkUrl, { authFailure: 'item', ...auth.network, ...K.signalOpt(signal) });
+          const [dlOid, bytes] = [dl.headers.get('x-seafile-object-id'), await K.readBytesCapped(dl, 'seafile file')];
+          if (listedOid !== undefined && dlOid !== null && dlOid !== listedOid)
+            throw K.itemErr('seafile downloaded object ID differs from the listing', 'fetch_failed', true);
+          K.checkBytes(bytes, 'seafile file', size);
+          const parts = [listedOid ?? '', mtime, size].map((v) => (v === undefined ? '' : String(v)));
+          col.bin(fid, name, child, bytes, mime, { rev: parts.some(Boolean) ? parts.join(':') : undefined });
+        });
+      },
+      signal,
+      8,
+    );
+    for (const sub of subdirs) await walk(sub, false);
   };
   for (const root of auth.paths.length ? [...new Set(auth.paths)] : ['']) await walk(root, true);
 }

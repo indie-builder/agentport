@@ -37,6 +37,11 @@ const fileOf = (
 ): S.OutputFile => ({ ...meta, ...file });
 const writeManifest = (dir: string, m: S.OutputManifest) =>
   Bun.write(join(dir, 'manifest.json'), `${JSON.stringify(m, null, 2)}\n`);
+const writeLatestPointer = (runsDir: string, m: Pick<S.OutputManifest, 'runId' | 'createdAt'>) =>
+  fs.atomicWriteFile(
+    join(runsDir, 'latest.json'),
+    `${JSON.stringify({ version: 1, runId: m.runId, createdAt: m.createdAt })}\n`,
+  );
 const makeByteGuard = () => {
   let total = 0;
   return (n: number, path: string) => {
@@ -55,21 +60,19 @@ async function draftCtx(i: DraftId, label: string) {
   ]);
   return { phys, segs, runId, convRoot, draftDir };
 }
-async function copyBoundedEntries<R>(
-  entries: readonly { path: string; full: string }[],
-  destDir: string,
-  onFile: (e: { path: string; full: string }, data: Buffer, idx: number) => R,
-): Promise<R[]> {
+async function copyBoundedCow(entries: readonly { path: string; full: string }[], destDir: string): Promise<void> {
+  if (!entries.length) return;
   await fs.ensureTargetDirs(
     destDir,
     entries.map((e) => e.path),
   );
   const addBytes = makeByteGuard();
-  return fs.mapLimit(entries, LIM.io, async (e, idx) => {
-    const data = await fs.readBoundedRegularFile(e.full, 'output', e.path, LIM.file);
-    addBytes(data.length, e.path);
-    await Bun.write(join(destDir, ...e.path.split('/')), data);
-    return onFile(e, data, idx);
+  await fs.mapLimit(entries, LIM.io, async (e) => {
+    const dst = join(destDir, ...e.path.split('/'));
+    await fs.copyFileCow(e.full, dst);
+    const dstInfo = await fs.assertRegularFile(dst, 'output', e.path);
+    if (dstInfo.size > LIM.file) invalidInput(fs.OUTPUT_FILE_TOO_BIG_MSG, `/${e.path}`);
+    addBytes(dstInfo.size, e.path);
   });
 }
 async function readRegular(i: fs.ConvId, full: string, path: string, maxBytes?: number) {
@@ -100,6 +103,28 @@ async function loadManifest(i: fs.ConvId, runId: string, physRoot?: string): Pro
   if (!parsed.success || parsed.data.runId !== runId)
     fail('INTERNAL_ERROR', '产出快照索引损坏，拒绝读取', { path: `/${runId}/manifest.json` });
   return parsed.data;
+}
+async function loadLatestManifest(i: fs.ConvId, physRoot?: string): Promise<S.OutputManifest | null> {
+  const phys = physRoot ?? (await fs.physicalRootOf(i.root, 'output', 'runs'));
+  const runsDir = await outPath(i, [...convSegs(i), 'runs'], 'runs', phys);
+  const ptrPath = join(runsDir, 'latest.json');
+  const ptrInfo = await fs.lstatOrNull(ptrPath);
+  if (ptrInfo) {
+    if (!ptrInfo.isSymbolicLink() && ptrInfo.isFile() && ptrInfo.nlink === 1) {
+      try {
+        const raw: unknown = JSON.parse(stripBom(await Bun.file(ptrPath).text()));
+        if (raw && typeof raw === 'object' && 'runId' in raw && typeof raw.runId === 'string') {
+          const m = await loadManifest(i, raw.runId, phys);
+          if (m) return m;
+        }
+      } catch {}
+    }
+  } else if (!(await fs.lstatOrNull(runsDir))) {
+    return null;
+  }
+  const latest = (await publishedVersions(i, phys))[0]?.manifest ?? null;
+  if (latest) await writeLatestPointer(runsDir, latest).catch(() => undefined);
+  return latest;
 }
 async function publishedVersions(i: fs.ConvId, physRoot?: string) {
   const phys = physRoot ?? (await fs.physicalRootOf(i.root, 'output', 'runs'));
@@ -188,7 +213,9 @@ async function copySnapshot(i: fs.ConvId, m: S.OutputManifest, target: string, p
   ]);
   await fs.mapLimit(safePaths, LIM.io, async (p) => {
     const segs = p.split('/');
-    await Bun.write(join(dstRoot, ...segs), await fs.readBoundedRegularFile(join(srcRoot, ...segs), 'output', p));
+    const src = join(srcRoot, ...segs);
+    await fs.assertRegularFile(src, 'output', p);
+    await fs.copyFileCow(src, join(dstRoot, ...segs));
   });
 }
 
@@ -224,15 +251,22 @@ export async function prepareOutputDraft(i: DraftId & { sourceRunId?: string; so
     assertDraftDir(existing, runId);
     return draftDir;
   }
-  const versions = await publishedVersions(i, phys);
-  const latest = versions[0]?.manifest ?? null;
+  const latest = await loadLatestManifest(i, phys);
   const source =
     i.sourceRunId === undefined
       ? latest
-      : (versions.find((v) => v.runId === i.sourceRunId)?.manifest ?? (await loadManifest(i, i.sourceRunId, phys)));
+      : latest?.runId === i.sourceRunId
+        ? latest
+        : await loadManifest(i, i.sourceRunId, phys);
   if (i.sourceRunId !== undefined && !source) fail('NOT_FOUND', '所选产出快照不存在', { path: `/${i.sourceRunId}` });
   const baseline = latest ?? source;
   const initial = i.sourceRunId !== undefined && sourcePath === undefined ? source : baseline;
+  const baseFile = await outPath(i, [...segs, 'drafts', `${runId}.base`], runId, phys);
+  if (!initial?.files.length && sourcePath === undefined) {
+    await mkdir(draftDir, { recursive: true });
+    await Bun.write(baseFile, baseline?.runId ?? '');
+    return draftDir;
+  }
   await fs.withStagingDir(
     join(convRoot, 'drafts'),
     runId,
@@ -245,7 +279,7 @@ export async function prepareOutputDraft(i: DraftId & { sourceRunId?: string; so
         await mkdir(dirname(dst), { recursive: true });
         await Bun.write(dst, data);
       }
-      await Bun.write(await outPath(i, [...segs, 'drafts', `${runId}.base`], runId, phys), baseline?.runId ?? '');
+      await Bun.write(baseFile, baseline?.runId ?? '');
     },
     { onError: () => fs.rmQuiet(join(convRoot, 'drafts', `${runId}.base`)) },
   );
@@ -259,13 +293,19 @@ export async function captureOutputDraft(i: DraftId & { sourceDir: string }): Pr
   if (!info) fail('NOT_FOUND', '产出挂载目录不存在', { path: '/sourceDir' });
   if (info.isSymbolicLink() || !info.isDirectory()) invalidInput('产出挂载目录非法', '/sourceDir');
   const entries = await scanDraftFiles(i, srcDir, 'sourceDir', phys);
-  await fs.withStagingDir(
-    join(convRoot, 'drafts'),
-    runId,
-    draftDir,
-    (s) => copyBoundedEntries(entries, s, () => undefined),
-    { replaceMsg: '产出草稿目录非法' },
-  );
+  if (!entries.length) {
+    const existing = await fs.lstatOrNull(draftDir);
+    if (existing) {
+      assertDraftDir(existing, runId);
+      if (!(await readdir(draftDir)).length) return;
+    } else {
+      await mkdir(draftDir, { recursive: true });
+      return;
+    }
+  }
+  await fs.withStagingDir(join(convRoot, 'drafts'), runId, draftDir, (s) => copyBoundedCow(entries, s), {
+    replaceMsg: '产出草稿目录非法',
+  });
 }
 
 export async function publishOutputSnapshot(
@@ -304,35 +344,73 @@ export async function publishOutputSnapshot(
     if (entries.every((e, idx) => baseMap.get(e.path)?.sha256 === hashed?.[idx]?.sha256))
       return discardDraft(convRoot, runId);
   }
+  let publishedManifest: S.OutputManifest | null = null;
   await fs.withStagingDir(join(convRoot, 'runs'), runId, snapshotDir, async (staging) => {
     const filesDir = join(staging, 'files');
     await mkdir(filesDir, { recursive: true });
-    const files = await copyBoundedEntries(entries, filesDir, (e, data, idx) => {
+    await fs.ensureTargetDirs(
+      filesDir,
+      entries.map((e) => e.path),
+    );
+    const addBytes = makeByteGuard();
+    const files = await fs.mapLimit(entries, LIM.io, async (e, idx) => {
+      const dst = join(filesDir, ...e.path.split('/'));
       const pre = hashed?.[idx];
-      const sha256 = pre && pre.size === data.length ? pre.sha256 : sha256Hex(data);
+      let sha256: string;
+      let size: number;
+      if (pre) {
+        await fs.copyFileCow(e.full, dst);
+        const dstInfo = await fs.assertRegularFile(dst, 'output', e.path);
+        if (dstInfo.size === pre.size) {
+          sha256 = pre.sha256;
+          size = pre.size;
+        } else {
+          const h = await fs.hashBoundedRegularFile(dst, 'output', e.path, LIM.file);
+          sha256 = h.sha256;
+          size = h.size;
+        }
+      } else {
+        await fs.copyFileCow(e.full, dst);
+        if (e.size <= 256 * 1024) {
+          const dstInfo = await fs.assertRegularFile(dst, 'output', e.path);
+          if (dstInfo.size <= 256 * 1024) {
+            const buf = new Uint8Array(await Bun.file(dst).arrayBuffer());
+            sha256 = sha256Hex(buf);
+            size = buf.byteLength;
+          } else {
+            const h = await fs.hashBoundedRegularFile(dst, 'output', e.path, LIM.file);
+            sha256 = h.sha256;
+            size = h.size;
+          }
+        } else {
+          const h = await fs.hashBoundedRegularFile(dst, 'output', e.path, LIM.file);
+          sha256 = h.sha256;
+          size = h.size;
+        }
+      }
+      addBytes(size, e.path);
       const prev = baseMap.get(e.path);
       return {
         path: e.path,
-        size: data.length,
+        size,
         sha256,
         mediaType: fs.mediaTypeOf(e.path),
-        changed: !prev || prev.sha256 !== sha256 || prev.size !== data.length,
+        changed: !prev || prev.sha256 !== sha256 || prev.size !== size,
       };
     });
     const { status, userMessageId, afterMessageId } = i;
-    await writeManifest(
-      staging,
-      S.outputManifestSchema.parse({
-        version: 1,
-        runId,
-        createdAt: new Date().toISOString(),
-        status,
-        userMessageId,
-        afterMessageId,
-        files,
-      }),
-    );
+    publishedManifest = S.outputManifestSchema.parse({
+      version: 1,
+      runId,
+      createdAt: new Date().toISOString(),
+      status,
+      userMessageId,
+      afterMessageId,
+      files,
+    });
+    await writeManifest(staging, publishedManifest);
   });
+  if (publishedManifest) await writeLatestPointer(join(convRoot, 'runs'), publishedManifest);
   await discardDraft(convRoot, runId);
 }
 
@@ -412,6 +490,7 @@ export async function copyConversationOutputs(
   ]);
   if (srcRoot === dstRoot) return;
   const dstSegs = convSegs(dst);
+  let newest: S.OutputManifest | null = null;
   for (const { runId, manifest } of await publishedVersions(src)) {
     const [userMessageId, afterMessageId] = [
       i.messageIds[manifest.userMessageId],
@@ -426,7 +505,9 @@ export async function copyConversationOutputs(
       await copySnapshot(src, manifest, join(staging, 'files'));
       await writeManifest(staging, remapped);
     });
+    if (!newest || cmp(remapped.createdAt, newest.createdAt) > 0) newest = remapped;
   }
+  if (newest) await writeLatestPointer(join(dstRoot, 'runs'), newest);
 }
 export async function removeConversationOutputs(i: fs.ConvId): Promise<void> {
   await fs.rmQuiet(await outPath(i, convSegs(i), 'conversationId'));

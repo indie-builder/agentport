@@ -324,18 +324,21 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
     [onToolCall, conversationId, messageId, blockKey, callTool],
   );
 
+  const deferredProgram = React.useDeferredValue(program);
+  const activeProgram = streaming ? deferredProgram : program;
+
   const effectiveProgram = React.useMemo(() => {
-    const trimmed = program.trim();
-    if (!streaming || !previousProgram || !trimmed) return program;
+    const trimmed = activeProgram.trim();
+    if (!streaming || !previousProgram || !trimmed) return activeProgram;
     try {
-      const parsed = HAS_ROOT.test(program) ? previewParser.parse(trimmed) : null;
+      const parsed = HAS_ROOT.test(activeProgram) ? previewParser.parse(trimmed) : null;
       return !hasParsedRoot(parsed) || parsed.meta.unresolved.length > 0
         ? RL.mergeStatements(previousProgram.trim(), trimmed, 'root')
-        : program;
+        : activeProgram;
     } catch {
-      return program;
+      return activeProgram;
     }
-  }, [program, streaming, previousProgram]);
+  }, [activeProgram, streaming, previousProgram]);
 
   const handleAction = (e: {
     type: string;

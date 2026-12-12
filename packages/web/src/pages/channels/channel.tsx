@@ -8,7 +8,16 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ArrowLeft, Hash, Megaphone } from 'lucide-react';
-import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import { AgentAvatar } from '../../components/agent/agent-avatar.js';
 import { Composer } from '../../components/chat/chat-thread/composer.js';
@@ -23,10 +32,12 @@ import { MentionList, useMentionList } from '../../components/ui/mention-list.js
 import { authenticated, can } from '../../lib/access.js';
 import { readFileBase64 } from '../../lib/browser-files.js';
 import * as CS from '../../lib/channel-state.js';
+import { useChannelStreamStore } from '../../lib/channel-stream-store.js';
 import type { ChatItem } from '../../lib/chat-state.js';
 import { useChatStore } from '../../lib/chat-store.js';
 import { cn } from '../../lib/cn.js';
 import { useTriggerFocus } from '../../lib/dialog-guard.js';
+import { useDocumentTitle } from '../../lib/document-title.js';
 import { shortId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastError } from '../../lib/toast.js';
@@ -91,6 +102,9 @@ const makeOptimistic = (
 
 export function ChannelPage({ channelId }: { channelId: string }) {
   const d = Q.useChannel(channelId);
+  const messagesQuery = Q.useChannelMessages(channelId);
+  const runsQuery = Q.useChannelRuns(channelId);
+  const approvalsQuery = Q.useChannelApprovals(channelId);
   if (d.isPending || (d.isError && !d.data)) {
     return (
       <Page className="h-full min-h-0 px-6 pb-6">
@@ -107,18 +121,83 @@ export function ChannelPage({ channelId }: { channelId: string }) {
     <ChannelWorkspace
       key={d.data.id}
       channel={d.data}
+      messagesQuery={messagesQuery}
+      runsQuery={runsQuery}
+      approvalsQuery={approvalsQuery}
       refreshError={d.isError ? d.error : null}
       onRetryRefresh={() => void d.refetch()}
     />
   );
 }
 
-function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; onRetryRefresh: () => void }) {
-  const { channel: ch } = p;
+const ChannelThread = memo(function ChannelThread(p: {
+  historyTimeline: CS.HistoryTimeline;
+  loading: boolean;
+  error: unknown;
+  onRetry: () => void;
+  onLoadOlder: () => void;
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  olderDisabled: boolean;
+  welcome: ReactNode;
+  running: boolean;
+  renderHeader: (item: ChatItem, streamMeta: ReadonlyMap<ChatItem, CS.TimelineEntry>) => ReactNode;
+  renderFooter: (item: ChatItem, streamMeta: ReadonlyMap<ChatItem, CS.TimelineEntry>) => ReactNode;
+  onVisibleRead: (ids: string[], items: readonly ChatItem[]) => void;
+}) {
+  const streams = useChannelStreamStore((s) => s.streams);
+  const timeline = useMemo(() => CS.appendStreamsToTimeline(p.historyTimeline, streams), [p.historyTimeline, streams]);
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
+  const { renderHeader, renderFooter, onVisibleRead } = p;
+  const renderItemHeader = useCallback(
+    (item: ChatItem) => renderHeader(item, timelineRef.current.streamMeta),
+    [renderHeader],
+  );
+  const renderItemFooter = useCallback(
+    (item: ChatItem) => renderFooter(item, timelineRef.current.streamMeta),
+    [renderFooter],
+  );
+  const onVisibleMessageIdsChange = useCallback(
+    (ids: string[]) => onVisibleRead(ids, timelineRef.current.items),
+    [onVisibleRead],
+  );
+  return (
+    <MessagePane
+      items={timeline.items}
+      loading={p.loading}
+      error={p.error}
+      onRetry={p.onRetry}
+      onLoadOlder={p.onLoadOlder}
+      hasOlder={p.hasOlder}
+      loadingOlder={p.loadingOlder}
+      olderDisabled={p.olderDisabled}
+      welcome={p.welcome}
+      running={p.running}
+      streaming={p.running}
+      scrollPreviousItemPeek={0}
+      renderItemHeader={renderItemHeader}
+      renderItemFooter={renderItemFooter}
+      onVisibleMessageIdsChange={onVisibleMessageIdsChange}
+    />
+  );
+});
+
+function ChannelWorkspace(p: {
+  channel: ChannelDetail;
+  messagesQuery: ReturnType<typeof Q.useChannelMessages>;
+  runsQuery: ReturnType<typeof Q.useChannelRuns>;
+  approvalsQuery: ReturnType<typeof Q.useChannelApprovals>;
+  refreshError: unknown;
+  onRetryRefresh: () => void;
+}) {
+  const { channel: ch, approvalsQuery: approvals } = p;
+  useDocumentTitle(ch.name);
   const me = useQuery(Q.meQuery);
   const agents = Q.useAgents();
-  const stream = useChannelStream(ch.id);
-  const approvals = Q.useChannelApprovals(ch.id);
+  const stream = useChannelStream(ch.id, p.messagesQuery, p.runsQuery);
+  const hasRunningStream = useChannelStreamStore((s) => s.hasRunningStream);
+  const streamMetaByRun = useChannelStreamStore((s) => s.streamMetaByRun);
   const { mutate: markRead } = Q.useMarkChannelRead(ch.id);
   const olderMut = Q.useLoadOlderChannelMessages(ch.id);
   const postMsg = Q.usePostChannelMessage(ch.id);
@@ -166,28 +245,31 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
     if (notifyAll && (autoWake.length === 0 || wakeOver)) setNotifyAll(false);
   }, [autoWake.length, notifyAll, wakeOver]);
 
-  const runInfo = new Map<string, { agentId: string; initiatedBy: string | null }>();
-  for (const r of stream.activeRuns) runInfo.set(r.runId, { agentId: r.agentId, initiatedBy: r.initiatedBy });
-  for (const s of Object.values(stream.streams))
-    if (!runInfo.has(s.runId)) runInfo.set(s.runId, { agentId: s.agentId, initiatedBy: s.initiatedBy });
-  const activeAg = new Set(stream.activeRuns.map((r) => r.agentId));
+  const runInfo = useMemo(() => {
+    const map = new Map<string, { agentId: string; initiatedBy: string | null }>();
+    for (const r of stream.activeRuns) map.set(r.runId, { agentId: r.agentId, initiatedBy: r.initiatedBy });
+    for (const s of Object.values(streamMetaByRun))
+      if (!map.has(s.runId)) map.set(s.runId, { agentId: s.agentId, initiatedBy: s.initiatedBy });
+    return map;
+  }, [stream.activeRuns, streamMetaByRun]);
+  const activeAg = useMemo(() => new Set(stream.activeRuns.map((r) => r.agentId)), [stream.activeRuns]);
   const pendingApprovals = approvals.data ?? EMPTY_APPROVALS;
-  const waitAg = new Set(
-    pendingApprovals.flatMap((a) => {
-      const id = runInfo.get(a.runId)?.agentId;
-      return id ? [id] : [];
-    }),
+  const waitAg = useMemo(
+    () =>
+      new Set(
+        pendingApprovals.flatMap((a) => {
+          const id = runInfo.get(a.runId)?.agentId;
+          return id ? [id] : [];
+        }),
+      ),
+    [pendingApprovals, runInfo],
   );
 
   const historyTimeline = useMemo(
     () => CS.buildHistoryTimeline(ch.id, bizId, stream.messages),
     [ch.id, bizId, stream.messages],
   );
-  const timeline = useMemo(
-    () => CS.appendStreamsToTimeline(historyTimeline, stream.streams),
-    [historyTimeline, stream.streams],
-  );
-  const hasRunning = stream.activeRuns.length > 0 || Object.values(stream.streams).some((s) => s.status === 'running');
+  const hasRunning = stream.activeRuns.length > 0 || hasRunningStream;
   useEffect(() => {
     lastReadRef.current = Math.max(lastReadRef.current, self?.lastReadSeq ?? 0);
   }, [self?.lastReadSeq]);
@@ -290,8 +372,6 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
   const live = {
     runInfo,
     historyMeta: historyTimeline.meta,
-    streamMeta: timeline.streamMeta,
-    items: timeline.items,
     messages: stream.messages,
     seq: self?.lastReadSeq ?? 0,
     send,
@@ -310,10 +390,10 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
     [ch.archivedAt, role, bizId],
   );
   const markVisibleRead = useCallback(
-    (ids: string[]) => {
+    (ids: string[], items: readonly ChatItem[]) => {
       const c = liveRef.current;
       const seqById = new Map(c.messages.filter((m) => !m.id.startsWith('local-')).map((m) => [m.id, m.seq]));
-      const seq = CS.visibleReadSeq(c.items, ids, seqById);
+      const seq = CS.visibleReadSeq(items, ids, seqById);
       const known = Math.max(lastReadRef.current, c.seq);
       if (seq <= known) return;
       lastReadRef.current = seq;
@@ -348,7 +428,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
   );
 
   const renderHeader = useCallback(
-    (item: ChatItem) => {
+    (item: ChatItem, streamMeta: ReadonlyMap<ChatItem, CS.TimelineEntry>) => {
       if (item.kind === 'user') {
         if (item.self !== false) return null;
         const m = item.authorBusinessId ? memById.get(item.authorBusinessId) : undefined;
@@ -365,7 +445,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
           </div>
         );
       }
-      const id = (liveRef.current.streamMeta.get(item) ?? liveRef.current.historyMeta.get(item))?.headerAgentId;
+      const id = (streamMeta.get(item) ?? liveRef.current.historyMeta.get(item))?.headerAgentId;
       if (!id) return null;
       const a = agById.get(id);
       return (
@@ -383,8 +463,8 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
     [captureRunTrigger],
   );
   const renderFooter = useCallback(
-    (item: ChatItem) => {
-      const e = liveRef.current.streamMeta.get(item) ?? liveRef.current.historyMeta.get(item);
+    (item: ChatItem, streamMeta: ReadonlyMap<ChatItem, CS.TimelineEntry>) => {
+      const e = streamMeta.get(item) ?? liveRef.current.historyMeta.get(item);
       const rid = e?.detailRunId ?? e?.control?.runId;
       if (!e || !rid) return null;
       const active = e.control?.active ?? false;
@@ -505,8 +585,8 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
           </div>
         ) : null}
 
-        <MessagePane
-          items={timeline.items}
+        <ChannelThread
+          historyTimeline={historyTimeline}
           loading={mq.isPending}
           error={mq.isError ? mq.error : null}
           onRetry={retryMessages}
@@ -516,11 +596,9 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
           olderDisabled={olderMut.isPending}
           welcome={welcome}
           running={hasRunning}
-          streaming={hasRunning}
-          scrollPreviousItemPeek={0}
-          renderItemHeader={renderHeader}
-          renderItemFooter={renderFooter}
-          onVisibleMessageIdsChange={markVisibleRead}
+          renderHeader={renderHeader}
+          renderFooter={renderFooter}
+          onVisibleRead={markVisibleRead}
         />
 
         {mention !== null && mentionOpts.length > 0 && (

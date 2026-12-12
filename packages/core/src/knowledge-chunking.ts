@@ -1,6 +1,12 @@
 import type { KnowledgeAudioMetadata, KnowledgeDocumentSummaryStatus } from '@agentport/shared';
 
-export type ParsedBlock = { content: string; heading: string; locator: Record<string, unknown> };
+export type ParsedBlockKind = 'text' | 'table' | 'code';
+export type ParsedBlock = {
+  content: string;
+  heading: string;
+  locator: Record<string, unknown>;
+  kind?: ParsedBlockKind;
+};
 export type ParsedImage = { name: string; data: Uint8Array; mimeType: string; page: number };
 export type PageRange = { page: number; startOffset: number; endOffset: number };
 export type ParsedDocument = {
@@ -41,9 +47,20 @@ export const fenceCloser = (marker: string) => new RegExp(`^\\s*${marker[0] ?? '
 export const isTableDelimiterLine = (line: string) => line.includes('|') && TABLE_DELIMITER.test(line);
 export const isTableBlock = (content: string) =>
   !isFenceStart(content) && content.split('\n').some(isTableDelimiterLine);
-const isAtomicBlock = (content: string) => isTableBlock(content) || isFenceStart(content);
+const blockKind = (block: ParsedBlock): ParsedBlockKind =>
+  block.kind ?? (isFenceStart(block.content) ? 'code' : isTableBlock(block.content) ? 'table' : 'text');
+const isAtomicBlock = (block: ParsedBlock) => blockKind(block) !== 'text';
 
 export function splitLines(markdown: string): { lines: string[]; offsets: number[] } {
+  if (!markdown.includes('\r')) {
+    const lines = markdown.split('\n');
+    const offsets = new Array<number>(lines.length);
+    for (let off = 0, i = 0; i < lines.length; i++) {
+      offsets[i] = off;
+      off += (lines[i]?.length ?? 0) + 1;
+    }
+    return { lines, offsets };
+  }
   const [lines, offsets]: [string[], number[]] = [[], []];
   for (let start = 0, i = 0; i <= markdown.length; i++) {
     const ch = markdown[i];
@@ -73,18 +90,21 @@ export function markdownBlocks(
   const { lines, offsets } = splitLines(markdown);
   const blocks: ParsedBlock[] = [];
   const headings: string[] = [];
+  let headingStr = '';
   let pending: Array<{ level: number; title: string; line: number; startOffset: number }> = [];
   let para: string[] = [];
   let [paraStart, paraEnd] = [0, 0];
   const lineStart = (i: number) => (offsets[i] ?? 0) + (lines[i] ?? '').length - (lines[i] ?? '').trimStart().length;
   const lineEnd = (i: number) => (offsets[i] ?? 0) + (lines[i] ?? '').trimEnd().length;
-  const emit = (content: string, line: number, sOff: number, eOff: number) =>
-    blocks.push({ content, heading: emptyHeading(headings), locator: locator(line, sOff, eOff) });
+  const emit = (content: string, line: number, sOff: number, eOff: number, kind: ParsedBlockKind = 'text') =>
+    blocks.push({ content, heading: headingStr, locator: locator(line, sOff, eOff), kind });
   const drainPending = (emitHeadings: boolean, minLevel = 0) => {
+    if (!pending.length) return;
     if (emitHeadings && !pending.some((e) => e.level >= minLevel)) return;
     for (const e of pending) {
       headings.length = Math.min(headings.length, e.level - 1);
       headings[e.level - 1] = e.title;
+      headingStr = emptyHeading(headings);
       if (emitHeadings) emit(e.title, e.line + 1, e.startOffset, e.startOffset + e.title.length);
     }
     pending = [];
@@ -111,7 +131,13 @@ export function markdownBlocks(
         while (i < lines.length && !closer.test(lines[i] ?? '')) i++;
         if (i < lines.length) i++;
       } else while (i < lines.length && (lines[i] ?? '').trim() !== '' && (lines[i] ?? '').includes('|')) i++;
-      emit(lines.slice(start, i).join('\n').trim(), start + 1, lineStart(start), lineEnd(i - 1));
+      emit(
+        lines.slice(start, i).join('\n').trim(),
+        start + 1,
+        lineStart(start),
+        lineEnd(i - 1),
+        fence ? 'code' : 'table',
+      );
       continue;
     }
     const heading = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
@@ -187,18 +213,19 @@ const cpLen = (t: string, i: number) => (isHigh(t.charCodeAt(i)) && isLow(t.char
 
 function clampChunk(block: ParsedBlock, maxChars: number): ParsedBlock[] {
   if (block.content.length <= maxChars) return [block];
+  const kind = blockKind(block);
+  if (kind === 'text') return [block];
   const lines = block.content.split('\n');
-  let frame: [string[], string[], string[]] | null = null;
-  if (isTableBlock(block.content)) {
+  let frame: [string[], string[], string[]];
+  if (kind === 'table') {
     const head = lines[1] !== undefined && isTableDelimiterLine(lines[1]) ? lines.slice(0, 2) : [lines[0] ?? ''];
     frame = [head, [], lines.slice(head.length)];
-  } else if (isFenceStart(block.content)) {
+  } else {
     const opener = lines[0] ?? '';
     const marker = fenceStartMarker(opener) ?? '```';
     const closed = lines.length > 1 && fenceCloser(marker).test(lines.at(-1) ?? '');
     frame = [[opener], [closed ? (lines.at(-1) ?? '') : marker], closed ? lines.slice(1, -1) : lines.slice(1)];
   }
-  if (!frame) return [block];
   const [head, tail, body] = frame;
   const baseSize = [...head, ...tail].join('\n').length;
   const { startOffset: _1, endOffset: _2, line: _3, charStart: _4, charEnd: _5, ...cleanLoc } = block.locator;
@@ -206,7 +233,7 @@ function clampChunk(block: ParsedBlock, maxChars: number): ParsedBlock[] {
   let [cur, size]: [string[], number] = [[], baseSize];
   const flush = () => {
     if (!cur.length) return;
-    parts.push({ ...block, locator: { ...cleanLoc }, content: [...head, ...cur, ...tail].join('\n') });
+    parts.push({ ...block, kind, locator: { ...cleanLoc }, content: [...head, ...cur, ...tail].join('\n') });
     [cur, size] = [[], baseSize];
   };
   for (const line of body) {
@@ -225,26 +252,35 @@ export function chunkBlocks(
 ): ParsedBlock[] {
   const maxChars = Math.max(200, options.chunkSize);
   const overlap = Math.max(0, Math.min(options.chunkOverlap, maxChars - 1));
-  const groups: ParsedBlock[][] = [];
-  let atomicGroup = false;
-  for (const block of blocks.flatMap((b) => clampChunk(b, maxChars))) {
-    const atomic = isAtomicBlock(block.content);
-    const last = groups.at(-1);
-    if (!atomic && last && !atomicGroup) last.push(block);
-    else {
-      groups.push([block]);
-      atomicGroup = atomic;
-    }
-  }
   let lineStarts: number[] | null = null;
   const getLineStarts = () => (lineStarts ??= splitLines(markdown).offsets);
-  return groups.flatMap((group) =>
-    chunkDocumentWithLines(
-      { markdown, blocks: group, images: [], pageMap: [] },
-      { chunkSize: maxChars, chunkOverlap: overlap },
-      getLineStarts,
-    ),
-  );
+  const out: ParsedBlock[] = [];
+  let textGroup: ParsedBlock[] = [];
+  const flushGroup = () => {
+    if (!textGroup.length) return;
+    out.push(
+      ...chunkDocumentWithLines(
+        { markdown, blocks: textGroup, images: [], pageMap: [] },
+        { chunkSize: maxChars, chunkOverlap: overlap },
+        getLineStarts,
+      ),
+    );
+    textGroup = [];
+  };
+  const pushOne = (block: ParsedBlock) => {
+    if (!isAtomicBlock(block)) {
+      textGroup.push(block);
+      return;
+    }
+    flushGroup();
+    if (block.content.trim()) out.push({ ...block, kind: blockKind(block) });
+  };
+  for (const b of blocks) {
+    if (b.content.length <= maxChars) pushOne(b);
+    else for (const part of clampChunk(b, maxChars)) pushOne(part);
+  }
+  flushGroup();
+  return out;
 }
 export const chunkDocument = (
   parsed: ParsedDocument,
@@ -270,10 +306,12 @@ function chunkDocumentWithLines(
   let [pending, pendingSize]: [ParsedBlock[], number] = [[], 0];
   const flush = () => {
     if (!pending.length) return;
+    const only = pending.length === 1 ? pending[0] : undefined;
     chunks.push({
       content: pending.map((b) => b.content).join('\n\n'),
       heading: pending[0]?.heading ?? '',
       locator: mergeLocators(pending),
+      kind: only ? blockKind(only) : 'text',
     });
     [pending, pendingSize] = [[], 0];
   };
@@ -296,7 +334,7 @@ function chunkDocumentWithLines(
           line: lineAtOffset(lineStarts, s),
         });
       }
-      chunks.push({ content: content.slice(start, end), heading, locator: chunkLoc });
+      chunks.push({ content: content.slice(start, end), heading, locator: chunkLoc, kind: 'text' });
       if (end === content.length) break;
       const next = cpBoundary(content, end - chunkOverlap);
       start = next > start ? next : start + cpLen(content, start);
@@ -306,7 +344,7 @@ function chunkDocumentWithLines(
     if (!block.content.trim()) continue;
     if (block.content.length > chunkSize) {
       flush();
-      if (isAtomicBlock(block.content)) chunks.push({ ...block });
+      if (isAtomicBlock(block)) chunks.push({ ...block, kind: blockKind(block) });
       else splitLong(block);
       continue;
     }
@@ -332,8 +370,19 @@ export function diffLines(from: string, to: string): { added: string[]; removed:
   return { added: sub(b, a), removed: sub(a, b) };
 }
 export function diffLinesOrdered(from: string, to: string): { added: string[]; removed: string[] } {
-  const [a, b] = [from.split('\n'), to.split('\n')];
-  if (a.length * b.length > 4_000_000) return diffLines(from, to);
+  const [aAll, bAll] = [from.split('\n'), to.split('\n')];
+  let start = 0;
+  const minLen = Math.min(aAll.length, bAll.length);
+  while (start < minLen && aAll[start] === bAll[start]) start++;
+  let [aEnd, bEnd] = [aAll.length, bAll.length];
+  while (aEnd > start && bEnd > start && aAll[aEnd - 1] === bAll[bEnd - 1]) {
+    aEnd--;
+    bEnd--;
+  }
+  const [a, b] = [aAll.slice(start, aEnd), bAll.slice(start, bEnd)];
+  if (!a.length) return { added: b, removed: [] };
+  if (!b.length) return { added: [], removed: a };
+  if (a.length * b.length > 4_000_000) return diffLines(a.join('\n'), b.join('\n'));
   const w = b.length + 1;
   const lcs = new Uint32Array((a.length + 1) * w);
   for (let i = a.length - 1; i >= 0; i--)

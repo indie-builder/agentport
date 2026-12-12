@@ -1,18 +1,7 @@
-import {
-  ACCESS_SCOPES,
-  type AccessScope,
-  type AuthMe,
-  type PermissionDefinition,
-  type PermissionId,
-} from '@agentport/shared';
+import type { AuthMe, PermissionDefinition, PermissionId } from '@agentport/shared';
 import * as I from 'lucide-react';
 
 export type AuthenticatedMe = Extract<AuthMe, { authenticated: true }>;
-export const SCOPE_LABELS = Object.fromEntries(ACCESS_SCOPES.map((s) => [s.id, s.label])) as Record<
-  AccessScope,
-  string
->;
-export const SCOPE_ORDER: readonly AccessScope[] = ACCESS_SCOPES.map((s) => s.id);
 export const authenticated = (me: AuthMe | undefined): AuthenticatedMe | null => (me?.authenticated ? me : null);
 export const can = (me: AuthMe | undefined, id: PermissionId): boolean =>
   authenticated(me)?.grants.some((g) => g.permissionId === id) ?? false;

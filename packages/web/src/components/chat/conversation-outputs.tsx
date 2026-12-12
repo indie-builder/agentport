@@ -11,7 +11,7 @@ import * as F from '../../lib/format.js';
 import { outputPreviewKind, outputSelectionMode } from '../../lib/output-preview.js';
 import * as Q from '../../lib/queries.js';
 import { CodeBlock } from '../code-block.js';
-import { Markdown } from '../markdown.js';
+import { LazyMarkdown as Markdown } from '../lazy-markdown.js';
 import { BlobImage } from '../media/blob-image.js';
 import { BlobPdf } from '../media/blob-pdf.js';
 import { ReaderToolbar } from '../reader-toolbar.js';

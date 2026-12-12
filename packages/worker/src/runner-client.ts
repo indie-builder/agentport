@@ -132,9 +132,15 @@ async function raceTimeout<T>(branches: readonly Promise<T>[], ms: number, onTim
   }
 }
 
-export const publishRun = (runId: string, event: S.ChatEvent, logger: Logger, opts?: { refreshTtl?: boolean }) =>
+export const publishRun = (
+  runId: string,
+  event: S.ChatEvent,
+  logger: Logger,
+  opts?: { refreshTtl?: boolean; serialized?: string },
+) =>
   appendStreamEvent(getPub(logger), S.runStreamKey(runId), event, {
     refreshTtl: opts?.refreshTtl ?? shouldRefreshTtl(runId, event),
+    ...(opts?.serialized !== undefined ? { serialized: opts.serialized } : {}),
   });
 export const clearRunCancel = async (runId: string, logger: Logger) => {
   await getPub(logger).send('DEL', [S.runCancelKey(runId)]);
@@ -234,20 +240,28 @@ export async function acquireSessionSandbox(
   );
   try {
     if (cancel.isCancelled) throw failAcq(false);
-    await Promise.race([cancel.ready.catch((e) => Promise.reject(infraErr(e))), aborted]);
-    if (timedOut || cancel.isCancelled) throw failAcq(timedOut);
-    const lease = await mgr.acquire(spec, aborter.signal, runId).catch((err: unknown) => {
+    const readyP = cancel.ready.catch((e) => {
+      aborter.abort();
+      throw infraErr(e);
+    });
+    const acqP = mgr.acquire(spec, aborter.signal, runId).catch((err: unknown) => {
       const c = cancel.isCancelled;
       if (err instanceof RunFailure && !timedOut && !c) throw err;
       throw timedOut || c ? failAcq(timedOut, err) : new RunFailure('infra', S.errorText(err), err);
     });
-    if (!timedOut && !cancel.isCancelled) return lease;
-    const f = failAcq(timedOut);
-    await lease.release({ reuse: false }).catch((ce) => {
-      const cause = ce instanceof SandboxCleanupError ? ce : new SandboxCleanupError(lease.sandboxId, f.message, ce);
-      throw new RunFailure(f.reason, f.message, cause);
-    });
-    throw f;
+    const [readyRes, acqRes] = await Promise.allSettled([Promise.race([readyP, aborted]), acqP]);
+    if (acqRes.status === 'fulfilled') {
+      const lease = acqRes.value;
+      if (readyRes.status === 'fulfilled' && !timedOut && !cancel.isCancelled) return lease;
+      const f = readyRes.status === 'rejected' ? infraErr(readyRes.reason) : failAcq(timedOut);
+      await lease.release({ reuse: false }).catch((ce) => {
+        const cause = ce instanceof SandboxCleanupError ? ce : new SandboxCleanupError(lease.sandboxId, f.message, ce);
+        throw new RunFailure(f.reason, f.message, cause);
+      });
+      throw f;
+    }
+    if (readyRes.status === 'rejected' && !timedOut && !cancel.isCancelled) throw readyRes.reason;
+    throw acqRes.reason;
   } catch (e) {
     throw e instanceof RunFailure ? e : new RunFailure('infra', S.errorText(e), e);
   } finally {
@@ -276,8 +290,10 @@ export async function runInSandbox(input: {
     { n: 0, b: 0, over: false },
   ];
   const assignId = createStreamBlockIds();
-  const publish = (e: S.ChatEvent) =>
-    void publishRun(runId, e, logger).catch((err) => logger.warn({ err, runId }, 'publish failed'));
+  const publish = (e: S.ChatEvent, serialized?: string) =>
+    void publishRun(runId, e, logger, serialized !== undefined ? { serialized } : undefined).catch((err) =>
+      logger.warn({ err, runId }, 'publish failed'),
+    );
   const excerpt = (max: number) => {
     const body = S.redactSecrets(stderr.text.slice(-max).trim());
     return !body ? '' : stderr.dropped > 0 || stderr.text.length > max ? `[…stderr truncated]\n${body}` : body;
@@ -288,7 +304,8 @@ export async function runInSandbox(input: {
     const [maxE, maxB] = persist
       ? [S.RUN_PERSISTED_MAX_EVENTS, S.RUN_PERSISTED_MAX_BYTES]
       : [S.RUN_TRANSIENT_MAX_EVENTS, S.RUN_TRANSIENT_MAX_BYTES];
-    const sz = Buffer.byteLength(JSON.stringify(e));
+    const serialized = JSON.stringify(e);
+    const sz = Buffer.byteLength(serialized);
     if (st.n >= maxE || st.b + sz > maxB) {
       st.over = true;
       const msg = persist ? 'sandbox persisted event stream overflowed' : 'sandbox event stream overflowed';
@@ -299,7 +316,7 @@ export async function runInSandbox(input: {
     st.n += 1;
     st.b += sz;
     if (persist) events.push(e);
-    publish(e);
+    publish(e, serialized);
   };
   const qFailed = Promise.withResolvers<string>();
   const qRt = createQuestionRuntime(
@@ -321,8 +338,6 @@ export async function runInSandbox(input: {
     return { sandboxId: lease.sandboxId, settlement, events, status, ...opt };
   };
   const onEvent = (parsed: S.ChatEvent) => {
-    if (Buffer.byteLength(JSON.stringify(parsed)) > S.SUPERVISOR_INPUT_MAX_BYTES)
-      return logger.warn({ runId }, 'sandbox event line exceeded the 8MiB cap, dropped');
     const event = assignId(parsed);
     if (qRt.handle(event)) return;
     const pub = S.redactChatEvent(event);

@@ -1,4 +1,4 @@
-import { createContext, type CSSProperties, type ReactNode, useContext, useState } from 'react';
+import { createContext, type CSSProperties, memo, type ReactNode, useContext, useMemo, useState } from 'react';
 
 import { cn } from '../lib/cn.js';
 import { CopyButton } from './copy-button.js';
@@ -36,7 +36,15 @@ export function prettyJson(value: unknown): string {
   }
 }
 
-function CodeLines({ code, lineNumbers, json }: { code: string; lineNumbers: boolean; json: boolean }) {
+const CodeLines = memo(function CodeLines({
+  code,
+  lineNumbers,
+  json,
+}: {
+  code: string;
+  lineNumbers: boolean;
+  json: boolean;
+}) {
   return (
     <code className="block">
       {code.split('\n').map((line, i) => (
@@ -55,7 +63,7 @@ function CodeLines({ code, lineNumbers, json }: { code: string; lineNumbers: boo
       ))}
     </code>
   );
-}
+});
 
 export function CodeBlock({
   code,
@@ -116,9 +124,26 @@ export function CodeBlock({
   );
 }
 
-export const JsonBlock = ({ value, maxHeight = '20rem' }: { value: unknown; maxHeight?: string }) => (
-  <CodeBlock code={prettyJson(value)} lineNumbers={false} json maxHeight={maxHeight} />
-);
+export function JsonBlock({ value, maxHeight = '20rem' }: { value: unknown; maxHeight?: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const rawLarge = typeof value === 'string' && value.length > LARGE_CONTENT_CHARS;
+  const formatted = useMemo(() => (rawLarge && !expanded ? null : prettyJson(value)), [value, rawLarge, expanded]);
+  if (rawLarge && !expanded) {
+    return (
+      <Collapsible
+        open={false}
+        onOpenChange={setExpanded}
+        className="cds-code-surface group relative overflow-hidden rounded-card border border-code-block-border bg-code-block text-code-block-fg"
+      >
+        <CollapsibleTrigger className="px-3 py-2 text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-code-block-fg">
+          内容过大，点击查看
+        </CollapsibleTrigger>
+        <CollapsibleContent animated>{null}</CollapsibleContent>
+      </Collapsible>
+    );
+  }
+  return <CodeBlock code={formatted ?? ''} lineNumbers={false} json maxHeight={maxHeight} />;
+}
 
 export function CollapsibleText({ text, className }: { text: string; className?: string }) {
   const [open, setOpen] = useState(false);

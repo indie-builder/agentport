@@ -23,6 +23,7 @@ const { knowledgeDocuments: tDocs, knowledgeJobs: tJobs } = schema;
 
 export type DocRow = typeof tDocs.$inferSelect;
 export type JobRow = typeof tJobs.$inferSelect;
+export type BaseRow = NonNullable<Awaited<ReturnType<typeof kr.getBase>>>;
 export type KnowledgeJobResult = Pick<repo.knowledge.FinishJobInput, 'result' | 'probeResult'>;
 export interface KnowledgeDeps {
   db: Database;
@@ -171,7 +172,7 @@ export async function embeddingClient(deps: KnowledgeDeps, profileId: string) {
       }, sig),
   };
 }
-type EmbedClient = Awaited<ReturnType<typeof embeddingClient>>;
+export type EmbedClient = Awaited<ReturnType<typeof embeddingClient>>;
 
 export async function embedAll(client: EmbedClient, texts: string[], signal: AbortSignal) {
   const batches = Array.from({ length: Math.ceil(texts.length / 32) }, (_, i) => texts.slice(i * 32, (i + 1) * 32));
@@ -207,41 +208,46 @@ async function imageDrafts(
     settings.imageVectorEnabled && !client.imageVectors
       ? '图片向量已跳过：当前 embedding profile 不是 cohere_v2/embed-v4.0 或未开启图片输入'
       : null;
-  const results = await runBounded(images, signal, async (img, ts) => {
-    checkAborted(ts);
-    const desc = await describeKnowledgeImage({ image: img, settings, signal: ts }, deps.anthropicBaseUrl);
-    checkAborted(ts);
-    const own = [...desc.warnings, ...(vecWarn ? [vecWarn] : [])];
-    if (desc.ocr === null && desc.caption === null)
-      throw new Error(`图片 ${img.name} 没有可用的 OCR 或描述：${own.join('; ')}`);
-    const meta = { name: img.name, mimeType: img.mimeType, page: img.page };
-    const mk = (role: 'ocr' | 'caption' | 'vector', content: string, extra?: Partial<ChunkDraft>): ChunkDraft => ({
-      kind: 'image',
-      heading: null,
-      content,
-      pageFrom: img.page,
-      pageTo: img.page,
-      locator: { pageFrom: img.page, pageTo: img.page },
-      metadata: S.knowledgeImageChunkMetadataSchema.parse({ image: meta, imageRole: role }),
-      ...extra,
-    });
-    const list: ChunkDraft[] = [
-      ...(desc.ocr !== null ? [mk('ocr', desc.ocr)] : []),
-      ...(desc.caption !== null ? [mk('caption', desc.caption)] : []),
-    ];
-    if (vecOn) {
-      let embedding: number[] | null = null;
-      try {
-        const dataBase64 = Buffer.from(img.data).toString('base64');
-        embedding = await client.embedImage({ mimeType: img.mimeType, dataBase64 }, ts);
-      } catch (err) {
-        if (ts.aborted) throw err;
-        own.push(`图片向量失败，已降级为描述检索：${describeKnowledgeError(err)}`);
+  const results = await runBounded(
+    images,
+    signal,
+    async (img, ts) => {
+      checkAborted(ts);
+      const desc = await describeKnowledgeImage({ image: img, settings, signal: ts }, deps.anthropicBaseUrl);
+      checkAborted(ts);
+      const own = [...desc.warnings, ...(vecWarn ? [vecWarn] : [])];
+      if (desc.ocr === null && desc.caption === null)
+        throw new Error(`图片 ${img.name} 没有可用的 OCR 或描述：${own.join('; ')}`);
+      const meta = { name: img.name, mimeType: img.mimeType, page: img.page };
+      const mk = (role: 'ocr' | 'caption' | 'vector', content: string, extra?: Partial<ChunkDraft>): ChunkDraft => ({
+        kind: 'image',
+        heading: null,
+        content,
+        pageFrom: img.page,
+        pageTo: img.page,
+        locator: { pageFrom: img.page, pageTo: img.page },
+        metadata: S.knowledgeImageChunkMetadataSchema.parse({ image: meta, imageRole: role }),
+        ...extra,
+      });
+      const list: ChunkDraft[] = [
+        ...(desc.ocr !== null ? [mk('ocr', desc.ocr)] : []),
+        ...(desc.caption !== null ? [mk('caption', desc.caption)] : []),
+      ];
+      if (vecOn) {
+        let embedding: number[] | null = null;
+        try {
+          const dataBase64 = Buffer.from(img.data).toString('base64');
+          embedding = await client.embedImage({ mimeType: img.mimeType, dataBase64 }, ts);
+        } catch (err) {
+          if (ts.aborted) throw err;
+          own.push(`图片向量失败，已降级为描述检索：${describeKnowledgeError(err)}`);
+        }
+        list.push(mk('vector', desc.caption ?? desc.ocr ?? '', { searchText: '', embedding }));
       }
-      list.push(mk('vector', desc.caption ?? desc.ocr ?? '', { searchText: '', embedding }));
-    }
-    return { name: img.name, drafts: list, warnings: own };
-  });
+      return { name: img.name, drafts: list, warnings: own };
+    },
+    6,
+  );
   const warnings = new Map(results.filter((r) => r.warnings.length).map((r) => [r.name, r.warnings]));
   return { drafts: results.flatMap((r) => r.drafts), warnings };
 }
@@ -336,6 +342,7 @@ export async function ingestContent(
     filename: string;
     mimeType: string;
     data: Buffer;
+    contentHash?: string | undefined;
     markdown?: string | undefined;
     sourceRevision: string | null;
     origin: 'source' | 'manual' | 'faq' | 'wiki';
@@ -344,6 +351,8 @@ export async function ingestContent(
     expectedCurrentVersionId: string | null;
     forbidUnpublishedDraft?: boolean;
     sourceSnapshot?: repo.knowledge.SourceReadSnapshot | undefined;
+    base?: BaseRow | undefined;
+    client?: EmbedClient | undefined;
     signal: AbortSignal;
     jobId: string;
   },
@@ -351,11 +360,12 @@ export async function ingestContent(
   const { db, knowledgeDir, parser } = deps;
   const { filename, mimeType, data, signal, jobId, expectedCurrentVersionId: expVid } = input;
   const draft = (input.publish ?? 'automatic') === 'draft';
-  const base = await kr.getBase(db, doc.baseId);
+  const base = input.base ?? (await kr.getBase(db, doc.baseId));
   if (!base) throw new Error('知识库不存在，文档可能已删除');
-  const client = await embeddingClient(deps, base.embeddingProfileId);
+  if (base.status !== 'active') throw new Error('知识库已停用，未发布本次结果');
+  const client = input.client ?? (await embeddingClient(deps, base.embeddingProfileId));
   const settings = S.knowledgeBaseSettingsSchema.parse(base.settings);
-  const blobSha = core.sha256Hex(data);
+  const blobSha = input.contentHash ?? core.sha256Hex(data);
   await core.ensureKnowledgeBlob(knowledgeDir, blobSha, data);
   await setStep(deps, jobId, 'parsing', 10);
 
@@ -412,14 +422,16 @@ export async function ingestContent(
   for (const [pos, { index }] of textual.entries()) embeddings[index] = vecs[pos] ?? null;
 
   checkAborted(signal);
-  const latest = await kr.getBase(db, doc.baseId);
-  if (latest?.status !== 'active') throw new Error('知识库已停用，未发布本次结果');
   const imgCfgJson = JSON.stringify(settings.imageProcessing);
-  const latestImgJson = JSON.stringify(S.knowledgeBaseSettingsSchema.parse(latest.settings).imageProcessing);
-  if (latest.embeddingProfileId !== client.profileId || latestImgJson !== imgCfgJson)
-    throw new Error('知识库配置已变化，请重试本次摄取');
-  if (parsed.audio && (latest.asrProfileId ?? null) !== (base.asrProfileId ?? null))
-    throw new Error('知识库音频转录配置已变化，请重试本次摄取');
+  if (draft) {
+    const latest = await kr.getBase(db, doc.baseId);
+    if (latest?.status !== 'active') throw new Error('知识库已停用，未发布本次结果');
+    const latestImgJson = JSON.stringify(S.knowledgeBaseSettingsSchema.parse(latest.settings).imageProcessing);
+    if (latest.embeddingProfileId !== client.profileId || latestImgJson !== imgCfgJson)
+      throw new Error('知识库配置已变化，请重试本次摄取');
+    if (parsed.audio && (latest.asrProfileId ?? null) !== (base.asrProfileId ?? null))
+      throw new Error('知识库音频转录配置已变化，请重试本次摄取');
+  }
 
   const ver = await kr.createVersion(db, {
     documentId: doc.id,
@@ -543,6 +555,7 @@ export async function runIngest(deps: KnowledgeDeps, job: JobRow, signal: AbortS
       filename: snap?.filename ?? filenameOf(doc),
       mimeType: snap?.mimeType ?? doc.mimeType,
       data,
+      contentHash: blobSha,
       sourceRevision: null,
       origin: originOf(doc),
       versionMetadata: p.versionMetadata ?? {},

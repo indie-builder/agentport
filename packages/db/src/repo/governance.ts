@@ -307,7 +307,7 @@ const checkUsdBudget = async (tx: Transaction, kind: SH.BudgetScopeKind, id: str
 export async function assertRunBudget(
   tx: Transaction,
   i: { agentId: string; initiatedBy: string | null; definition?: SH.AgentDefinition | null },
-) {
+): Promise<string | null> {
   const deptId = i.initiatedBy === null ? null : await getDepartmentIdForBusinessId(tx, i.initiatedBy);
   const scopes = [
     scopeEq('agent', i.agentId),
@@ -329,6 +329,7 @@ export async function assertRunBudget(
       : await C.val(tx, ag, ag.monthlyBudgetUsd, eq(ag.id, i.agentId));
     if (raw != null) await checkUsdBudget(tx, 'agent', i.agentId, Number(raw));
   }
+  return deptId;
 }
 
 async function assertQuota(db: DbHandle, kind: 'knowledge_base' | 'data_domain', id: string, add = 1) {

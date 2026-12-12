@@ -5,11 +5,13 @@ import { ACCESS_SCOPES, PERMISSIONS, ROLE_IDS_MISSING_MESSAGE } from '@agentport
 import { APIError } from 'better-auth/api';
 import { generateCookie } from 'hono/cookie';
 
-import { requireUser } from '../../http/access.js';
+import { invalidateUserAccessCache, requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import * as E from '../../http/errors.js';
 import { routerFor } from '../../http/orpc.js';
+import { invalidateChannelUserAccess } from '../channels/helpers.js';
+import { invalidateSessionCache } from './better-auth.js';
 import { createPasswordCrypto } from './password.js';
 import { forwardSetCookie, normalizeSession, principalOf, readSession } from './session.js';
 
@@ -26,7 +28,7 @@ function rethrowAuth(err: unknown): never {
   throw err;
 }
 async function reqSession(c: Ctx) {
-  const req = { headers: c.request.headers, query: { disableRefresh: true } };
+  const req = { headers: c.request.headers, query: { disableRefresh: true, disableCookieCache: true } };
   return normalizeSession(await c.auth.api.getSession(req)) ?? fail('UNAUTHORIZED', E.NOT_LOGGED_IN_MESSAGE);
 }
 async function activeSessions(c: Ctx) {
@@ -59,10 +61,13 @@ export const authRouter = os.router({
       throw err;
     }
     await acc.revokeAuthUserSessions(c.db, p.authUserId);
-    const { name, attributes } = (await c.auth.$context).authCookies.sessionToken;
-    const { domain, ...opts } = attributes;
-    const dom = domain !== undefined ? { domain } : {};
-    c.responseHeaders.append('set-cookie', generateCookie(name, '', { ...opts, ...dom, maxAge: 0 }));
+    invalidateSessionCache({ userId: p.authUserId, businessId: p.businessId });
+    const { sessionToken, sessionData } = (await c.auth.$context).authCookies;
+    for (const cookie of sessionData ? [sessionToken, sessionData] : [sessionToken]) {
+      const { domain, ...opts } = cookie.attributes;
+      const dom = domain !== undefined ? { domain } : {};
+      c.responseHeaders.append('set-cookie', generateCookie(cookie.name, '', { ...opts, ...dom, maxAge: 0 }));
+    }
     const a1 = { actor: p.businessId, action: 'auth.password.changed', status: 'ok' as const };
     await repo.audit.writeAudit(c.db, c.log, { ...a1, requestId: c.requestId });
     return { ok: true };
@@ -71,6 +76,7 @@ export const authRouter = os.router({
     const p = requireUser(c);
     const o = { body: { name: b.name }, headers: c.request.headers, returnHeaders: true as const };
     forwardSetCookie((await c.auth.api.updateUser(o).catch(rethrowAuth)).headers, c);
+    invalidateSessionCache({ userId: p.authUserId, businessId: p.businessId });
     const { user } = await reqSession(c);
     await audit(c, 'profile.updated', p.businessId);
     return { businessId: user.businessId, username: user.username ?? '', name: user.name };
@@ -95,6 +101,7 @@ export const authRouter = os.router({
     if (tgt.id === curId) fail('CONFLICT', '不能撤销当前登录会话');
     const o = { body: { token: tgt.token }, headers: c.request.headers, returnHeaders: true as const };
     forwardSetCookie((await c.auth.api.revokeSession(o).catch(rethrowAuth)).headers, c);
+    invalidateSessionCache({ sessionId: tgt.id });
     await audit(c, 'session.revoked', tgt.id);
   }),
   accounts: {
@@ -116,34 +123,51 @@ export const authRouter = os.router({
           passwordHash: await hashPw(c, b.password),
           restore: b.restore ?? false,
         };
-        return acc.createAccount(c.db, { ...base, ...(roleIds !== undefined && { roleIds }) });
+        const created = await acc.createAccount(c.db, { ...base, ...(roleIds !== undefined && { roleIds }) });
+        invalidateUserAccessCache(c.db, businessId);
+        return created;
       }),
     ),
-    status: os.accounts.status.handler(async ({ input: i, context: c }) =>
-      mustAcc(await acc.setAccountStatus(c.db, i.params.businessId, i.body.status)),
-    ),
+    status: os.accounts.status.handler(async ({ input: i, context: c }) => {
+      const updated = mustAcc(await acc.setAccountStatus(c.db, i.params.businessId, i.body.status));
+      invalidateSessionCache({ businessId: i.params.businessId });
+      invalidateUserAccessCache(c.db, i.params.businessId);
+      invalidateChannelUserAccess(i.params.businessId);
+      return updated;
+    }),
     update: os.accounts.update.handler(async ({ input: { params: p, body: b }, context: c }) => {
       const u = b.username !== undefined ? { username: b.username } : {};
       const n = b.name !== undefined ? { name: b.name } : {};
-      return mustAcc(await acc.updateAccount(c.db, p.businessId, { ...u, ...n }));
+      const updated = mustAcc(await acc.updateAccount(c.db, p.businessId, { ...u, ...n }));
+      invalidateSessionCache({ businessId: p.businessId });
+      return updated;
     }),
-    password: os.accounts.password.handler(async ({ input: i, context: c }) =>
-      ok404(await acc.resetPassword(c.db, i.params.businessId, await hashPw(c, i.body.password))),
-    ),
-    delete: os.accounts.delete.handler(async ({ input: i, context: c }) =>
-      ok404(await acc.deleteAccount(c.db, i.params.businessId)),
-    ),
+    password: os.accounts.password.handler(async ({ input: i, context: c }) => {
+      const res = ok404(await acc.resetPassword(c.db, i.params.businessId, await hashPw(c, i.body.password)));
+      invalidateSessionCache({ businessId: i.params.businessId });
+      return res;
+    }),
+    delete: os.accounts.delete.handler(async ({ input: i, context: c }) => {
+      const res = ok404(await acc.deleteAccount(c.db, i.params.businessId));
+      invalidateSessionCache({ businessId: i.params.businessId });
+      invalidateUserAccessCache(c.db, i.params.businessId);
+      invalidateChannelUserAccess(i.params.businessId);
+      return res;
+    }),
     roles: os.accounts.roles.handler(async ({ input: i, context: c }) => {
       if (!(await acc.hasBusinessHistory(c.db, i.params.businessId))) fail('NOT_FOUND', '账户或历史业务身份不存在');
       await acc.setUserRoles(c.db, i.params.businessId, i.body.roleIds);
+      invalidateUserAccessCache(c.db, i.params.businessId);
       return { ok: true };
     }),
   },
   roles: {
     list: os.roles.list.handler(({ context: c }) => acc.getRoleMatrix(c.db)),
-    replace: os.roles.replace.handler(({ input: { body: b }, context: c }) => {
+    replace: os.roles.replace.handler(async ({ input: { body: b }, context: c }) => {
       const roles = b.roles.map(({ name, grants, id }) => ({ name, grants, ...(id && { id }) }));
-      return withCfl(() => acc.replaceRoleMatrix(c.db, { expectedRevision: b.expectedRevision, roles }));
+      const matrix = await withCfl(() => acc.replaceRoleMatrix(c.db, { expectedRevision: b.expectedRevision, roles }));
+      invalidateUserAccessCache(c.db, undefined, matrix.revision);
+      return matrix;
     }),
   },
   permissions: os.permissions.handler(() => ({

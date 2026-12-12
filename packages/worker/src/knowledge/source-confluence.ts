@@ -218,36 +218,42 @@ async function emitPage(
       ? `/content/${K.enc(page.id)}/child/attachment?start=0&limit=${DC_SIZE}&expand=version,metadata,_links.download`
       : `/pages/${K.enc(page.id)}/attachments?limit=${PAGE_SIZE}`;
     const restBase = `${a.apiRoot.origin}${K.trimSlash(a.apiRoot.pathname).replace(/\/api\/v2$/, '')}`;
-    for (const raw of await collectList(a, attPath, 'confluence attachments')) {
-      const o = K.asObj(raw, 'confluence attachments');
-      const [id, rawTitle] = [K.reqId(o.id, 'confluence attachments'), K.optStr(o.title) ?? ''];
-      const mediaType = a.isDc ? K.optStr(K.rec(o.metadata)?.mediaType) : K.optStr(o.mediaType);
-      const ver = K.optNum(K.rec(o.version)?.number);
-      const fileSize = a.isDc ? undefined : K.optNum(o.fileSize);
-      const download = K.optStr(K.rec(o._links)?.download);
-      const [attId, mime] = [`confluence:attachment:${id}`, K.mimeOf(rawTitle, mediaType)];
-      const attTitle = K.ensureFileExt(K.sanitizeSegment(rawTitle, `attachment-${id}`), mime);
-      if (!mime) {
-        col.unsupported(attId, attTitle, 'attachment');
-        continue;
-      }
-      await col.guard(attId, attTitle, signal, async () => {
-        if (a.isDc && !download) throw K.itemErr('confluence attachment has no download link', 'fetch_failed', true);
-        const dlUrl = a.isDc
-          ? K.checkOriginCtx(download as string, a.site, 'confluence attachment download', (m) =>
-              K.itemErr(m, 'fetch_failed'),
-            ).href
-          : `${restBase}/rest/api/content/${K.enc(page.id)}/child/attachment/${K.enc(id)}/download`;
-        const bytes = await a.http.bytes(dlUrl, 'confluence attachment', {
-          headers: { authorization: a.authorization },
-          authFailure: 'item',
+    const rawAtts = await collectList(a, attPath, 'confluence attachments');
+    await K.mapConcurrent(
+      rawAtts,
+      async (raw) => {
+        const o = K.asObj(raw, 'confluence attachments');
+        const [id, rawTitle] = [K.reqId(o.id, 'confluence attachments'), K.optStr(o.title) ?? ''];
+        const mediaType = a.isDc ? K.optStr(K.rec(o.metadata)?.mediaType) : K.optStr(o.mediaType);
+        const ver = K.optNum(K.rec(o.version)?.number);
+        const fileSize = a.isDc ? undefined : K.optNum(o.fileSize);
+        const download = K.optStr(K.rec(o._links)?.download);
+        const [attId, mime] = [`confluence:attachment:${id}`, K.mimeOf(rawTitle, mediaType)];
+        const attTitle = K.ensureFileExt(K.sanitizeSegment(rawTitle, `attachment-${id}`), mime);
+        if (!mime) {
+          col.unsupported(attId, attTitle, 'attachment');
+          return;
+        }
+        await col.guard(attId, attTitle, signal, async () => {
+          if (a.isDc && !download) throw K.itemErr('confluence attachment has no download link', 'fetch_failed', true);
+          const dlUrl = a.isDc
+            ? K.checkOriginCtx(download as string, a.site, 'confluence attachment download', (m) =>
+                K.itemErr(m, 'fetch_failed'),
+              ).href
+            : `${restBase}/rest/api/content/${K.enc(page.id)}/child/attachment/${K.enc(id)}/download`;
+          const bytes = await a.http.bytes(dlUrl, 'confluence attachment', {
+            headers: { authorization: a.authorization },
+            authFailure: 'item',
+          });
+          K.checkBytes(bytes, 'confluence attachment', fileSize);
+          col.bin(attId, attTitle, col.uniquePath(`${stem}/${attTitle}`, id), bytes, mime, {
+            rev: ver !== undefined ? String(ver) : undefined,
+          });
         });
-        K.checkBytes(bytes, 'confluence attachment', fileSize);
-        col.bin(attId, attTitle, col.uniquePath(`${stem}/${attTitle}`, id), bytes, mime, {
-          rev: ver !== undefined ? String(ver) : undefined,
-        });
-      });
-    }
+      },
+      signal,
+      8,
+    );
   });
 }
 
@@ -260,31 +266,40 @@ export async function readConfluence({ config, signal, col }: K.ReadCtx): Promis
     const listPath = auth.isDc
       ? `/space/${K.enc(spaceKey as string)}/content/page?start=0&limit=${DC_SIZE}&expand=space,version`
       : `/spaces/${K.enc(auth.resourceId)}/pages?status=current&depth=all&limit=${PAGE_SIZE}`;
-    for (const raw of await collectList(auth, listPath, 'confluence space pages')) {
-      signal?.throwIfAborted();
-      const page = parseSummary(raw, 'confluence space pages', auth.isDc);
-      if (!auth.isDc && page.spaceId !== undefined && page.spaceId !== auth.resourceId)
-        throw new Error('confluence space listing crossed into another space');
-      const detail = await col.guard(`confluence:page:${page.id}`, page.title ?? page.id, signal, () =>
-        fetchPage(auth, page.id, true),
-      );
-      if (!detail) continue;
-      if (
-        auth.isDc ? detail.spaceKey !== undefined && detail.spaceKey !== spaceName : detail.spaceId !== auth.resourceId
-      )
-        throw new Error('confluence space listing crossed into another space');
-      await emitPage(auth, detail, spaceName, col, usedStems, signal);
-    }
+    const rawPages = await collectList(auth, listPath, 'confluence space pages');
+    await K.mapConcurrent(
+      rawPages,
+      async (raw) => {
+        const page = parseSummary(raw, 'confluence space pages', auth.isDc);
+        if (!auth.isDc && page.spaceId !== undefined && page.spaceId !== auth.resourceId)
+          throw new Error('confluence space listing crossed into another space');
+        const detail = await col.guard(`confluence:page:${page.id}`, page.title ?? page.id, signal, () =>
+          fetchPage(auth, page.id, true),
+        );
+        if (!detail) return;
+        if (
+          auth.isDc
+            ? detail.spaceKey !== undefined && detail.spaceKey !== spaceName
+            : detail.spaceId !== auth.resourceId
+        )
+          throw new Error('confluence space listing crossed into another space');
+        await emitPage(auth, detail, spaceName, col, usedStems, signal);
+      },
+      signal,
+      8,
+    );
     return;
   }
   const root = await fetchPage(auth, auth.resourceId, true);
   const spaceName = auth.isDc
     ? root.spaceKey?.trim() || root.spaceName?.trim() || auth.resourceId
     : root.spaceId || auth.resourceId;
-  for (const page of await collectTree(auth, root, col)) {
-    signal?.throwIfAborted();
-    await emitPage(auth, page, spaceName, col, usedStems, signal);
-  }
+  await K.mapConcurrent(
+    await collectTree(auth, root, col),
+    (page) => emitPage(auth, page, spaceName, col, usedStems, signal),
+    signal,
+    8,
+  );
 }
 
 export async function probeConfluence(config: K.SourceConfig, signal?: AbortSignal): Promise<void> {

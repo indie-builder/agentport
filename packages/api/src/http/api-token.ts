@@ -1,10 +1,33 @@
 import { fail, sha256Hex } from '@agentport/core';
-import { repo } from '@agentport/db';
+import { type Database, repo } from '@agentport/db';
 import type * as S from '@agentport/shared';
+import { LRUCache } from 'lru-cache';
 
 import { principalOf } from './access.js';
 import { bearerToken } from './bearer.js';
 import type { RequestContext as Ctx } from './context.js';
+
+const TOKEN_TOUCH_DEBOUNCE_MS = 60_000;
+const tokenTouchCaches = new WeakMap<Database, LRUCache<string, number>>();
+
+function touchCacheFor(db: Database): LRUCache<string, number> {
+  let cache = tokenTouchCaches.get(db);
+  if (!cache) {
+    cache = new LRUCache({ max: 10_000, ttl: TOKEN_TOUCH_DEBOUNCE_MS });
+    tokenTouchCaches.set(db, cache);
+  }
+  return cache;
+}
+
+function touchApiTokenDebounced(ctx: Ctx, tokenId: string): void {
+  const cache = touchCacheFor(ctx.db);
+  if (cache.has(tokenId)) return;
+  cache.set(tokenId, Date.now());
+  void repo.security.touchApiToken(ctx.db, tokenId).catch((err) => {
+    cache.delete(tokenId);
+    ctx.log.warn({ err, tokenId }, 'api token last used update failed');
+  });
+}
 
 export type AuthenticatedApiToken = NonNullable<Awaited<ReturnType<typeof repo.security.getApiTokenByHash>>>;
 
@@ -37,12 +60,12 @@ export async function authApiToken(
     if (opts?.agentId !== undefined) ensureTokenAgentAllowed(r, opts.agentId);
     if (!opts?.skipRateLimit) {
       const primary = accepted[0] ?? 'runs.read';
-      await ctx.limitGlobal();
-      await ctx.limit(primary === 'runs.create' ? 60 : 120, opts?.rateLimitBucket ?? `v1.${primary}`);
+      await ctx.limitGlobal({
+        max: primary === 'runs.create' ? 60 : 120,
+        bucket: opts?.rateLimitBucket ?? `v1.${primary}`,
+      });
     }
-    void repo.security
-      .touchApiToken(ctx.db, r.id)
-      .catch((err) => ctx.log.warn({ err, tokenId: r.id }, 'api token last used update failed'));
+    touchApiTokenDebounced(ctx, r.id);
     return r;
   } catch (err) {
     await ctx.limitGlobal();

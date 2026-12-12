@@ -118,12 +118,30 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
       [startSettled, startError] = [true, error];
       startP.resolve();
     };
+    const isFastTextDelta = (v: unknown): boolean => {
+      if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+      const o = v as Record<string, unknown>;
+      if (o.type !== 'text_delta' || typeof o.text !== 'string') return false;
+      if (
+        o.blockIndex !== undefined &&
+        (typeof o.blockIndex !== 'number' || !Number.isInteger(o.blockIndex) || o.blockIndex < 0)
+      )
+        return false;
+      if (o.sdkUuid !== undefined && typeof o.sdkUuid !== 'string') return false;
+      if (o.parentToolUseId !== undefined && typeof o.parentToolUseId !== 'string') return false;
+      if (o.streamBlockId !== undefined && typeof o.streamBlockId !== 'string') return false;
+      return true;
+    };
     const onOutLine = (line: string) => {
       let raw: unknown;
       try {
         raw = JSON.parse(line);
       } catch {
         return stderr(lastRunId, '[supervisor] runner emitted non-JSON output\n');
+      }
+      if (isFastTextDelta(raw)) {
+        if (turnActive) process.stdout.write(`{"type":"event","runId":${JSON.stringify(runId)},"event":${line}}\n`);
+        return;
       }
       const p = S.runnerOutputSchema.safeParse(raw);
       if (!p.success) return stderr(lastRunId, '[supervisor] runner emitted a non-contract event\n');

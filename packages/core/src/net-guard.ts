@@ -3,8 +3,12 @@ import { isIP } from 'node:net';
 import { HTTP_URL_ONLY_MESSAGE, URL_CREDENTIALS_MESSAGE } from '@agentport/shared';
 import * as Bun from 'bun';
 import ipaddr from 'ipaddr.js';
+import { LRUCache } from 'lru-cache';
 
 import { fail } from './errors.js';
+
+const DNS_CACHE_TTL_MS = 30_000;
+const dnsCache = new LRUCache<string, string[]>({ max: 256, ttl: DNS_CACHE_TTL_MS });
 
 const NAT64_PREFIX = ipaddr.IPv6.parseCIDR('64:ff9b::/96');
 const DEV_PROXY_V4 = ipaddr.IPv4.parseCIDR('198.18.0.0/15');
@@ -49,10 +53,16 @@ async function assertSafeUrlInternal(url: URL, nodeEnv: string | undefined, allo
   let addresses: string[];
   if (isIP(host)) addresses = [host];
   else {
-    try {
-      addresses = (await Bun.dns.lookup(host, { backend: 'system' })).map((a) => a.address);
-    } catch (err) {
-      fail('INVALID_URL', `无法解析地址 ${host}`, { retryable: true, cause: err });
+    const key = host.toLowerCase();
+    const cached = dnsCache.get(key);
+    if (cached) addresses = cached;
+    else {
+      try {
+        addresses = (await Bun.dns.lookup(host, { backend: 'system' })).map((a) => a.address);
+      } catch (err) {
+        fail('INVALID_URL', `无法解析地址 ${host}`, { retryable: true, cause: err });
+      }
+      if (addresses.length) dnsCache.set(key, addresses);
     }
   }
   if (!addresses.length || addresses.some((a) => isPrivateAddress(a, nodeEnv === 'development'))) {
@@ -86,11 +96,13 @@ export async function assertServerEndpoint(
 ): Promise<void> {
   const url = parseValidHttpUrl(raw);
   const [host, port] = [unbracket(url.hostname).toLowerCase(), url.port || defaultPort(url.protocol)];
-  const allowed = opts.allowlist
-    .split(',')
-    .map((e) => e.trim())
-    .filter(Boolean)
-    .map(parseAllowlistEntry);
-  if (allowed.some((e) => e.host === host && (e.port === null || e.port === port))) return;
+  if (opts.allowlist) {
+    const allowed = opts.allowlist
+      .split(',')
+      .map((e) => e.trim())
+      .filter(Boolean)
+      .map(parseAllowlistEntry);
+    if (allowed.some((e) => e.host === host && (e.port === null || e.port === port))) return;
+  }
   await assertSafeUrlInternal(url, opts.nodeEnv ?? process.env.NODE_ENV, opts.allowDevLocal ?? true);
 }

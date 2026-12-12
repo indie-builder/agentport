@@ -6,7 +6,7 @@ import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 
 import { type Config, modelProxyUpstream } from './config.js';
-import { checkOutboundPolicy } from './content-policy.js';
+import { checkOutboundPolicy, type EnabledContentPolicies } from './content-policy.js';
 
 const { runs: R, chat: C, platform: PL, security: SEC } = repo;
 const MSG_PATH = '/v1/messages';
@@ -134,6 +134,46 @@ function buildProxyStream(
   });
 }
 
+type EnabledProviders = Awaited<ReturnType<typeof PL.listEnabledModelProviders>>;
+type ProxyCache = {
+  tokens: core.LRUCache<string, SessionRunBinding>;
+  policies: core.LRUCache<string, EnabledContentPolicies>;
+  providers: core.LRUCache<string, EnabledProviders>;
+  monthlyCost: core.LRUCache<string, number>;
+  credentials: core.LRUCache<string, string>;
+  evictRun: (runId: string) => void;
+  clear: () => void;
+};
+function createProxyCache(): ProxyCache {
+  const tokens = new core.LRUCache<string, SessionRunBinding>({ max: 512, ttl: 30_000 });
+  const policies = new core.LRUCache<string, EnabledContentPolicies>({ max: 256, ttl: 15_000 });
+  const providers = new core.LRUCache<string, EnabledProviders>({ max: 256, ttl: 15_000 });
+  const monthlyCost = new core.LRUCache<string, number>({ max: 512, ttl: 15_000 });
+  const credentials = new core.LRUCache<string, string>({ max: 256, ttl: 30_000 });
+  const evictRun = (runId: string) => {
+    const prefix = `${runId}\0`;
+    for (const [k, v] of tokens.entries()) if (v.runId === runId) tokens.delete(k);
+    for (const k of policies.keys()) if (k.startsWith(prefix)) policies.delete(k);
+    providers.delete(runId);
+    for (const k of monthlyCost.keys()) if (k.startsWith(prefix)) monthlyCost.delete(k);
+  };
+  return {
+    tokens,
+    policies,
+    providers,
+    monthlyCost,
+    credentials,
+    evictRun,
+    clear: () => {
+      tokens.clear();
+      policies.clear();
+      providers.clear();
+      monthlyCost.clear();
+      credentials.clear();
+    },
+  };
+}
+
 export async function resolveProviderUpstreams(
   db: Database,
   config: Pick<Config, 'APP_SECRET_KEY' | 'NODE_ENV' | 'MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST'>,
@@ -141,6 +181,7 @@ export async function resolveProviderUpstreams(
   runId: string,
   envBaseUrl: string,
   conversationId?: string,
+  cache?: ProxyCache,
 ): Promise<ProviderResolution> {
   const convId = conversationId ?? (await R.getRunConversationId(db, runId));
   if (convId === null) return BLOCKED;
@@ -154,7 +195,12 @@ export async function resolveProviderUpstreams(
     return BLOCKED;
   const envDest = core.providerRouteDestination(core.envProviderDestination(envBaseUrl));
   if (dest === 'env' || dest === envDest) return { routed: false };
-  const providers = (await PL.listEnabledModelProviders(db)).filter(
+  let allProviders = cache?.providers.get(runId);
+  if (!allProviders) {
+    allProviders = await PL.listEnabledModelProviders(db);
+    cache?.providers.set(runId, allProviders);
+  }
+  const providers = allProviders.filter(
     (p) =>
       (model === undefined || p.models.includes(model)) && (dest === undefined || core.providerRouteMatches(dest, p)),
   );
@@ -162,17 +208,31 @@ export async function resolveProviderUpstreams(
 
   const now = new Date();
   const month = S.utcMonthStart(now);
+  const monthKey = month.getTime();
   const { APP_SECRET_KEY: key, NODE_ENV: nodeEnv, MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST: allowlist } = config;
   const candidates = await Promise.all(
     providers.map(async (p) => {
       const cap = p.monthlyBudgetUsd;
-      if (cap !== null && (await PL.providerMonthlyCostUsd(db, p.id, month, now)) >= Number(cap)) return null;
+      if (cap !== null) {
+        const ck = `${runId}\0${p.id}\0${monthKey}`;
+        let cost = cache?.monthlyCost.get(ck);
+        if (cost === undefined) {
+          cost = await PL.providerMonthlyCostUsd(db, p.id, month, now);
+          cache?.monthlyCost.set(ck, cost);
+        }
+        if (cost >= Number(cap)) return null;
+      }
       try {
         await assertServerEndpoint(p.baseUrl, { nodeEnv, allowlist });
         const baseUrl = new URL(p.baseUrl);
         if ((baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:') || baseUrl.username || baseUrl.password)
           return null;
-        const { credential } = await core.decryptSecrets(p.credentialEncrypted, key);
+        const sk = `${p.id}\0${p.credentialEncrypted}`;
+        let credential = cache?.credentials.get(sk);
+        if (credential === undefined) {
+          credential = (await core.decryptSecrets(p.credentialEncrypted, key)).credential ?? '';
+          if (credential) cache?.credentials.set(sk, credential);
+        }
         return credential ? { providerId: p.id, baseUrl, credential } : null;
       } catch {
         return null;
@@ -187,7 +247,11 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
   const envUpstream = config.ANTHROPIC_BASE_URL || undefined;
   const [upstream, envDestUrl] = [new URL(modelProxyUpstream(envUpstream)), modelProxyUpstream(envUpstream, false)];
   const cred = config.ANTHROPIC_API_KEY || config.ANTHROPIC_AUTH_TOKEN || undefined;
-  const [activeRuns, sessionBindings] = [new Set<string>(), new Map<string, SessionRunBinding | null>()];
+  const [activeRuns, sessionBindings, cache] = [
+    new Set<string>(),
+    new Map<string, SessionRunBinding | null>(),
+    createProxyCache(),
+  ];
 
   async function forwardAttempts(
     req: Request,
@@ -384,13 +448,18 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
       run = sessionBindings.get(token) ?? null;
       if (!run) return rejectAuth('session token: no active run');
     } else {
-      const resolved = await R.findRunByModelToken(db, core.hashMcpToken(token));
-      if (!resolved || !activeRuns.has(resolved.runId))
+      const tokenHash = core.hashMcpToken(token);
+      const cached = cache.tokens.get(tokenHash);
+      const resolved = cached ?? (await R.findRunByModelToken(db, tokenHash));
+      if (!resolved || !activeRuns.has(resolved.runId)) {
+        if (cached) cache.tokens.delete(tokenHash);
         return rejectAuth(
           'token: invalid or revoked',
           'invalid token',
           resolved ? { runId: resolved.runId } : undefined,
         );
+      }
+      if (!cached) cache.tokens.set(tokenHash, resolved);
       run = resolved;
     }
     const { runId } = run;
@@ -408,15 +477,29 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
       if (ctx.model === undefined) return errRes(400, 'invalid_request_error', 'missing or invalid model');
       const agentId = run.agentId ?? (await C.getRun(db, runId))?.agentId;
       if (agentId == null) return errRes(403, 'content_blocked', core.CONTENT_BLOCKED_MESSAGE);
+      const pk = `${runId}\0${agentId}`;
+      let policies = cache.policies.get(pk);
+      if (!policies) {
+        policies = await SEC.listEnabledContentPolicies(db, agentId);
+        cache.policies.set(pk, policies);
+      }
       const text = body.toString('utf8');
-      const checked = await checkOutboundPolicy(db, logger, { agentId, runId, text, sourceId: runId });
+      const checked = await checkOutboundPolicy(db, logger, { agentId, runId, text, sourceId: runId, policies });
       const next = checked.text === text ? body : Buffer.from(checked.text);
       if (checked.blocked || (!next.equals(body) && modelOf(next) !== ctx.model))
         return errRes(403, 'content_blocked', core.CONTENT_BLOCKED_MESSAGE);
       body = next;
     }
 
-    const resolved = await resolveProviderUpstreams(db, config, ctx.model, runId, envDestUrl, run.conversationId);
+    const resolved = await resolveProviderUpstreams(
+      db,
+      config,
+      ctx.model,
+      runId,
+      envDestUrl,
+      run.conversationId,
+      cache,
+    );
     const fallback: Attempt[] = cred ? [{ baseUrl: upstream, credential: cred }] : [];
     const attempts = resolved.routed ? (resolved.blocked ? [] : resolved.providers) : fallback;
     if (!attempts.length) {
@@ -446,13 +529,23 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
     url,
     localUrl,
     issueToken: (runId) => (activeRuns.add(runId), runId),
-    revokeToken: (runId) => void activeRuns.delete(runId),
+    revokeToken: (runId) => {
+      activeRuns.delete(runId);
+      cache.evictRun(runId);
+    },
     bindSessionRun: (token, binding) => void sessionBindings.set(token, binding),
     unbindSessionRun: (token, runId) => {
       const cur = sessionBindings.get(token);
-      if (cur !== undefined && (runId === undefined || cur?.runId === runId)) sessionBindings.set(token, null);
+      if (cur !== undefined && (runId === undefined || cur?.runId === runId)) {
+        if (cur?.runId) cache.evictRun(cur.runId);
+        sessionBindings.set(token, null);
+      }
     },
-    revokeSessionToken: (token) => void sessionBindings.delete(token),
-    close: async () => (activeRuns.clear(), sessionBindings.clear(), await server.stop()),
+    revokeSessionToken: (token) => {
+      const cur = sessionBindings.get(token);
+      if (cur?.runId) cache.evictRun(cur.runId);
+      sessionBindings.delete(token);
+    },
+    close: async () => (activeRuns.clear(), sessionBindings.clear(), cache.clear(), await server.stop()),
   };
 }

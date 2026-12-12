@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { principalOf } from '../../http/access.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import { ACCOUNT_DISABLED_MESSAGE, NOT_LOGGED_IN_MESSAGE } from '../../http/errors.js';
+import { invalidateSessionCache } from './better-auth.js';
 
 export { principalOf };
 
@@ -30,6 +31,7 @@ export async function authenticate(c: Ctx): Promise<void> {
   const sess = (await readSession(c)) ?? fail('UNAUTHORIZED', NOT_LOGGED_IN_MESSAGE);
   if (sess.user.disabled) {
     await repo.access.revokeAuthUserSessions(c.db, sess.user.id);
+    invalidateSessionCache({ userId: sess.user.id, businessId: sess.user.businessId });
     fail('UNAUTHORIZED', ACCOUNT_DISABLED_MESSAGE);
   }
   c.principal = await principalOf(c, sess.user);

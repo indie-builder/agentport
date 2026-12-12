@@ -317,29 +317,92 @@ const queryIds = async (db: DbHandle, conds: (SQL | undefined)[], tail: SQL) =>
     sql`select ${idColsSql} ${idFromSql} ${sqlWhere(conds)} ${tail}`,
   )) as IdentitySummary[];
 
+const nonUserIdCols: ReadonlyArray<{ col: AnyColumn; nullable: boolean }> = [
+  ...[ur.businessId, ag.ownerBusinessId, ag.createdBy, am.businessId, up.businessId].map((col) => ({
+    col,
+    nullable: false,
+  })),
+  ...[S.departmentMembers.businessId, rg.businessId, S.conversations.createdBy, S.agentRuns.initiatedBy].map((col) => ({
+    col,
+    nullable: true,
+  })),
+  ...[S.messages.senderBusinessId, ...Object.values(C.resourceTables).map((t) => t.ownerBusinessId)].map((col) => ({
+    col,
+    nullable: true,
+  })),
+  ...[
+    S.memoryReviews.businessId,
+    S.memoryChanges.businessId,
+    S.agentSchedules.createdBy,
+    S.agentSchedules.executeAsBusinessId,
+    S.evalCases.createdBy,
+    S.evalRuns.createdBy,
+  ].map((col) => ({ col, nullable: false })),
+];
+
+async function findMissingOutsideUsers(db: DbHandle, ids: string[]) {
+  const first = ids[0];
+  if (first === undefined) return [];
+  const list =
+    ids.length === 1
+      ? undefined
+      : sql.join(
+          ids.map((id) => sql`${id}`),
+          sql`, `,
+        );
+  const unionFound = sql.join(
+    nonUserIdCols.map(({ col, nullable }) => {
+      const match = list === undefined ? sql`${col} = ${first}` : sql`${col} in (${list})`;
+      return sql`(select ${col} as id from ${col.table} where ${match}${nullable ? sql` and ${col} is not null` : sql``} group by ${col})`;
+    }),
+    sql` union all `,
+  );
+  const rows = await db.execute<{ id: string }>(unionFound);
+  const have = new Set(rows.map((r) => r.id));
+  return ids.filter((id) => !have.has(id));
+}
+
 export async function findMissingBusinessIds(db: DbHandle, ids: string[]) {
   const unique = [...new Set(ids)];
-  if (!unique.length) return [];
-  const list = sql.join(
-    unique.map((id) => sql`${id}`),
-    sql`, `,
-  );
-  const found = await db.execute<{ id: string }>(
-    sql`select ids.business_id as id from (${identityIds}) ids where ids.business_id in (${list})`,
-  );
-  const have = new Set(found.map((r) => r.id));
-  return unique.filter((id) => !have.has(id));
+  const first = unique[0];
+  if (first === undefined) return [];
+  const inUsers = await db
+    .select({ id: au.businessId })
+    .from(au)
+    .where(unique.length === 1 ? eq(au.businessId, first) : inArray(au.businessId, unique));
+  const have = new Set(inUsers.map((r) => r.id));
+  const remaining = unique.filter((id) => !have.has(id));
+  if (!remaining.length) return [];
+  return findMissingOutsideUsers(db, remaining);
 }
 export const hasBusinessHistory = async (db: DbHandle, biz: string) =>
   !(await findMissingBusinessIds(db, [biz])).length;
 
 export async function listIdentities(db: DbHandle, i: { q?: string; limit: number; offset: number }) {
   const f = idFilter(i.q);
-  const [items, total] = await Promise.all([
-    queryIds(db, [f], sql`order by ids.business_id asc limit ${i.limit} offset ${i.offset}`),
-    db.execute<{ total: number }>(sql`select count(*)::int as total ${idFromSql} ${sqlWhere([f])}`),
-  ]);
-  return { items, total: total[0]?.total ?? 0 };
+  const rows = await db.execute<
+    { businessId: string | null; name: string | null; accountActive: boolean | null; total: number } & Record<
+      string,
+      unknown
+    >
+  >(sql`
+    with filtered as materialized (
+      select ${idColsSql} ${idFromSql} ${sqlWhere([f])}
+    ),
+    total_cnt as (select count(*)::int as total from filtered),
+    page as (select * from filtered order by "businessId" asc limit ${i.limit} offset ${i.offset})
+    select p."businessId", p.name, p."accountActive", t.total
+    from total_cnt t
+    left join page p on true
+    order by p."businessId" asc
+  `);
+  const total = rows[0]?.total ?? 0;
+  const items: IdentitySummary[] = [];
+  for (const r of rows) {
+    if (r.businessId !== null && r.name !== null && r.accountActive !== null)
+      items.push({ businessId: r.businessId, name: r.name, accountActive: r.accountActive });
+  }
+  return { items, total };
 }
 
 export async function listIdentityPage(
@@ -349,11 +412,14 @@ export async function listIdentityPage(
   const f = idFilter(i.q);
   if (i.cursor?.includes('\u0000')) return null;
   if (i.cursor !== undefined) {
-    const w = sqlWhere([sql`ids.business_id = ${i.cursor}`, f]);
-    const [anchor] = await db.execute<{ businessId: string }>(
-      sql`select ids.business_id as "businessId" ${idFromSql} ${w} limit 1`,
-    );
-    if (!anchor) return null;
+    const acct = await getAcct(db, i.cursor);
+    if (!acct && (await findMissingOutsideUsers(db, [i.cursor])).length > 0) return null;
+    if (i.q) {
+      const [matched] = await db.execute<{ ok: boolean }>(
+        sql`select (${i.cursor}::text ilike ${containsPattern(i.q)} or ${acct?.name ?? ''}::text ilike ${containsPattern(i.q)}) as ok`,
+      );
+      if (!matched?.ok) return null;
+    }
   }
   const gtCur = i.cursor !== undefined ? sql`ids.business_id > ${i.cursor}` : undefined;
   const rows = await queryIds(db, [gtCur, f], sql`order by ids.business_id asc limit ${i.limit + 1}`);
@@ -425,7 +491,9 @@ export async function listAccounts(
 export async function getIdentity(db: DbHandle, biz: string) {
   const r = await getAcct(db, biz);
   if (r) return { businessId: r.businessId, name: r.name, accountActive: !r.disabled };
-  return (await hasBusinessHistory(db, biz)) ? { businessId: biz, name: biz, accountActive: false } : null;
+  return (await findMissingOutsideUsers(db, [biz])).length === 0
+    ? { businessId: biz, name: biz, accountActive: false }
+    : null;
 }
 
 async function insertCredUser(

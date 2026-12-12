@@ -199,18 +199,36 @@ function decodePackageEntries(data: Buffer) {
   return files;
 }
 
-export function packZipVerified(
-  body: Buffer,
-  opts: { maxBytes: number; overMsg: string; verifyPrefix: string; limits?: ZipReadLimits; decodeText?: boolean },
+export function packTextZipVerified(
+  files: ReadonlyArray<{ path: string; content: string; executable: boolean }>,
+  opts: { maxBytes: number; overMsg: string; verifyPrefix: string; limits?: ZipReadLimits },
 ) {
-  assertLimit(body.byteLength, opts.maxBytes, opts.overMsg, 'CONFLICT');
+  const lim = opts.limits ?? AGENT_LIMITS;
+  const entries: Zippable = {};
+  const enc = new TextEncoder();
+  const seen = new Set<string>();
+  let total = 0;
   try {
-    if (opts.decodeText) decodePackageEntries(body);
-    else precheckCentral(body, opts.limits);
+    if (files.length === 0) invalid('ZIP 包是空的');
+    assertLimit(files.length, lim.maxEntries, `ZIP 包内文件数超过 ${lim.maxEntries} 个`);
+    for (const f of files) {
+      assertPackagePath(f.path);
+      if (f.path.endsWith('/')) invalid(`ZIP 目录「${f.path}」不能包含文件数据`, f.path);
+      if (seen.has(f.path)) invalid(`ZIP 包内文件「${f.path}」重复`, f.path);
+      seen.add(f.path);
+      const encoded = enc.encode(f.content);
+      if (lim.maxEntryBytes !== undefined)
+        assertLimit(encoded.byteLength, lim.maxEntryBytes, `ZIP 条目「${f.path}」超过 ${lim.maxEntryBytes} 字节`);
+      total += encoded.byteLength;
+      assertLimit(total, lim.maxUncompressedBytes, `ZIP 解压后总大小超过 ${lim.maxUncompressedBytes} 字节`);
+      entries[f.path] = [encoded, { os: UNIX_HOST, attrs: ((f.executable ? 0o100755 : 0o100644) << 16) >>> 0 }];
+    }
   } catch (err) {
     if (!isAppError(err)) throw err;
     fail('CONFLICT', `${opts.verifyPrefix}${err.message}`, { cause: err });
   }
+  const body = Buffer.from(zipSync(entries, { level: 6 }));
+  assertLimit(body.byteLength, opts.maxBytes, opts.overMsg, 'CONFLICT');
   return body;
 }
 
@@ -223,6 +241,13 @@ export function packBinaryZipVerified(
   assertLimit(list.length, lim.maxEntries, `${label}条目数超过 ${lim.maxEntries} 个，无法导出`, 'CONFLICT');
   let total = 0;
   for (const [p, b] of list) {
+    try {
+      assertPackagePath(p);
+      if (p.endsWith('/')) invalid(`ZIP 目录「${p}」不能包含文件数据`, p);
+    } catch (err) {
+      if (!isAppError(err)) throw err;
+      fail('CONFLICT', `${opts.verifyPrefix}${err.message}`, { cause: err });
+    }
     if (lim.maxEntryBytes !== undefined)
       assertLimit(
         b.length,
@@ -239,7 +264,10 @@ export function packBinaryZipVerified(
     );
   }
   const overMsg = `${label}压缩后超过 ${opts.maxBytes} 字节，${splitHint}`;
-  return packZipVerified(Buffer.from(zipSync(entries, { level: 6 })), { ...opts, overMsg });
+  const body = Buffer.from(zipSync(entries, { level: 6 }));
+  assertLimit(body.byteLength, opts.maxBytes, overMsg, 'CONFLICT');
+  if (list.length === 0) fail('CONFLICT', `${opts.verifyPrefix}ZIP 包是空的`);
+  return body;
 }
 
 export async function readZipUpload(req: Request, fallback: string) {

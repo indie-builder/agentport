@@ -97,13 +97,32 @@ function readPrefs(
   return { visibility: Object.fromEntries(hidden.filter((id) => !locked.has(id)).map((id) => [id, false])), order };
 }
 
-function compareRows<T>(a: T, b: T, sortValue: (row: T) => string | number | null | undefined, desc: boolean): number {
-  const av = sortValue(a);
-  const bv = sortValue(b);
+const STRING_COLLATOR = new Intl.Collator(undefined, { numeric: false });
+
+function hasNonAscii(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) if (s.charCodeAt(i) > 0x7f) return true;
+  return false;
+}
+
+function compareSortValues(
+  av: string | number | null | undefined,
+  bv: string | number | null | undefined,
+  desc: boolean,
+  asciiOnly: boolean,
+): number {
   if (av == null && bv == null) return 0;
   if (av == null) return 1;
   if (bv == null) return -1;
-  const order = typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av).localeCompare(String(bv));
+  let order: number;
+  if (typeof av === 'number' && typeof bv === 'number') {
+    order = av - bv;
+  } else {
+    const sa = typeof av === 'string' ? av : String(av);
+    const sb = typeof bv === 'string' ? bv : String(bv);
+    if (sa === sb) order = 0;
+    else if (asciiOnly) order = sa < sb ? -1 : 1;
+    else order = STRING_COLLATOR.compare(sa, sb);
+  }
   return desc ? -order : order;
 }
 
@@ -132,6 +151,7 @@ export function DataTable<T>({
   loading = false,
   empty,
   renderExpanded,
+  canExpand,
   storageKey,
   initialSorting = [],
   onRowClick,
@@ -147,6 +167,7 @@ export function DataTable<T>({
   loading?: boolean;
   empty?: ReactNode;
   renderExpanded?: (row: T) => ReactNode | null;
+  canExpand?: (row: T) => boolean;
   storageKey?: string;
   initialSorting?: SortingState;
   onRowClick?: (row: T, trigger: HTMLElement) => void;
@@ -195,13 +216,34 @@ export function DataTable<T>({
       return sv ? [{ sv, desc: s.desc }] : [];
     });
     if (!active.length) return rows;
-    return [...rows].sort((a, b) => {
-      for (const s of active) {
-        const diff = compareRows(a, b, s.sv, s.desc);
+    if (active.length === 1) {
+      const { sv, desc } = active[0] as { sv: (row: T) => string | number | null; desc: boolean };
+      let asciiOnly = true;
+      const keyed = rows.map((row) => {
+        const val = sv(row);
+        if (asciiOnly && typeof val === 'string' && hasNonAscii(val)) asciiOnly = false;
+        return { row, val };
+      });
+      keyed.sort((a, b) => compareSortValues(a.val, b.val, desc, asciiOnly));
+      return keyed.map((k) => k.row);
+    }
+    const asciiFlags = active.map(() => true);
+    const keyed = rows.map((row) => ({
+      row,
+      vals: active.map((s, i) => {
+        const val = s.sv(row);
+        if (asciiFlags[i] && typeof val === 'string' && hasNonAscii(val)) asciiFlags[i] = false;
+        return val;
+      }),
+    }));
+    keyed.sort((a, b) => {
+      for (let i = 0; i < active.length; i += 1) {
+        const diff = compareSortValues(a.vals[i], b.vals[i], active[i]?.desc ?? false, asciiFlags[i] ?? false);
         if (diff !== 0) return diff;
       }
       return 0;
     });
+    return keyed.map((k) => k.row);
   }, [rows, sorting, sourceById]);
 
   const setColumnOrder = (order: string[]) => setPrefs((p) => ({ ...p, order }));
@@ -404,9 +446,10 @@ export function DataTable<T>({
             ) : (
               sortedRows.map((row, rowIndex) => {
                 const key = rowKey(row);
-                const exp = renderExpanded?.(row) ?? null;
-                const isOpen = expanded === key && exp !== null;
-                const interactive = (rowInteractive?.(row) ?? true) && (exp !== null || Boolean(onRowClick));
+                const expandable = Boolean(renderExpanded) && (canExpand ? canExpand(row) : true);
+                const isOpen = expandable && expanded === key;
+                const exp = isOpen ? (renderExpanded?.(row) ?? null) : null;
+                const interactive = (rowInteractive?.(row) ?? true) && (expandable || Boolean(onRowClick));
                 const panelId = `${tableId}-row-panel-${key}`;
                 return (
                   <Fragment key={key}>
@@ -414,6 +457,7 @@ export function DataTable<T>({
                       role="row"
                       variant="grid"
                       active={isOpen}
+                      deferred={sortedRows.length > 30 && !isOpen}
                       onClick={
                         interactive
                           ? (e) => {
@@ -452,15 +496,15 @@ export function DataTable<T>({
                                 data-variant="ghost"
                                 data-size="icon-sm"
                                 className={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
-                                aria-label={`${exp !== null ? (isOpen ? '收起' : '展开') : '打开'} ${rowLabel?.(row) ?? key}`}
-                                aria-expanded={exp !== null ? isOpen : undefined}
-                                aria-controls={exp !== null ? panelId : undefined}
+                                aria-label={`${expandable ? (isOpen ? '收起' : '展开') : '打开'} ${rowLabel?.(row) ?? key}`}
+                                aria-expanded={expandable ? isOpen : undefined}
+                                aria-controls={expandable ? panelId : undefined}
                                 onClick={(e) => {
-                                  if (exp !== null) setExpanded(isOpen ? null : key);
+                                  if (expandable) setExpanded(isOpen ? null : key);
                                   onRowClick?.(row, e.currentTarget);
                                 }}
                               >
-                                {exp !== null ? (
+                                {expandable ? (
                                   isOpen ? (
                                     <ChevronDown aria-hidden="true" />
                                   ) : (
@@ -477,7 +521,7 @@ export function DataTable<T>({
                       ))}
                       <TableCell role="cell" className="min-w-0 p-0" />
                     </TableRow>
-                    {exp !== null && (
+                    {expandable && (
                       <TableRow
                         role="row"
                         hover="none"
@@ -493,7 +537,9 @@ export function DataTable<T>({
                         >
                           <Collapsible open={isOpen}>
                             <CollapsibleContent animated>
-                              <div className={hasRowInteraction ? 'py-4 pl-10 pr-3' : 'px-3 py-4'}>{exp}</div>
+                              {exp !== null && (
+                                <div className={hasRowInteraction ? 'py-4 pl-10 pr-3' : 'px-3 py-4'}>{exp}</div>
+                              )}
                             </CollapsibleContent>
                           </Collapsible>
                         </TableCell>

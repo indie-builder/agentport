@@ -96,7 +96,8 @@ const isReplayNotice = (i: ChatItem) => i.kind === 'notice' && REPLAY_SET.has(i.
 
 function findStreamIdx(items: ChatItem[], sid: string | undefined, bi: number | undefined, parent: string | undefined) {
   if (sid !== undefined) {
-    for (let i = items.length - 1; i >= runStart(items); i--) {
+    const start = runStart(items);
+    for (let i = items.length - 1; i >= start; i--) {
       const it = items[i];
       if (it?.kind === 'text' && it.streamBlockId === sid && it.parentToolUseId === parent) return i;
     }
@@ -106,6 +107,14 @@ function findStreamIdx(items: ChatItem[], sid: string | undefined, bi: number | 
   return last?.kind === 'text' && last.closed !== true && last.blockIndex === bi && last.parentToolUseId === parent
     ? items.length - 1
     : -1;
+}
+
+function findToolIdx(items: ChatItem[], toolUseId: string): number {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it?.kind === 'tool' && it.toolUseId === toolUseId) return i;
+  }
+  return -1;
 }
 
 const mkText = (
@@ -160,25 +169,41 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
           ...(ev.parentToolUseId !== undefined ? { parentToolUseId: ev.parentToolUseId } : {}),
         },
       ];
-    case 'tool_input':
-      return items.map((x) => (x.kind === 'tool' && x.toolUseId === ev.toolUseId ? { ...x, input: ev.json } : x));
+    case 'tool_input': {
+      const idx = findToolIdx(items, ev.toolUseId);
+      if (idx < 0) return items;
+      const prev = items[idx] as Extract<ChatItem, { kind: 'tool' }>;
+      return items.with(idx, { ...prev, input: ev.json });
+    }
     case 'tool_result': {
-      const maxSeq = items.reduce((m, x) => (x.kind === 'tool' && (x.todoSeq ?? 0) > m ? (x.todoSeq ?? 0) : m), 0);
-      const seq = ev.todos === undefined ? {} : { todos: ev.todos, todoSeq: maxSeq + 1 };
-      return items.map((x) =>
-        x.kind === 'tool' && x.toolUseId === ev.toolUseId
-          ? { ...x, result: ev.content, endedAt: Date.now(), ...seq }
-          : x,
-      );
+      const idx = findToolIdx(items, ev.toolUseId);
+      if (idx < 0) return items;
+      const prev = items[idx] as Extract<ChatItem, { kind: 'tool' }>;
+      let seq: { todos: ProgressTodo[]; todoSeq: number } | undefined;
+      if (ev.todos !== undefined) {
+        let maxSeq = 0;
+        for (const x of items) if (x.kind === 'tool' && (x.todoSeq ?? 0) > maxSeq) maxSeq = x.todoSeq ?? 0;
+        seq = { todos: ev.todos, todoSeq: maxSeq + 1 };
+      }
+      return items.with(idx, { ...prev, result: ev.content, endedAt: Date.now(), ...seq });
     }
     case 'replay_truncated':
       return items.slice(runStart(items)).some(isReplayNotice)
         ? items
         : [...items, { kind: 'notice', tone: 'muted', text: REPLAY_TEXT[ev.reason] ?? REPLAY_TEXT.default ?? '' }];
-    case 'run_finished':
-      return items.map((x) =>
-        x.kind === 'tool' && x.result === undefined && x.endedAt === undefined ? { ...x, endedAt: Date.now() } : x,
-      );
+    case 'run_finished': {
+      const start = runStart(items);
+      let next: ChatItem[] | null = null;
+      const now = Date.now();
+      for (let i = start; i < items.length; i++) {
+        const x = items[i];
+        if (x?.kind === 'tool' && x.result === undefined && x.endedAt === undefined) {
+          next ??= [...items];
+          next[i] = { ...x, endedAt: now };
+        }
+      }
+      return next ?? items;
+    }
     case 'run_warning':
       return [...items, { kind: 'notice', tone: 'warning', text: ev.message }];
     case 'error':

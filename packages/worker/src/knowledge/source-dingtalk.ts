@@ -302,7 +302,7 @@ export async function readDingtalk({ config, signal, col }: K.ReadCtx): Promise<
       return col.failRaw(id, name, 'invalid_response', 'dingtalk node belongs to another workspace');
     const visitKids = async () => {
       if (seenFolder(node.nodeId))
-        for (const c of await listChildren(auth, node.nodeId)) await emitNode(c, [...pre, name]);
+        await K.mapConcurrent(await listChildren(auth, node.nodeId), (c) => emitNode(c, [...pre, name]), signal, 6);
     };
     if (isFolder(node)) return visitKids();
     await col.guard(id, name, signal, async () => {
@@ -339,7 +339,7 @@ export async function readDingtalk({ config, signal, col }: K.ReadCtx): Promise<
   };
 
   if (root.node) await emitNode(root.node, []);
-  else for (const c of await listChildren(auth, root.rootNodeId)) await emitNode(c, []);
+  else await K.mapConcurrent(await listChildren(auth, root.rootNodeId), (c) => emitNode(c, []), signal, 6);
 }
 
 export async function probeDingtalk(config: K.SourceConfig, signal?: AbortSignal): Promise<void> {

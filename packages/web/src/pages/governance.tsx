@@ -4,7 +4,6 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Activity, ArrowRight, ArrowRightLeft, Coins, Cpu, Layers, Plus } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Controller } from 'react-hook-form';
-import type { z } from 'zod';
 
 import { ConfirmDialog } from '../components/confirm-dialog.js';
 import { DataTable } from '../components/data-table.js';
@@ -28,12 +27,12 @@ import * as Q from '../lib/queries.js';
 import { toastSuccess } from '../lib/toast.js';
 import { useOptimisticValue } from '../lib/use-optimistic-value.js';
 import { useZodForm } from '../lib/use-zod-form.js';
-import { governanceTabSchema } from '../routes/-search.js';
+import { type GovernanceTab, parseGovernanceTab } from '../routes/-search.js';
 import { AccountCombobox, BudgetsSection, mkCols, NumInput } from './governance/budgets.js';
 import { DepartmentsSection } from './governance/depts.js';
 import { GrantsSection } from './governance/grants.js';
 
-const TABS: readonly [z.infer<typeof governanceTabSchema>, string][] = [
+const TABS: readonly [GovernanceTab, string][] = [
   ['cost', '成本'],
   ['budgets', '预算'],
   ['departments', '部门'],
@@ -506,8 +505,8 @@ export function GovernancePage() {
         value={tab}
         onValueChange={(next, details) => {
           details.cancel();
-          const parsed = governanceTabSchema.safeParse(next);
-          if (parsed.success && parsed.data !== tab) go({ tab: parsed.data });
+          const parsed = parseGovernanceTab(next);
+          if (parsed !== undefined && parsed !== tab) go({ tab: parsed });
         }}
         className="min-h-0 flex-1"
       >

@@ -297,7 +297,15 @@ export function RunReconciliation({
   return q.isError ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null;
 }
 
-export function RunFooter({ phase, items, onRetry }: { phase: LiveChatPhase; items: ChatItem[]; onRetry: () => void }) {
+export function RunFooter({
+  phase,
+  statusText,
+  onRetry,
+}: {
+  phase: LiveChatPhase;
+  statusText: string;
+  onRetry: () => void;
+}) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     setNow(Date.now());
@@ -315,7 +323,7 @@ export function RunFooter({ phase, items, onRetry }: { phase: LiveChatPhase; ite
         data-kind={phase.kind === 'detached' ? 'error' : 'running'}
         aria-hidden="true"
       />
-      <span className="min-w-0 break-words text-fg">{runStatusText(phase, items)}</span>
+      <span className="min-w-0 break-words text-fg">{statusText}</span>
       <span aria-hidden="true">·</span>
       <span>
         {pad(Math.floor(sec / 60))}:{pad(sec % 60)}

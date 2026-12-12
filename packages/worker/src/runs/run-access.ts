@@ -17,11 +17,12 @@ const objAllows = (grants: readonly S.PermissionGrant[], pid: PermId, owner: str
   grants.some((g) => g.permissionId === pid && (g.scope === 'platform' || (g.scope === 'own_data' && owner === bizId)));
 
 async function loadAccess(db: Database, businessId: string, agentId: string) {
-  if (!(await repo.access.getIdentity(db, businessId))?.accountActive) return null;
-  const [access, relation] = await Promise.all([
+  const [identity, access, relation] = await Promise.all([
+    repo.access.getIdentity(db, businessId),
     repo.access.getUserAccess(db, businessId),
     repo.access.getAgentRelation(db, agentId, businessId),
   ]);
+  if (!identity?.accountActive) return null;
   return { grants: access.grants, relation };
 }
 
@@ -76,28 +77,34 @@ export async function checkQueuedRunAccess(
   },
 ): Promise<RunAccessDenial | null> {
   const { runId, trigger, agentId, conversationId, businessId, channelId, evalRunId } = run;
-  const loaded = await loadAccess(db, businessId, agentId);
+  const { conversations: CV, agentSchedules: AS, evalRuns: ER, memoryReviews: MR } = schema;
+  const getCreator = async () =>
+    (await db.select({ createdBy: CV.createdBy }).from(CV).where(eq(CV.id, conversationId)).limit(1))[0];
+  const needsCreator = trigger === 'chat' || (trigger === 'event' && evalRunId === null);
+  const [loaded, prefetchedConv, prefetchedLane] = await Promise.all([
+    loadAccess(db, businessId, agentId),
+    needsCreator ? getCreator() : Promise.resolve(undefined),
+    trigger === 'channel' && channelId !== null
+      ? repo.channels.getRunChannelAccess(db, { channelId, agentId, conversationId, businessId })
+      : Promise.resolve(undefined),
+  ]);
   if (!loaded) return INACTIVE;
   const { grants, relation } = loaded;
   const allowAgent = (p: PermId) => S.agentPermissionAllows(grants, p, relation, businessId);
   const allowObj = (p: PermId, owner: string | null) => objAllows(grants, p, owner, businessId);
   if (relation.inactive || (trigger !== 'channel' && !allowAgent('agents.use'))) return DENIED;
 
-  const { conversations: CV, agentSchedules: AS, evalRuns: ER, memoryReviews: MR } = schema;
-  const getCreator = async () =>
-    (await db.select({ createdBy: CV.createdBy }).from(CV).where(eq(CV.id, conversationId)).limit(1))[0];
-
   switch (trigger) {
     case 'channel': {
       if (channelId === null) return MISMATCH;
-      const lane = await repo.channels.getRunChannelAccess(db, { channelId, agentId, conversationId, businessId });
+      const lane = prefetchedLane;
       if (!lane || lane.conversationChannelId !== channelId || lane.conversationAgentId !== agentId) return MISMATCH;
       return lane.archivedAt !== null || lane.role === null || lane.role === 'viewer' || lane.bindingStatus !== 'active'
         ? DENIED
         : null;
     }
     case 'chat': {
-      const conv = await getCreator();
+      const conv = prefetchedConv;
       return conv && allowObj('conversations.create', conv.createdBy) ? null : DENIED;
     }
     case 'schedule': {
@@ -112,7 +119,7 @@ export async function checkQueuedRunAccess(
         if (!ev || ev.agentId !== agentId || ev.createdBy !== businessId) return MISMATCH;
         return ev.status === 'running' && allowAgent('eval.execute') ? null : DENIED;
       }
-      const conv = await getCreator();
+      const conv = prefetchedConv;
       return !conv ? MISMATCH : allowObj('conversations.update', conv.createdBy) ? null : DENIED;
     }
     case 'review': {

@@ -28,7 +28,7 @@ import type { evalSearchSchema } from '../../routes/-search.js';
 import { EvalCasesTab, EvalCompareTab } from './cases-compare.js';
 import { type EvalCtx, EvalRunsTab, type EvalSearchPatch, type EvalTab } from './runs-tab.js';
 
-type EvalSearch = z.infer<typeof evalSearchSchema>;
+type EvalSearch = ReturnType<(typeof evalSearchSchema)['parse']>;
 const JUDGES = [
   { value: 'contains', label: '包含匹配' },
   { value: 'llm', label: 'LLM 评判' },

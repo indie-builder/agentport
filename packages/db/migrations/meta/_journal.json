@@ -50,6 +50,13 @@
       "when": 1797011709958,
       "tag": "0006_peaceful_the_renegades",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797039768084,
+      "tag": "0007_perf_hot_indexes",
+      "breakpoints": true
     }
   ]
 }

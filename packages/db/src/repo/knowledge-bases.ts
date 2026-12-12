@@ -159,7 +159,7 @@ export async function sourceSnapshotMatchesTx(tx: Transaction, snap: SourceReadS
     eq(ks.status, 'active'),
     eq(ks.baseId, snap.baseId),
     eq(ks.type, snap.type),
-    sql`${ks.config} = ${JSON.stringify(snap.config)}::jsonb`,
+    sql`${ks.config} = ${JSON.stringify(snap.config)}::text::jsonb`,
     sql`${ks.secretsEncrypted} is not distinct from ${snap.secretsEncrypted}`,
   );
   return src !== null && Bun.deepEquals(await loadSourceRanges(tx, snap.sourceId), snap.ranges, true);
@@ -303,26 +303,55 @@ export async function getBaseSummary(db: Database, baseId: string) {
   return { ...r, lastJob: lj && { ...lj, createdAt: toDate(lj.createdAt), updatedAt: toDate(lj.updatedAt) } };
 }
 
-export function listBaseActivity(db: Database, baseId: string, o?: PageOptions) {
-  const isDoc = sql`exists (select 1 from knowledge_documents d where d.id = ${al.target} and d.base_id = ${baseId})`;
-  const isTag = sql`exists (select 1 from knowledge_tags t where t.id = ${al.target} and t.base_id = ${baseId})`;
-  return C.keysetPage(db, {
-    table: al,
-    ...pageOpts(o),
-    where: [sql`(${al.target} = ${baseId} or ${isDoc} or ${isTag})`],
-    load: ({ where, limit }) =>
-      db
-        .select({
-          ...C.pickCols(al, 'id', 'action', 'actor', 'status', 'createdAt'),
-          targetKind: sql<
-            'base' | 'document' | 'tag'
-          >`case when ${al.target} = ${baseId} then 'base' when ${isDoc} then 'document' else 'tag' end`,
-        })
-        .from(al)
-        .where(where)
-        .orderBy(...C.orderPair(al.createdAt, al.id))
-        .limit(limit),
-  });
+type BaseActivityItem = {
+  id: string;
+  action: string;
+  actor: string;
+  status: string;
+  createdAt: Date;
+  targetKind: 'base' | 'document' | 'tag';
+};
+
+export async function listBaseActivity(
+  db: Database,
+  baseId: string,
+  o?: PageOptions,
+): Promise<C.CursorPage<BaseActivityItem> | null> {
+  const limit = pageLimit(o);
+  let bound = sql``;
+  if (o?.cursor != null) {
+    if (o.cursor.includes('\u0000')) return null;
+    const [anc] = await db
+      .select({ id: al.id, target: al.target, createdAt: al.createdAt })
+      .from(al)
+      .where(eq(al.id, o.cursor))
+      .limit(1);
+    if (!anc?.target) return null;
+    const valid =
+      anc.target === baseId ||
+      (await C.existsWhere(db, kd, eq(kd.id, anc.target), eq(kd.baseId, baseId))) ||
+      (await C.existsWhere(db, kt, eq(kt.id, anc.target), eq(kt.baseId, baseId)));
+    if (!valid) return null;
+    bound = sql`and (a.created_at, a.id) < (${anc.createdAt}, ${anc.id})`;
+  }
+  const lim = limit + 1;
+  const cols = sql`a.id, a.action, a.actor, a.status, a.created_at as "createdAt"`;
+  const ord = sql`order by a.created_at desc, a.id desc limit ${lim}`;
+  const rows = (await db.execute(sql`
+    select * from (
+      (select ${cols}, 'base'::text as "targetKind" from audit_log a where a.target = ${baseId} ${bound} ${ord})
+      union all
+      (select ${cols}, 'document'::text as "targetKind" from knowledge_documents d join audit_log a on a.target = d.id where d.base_id = ${baseId} ${bound} ${ord})
+      union all
+      (select ${cols}, 'tag'::text as "targetKind" from knowledge_tags t join audit_log a on a.target = t.id where t.base_id = ${baseId} ${bound} ${ord})
+    ) u
+    order by u."createdAt" desc, u.id desc
+    limit ${lim}
+  `)) as Array<Omit<BaseActivityItem, 'createdAt'> & { createdAt: Date | string }>;
+  return C.paginate(
+    rows.map((r) => ({ ...r, createdAt: toDate(r.createdAt) })),
+    limit,
+  );
 }
 
 // ── Folders & Tags ──

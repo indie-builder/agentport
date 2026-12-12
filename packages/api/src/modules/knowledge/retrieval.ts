@@ -74,14 +74,36 @@ const JOIN = sql`from knowledge_chunks c join knowledge_documents d on d.id = c.
 
 async function vecRows(db: Database, s: Scope, vec: number[], min: number, role: SQL) {
   const lit = `[${vec.join(',')}]`;
-  return z.array(rowSchema).parse(
-    await db.execute(sql`
-      select ${COLS}, 1 - (c.embedding <=> ${lit}::vector) as rank ${JOIN}
-      where ${scopeSql(s)} and v.embedding_profile_id = ${s.profileId} and ${role}
-        and c.embedding is not null and (c.embedding <=> ${lit}::vector) <= ${1 - min}
-      order by c.embedding <=> ${lit}::vector, c.id limit 50`),
-  );
+  const rows = await db.transaction(async (tx) => {
+    await tx.execute(sql`set local hnsw.iterative_scan = 'relaxed_order'`);
+    // PG underestimates join+jsonb selectivity and picks Seq Scan over HNSW; bias planner to HNSW+PK Nested Loop.
+    await tx.execute(sql`set local enable_seqscan = off`);
+    return tx.execute(sql`
+      select chunk_id, document_id, version_id, heading, content, page_from, page_to, metadata, locator,
+             parent_ordinal, title, source_url, content_kind, wiki_page_id, wiki_version_id, 1 - dist as rank
+      from (
+        select ${COLS}, (c.embedding <=> ${lit}::vector) as dist ${JOIN}
+        where ${scopeSql(s)} and v.embedding_profile_id = ${s.profileId} and ${role}
+          and c.embedding is not null
+        order by c.embedding <=> ${lit}::vector
+        limit 50
+      ) sub
+      where sub.dist <= ${1 - min}
+      order by sub.dist, sub.chunk_id`);
+  });
+  return z.array(rowSchema).parse(rows);
 }
+
+type LoadedProfile = Awaited<ReturnType<typeof loadProfile>>;
+
+type SearchPreloaded = {
+  base?: BaseRow;
+  seg?: string;
+  embeddingProfile?: LoadedProfile;
+  rerankProfile?: LoadedProfile;
+  queryVector?: number[] | null;
+  wikiPendingCount?: number;
+};
 
 async function loadProfile(db: Database, id: string | null, kind: 'embedding' | 'rerank', secretKey: string) {
   const p = id ? await K.getModelProfileWithSecret(db, id) : null;
@@ -92,19 +114,29 @@ async function loadProfile(db: Database, id: string | null, kind: 'embedding' | 
 
 const strat = (d: S.KnowledgeFaq) => (d.answerStrategy === 'random' ? 'random' : 'all');
 
+async function countPendingWikiPages(db: Database, baseId: string): Promise<number> {
+  const [pRow] = await db.execute<{ count: number }>(sql`
+    select count(*)::int as count from knowledge_wiki_pages p where p.base_id = ${baseId} and p.status = 'published'
+      and not exists (select 1 from knowledge_documents d join knowledge_document_versions v on v.id = d.current_version_id
+        where d.base_id = p.base_id and d.content_kind = 'wiki' and d.status = 'ready'
+          and d.metadata ->> 'wikiPageId' = p.id and v.metadata ->> 'wikiVersionId' = p.current_version_id)`);
+  return pRow?.count ?? 0;
+}
+
 export async function searchKnowledge(
   db: Database,
   baseId: string,
   query: SearchQuery,
   opts: { secretKey: string; signal?: AbortSignal },
+  pre?: SearchPreloaded,
 ): Promise<S.KnowledgeSearchResult> {
   const t0 = Date.now();
-  const base = (await K.getBase(db, baseId)) ?? C.fail('NOT_FOUND', C.KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
+  const base = pre?.base ?? (await K.getBase(db, baseId)) ?? C.fail('NOT_FOUND', C.KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
   if (base.status !== 'active') C.fail('CONFLICT', C.KNOWLEDGE_BASE_DISABLED_MESSAGE);
 
   const imgP = base.settings.imageProcessing;
   const scope: Scope = { baseId, query, imgOn: imgP?.enabled === true, profileId: base.embeddingProfileId };
-  const [warnings, seg] = [[] as S.KnowledgeSearchWarning[], C.segmentForSearch(query.q)];
+  const [warnings, seg] = [[] as S.KnowledgeSearchWarning[], pre?.seg ?? C.segmentForSearch(query.q)];
   const [keyword, prof] = await Promise.all([
     seg
       ? db
@@ -116,18 +148,25 @@ export async function searchKnowledge(
           .then((r) => z.array(rowSchema).parse(r))
           .catch((cause) => C.fail('INTERNAL_ERROR', '关键词检索失败', { cause }))
       : Promise.resolve([] as Row[]),
-    loadProfile(db, base.embeddingProfileId, 'embedding', opts.secretKey),
+    pre && 'embeddingProfile' in pre
+      ? Promise.resolve(pre.embeddingProfile ?? null)
+      : loadProfile(db, base.embeddingProfileId, 'embedding', opts.secretKey),
   ]);
 
   let [vector, imageVector, degraded]: [Row[], Row[], boolean] = [[], [], true];
   if (prof) {
     try {
-      const [vec] = await C.embedTexts(
-        { ...prof, dimensions: S.KNOWLEDGE_EMBEDDING_DIMENSIONS },
-        [seg || query.q],
-        opts.signal,
-        'search_query',
-      );
+      const vec =
+        pre && 'queryVector' in pre
+          ? (pre.queryVector ?? undefined)
+          : (
+              await C.embedTexts(
+                { ...prof, dimensions: S.KNOWLEDGE_EMBEDDING_DIMENSIONS },
+                [seg || query.q],
+                opts.signal,
+                'search_query',
+              )
+            )[0];
       if (vec) {
         const imgVecOn =
           imgP?.imageVectorEnabled &&
@@ -214,7 +253,10 @@ export async function searchKnowledge(
   let rerankState: S.KnowledgeSearchDiagnostics['rerank'] = 'off';
   if (query.rerank && cands.length) {
     rerankState = 'unavailable';
-    const rp = await loadProfile(db, base.rerankProfileId, 'rerank', opts.secretKey);
+    const rp =
+      pre && 'rerankProfile' in pre
+        ? (pre.rerankProfile ?? null)
+        : await loadProfile(db, base.rerankProfileId, 'rerank', opts.secretKey);
     if (rp) {
       try {
         const scores = await C.rerankDocuments(
@@ -246,15 +288,12 @@ export async function searchKnowledge(
   }
 
   if ((query.kinds ?? ALL_KINDS).includes('wiki')) {
-    const [pRow] = await db.execute<{ count: number }>(sql`
-      select count(*)::int as count from knowledge_wiki_pages p where p.base_id = ${baseId} and p.status = 'published'
-        and not exists (select 1 from knowledge_documents d join knowledge_document_versions v on v.id = d.current_version_id
-          where d.base_id = p.base_id and d.content_kind = 'wiki' and d.status = 'ready'
-            and d.metadata ->> 'wikiPageId' = p.id and v.metadata ->> 'wikiVersionId' = p.current_version_id)`);
-    if (pRow?.count)
+    const pendingCount =
+      pre?.wikiPendingCount !== undefined ? pre.wikiPendingCount : await countPendingWikiPages(db, baseId);
+    if (pendingCount)
       warnings.push({
         code: 'wiki_index_pending',
-        message: `${pRow.count} 个已发布 Wiki 页面的索引尚未追上线上版本，暂不参与检索`,
+        message: `${pendingCount} 个已发布 Wiki 页面的索引尚未追上线上版本，暂不参与检索`,
       });
   }
 
@@ -367,6 +406,9 @@ export async function searchKnowledge(
 
 const mean = (vs: number[]) => (vs.length ? vs.reduce((a, b) => a + b, 0) / vs.length : 0);
 
+const EVAL_EMBED_BATCH = 32;
+const EVAL_CONCURRENCY = 8;
+
 export async function evaluateBase(
   c: Ctx,
   base: BaseRow,
@@ -382,63 +424,128 @@ export async function evaluateBase(
     C.fail('PAYLOAD_TOO_LARGE', '评估内容超过 1MiB 上限');
   if (!body.cases.length) C.fail('INVALID_INPUT', '评估至少需要一条样本');
   if (body.cases.length > 100) C.fail('PAYLOAD_TOO_LARGE', '评估最多 100 条样本');
+
+  const [wikiIds, docIds, chunkIds] = [new Set<string>(), new Set<string>(), new Set<string>()];
+  for (const tc of body.cases) {
+    for (const t of tc.expectedTargets) (t.kind === 'wiki' ? wikiIds : docIds).add(t.id);
+    for (const cid of tc.expectedChunkIds ?? []) chunkIds.add(cid);
+  }
+  const [wikiRows, docRows, chunkRows] = await Promise.all([
+    wikiIds.size
+      ? c.db.execute<{ id: string; base_id: string }>(
+          sql`select id, base_id from knowledge_wiki_pages where id = any(${pgArr([...wikiIds], 'text')})`,
+        )
+      : Promise.resolve([]),
+    docIds.size
+      ? c.db.execute<{ id: string; base_id: string; content_kind: string }>(
+          sql`select id, base_id, content_kind from knowledge_documents where id = any(${pgArr([...docIds], 'text')})`,
+        )
+      : Promise.resolve([]),
+    chunkIds.size
+      ? c.db.execute<{ id: string; base_id: string }>(
+          sql`select id, base_id from knowledge_chunks where id = any(${pgArr([...chunkIds], 'text')})`,
+        )
+      : Promise.resolve([]),
+  ]);
+  const wikiById = new Map(wikiRows.map((r) => [r.id, r]));
+  const docById = new Map(docRows.map((r) => [r.id, r]));
+  const chunkById = new Map(chunkRows.map((r) => [r.id, r]));
+
   for (const tc of body.cases) {
     for (const t of tc.expectedTargets) {
       if (t.kind === 'wiki') {
-        const p = await K.getWikiPage(c.db, t.id);
-        if (!p || p.baseId !== id) C.fail('INVALID_INPUT', `期望 Wiki 页面不属于该知识库：${t.id}`);
+        const p = wikiById.get(t.id);
+        if (!p || p.base_id !== id) C.fail('INVALID_INPUT', `期望 Wiki 页面不属于该知识库：${t.id}`);
       } else {
-        const doc = await K.getDocument(c.db, t.id);
-        if (!doc || doc.baseId !== id || doc.contentKind !== (t.kind === 'faq' ? 'faq' : 'document'))
+        const doc = docById.get(t.id);
+        if (!doc || doc.base_id !== id || doc.content_kind !== (t.kind === 'faq' ? 'faq' : 'document'))
           C.fail('INVALID_INPUT', `期望目标不属于该知识库：${t.id}`);
       }
     }
     for (const cid of tc.expectedChunkIds ?? []) {
-      const ch = await K.getChunk(c.db, cid);
-      if (!ch || ch.baseId !== id) C.fail('INVALID_INPUT', `期望分块不属于该知识库：${cid}`);
+      const ch = chunkById.get(cid);
+      if (!ch || ch.base_id !== id) C.fail('INVALID_INPUT', `期望分块不属于该知识库：${cid}`);
     }
   }
-  const results = [];
   for (const tc of body.cases) {
     if (!tc.expectedTargets.length) C.fail('INVALID_INPUT', `样本「${tc.q}」没有期望目标`);
-    const [expKeys, expChunks, t0] = [
-      new Set(tc.expectedTargets.map((t) => `${t.kind}:${t.id}`)),
-      tc.expectedChunkIds ? [...new Set(tc.expectedChunkIds)] : null,
-      Date.now(),
-    ];
-    const { limit, rerank, minVectorScore } = body;
-    const res = await searchKnowledge(
-      c.db,
-      id,
-      { q: tc.q, folders: [], tags: [], limit, rerank, minVectorScore },
-      { secretKey: c.config.APP_SECRET_KEY },
-    );
-    const [elapsedMs, matched, hitChunks] = [
-      Math.max(0, Date.now() - t0),
-      new Set<string>(),
-      new Set(res.hits.map((h) => h.chunkId)),
-    ];
-    let firstRank: number | null = null;
-    res.hits.forEach((h, i) => {
-      const k = `${h.target.kind}:${h.target.id}`;
-      if (expKeys.has(k)) {
-        matched.add(k);
-        firstRank ??= i + 1;
-      }
-    });
-    results.push({
-      q: tc.q,
-      hit: matched.size > 0,
-      recallAtK: matched.size / expKeys.size,
-      reciprocalRank: firstRank === null ? 0 : 1 / firstRank,
-      chunkRecallAtK: expChunks?.length
-        ? expChunks.filter((cid) => hitChunks.has(cid)).length / expChunks.length
-        : null,
-      elapsedMs,
-      degraded: res.degraded,
-      warnings: res.warnings,
-    });
   }
+  if (base.status !== 'active') C.fail('CONFLICT', C.KNOWLEDGE_BASE_DISABLED_MESSAGE);
+
+  const segs = body.cases.map((tc) => C.segmentForSearch(tc.q));
+  const [embeddingProfile, rerankProfile, wikiPendingCount] = await Promise.all([
+    loadProfile(c.db, base.embeddingProfileId, 'embedding', c.config.APP_SECRET_KEY),
+    body.rerank ? loadProfile(c.db, base.rerankProfileId, 'rerank', c.config.APP_SECRET_KEY) : Promise.resolve(null),
+    countPendingWikiPages(c.db, id),
+  ]);
+
+  const queryVectors: Array<number[] | null> = Array.from({ length: body.cases.length }, () => null);
+  if (embeddingProfile) {
+    const embedInputs = body.cases.map((tc, i) => segs[i] || tc.q);
+    const embedProfile = { ...embeddingProfile, dimensions: S.KNOWLEDGE_EMBEDDING_DIMENSIONS };
+    for (let offset = 0; offset < embedInputs.length; offset += EVAL_EMBED_BATCH) {
+      const slice = embedInputs.slice(offset, offset + EVAL_EMBED_BATCH);
+      try {
+        const vecs = await C.embedTexts(embedProfile, slice, undefined, 'search_query');
+        for (let j = 0; j < vecs.length; j += 1) queryVectors[offset + j] = vecs[j] ?? null;
+      } catch {
+        // Leave this batch as null so cases degrade cleanly like single-query failures.
+      }
+    }
+  }
+
+  const limitRun = C.createConcurrencyLimit(EVAL_CONCURRENCY);
+  const { limit, rerank, minVectorScore } = body;
+  const results = await Promise.all(
+    body.cases.map((tc, idx) =>
+      limitRun(async () => {
+        const [expKeys, expChunks, t0] = [
+          new Set(tc.expectedTargets.map((t) => `${t.kind}:${t.id}`)),
+          tc.expectedChunkIds ? [...new Set(tc.expectedChunkIds)] : null,
+          Date.now(),
+        ];
+        const res = await searchKnowledge(
+          c.db,
+          id,
+          { q: tc.q, folders: [], tags: [], limit, rerank, minVectorScore },
+          { secretKey: c.config.APP_SECRET_KEY },
+          {
+            base,
+            seg: segs[idx] ?? '',
+            embeddingProfile,
+            rerankProfile,
+            queryVector: queryVectors[idx] ?? null,
+            wikiPendingCount,
+          },
+        );
+        const [elapsedMs, matched, hitChunks] = [
+          Math.max(0, Date.now() - t0),
+          new Set<string>(),
+          new Set(res.hits.map((h) => h.chunkId)),
+        ];
+        let firstRank: number | null = null;
+        res.hits.forEach((h, i) => {
+          const k = `${h.target.kind}:${h.target.id}`;
+          if (expKeys.has(k)) {
+            matched.add(k);
+            firstRank ??= i + 1;
+          }
+        });
+        return {
+          q: tc.q,
+          hit: matched.size > 0,
+          recallAtK: matched.size / expKeys.size,
+          reciprocalRank: firstRank === null ? 0 : 1 / firstRank,
+          chunkRecallAtK: expChunks?.length
+            ? expChunks.filter((cid) => hitChunks.has(cid)).length / expChunks.length
+            : null,
+          elapsedMs,
+          degraded: res.degraded,
+          warnings: res.warnings,
+        };
+      }),
+    ),
+  );
   const chunkVals = results.flatMap((r) => (r.chunkRecallAtK === null ? [] : [r.chunkRecallAtK]));
   return {
     results,

@@ -47,6 +47,7 @@ export const TableRow = vstyled(
     bordered: ['border-b-[length:var(--hairline)]', 'border-0'] as const,
     active: 'bg-hover',
     muted: 'opacity-60',
+    deferred: 'cv-row',
   },
   {
     defaults: { hover: 'row', variant: 'default', bordered: true },

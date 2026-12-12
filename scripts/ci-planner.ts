@@ -200,7 +200,7 @@ export function planCi(input: {
 
   const stages = [
     s('lint:fmt', 30, 'fmt --no-script --check', M.fmt, { args: 'run fmt:check', fix: 'bun run fmt' }),
-    s('lint:oxlint', 32, ox, M.ox, { bin: 'node_modules/.bin/oxlint', fix: 'bun run lint:fix' }),
+    s('lint:oxlint', 100, ox, M.ox, { bin: 'node_modules/.bin/oxlint', fix: 'bun run lint:fix' }),
     s('lint:focus', 2, sc('check-focus-contract.mjs'), M.focus, { extra: webAff }),
     s('lint:design', 80, `--max-warnings 0 --threads ${desT} src`, M.des, desO),
     s('lint:contract', 70, sc('check-project-contract.mjs'), M.con, { m: 1, extra: anyPkg }),

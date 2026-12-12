@@ -51,11 +51,12 @@ export const useRunFeedback = F.idQ(RK.feedback, rpc.runs.feedback, { staleTime:
 export const useSubmitRunFeedback = F.asIdBodyM('runId', rpc.runs.submitFeedback, (c, _, v) =>
   F.inv(c, RK.feedback(v.runId)),
 );
-export const useRunQuestions = (runId: string | null, active = true) => {
+export const useRunQuestions = (runId: string | null, active = true, poll = active) => {
   const key = useMemo(() => runQuestionsQueryKey(runId ?? ''), [runId]);
   return F.useRunQuestionsBase(runId ?? '', active, key, () => rpc.runs.questions({ params: { id: runId ?? '' } }), {
     enabled: runId !== null,
     staleTime: 5_000,
+    poll,
   });
 };
 export const useRespondToQuestion = () =>

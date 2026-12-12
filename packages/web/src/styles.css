@@ -170,6 +170,8 @@
   .fade-in { animation: fade-in 150ms ease-out both; }
   @keyframes message-fade-up { 0% { opacity: 0; transform: translateY(12px); } 100% { opacity: 1; transform: translateY(0); } }
   .message-fade-up { animation: message-fade-up .4s var(--ease-overshoot) both; }
+  .cv-turn { content-visibility: auto; contain-intrinsic-size: auto 120px; }
+  .cv-row { content-visibility: auto; contain-intrinsic-size: auto 56px; }
 }
 
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }

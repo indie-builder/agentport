@@ -202,26 +202,21 @@ export class SessionSandboxes {
       e.currentRunId = runId;
       return this.leaseFor(e);
     }
-    e.acquirePending = true;
-    e.currentRunId = runId;
     const [id, why] = [e.sandbox?.id, e.broken ? 'broken retry' : e.destroying ? 'in-flight destroy' : 'replacement'];
-    try {
-      await (e.destroying ?? (e.broken || e.sandbox ? this.destroyEntry(e) : this.drop(e)));
-    } catch (err) {
-      throw id ? cleanupFail(id, why, err) : err;
-    } finally {
-      e.acquirePending = false;
+    this.drop(e);
+    if (e.destroying || e.broken || e.sandbox) {
+      const op = e.destroying ?? this.destroyEntry(e);
+      void track(
+        this.backgroundDestroys,
+        op.catch((err) => this.warn(e, 'detached session sandbox destroy failed', { err, why, sandboxId: id })),
+      );
     }
-    if (sig.aborted) {
-      this.drop(e);
-      throw abortErr();
-    }
-    return this.createEntry(spec, sig, runId, e);
+    return this.createEntry(spec, sig, runId);
   }
 
-  private async createEntry(spec: SessionSandboxSpec, sig: AbortSignal, runId: string, replacing?: SessionEntry) {
+  private async createEntry(spec: SessionSandboxSpec, sig: AbortSignal, runId: string) {
     const cur = this.entries.get(spec.conversationId);
-    if (cur && cur !== replacing) throw new Error(`session sandbox busy: ${spec.conversationId}`);
+    if (cur) throw new Error(`session sandbox busy: ${spec.conversationId}`);
     const e = makeEntry(spec, runId);
     this.entries.set(spec.conversationId, e);
     let sandboxId: string | null = null;

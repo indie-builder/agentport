@@ -337,8 +337,11 @@ export async function readFeishu({ config, signal, col }: K.ReadCtx): Promise<vo
     };
     const walk = async (folderToken: string, pre: string[]): Promise<void> => {
       if (!seen(folderToken)) return;
-      for (const f of await listDriveFiles(auth, folderToken)) {
-        if (f.type === 'folder') await walk(f.token, [...pre, K.sanitizeSegment(f.name, f.token)]);
+      const items = await listDriveFiles(auth, folderToken);
+      const subfolders: Array<{ token: string; pre: string[] }> = [];
+      const files: DriveFile[] = [];
+      for (const f of items) {
+        if (f.type === 'folder') subfolders.push({ token: f.token, pre: [...pre, K.sanitizeSegment(f.name, f.token)] });
         else if (f.type === 'shortcut') {
           const sc = K.rec(f.shortcut_info);
           const [tt, ty] = [K.optStr(sc?.target_token), K.optStr(sc?.target_type)];
@@ -349,10 +352,12 @@ export async function readFeishu({ config, signal, col }: K.ReadCtx): Promise<vo
               new Error(`shortcut ${f.token} has no readable target`),
               false,
             );
-          else if (ty === 'folder') await walk(tt, pre);
-          else await emitDrive({ ...f, token: tt, type: ty }, pre);
-        } else await emitDrive(f, pre);
+          else if (ty === 'folder') subfolders.push({ token: tt, pre });
+          else files.push({ ...f, token: tt, type: ty });
+        } else files.push(f);
       }
+      await K.mapConcurrent(files, (f) => emitDrive(f, pre), signal, 6);
+      for (const sub of subfolders) await walk(sub.token, sub.pre);
     };
     return walk(target.folderToken, []);
   }
@@ -387,14 +392,20 @@ export async function readFeishu({ config, signal, col }: K.ReadCtx): Promise<vo
     } else if (!exportFiles && node.obj_type === 'docx') await emitDocx(id, baseTitle, node.obj_token, nt, pre, url);
     else col.fail(id, baseTitle, new Error(`unsupported obj_type ${node.obj_type}`), false);
     if (node.has_child === true)
-      for (const child of await listWikiNodes(auth, spaceId, nt)) await walk(child, [...pre, baseTitle], spaceId);
+      await K.mapConcurrent(
+        await listWikiNodes(auth, spaceId, nt),
+        (child) => walk(child, [...pre, baseTitle], spaceId),
+        signal,
+        6,
+      );
   };
   if (target.kind === 'wiki_node') {
     const root = await getWikiNode(auth, target.nodeToken);
     const spaceId = target.spaceId ?? K.optStr(root.space_id);
     if (!spaceId) throw new Error('feishu wiki node did not report a space_id');
     await walk(root, [], spaceId);
-  } else for (const n of await listWikiNodes(auth, target.spaceId)) await walk(n, [], target.spaceId);
+  } else
+    await K.mapConcurrent(await listWikiNodes(auth, target.spaceId), (n) => walk(n, [], target.spaceId), signal, 6);
 }
 
 export async function probeFeishu(config: K.SourceConfig, signal?: AbortSignal): Promise<void> {

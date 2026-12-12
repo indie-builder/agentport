@@ -1,9 +1,10 @@
-import type { Stats } from 'node:fs';
-import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { constants as fsConstants, type Stats } from 'node:fs';
+import { chmod, copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 
 import { type AttachmentMimeType, hasErrorCode, PERSONAL_MEMORY_FILENAME } from '@agentport/shared';
 import * as Bun from 'bun';
+import { LRUCache } from 'lru-cache';
 
 import { fail, invalidInput } from './errors.js';
 import { createConcurrencyLimit, sha256Hex } from './runtime.js';
@@ -170,7 +171,23 @@ async function ensureRealDir(dir: string, mode: number, prefix: string) {
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error(`${prefix} must be a real directory: ${dir}`);
   await chmod(dir, mode);
 }
-async function atomicWriteFile(
+export async function copyFileCow(src: string, dst: string): Promise<void> {
+  try {
+    await copyFile(src, dst, fsConstants.COPYFILE_FICLONE);
+  } catch (err) {
+    if (
+      hasErrorCode(err, 'ENOTSUP') ||
+      hasErrorCode(err, 'EOPNOTSUPP') ||
+      hasErrorCode(err, 'EXDEV') ||
+      hasErrorCode(err, 'EINVAL')
+    ) {
+      await copyFile(src, dst);
+      return;
+    }
+    throw err;
+  }
+}
+export async function atomicWriteFile(
   target: string,
   data: string | Uint8Array,
   opts?: { mode?: number; tempPath?: string; exclusive?: boolean },
@@ -211,17 +228,35 @@ export function validateAttachmentMagic(mime: AttachmentMimeType, data: Buffer):
   return data.includes(0) ? '含二进制内容，不能用作文本附件' : null;
 }
 
+const personalMemoryCache = new LRUCache<string, { hash: string; bytes: number }>({ max: 512 });
 export const personalMemoryDir = (root: string, businessId: string) => join(root, '_users', sha256Hex(businessId));
 export async function writePersonalMemoryProjection(root: string, businessId: string, content: string): Promise<void> {
   const dir = personalMemoryDir(root, businessId);
+  const file = join(dir, PERSONAL_MEMORY_FILENAME);
+  const hash = sha256Hex(content);
+  const bytes = Buffer.byteLength(content, 'utf8');
+  const cached = personalMemoryCache.get(file);
+  if (cached && cached.hash === hash && cached.bytes === bytes) {
+    const existing = await lstatOrNull(file);
+    if (
+      existing &&
+      !existing.isSymbolicLink() &&
+      existing.isFile() &&
+      existing.nlink === 1 &&
+      existing.size === bytes &&
+      (existing.mode & 0o777) === WORKSPACE_FILE_MODE
+    )
+      return;
+    personalMemoryCache.delete(file);
+  }
   await ensureRealDir(join(dir, '..'), WORKSPACE_DIR_MODE, 'Personal memory root');
   await ensureRealDir(dir, WORKSPACE_DIR_MODE, 'Personal memory path');
-  const file = join(dir, PERSONAL_MEMORY_FILENAME);
   const existing = await lstatOrNull(file);
   if (existing && (existing.isSymbolicLink() || !existing.isFile() || existing.nlink !== 1))
     throw new Error(`Personal memory file must be a regular file without links: ${file}`);
   const tempPath = join(dir, `.${PERSONAL_MEMORY_FILENAME}.${crypto.getRandomValues(new Uint8Array(8)).toHex()}.tmp`);
   await atomicWriteFile(file, content, { mode: WORKSPACE_FILE_MODE, tempPath, exclusive: true });
+  personalMemoryCache.set(file, { hash, bytes });
 }
 
 export const knowledgeBlobsRoot = (d: string) => join(d, 'blobs');

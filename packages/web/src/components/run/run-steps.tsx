@@ -1,11 +1,11 @@
 import type { PublicRunQuestion } from '@agentport/shared';
 import { Bot, CircleAlert, MousePointerClick, User, Wrench } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import type { RunStatus, RunStep } from '../../lib/api.js';
 import { questionFromContent } from '../../lib/chat-state.js';
 import { formatDateTime, runStatusLabel, shortId } from '../../lib/format.js';
-import { CodeBlock, CollapsibleText, prettyJson } from '../code-block.js';
+import { CollapsibleText, JsonBlock, LARGE_CONTENT_CHARS, prettyJson } from '../code-block.js';
 import { CopyButton } from '../copy-button.js';
 import { EmptyState } from '../states.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.js';
@@ -65,12 +65,13 @@ export const RunErrorAlert = ({ status, error }: { status: RunStatus; error: str
 function ToolStepTabs({ input, output }: { input: unknown; output: unknown }) {
   const [tab, setTab] = useState<'input' | 'output'>(() => (output !== null ? 'output' : 'input'));
   const val = tab === 'input' ? input : output;
+  const copyVal = useMemo(() => {
+    if (val === null) return null;
+    if (typeof val === 'string' && val.length > LARGE_CONTENT_CHARS) return val;
+    return prettyJson(val);
+  }, [val]);
   const body = (d: unknown, empty: string) =>
-    d !== null ? (
-      <CodeBlock code={prettyJson(d)} json maxHeight="28rem" />
-    ) : (
-      <p className="text-xs text-muted-foreground">{empty}</p>
-    );
+    d !== null ? <JsonBlock value={d} maxHeight="28rem" /> : <p className="text-xs text-muted-foreground">{empty}</p>;
   return (
     <Tabs<'input' | 'output'> value={tab} onValueChange={setTab} className="gap-3">
       <div className="flex items-center justify-between gap-2">
@@ -78,10 +79,12 @@ function ToolStepTabs({ input, output }: { input: unknown; output: unknown }) {
           <TabsTrigger value="input">参数</TabsTrigger>
           <TabsTrigger value="output">结果</TabsTrigger>
         </TabsList>
-        {val !== null && <CopyButton value={prettyJson(val)} label={tab === 'input' ? '复制参数' : '复制结果'} />}
+        {copyVal !== null && <CopyButton value={copyVal} label={tab === 'input' ? '复制参数' : '复制结果'} />}
       </div>
-      <TabsContent value="input">{body(input, '无参数。')}</TabsContent>
-      <TabsContent value="output">{body(output, '没有结果：可能等待批准、被拒绝，或运行在返回前结束。')}</TabsContent>
+      <TabsContent value="input">{tab === 'input' ? body(input, '无参数。') : null}</TabsContent>
+      <TabsContent value="output">
+        {tab === 'output' ? body(output, '没有结果：可能等待批准、被拒绝，或运行在返回前结束。') : null}
+      </TabsContent>
     </Tabs>
   );
 }
