@@ -391,7 +391,7 @@ export function AgentInstructions(p: {
 export function WorkspaceFilesBrowser(p: {
   agentId: string;
   activeFile?: string | undefined;
-  onFileChange: (file: string) => void;
+  onFileChange: (file: string) => unknown;
   dirty?: boolean;
   headerAction?: ReactNode;
   id?: string;

@@ -194,7 +194,7 @@ export function RunsPage() {
   searchRef.current = search;
 
   const setFilter = (patch: Partial<typeof search>, replace = false) =>
-    void navigate({ to: '/runs', search: { ...search, ...patch }, replace });
+    navigate({ to: '/runs', search: { ...search, ...patch }, replace });
   const clearAll = () => setFilter({ agent: undefined, status: undefined, trigger: undefined, range: undefined });
   const openPreview = useCallback(
     (id: string, el: HTMLElement) => {

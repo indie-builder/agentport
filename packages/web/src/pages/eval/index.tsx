@@ -250,11 +250,11 @@ export function EvalPage() {
     const next = Object.fromEntries(
       Object.entries({ ...search, ...patch }).filter(([, v]) => v !== undefined),
     ) as EvalSearch;
-    void navigate({ to: '/eval', search: next, replace });
+    return navigate({ to: '/eval', search: next, replace });
   };
   const setAgentId = (next: string) => {
     if (next === (effectiveAgentId ?? '') && !missingAgent) return;
-    setSearch({
+    return setSearch({
       agent: next || undefined,
       run: undefined,
       caseId: undefined,

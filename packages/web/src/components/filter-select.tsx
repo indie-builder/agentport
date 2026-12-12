@@ -21,7 +21,7 @@ export function FilterSelect({
   className,
 }: {
   value: string;
-  onValueChange: (value: string) => void;
+  onValueChange: (value: string) => unknown;
   options: readonly { value: string; label: string }[];
   label: string;
   className?: string;

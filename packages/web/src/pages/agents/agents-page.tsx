@@ -108,7 +108,7 @@ export function AgentsPage() {
   const [sort, favoriteOnly] = [order === 'recent' ? 'recent' : (sortParam ?? 'newest'), favParam === '1'];
 
   const setSearch = (patch: Partial<typeof search>, replace = false) =>
-    void navigate({ to: '/agents', search: { ...search, ...patch }, replace });
+    navigate({ to: '/agents', search: { ...search, ...patch }, replace });
   const goDetail = (agentId: string, extra?: { tab?: 'config'; state?: { importWarnings: string[] } }) =>
     void navigate({
       to: '/agents/$agentId',
@@ -220,7 +220,7 @@ export function AgentsPage() {
     label: string,
     value: string,
     options: Opts,
-    onValueChange: (n: string) => void,
+    onValueChange: (n: string) => unknown,
     className = 'w-full',
   ) => (
     <FilterSelect

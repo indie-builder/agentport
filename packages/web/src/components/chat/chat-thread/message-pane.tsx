@@ -404,7 +404,7 @@ export function MessagePane(p: MessagePaneProps) {
   const approvalItems = c?.approvalItems ?? EMPTY_APPROVALS;
   const running = p.running ?? false;
   const streaming = p.streaming ?? false;
-  const needTrailingTurn = Boolean(c?.lastRun) || running || approvalItems.length > 0;
+  const needTrailingTurn = !p.hasTail && (Boolean(c?.lastRun) || running || approvalItems.length > 0);
   const prefixCache = useRef<PanePrefixCache>({
     prefixItems: [],
     prefixLen: 0,

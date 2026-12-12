@@ -287,7 +287,7 @@ export function OverviewPage() {
   );
   const days = data?.window.days ?? 7;
   const patch = (p: Partial<typeof search>) =>
-    void navigate({ to: '/operations', search: (prev) => ({ ...prev, ...p }), replace: true });
+    navigate({ to: '/operations', search: (prev) => ({ ...prev, ...p }), replace: true });
   const retryOv = () => void ov.refetch();
   const refreshHealth = () => {
     for (const q of [Q.healthLiveQuery, Q.healthReadyQuery, Q.healthMetricsQuery])
@@ -446,7 +446,7 @@ export function OverviewPage() {
       <Tb.Tabs
         value={section}
         onValueChange={(next) => {
-          if (next !== section && SECTIONS.some(([v]) => v === next)) patch({ section: next as Section });
+          if (next !== section && SECTIONS.some(([v]) => v === next)) void patch({ section: next as Section });
         }}
         className="min-h-0 flex-1 gap-4"
       >

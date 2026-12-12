@@ -19,8 +19,12 @@ export function useOptimisticValue<T>(value: T): [T, (next: T, action?: () => un
     (next: T, action?: () => unknown) => {
       startTransition(async () => {
         setOptimistic(next);
-        const res = action?.();
-        if (isPromiseLike(res)) await Promise.resolve(res).catch(() => undefined);
+        try {
+          const res = action?.();
+          if (isPromiseLike(res)) await Promise.resolve(res);
+        } catch {
+          // Revert optimistic state cleanly when action throws or rejects.
+        }
       });
     },
     [setOptimistic],
