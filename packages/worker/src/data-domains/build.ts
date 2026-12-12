@@ -146,6 +146,6 @@ export const startDataDomainBuildReconciler = (input: { db: Database; logger: Lo
             );
           }
         }
-      })().catch(() => input.logger.error('data domain build reconcile failed')),
+      })().catch((err: unknown) => input.logger.error({ err }, 'data domain build reconcile failed')),
     RECONCILE_MS,
   );

@@ -108,6 +108,7 @@ export function startKnowledgeScheduler({ db, logger, redisUrl }: { db: Db; logg
   const stopTicker = startIntervalTicker(syncTask.run, RECONCILE_MS);
   return {
     sync: syncTask.run,
+    waitUntilReady: () => ready,
     close: async () => {
       closed = true;
       await stopTicker();

@@ -71,6 +71,7 @@ async function withCapturedTty(fn: () => Promise<number>) {
     process.stdout.write = origOut;
     process.stderr.write = origErr;
     if (origIsTty) Object.defineProperty(process.stdout, 'isTTY', origIsTty);
+    else Reflect.deleteProperty(process.stdout, 'isTTY');
   }
 }
 

@@ -82,7 +82,6 @@ const makeEntry = (spec: SessionSandboxSpec, runId: string) => {
     currentRunId: runId as string | null,
     leaseHeld: true,
     slotHeld: false,
-    acquirePending: false,
     alive: true,
     broken: null as Error | null,
     destroying: null as Promise<void> | null,
@@ -94,8 +93,7 @@ const makeEntry = (spec: SessionSandboxSpec, runId: string) => {
 };
 type SessionEntry = ReturnType<typeof makeEntry>;
 
-const isBusy = (e: SessionEntry) =>
-  Boolean(e.active || e.acquirePending || (e.leaseHeld && !e.broken && !e.destroying));
+const isBusy = (e: SessionEntry) => Boolean(e.active || (e.leaseHeld && !e.broken && !e.destroying));
 const writableChild = (e: SessionEntry) => {
   const c = e.sandbox?.child;
   return c && c.exitCode === null && c.signalCode === null ? c : null;
@@ -177,7 +175,7 @@ export class SessionSandboxes {
   async cleanup(conversationId: string, sandboxId: string, expectedRunId: string): Promise<void> {
     const e = this.entries.get(conversationId);
     if (e?.sandbox?.id !== sandboxId) return this.opts.provider.destroyById(sandboxId);
-    if (e.currentRunId && e.currentRunId !== expectedRunId && (e.leaseHeld || e.acquirePending || e.active))
+    if (e.currentRunId && e.currentRunId !== expectedRunId && (e.leaseHeld || e.active))
       throw new Error(`session sandbox ${sandboxId} is held by run ${e.currentRunId}, not ${expectedRunId}`);
     return this.destroyEntry(e);
   }
@@ -305,7 +303,11 @@ export class SessionSandboxes {
     const exec = makeExec(input);
     const started = exec.started?.promise;
     e.active = exec;
-    this.write(e, { type: 'start', runId: input.runId, task: input.task, env: input.env });
+    if (!this.write(e, { type: 'start', runId: input.runId, task: input.task, env: input.env })) {
+      const err = new Error(`session supervisor stdin write failed: ${e.conversationId}`);
+      this.settle(e, exec, unconfirmed(err.message), err);
+      await started;
+    }
     await started;
     return {
       done: exec.done,
@@ -317,7 +319,10 @@ export class SessionSandboxes {
 
   private cancelExec(e: SessionEntry, exec: ActiveExecution): Promise<S.ExecutionSettlement> {
     if (!exec.resolveDone || e.active !== exec) return exec.done;
-    this.write(e, { type: 'cancel', runId: exec.runId });
+    if (!this.write(e, { type: 'cancel', runId: exec.runId })) {
+      this.settle(e, exec, unconfirmed('failed to write cancel frame to session supervisor'));
+      return exec.done;
+    }
     const timer = setTimeout(
       () => this.settle(e, exec, unconfirmed(`cancel was not confirmed within ${CANCEL_GRACE_MS}ms`)),
       CANCEL_GRACE_MS,
@@ -477,7 +482,7 @@ export class SessionSandboxes {
       e.alive = false;
       e.sandbox = null;
       this.releaseSlot(e);
-      if (!e.acquirePending) this.drop(e);
+      this.drop(e);
     })().finally(() => {
       if (e.destroying === p) e.destroying = null;
     });
@@ -595,9 +600,14 @@ export class SessionSandboxes {
       this.warn(e, 'session supervisor stdin is not writable');
       return false;
     }
-    const w = child.stdin.write(`${JSON.stringify(frame)}\n`);
-    if (w instanceof Promise) void w.catch((err) => this.warn(e, 'session supervisor stdin error', { err }));
-    return Boolean(w);
+    try {
+      const w = child.stdin.write(`${JSON.stringify(frame)}\n`);
+      if (w instanceof Promise) void w.catch((err) => this.warn(e, 'session supervisor stdin error', { err }));
+      return typeof w === 'number' ? w > 0 : Boolean(w);
+    } catch (err) {
+      this.warn(e, 'session supervisor stdin write failed', { err });
+      return false;
+    }
   }
 
   private async finishClose() {

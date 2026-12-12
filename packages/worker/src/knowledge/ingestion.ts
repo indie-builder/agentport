@@ -36,6 +36,7 @@ export interface KnowledgeDeps {
   trustedHosts?: readonly string[];
   nodeEnv?: Config['NODE_ENV'] | undefined;
   anthropicBaseUrl: string | undefined;
+  resolveProviderEnv?: ((model: string) => Promise<Record<string, string> | undefined>) | undefined;
 }
 
 const RETRY_MODEL = new Set(['timeout', 'rate_limit', 'unavailable']);
@@ -208,12 +209,17 @@ async function imageDrafts(
     settings.imageVectorEnabled && !client.imageVectors
       ? '图片向量已跳过：当前 embedding profile 不是 cohere_v2/embed-v4.0 或未开启图片输入'
       : null;
+  const envOverrides = settings.model ? await deps.resolveProviderEnv?.(settings.model) : undefined;
   const results = await runBounded(
     images,
     signal,
     async (img, ts) => {
       checkAborted(ts);
-      const desc = await describeKnowledgeImage({ image: img, settings, signal: ts }, deps.anthropicBaseUrl);
+      const desc = await describeKnowledgeImage(
+        { image: img, settings, signal: ts },
+        deps.anthropicBaseUrl,
+        envOverrides,
+      );
       checkAborted(ts);
       const own = [...desc.warnings, ...(vecWarn ? [vecWarn] : [])];
       if (desc.ocr === null && desc.caption === null)

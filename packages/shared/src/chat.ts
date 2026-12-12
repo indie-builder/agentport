@@ -228,7 +228,7 @@ export const chatEventSchema = du('type', [
   T('type:l:run_started,runId,conversationId'),
   T('type:l:replay_truncated,reason:e:retention|bytes|budget|terminal_missing'),
   T('type:l:assistant_block_start,blockIndex:ni,kind:e:text|tool_use,sdkUuid:so,parentToolUseId:so,streamBlockId:so'),
-  T('type:l:assistant_block_stop,blockIndex:ni'),
+  T('type:l:assistant_block_stop,blockIndex:ni,parentToolUseId:so'),
   T('type:l:text_delta,text,blockIndex:nio,sdkUuid:so,parentToolUseId:so,streamBlockId:so'),
   T('type:l:tool_start,toolUseId,name,sdkUuid:so,parentToolUseId:so'),
   T('type:l:tool_input,toolUseId,json,parentToolUseId:so'),

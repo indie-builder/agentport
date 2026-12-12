@@ -3,6 +3,13 @@ import { readdirSync, readFileSync } from 'node:fs';
 import * as S from '@agentport/shared';
 import * as Bun from 'bun';
 
+import {
+  buildSupervisorFallbackFrame,
+  capMarked,
+  RUNNER_OUTPUT_MAX_BYTES,
+  serializeSupervisorOutputLines,
+  wrapRunnerEventLine,
+} from './framing.js';
 import { isEntry, pumpNdjson, pumpStream, writeJson } from './ndjson.js';
 
 type RunExit = { code: number | null; signal: string | null };
@@ -10,7 +17,12 @@ type StartInput = Extract<S.SupervisorInput, { type: 'start' }>;
 type RejectCode = Extract<S.SupervisorOutput, { type: 'rejected' }>['code'];
 
 const RUNNER_PATH = Bun.fileURLToPath(new URL('./runner.js', import.meta.url));
-const [GRACE_MS, KILL_CHECK_MS, MAX_BYTES] = [S.SUPERVISOR_CANCEL_GRACE_MS, 500, S.SUPERVISOR_INPUT_MAX_BYTES];
+const [GRACE_MS, KILL_CHECK_MS, MAX_BYTES, RUNNER_MAX_BYTES] = [
+  S.SUPERVISOR_CANCEL_GRACE_MS,
+  500,
+  S.SUPERVISOR_INPUT_MAX_BYTES,
+  RUNNER_OUTPUT_MAX_BYTES,
+];
 const quietly = <T>(fn: () => T): T | undefined => {
   try {
     return fn();
@@ -91,9 +103,21 @@ async function settleRun(rootPid: number | undefined, exit: RunExit): Promise<S.
 }
 
 export async function runSupervisor(signal?: AbortSignal): Promise<void> {
-  const emit = (o: S.SupervisorOutput) => writeJson(o);
-  const reject = (runId: string, code: RejectCode, message: string) => emit({ type: 'rejected', runId, code, message });
-  const stderr = (runId: string, text: string) => emit({ type: 'stderr', runId, text });
+  const emit = (o: S.SupervisorOutput): boolean => {
+    const serialized = serializeSupervisorOutputLines(o, MAX_BYTES);
+    if (!serialized.ok) return false;
+    for (const line of serialized.lines) process.stdout.write(`${line}\n`);
+    return true;
+  };
+  const reject = (runId: string, code: RejectCode, message: string) => {
+    if (!emit({ type: 'rejected', runId, code, message })) {
+      writeJson({ type: 'rejected', runId: '', code, message: capMarked(message, 4_096) });
+    }
+  };
+  const stderr = (runId: string, text: string) => {
+    const frame: Extract<S.SupervisorOutput, { type: 'stderr' }> = { type: 'stderr', runId, text };
+    if (!emit(frame)) writeJson(buildSupervisorFallbackFrame(frame));
+  };
   let active: ReturnType<typeof spawnRun> | undefined;
   let warm: ReturnType<typeof spawnRun> | undefined;
 
@@ -145,7 +169,27 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
       if (o.streamBlockId !== undefined && typeof o.streamBlockId !== 'string') return false;
       return true;
     };
+    const failOversize = (reason: string) => {
+      if (outputError) return;
+      outputError = capMarked(reason, 4_096);
+      out.stop();
+      if (turnActive && turnStarted && !sawRunFinished) {
+        sawRunFinished = true;
+        const sid = sessionId ? { sessionId } : {};
+        const sent = emit({
+          type: 'event',
+          runId,
+          event: { type: 'run_finished', status: 'failed', failureKind: 'infra', error: outputError, ...sid },
+        });
+        if (!sent) stderr(runId, `[supervisor] ${outputError}\n`);
+      }
+      term();
+      setTimeout(() => !exited && sigGroup(proc.pid, 'SIGKILL'), GRACE_MS).unref();
+    };
     const onOutLine = (line: string) => {
+      if (Buffer.byteLength(line, 'utf8') > RUNNER_MAX_BYTES) {
+        return failOversize(`runner output line exceeds ${RUNNER_MAX_BYTES} bytes`);
+      }
       let raw: unknown;
       try {
         raw = JSON.parse(line);
@@ -153,7 +197,11 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
         return stderr(lastRunId, '[supervisor] runner emitted non-JSON output\n');
       }
       if (isFastTextDelta(raw)) {
-        if (turnActive) process.stdout.write(`{"type":"event","runId":${JSON.stringify(runId)},"event":${line}}\n`);
+        if (turnActive) {
+          const wrapped = wrapRunnerEventLine(runId, line, RUNNER_MAX_BYTES, MAX_BYTES);
+          if (!wrapped.ok) return failOversize(wrapped.reason);
+          process.stdout.write(`${wrapped.line}\n`);
+        }
         return;
       }
       const p = S.runnerOutputSchema.safeParse(raw);
@@ -170,23 +218,26 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
         turnActive = false;
         if (active === handle) active = undefined;
         warm = handle;
-        return emit({ type: 'settled', runId, code: 0, signal: null, stopped: true });
+        emit({ type: 'settled', runId, code: 0, signal: null, stopped: true });
+        return;
+      }
+      if (turnActive && !emit({ type: 'event', runId, event: ev })) {
+        return failOversize(`supervisor wrapped ${ev.type} event exceeds ${MAX_BYTES} bytes`);
       }
       if (ev.type === 'run_finished') [sawRunFinished, sessionId] = [true, ev.sessionId ?? sessionId];
-      if (turnActive) emit({ type: 'event', runId, event: ev });
     };
     const out = pumpNdjson(proc.stdout, {
-      maxBytes: MAX_BYTES,
+      maxBytes: RUNNER_MAX_BYTES,
       onLine: (line) => !outputError && onOutLine(line),
-      onOverflow: () => {
-        if (outputError) return;
-        outputError = `runner output line exceeds ${MAX_BYTES} bytes`;
-        out.stop();
-        term();
-        setTimeout(() => !exited && sigGroup(proc.pid, 'SIGKILL'), GRACE_MS).unref();
-      },
+      onOverflow: () => failOversize(`runner output line exceeds ${RUNNER_MAX_BYTES} bytes`),
+      onError: (err) => stderr(lastRunId, `[supervisor] runner stdout error: ${S.errorText(err)}\n`),
     });
-    const errStream = pumpStream(proc.stderr, (t) => stderr(lastRunId, t));
+    const errStream = pumpStream(
+      proc.stderr,
+      (t) => stderr(lastRunId, t),
+      undefined,
+      (err) => process.stderr.write(`[supervisor] runner stderr error: ${S.errorText(err)}\n`),
+    );
     const pumpDone = Promise.all([out.done, errStream.done]).then(() => undefined);
     const stopStreams = () => (out.stop(), errStream.stop(), pumpDone);
 
@@ -299,11 +350,11 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
             event: { type: 'run_finished', status: 'failed', failureKind: 'infra', error, ...sid },
           });
         }
-        emit(
+        const settledFrame: Extract<S.SupervisorOutput, { type: 'settled' }> =
           st.state === 'stopped'
             ? { type: 'settled', runId, code: st.code, signal: st.signal, stopped: true }
-            : { type: 'settled', runId, ...exit, stopped: false, error: st.error },
-        );
+            : { type: 'settled', runId, ...exit, stopped: false, error: st.error };
+        if (!emit(settledFrame)) writeJson(buildSupervisorFallbackFrame(settledFrame));
       }
       clear();
     })();
@@ -358,6 +409,7 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
       if (!signal?.aborted) chain = chain.then(() => handleLine(line));
     },
     onOverflow: (max) => reject('', 'INVALID_COMMAND', `input line exceeds ${max} bytes`),
+    onError: (err) => process.stderr.write(`[supervisor] stdin error: ${S.errorText(err)}\n`),
   });
   const aborted = signal
     ? new Promise<void>((r) => signal.addEventListener('abort', () => r(), { once: true }))

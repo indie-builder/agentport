@@ -9,6 +9,8 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import sharp from 'sharp';
 import { z } from 'zod';
 
+import { type BackgroundProviderConfig, resolveBackgroundProviderEnv } from '../background-provider.js';
+import { sdkEnv } from '../config.js';
 import {
   hermeticQueryOptions,
   ONE_SHOT_NO_RESULT_MESSAGE,
@@ -37,6 +39,7 @@ type SdkDeps = {
     KNOWLEDGE_WIKI_MODEL?: string | undefined;
     KNOWLEDGE_SUMMARY_MODEL?: string | undefined;
     ANTHROPIC_BASE_URL: string | undefined;
+    provider?: BackgroundProviderConfig | undefined;
   };
   signal: AbortSignal;
 };
@@ -73,6 +76,7 @@ export async function describeKnowledgeImage(
     signal,
   }: { image: { mimeType: string; data: Uint8Array }; settings: S.KnowledgeImageProcessing; signal: AbortSignal },
   anthropicBaseUrl: string | undefined,
+  envOverrides?: Record<string, string>,
 ) {
   if (signal.aborted) throw new Error(IMG_CANCEL);
   await assertUsableImage(image);
@@ -112,6 +116,7 @@ export async function describeKnowledgeImage(
               model,
               cwd,
               anthropicBaseUrl,
+              ...(envOverrides ? { env: { ...sdkEnv(cwd, anthropicBaseUrl), ...envOverrides } } : {}),
               maxTurns: 2,
               maxBudgetUsd: 0.5,
               abortController,
@@ -165,11 +170,13 @@ async function askJson<T>(
   maxBudgetUsd: number,
   prompt: string,
 ): Promise<T> {
+  const envOverrides = await resolveBackgroundProviderEnv(deps.db, model, deps.config.provider);
   const out = await runStructuredSdkQuery({
     tmpPrefix,
     signal: deps.signal,
     model,
     anthropicBaseUrl: deps.config.ANTHROPIC_BASE_URL,
+    ...(envOverrides ? { envOverrides } : {}),
     schema: outSchema,
     maxTurns: 1,
     maxBudgetUsd,
@@ -382,6 +389,7 @@ export async function runWikiGenerate(job: JobRow, { db, config, signal }: SdkDe
   const cwd = join(config.KNOWLEDGE_DIR, 'wiki-sdk', job.id);
   await mkdir(cwd, { recursive: true, mode: 0o700 });
   try {
+    const envOverrides = await resolveBackgroundProviderEnv(db, model, config.provider);
     const shot = await runOneShotSdkQuery({
       signal,
       cwd,
@@ -392,6 +400,7 @@ export async function runWikiGenerate(job: JobRow, { db, config, signal }: SdkDe
             model,
             cwd,
             anthropicBaseUrl: config.ANTHROPIC_BASE_URL,
+            ...(envOverrides ? { env: { ...sdkEnv(cwd, config.ANTHROPIC_BASE_URL), ...envOverrides } } : {}),
             maxTurns: 12,
             maxBudgetUsd: 0.5,
             abortController,

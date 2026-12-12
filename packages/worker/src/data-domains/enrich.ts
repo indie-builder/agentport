@@ -3,6 +3,7 @@ import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 
+import { type BackgroundProviderConfig, resolveBackgroundProviderEnv } from '../background-provider.js';
 import { startIntervalTicker } from '../interval-ticker.js';
 import { type OneShotQueryFn, runStructuredSdkQuery } from '../one-shot-sdk.js';
 import { LONG_JOB_LOCK_OPTIONS, startRedisWorker } from '../queue-worker.js';
@@ -185,6 +186,7 @@ async function runDataDomainEnrichment(
     signal: AbortSignal;
     queryFn?: OneShotQueryFn;
     anthropicBaseUrl: string | undefined;
+    provider?: BackgroundProviderConfig | undefined;
   },
   { dataDomainId, proposalId }: S.DataDomainEnrichmentJob,
 ) {
@@ -215,6 +217,7 @@ async function runDataDomainEnrichment(
       ? await loadKnowledgeGrounding(deps.db, proposal.knowledgeBaseIds)
       : '';
     const { json: filesJson, truncated: filesTruncated } = serializeProjectFilesForPrompt(srcRes.map);
+    const envOverrides = await resolveBackgroundProviderEnv(deps.db, deps.enrichModel, deps.provider);
     const res = await runStructuredSdkQuery({
       tmpPrefix: 'pace-data-domain-enrich-',
       signal: deps.signal,
@@ -228,6 +231,7 @@ async function runDataDomainEnrichment(
       }),
       model: deps.enrichModel,
       anthropicBaseUrl: deps.anthropicBaseUrl,
+      ...(envOverrides ? { envOverrides } : {}),
       schema: S.dataDomainEnrichmentOutputSchema,
       maxTurns: 6,
       maxBudgetUsd: 0.5,
@@ -303,7 +307,7 @@ export const startDataDomainEnrichmentReconciler = (input: { db: Database; logge
             );
           }
         }
-      })().catch(() => input.logger.error('data domain enrichment reconcile failed')),
+      })().catch((err: unknown) => input.logger.error({ err }, 'data domain enrichment reconcile failed')),
     RECONCILE_MS,
   );
 
@@ -314,6 +318,7 @@ export const startDataDomainEnrichmentWorker = (config: {
   enrichModel: string | undefined;
   anthropicBaseUrl: string | undefined;
   wrenRuntimeUrl?: string | undefined;
+  provider?: BackgroundProviderConfig | undefined;
   signal?: AbortSignal;
   queryFn?: OneShotQueryFn;
 }) =>

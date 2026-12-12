@@ -182,9 +182,11 @@ export async function finalizeRun(
     clearRunCancel(runId, logger).catch(warn('clear run cancel failed', runId)),
     publishChannel(),
   ]);
-  void Promise.all([
+  await Promise.all([
     writeWorkerAudit(db, logger, runId, input.audit).catch(warn('run finished audit failed', runId)),
-    notifyRunTerminal({ db, status: event.status }, row).catch(warn('run terminal notification failed')),
+    notifyRunTerminal({ db, status: event.status, error: event.error }, row).catch(
+      warn('run terminal notification failed'),
+    ),
   ]);
   return true;
 }

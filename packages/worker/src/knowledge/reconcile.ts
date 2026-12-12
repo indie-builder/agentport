@@ -9,7 +9,7 @@ import {
   type KnowledgeJobQueuePayload,
 } from '@agentport/shared';
 import type { Queue } from 'bullmq';
-import { and, eq, gte, inArray, isNull, or } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm';
 
 import { queueState } from '../queue-state.js';
 import { startQueueReconciler } from '../queue-worker.js';
@@ -69,20 +69,26 @@ async function reconcileKnowledgeJobs(db: Db, logger: Logger, queue: Queue<Knowl
     }
   }
 
-  const dayStart = new Date(Math.floor(now / DAY_MS) * DAY_MS);
-  const cleanupWhere = and(
-    eq(tJobs.type, 'cleanup'),
-    isNull(tJobs.baseId),
-    or(gte(tJobs.createdAt, dayStart), inArray(tJobs.status, ['queued', 'running'])),
-  );
-  if ((await db.select({ id: tJobs.id }).from(tJobs).where(cleanupWhere).limit(1))[0]) return;
-  const job = await kr.createJob(db, {
-    type: 'cleanup',
-    baseId: null,
-    documentId: null,
-    sourceId: null,
-    payload: { type: 'cleanup' },
+  const dayBucket = Math.floor(now / DAY_MS);
+  const dayStart = new Date(dayBucket * DAY_MS);
+  const cleanupLockKey = `agentport.knowledge-cleanup:${dayBucket}`;
+  const job = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${cleanupLockKey}, 0))`);
+    const cleanupWhere = and(
+      eq(tJobs.type, 'cleanup'),
+      isNull(tJobs.baseId),
+      or(gte(tJobs.createdAt, dayStart), inArray(tJobs.status, ['queued', 'running'])),
+    );
+    if ((await tx.select({ id: tJobs.id }).from(tJobs).where(cleanupWhere).limit(1))[0]) return null;
+    return kr.createJob(tx, {
+      type: 'cleanup',
+      baseId: null,
+      documentId: null,
+      sourceId: null,
+      payload: { type: 'cleanup' },
+    });
   });
+  if (!job) return;
   await queue
     .add('knowledge', { jobId: job.id }, knowledgeEnqueueOptions(job.id))
     .catch((err: unknown) => logger.warn({ err, jobId: job.id }, 'knowledge cleanup enqueue failed'));

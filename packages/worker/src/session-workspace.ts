@@ -324,23 +324,34 @@ export async function refreshSessionDirectory(source: string, target: string, pr
 export async function sweepStaleWorkspaces(db: Database, workspacesDir: string, logger: Logger) {
   const AR = schema.agentRuns;
   const rows = await db
-    .select({ id: AR.id })
+    .select({ id: AR.id, conversationId: AR.conversationId })
     .from(AR)
     .where(inArray(AR.status, [...S.ACTIVE_RUN_STATUSES]));
-  const [liveIds, prefix] = [new Set(rows.map((r) => r.id)), `${idPrefixes.run}_`];
-  const agents = await readdir(workspacesDir, { withFileTypes: true }).catch((e: unknown) =>
-    S.hasErrorCode(e, 'ENOENT') ? [] : Promise.reject(e),
-  );
-  let removed = 0;
+  const [liveIds, liveConvIds, prefix] = [
+    new Set(rows.map((r) => r.id)),
+    new Set(rows.map((r) => r.conversationId)),
+    `${idPrefixes.run}_`,
+  ];
+  const readDirSafe = (dir: string) =>
+    readdir(dir, { withFileTypes: true }).catch((e: unknown) => (S.hasErrorCode(e, 'ENOENT') ? [] : Promise.reject(e)));
+  const agents = await readDirSafe(workspacesDir);
+  let [removed, mcpRemoved] = [0, 0];
   for (const agent of agents) {
     if (!agent.isDirectory()) continue;
-    for (const run of await readdir(resolve(workspacesDir, agent.name), { withFileTypes: true })) {
+    for (const run of await readDirSafe(resolve(workspacesDir, agent.name))) {
       if (!run.isDirectory() || !run.name.startsWith(prefix) || liveIds.has(run.name)) continue;
       await rmRf(runWorkspaceDir(workspacesDir, agent.name, run.name));
       removed += 1;
     }
+    for (const conv of await readDirSafe(core.sessionSandboxesRoot(workspacesDir, agent.name))) {
+      if (!conv.isDirectory() || liveConvIds.has(conv.name)) continue;
+      const mcpPath = join(core.sessionSandboxDir(workspacesDir, agent.name, conv.name), 'workspace', '.mcp.json');
+      if (!(await lstatSafe(mcpPath))) continue;
+      await rm(mcpPath, { force: true });
+      mcpRemoved += 1;
+    }
   }
-  logger.info({ removed }, 'stale workspaces removed');
+  logger.info({ removed, mcpRemoved }, 'stale workspaces removed');
 }
 
 type AgentRow = typeof schema.agents.$inferSelect;
@@ -374,6 +385,7 @@ export interface PrepareRunWorkspaceInput {
   children: Array<{ row: AgentRow; def: S.AgentDefinition | null }>;
   uiFormat: 'markdown' | 'openui';
   memoryPolicy: S.MemoryPolicy;
+  onTokensWritten?: () => void;
 }
 
 export async function prepareRunWorkspace(input: PrepareRunWorkspaceInput) {
@@ -405,17 +417,20 @@ export async function prepareRunWorkspace(input: PrepareRunWorkspaceInput) {
     SV.listAgentPluginBindings(db, agentId).then((rs) =>
       rs.map(({ plugin, allowHooks, allowMcp }) => ({ pluginId: plugin.id, allowHooks, allowMcp })),
     );
+  const writeMcpToken = () => {
+    if (!serverRows.length) return Promise.resolve();
+    input.onTokensWritten?.();
+    return R.setRunMcpToken(
+      db,
+      runId,
+      core.hashMcpToken(runToken),
+      exp,
+      undefined,
+      serverRows.map((s) => s.id),
+    );
+  };
   const [, liveTools, skillFiles, rules, styleRows, workflows, pluginBindings, hookFiles] = await Promise.all([
-    serverRows.length
-      ? R.setRunMcpToken(
-          db,
-          runId,
-          core.hashMcpToken(runToken),
-          exp,
-          core.hashMcpToken(runId),
-          serverRows.map((s) => s.id),
-        )
-      : Promise.resolve(),
+    writeMcpToken(),
     liveGenIds.length ? SV.listEnabledGeneratedToolNames(db, liveGenIds) : [],
     SV.getSkillFilesBySkillIds(db, liveSkillIds),
     memoryPolicy.injectRules ? (def?.rules ?? A.listRules(db, agentId)) : [],

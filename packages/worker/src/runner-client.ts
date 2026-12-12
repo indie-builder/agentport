@@ -79,10 +79,12 @@ const unconfirmed = (e: unknown): S.ExecutionSettlement => ({ state: 'unconfirme
 
 let redisUrl = 'redis://localhost:6379';
 let [serviceLogger, publisher, cancelSub]: [Logger?, RedisClient?, RedisClient?] = [];
+let createRedisClient: ((url: string) => RedisClient) | undefined;
 type WakeChannelEntry = {
   listeners: Set<() => void>;
   onMsg: (msg: string, ch: string) => void;
   ready: Promise<void>;
+  subscribed: () => boolean;
 };
 const [cancelHandlers, wakeHandlers, runStreamCounts] = [
   new Map<string, Set<(msg: string, ch: string) => void>>(),
@@ -90,12 +92,13 @@ const [cancelHandlers, wakeHandlers, runStreamCounts] = [
   new Map<string, number>(),
 ];
 
-export function configureRunnerClient(url: string, logger?: Logger) {
+export function configureRunnerClient(url: string, logger?: Logger, createClient?: (url: string) => RedisClient) {
   redisUrl = url;
   if (logger) serviceLogger = logger;
+  if (createClient !== undefined) createRedisClient = createClient;
 }
 const openRedis = (logger: Logger) => {
-  const c = new RedisClient(redisUrl);
+  const c = createRedisClient ? createRedisClient(redisUrl) : new RedisClient(redisUrl);
   c.onclose = (err) => (serviceLogger ?? logger).warn({ err }, 'redis error');
   return c;
 };
@@ -179,6 +182,7 @@ export async function publishChannelEventSafely(
 export async function closeRunnerClient() {
   const clients = [publisher, cancelSub];
   publisher = cancelSub = undefined;
+  createRedisClient = undefined;
   cancelHandlers.clear();
   wakeHandlers.clear();
   runStreamCounts.clear();
@@ -189,7 +193,7 @@ export async function closeRunnerClient() {
   }
 }
 
-function openRunWake(runId: string, onWake: () => void, logger: Logger) {
+export function openRunWake(runId: string, onWake: () => void, logger: Logger) {
   const [redis, ch] = [getCancelSub(logger), S.runWakeKey(runId)];
   let entry = wakeHandlers.get(ch);
   if (!entry) {
@@ -197,9 +201,12 @@ function openRunWake(runId: string, onWake: () => void, logger: Logger) {
     const onMsg = () => {
       for (const fn of listeners) fn();
     };
-    const cur: WakeChannelEntry = { listeners, onMsg, ready: Promise.resolve() };
+    let subscribed = false;
+    const cur: WakeChannelEntry = { listeners, onMsg, ready: Promise.resolve(), subscribed: () => subscribed };
     cur.ready = redis.subscribe(ch, onMsg).then(
-      () => undefined,
+      () => {
+        subscribed = true;
+      },
       (err) => {
         if (wakeHandlers.get(ch) === cur) wakeHandlers.delete(ch);
         logger.warn({ err, runId }, 'run wake subscribe failed');
@@ -214,13 +221,13 @@ function openRunWake(runId: string, onWake: () => void, logger: Logger) {
     close() {
       if (closed) return;
       closed = true;
-      const cur = wakeHandlers.get(ch);
-      if (!cur) return;
-      cur.listeners.delete(onWake);
-      if (cur.listeners.size === 0) {
+      if (wakeHandlers.get(ch) !== entry) return;
+      entry.listeners.delete(onWake);
+      if (entry.listeners.size === 0) {
         wakeHandlers.delete(ch);
-        void Promise.resolve()
-          .then(() => redis.unsubscribe(ch, cur.onMsg))
+        void entry.ready
+          .catch(() => undefined)
+          .then(() => (entry.subscribed() && cancelSub === redis ? redis.unsubscribe(ch, entry.onMsg) : undefined))
           .catch((err) => logger.warn({ err, runId }, 'run wake unsubscribe failed'));
       }
     },
@@ -229,7 +236,7 @@ function openRunWake(runId: string, onWake: () => void, logger: Logger) {
 
 export function openRunCancel(runId: string, logger: Logger, signal?: AbortSignal): RunCancelHandle {
   const [redis, ch, ac] = [getCancelSub(logger), S.runCancelKey(runId), new AbortController()];
-  let closed = false;
+  let [closed, subscribed] = [false, false];
   const trigger = () => {
     if (!closed) ac.abort();
   };
@@ -241,6 +248,7 @@ export function openRunCancel(runId: string, logger: Logger, signal?: AbortSigna
   cancelHandlers.set(ch, (cancelHandlers.get(ch) ?? new Set()).add(subFn));
   const ready = (async () => {
     await redis.subscribe(ch, subFn);
+    subscribed = true;
     if (!closed && (await getPub(logger).exists(ch))) trigger();
   })();
   ready.catch(() => undefined);
@@ -265,9 +273,9 @@ export function openRunCancel(runId: string, logger: Logger, signal?: AbortSigna
       s?.delete(subFn);
       if (s?.size === 0) cancelHandlers.delete(ch);
       signal?.removeEventListener('abort', trigger);
-      const unsub = () => redis.unsubscribe(ch, subFn);
-      void Promise.resolve()
-        .then(unsub)
+      void ready
+        .catch(() => undefined)
+        .then(() => (subscribed && cancelSub === redis ? redis.unsubscribe(ch, subFn) : undefined))
         .catch((err) => logger.warn({ err, runId }, 'cancel unsubscribe failed'));
     },
   };
@@ -301,6 +309,7 @@ export async function acquireSessionSandbox(
       aborter.abort();
       throw infraErr(e);
     });
+    void readyP.catch(() => undefined);
     const acqP = mgr.acquire(spec, aborter.signal, runId).catch((err: unknown) => {
       const c = cancel.isCancelled;
       if (err instanceof RunFailure && !timedOut && !c) throw err;
@@ -464,9 +473,13 @@ export async function runInSandbox(input: {
       type StartRace = SandboxExecution | 'cancelled' | 'timeout';
       let started: StartRace;
       try {
-        started = cancel.isCancelled
-          ? 'cancelled'
-          : await raceTimeout<StartRace>([startRunner(), cancelled], ACQUIRE_MS, () => 'timeout');
+        if (cancel.isCancelled) {
+          started = 'cancelled';
+        } else {
+          const startP = startRunner();
+          void startP.catch(() => undefined);
+          started = await raceTimeout<StartRace>([startP, cancelled], ACQUIRE_MS, () => 'timeout');
+        }
       } catch (err) {
         const f = infraErr(err);
         return mkOut('failed', { state: 'unconfirmed', error: f.message }, f.message, f);

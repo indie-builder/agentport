@@ -12,7 +12,7 @@ const { runs: R, chat: C, platform: PL, security: SEC } = repo;
 const MSG_PATH = '/v1/messages';
 const MSG_PATHS = new Set([MSG_PATH, `${MSG_PATH}/count_tokens`]);
 const SSE_START = new Set(['error', 'content_block_start', 'content_block_delta', 'message_delta', 'message_stop']);
-const [MAX_BODY, START_MS, STREAM_IDLE_MS] = [32 << 20, 60_000, 120_000];
+const [MAX_BODY, START_MS, STREAM_IDLE_MS, BODY_IDLE_MS] = [32 << 20, 60_000, 120_000, 300_000];
 const BLOCKED_MSG =
   'Matching model providers are unavailable: monthly budget exhausted, endpoint validation failed, or credential unavailable';
 
@@ -180,14 +180,20 @@ function buildProxyStream(
   ins: SseInspector | undefined,
   onDone: () => Promise<void>,
   onError: (err: unknown, timedOut: boolean) => Promise<void>,
+  onAbort: () => Promise<void>,
   idleMs?: number,
 ) {
   const reader = body.getReader();
-  let cancelled = false;
+  let [cancelled, settled] = [false, false];
   let idleTimer: NodeJS.Timeout | undefined;
   const clearIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = undefined;
+  };
+  const settle = (fn: () => Promise<void>) => {
+    if (settled) return Promise.resolve();
+    settled = true;
+    return fn();
   };
   return new ReadableStream<Uint8Array>({
     start: (ctrl) => prefix.forEach((c) => ctrl.enqueue(c)),
@@ -200,7 +206,7 @@ function buildProxyStream(
             : await new Promise<Awaited<ReturnType<typeof reader.read>>>((resolve, reject) => {
                 idleTimer = setTimeout(() => {
                   timedOut = true;
-                  reject(new Error(`upstream SSE stream idle timeout after ${idleMs}ms`));
+                  reject(new Error(`upstream ${ins ? 'SSE ' : ''}stream idle timeout after ${idleMs}ms`));
                   abort.abort();
                   void quiet(reader.cancel());
                 }, idleMs);
@@ -208,18 +214,27 @@ function buildProxyStream(
                 reader.read().then(resolve, reject);
               }).finally(clearIdle);
         if (cancelled) return;
-        if (res.done) return (await onDone(), ctrl.close());
+        if (res.done) return (await settle(onDone), ctrl.close());
         ins?.push(res.value);
         ctrl.enqueue(res.value);
       } catch (err) {
         clearIdle();
         if (cancelled) return;
-        if (abort.signal.aborted && !timedOut) return ctrl.close();
-        await onError(err, timedOut);
+        if (abort.signal.aborted && !timedOut) {
+          await quiet(settle(onAbort));
+          return ctrl.close();
+        }
+        await settle(() => onError(err, timedOut));
         ctrl.error(err);
       }
     },
-    cancel: () => ((cancelled = true), clearIdle(), abort.abort(), void quiet(reader.cancel())),
+    cancel: async () => {
+      cancelled = true;
+      clearIdle();
+      abort.abort();
+      await quiet(reader.cancel());
+      await quiet(settle(onAbort));
+    },
   });
 }
 
@@ -368,12 +383,19 @@ export async function resolveProviderUpstreams(
   return first ? { routed: true, blocked: false, providers: [first, ...rest] } : BLOCKED;
 }
 
-export async function startWorkerModelProxy(db: Database, config: Config, logger: Logger): Promise<ModelProxy> {
+export async function startWorkerModelProxy(
+  db: Database,
+  config: Config,
+  logger: Logger,
+  opts?: { bodyIdleMs?: number; streamIdleMs?: number },
+): Promise<ModelProxy> {
+  const [streamIdleMs, bodyIdleMs] = [opts?.streamIdleMs ?? STREAM_IDLE_MS, opts?.bodyIdleMs ?? BODY_IDLE_MS];
   const envUpstream = config.ANTHROPIC_BASE_URL || undefined;
   const [upstream, envDestUrl] = [new URL(modelProxyUpstream(envUpstream)), modelProxyUpstream(envUpstream, false)];
   const cred = config.ANTHROPIC_API_KEY || config.ANTHROPIC_AUTH_TOKEN || undefined;
-  const [activeRuns, sessionBindings, cache] = [
-    new Set<string>(),
+  const [activeTokens, runToToken, sessionBindings, cache] = [
+    new Map<string, string>(),
+    new Map<string, string>(),
     new Map<string, SessionRunBinding | null>(),
     createProxyCache(),
   ];
@@ -488,7 +510,11 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
           const read = await readSsePrefix(res.body, ins);
           clearTimeout(startTimer);
           prefix = read.prefix;
-          if (signal.aborted) return abortedRes();
+          if (signal.aborted) {
+            await quiet(res.body?.cancel());
+            await record({ ...baseRec, statusCode: 499, errorKind: null, error: '客户端中止请求' });
+            return abortedRes();
+          }
           if (ins.state.firstEvent === undefined || ins.state.firstEvent === 'error') {
             const to = startAbort.signal.aborted;
             const errorKind = to ? 'timeout' : read.readFailed ? 'network' : 'upstream';
@@ -501,13 +527,27 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
         const resHeaders = { 'content-type': ct, ...(reqId && { 'request-id': reqId }) };
         const served =
           generates && providerId && res.ok
-            ? PL.markRunServedProvider(db, runId, providerId)
-                .then(() => cache.evictRouteLock(runId, conversationId ?? cache.runConvIds.get(runId)))
-                .catch((err: unknown) => {
-                  logger.warn({ err, ...ctx, providerId }, 'model proxy served provider record failed');
-                  throw err;
-                })
+            ? PL.markRunServedProvider(db, runId, providerId).then(() =>
+                cache.evictRouteLock(runId, conversationId ?? cache.runConvIds.get(runId)),
+              )
             : undefined;
+        const onAbort = async () => {
+          await quiet(served);
+          await record({ ...baseRec, statusCode: 499, errorKind: null, error: '客户端中止请求' });
+          logger.info(
+            {
+              runId: ctx.runId,
+              model: ctx.model,
+              providerId,
+              status: 499,
+              upstreamStatus: code,
+              aborted: true,
+              durationMs: Date.now() - startedAt,
+              upstreamRequestId: reqId,
+            },
+            'model proxy request aborted',
+          );
+        };
         const finalize = async () => {
           await quiet(served);
           const inc = Boolean(ins && (ins.state.errored || !ins.state.stopped));
@@ -526,15 +566,21 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
         if (!res.body) {
           try {
             await served;
-          } catch {
+          } catch (err) {
+            logger.warn({ err, ...ctx, providerId }, 'model proxy served provider record failed');
             await record({ ...baseRec, errorKind: 'upstream', error: '供应商归属写回失败' });
             return signal.aborted ? abortedRes() : errRes(502, 'proxy_error', 'provider attribution unavailable');
           }
-          if (signal.aborted) return abortedRes();
+          if (signal.aborted) {
+            await onAbort();
+            return abortedRes();
+          }
           await finalize();
           return new Response(null, { status: code, headers: resHeaders });
         }
-        void quiet(served);
+        void served?.catch((err: unknown) =>
+          logger.warn({ err, ...ctx, providerId }, 'model proxy served provider record failed'),
+        );
         const onErr = async (err: unknown, timedOut: boolean) => {
           await quiet(served);
           await record({
@@ -544,11 +590,24 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
           });
           logger.warn(
             { err, ...ctx, providerId, status: code, timedOut },
-            timedOut ? 'model upstream SSE stream timed out' : 'model upstream response interrupted',
+            timedOut
+              ? isEventStream
+                ? 'model upstream SSE stream timed out'
+                : 'model upstream response idle timed out'
+              : 'model upstream response interrupted',
           );
         };
         return new Response(
-          buildProxyStream(res.body, prefix, abort, ins, finalize, onErr, isEventStream ? STREAM_IDLE_MS : undefined),
+          buildProxyStream(
+            res.body,
+            prefix,
+            abort,
+            ins,
+            finalize,
+            onErr,
+            onAbort,
+            isEventStream ? streamIdleMs : bodyIdleMs,
+          ),
           {
             status: code,
             headers: resHeaders,
@@ -583,16 +642,14 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
       run = sessionBindings.get(token) ?? null;
       if (!run) return rejectAuth('session token: no active run');
     } else {
+      const boundRunId = activeTokens.get(token);
+      if (!boundRunId) return rejectAuth('token: invalid or revoked');
       const tokenHash = core.hashMcpToken(token);
       const cached = cache.tokens.get(tokenHash);
       const resolved = cached ?? (await R.findRunByModelToken(db, tokenHash));
-      if (!resolved || !activeRuns.has(resolved.runId)) {
+      if (!resolved || resolved.runId !== boundRunId) {
         if (cached) cache.tokens.delete(tokenHash);
-        return rejectAuth(
-          'token: invalid or revoked',
-          'invalid token',
-          resolved ? { runId: resolved.runId } : undefined,
-        );
+        return rejectAuth('token: invalid or revoked', 'invalid token', { runId: resolved?.runId ?? boundRunId });
       }
       if (!cached) cache.tokens.set(tokenHash, resolved);
       run = resolved;
@@ -675,9 +732,21 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
   return {
     url,
     localUrl,
-    issueToken: (runId) => (activeRuns.add(runId), runId),
+    issueToken: (runId) => {
+      const prev = runToToken.get(runId);
+      if (prev !== undefined) activeTokens.delete(prev);
+      cache.evictRun(runId);
+      const token = `mpk_${crypto.getRandomValues(new Uint8Array(32)).toHex()}`;
+      activeTokens.set(token, runId);
+      runToToken.set(runId, token);
+      return token;
+    },
     revokeToken: (runId) => {
-      activeRuns.delete(runId);
+      const token = runToToken.get(runId);
+      if (token !== undefined) {
+        activeTokens.delete(token);
+        runToToken.delete(runId);
+      }
       cache.evictRun(runId);
     },
     bindSessionRun: (token, binding) => void sessionBindings.set(token, binding),
@@ -693,6 +762,12 @@ export async function startWorkerModelProxy(db: Database, config: Config, logger
       if (cur?.runId) cache.evictRun(cur.runId);
       sessionBindings.delete(token);
     },
-    close: async () => (activeRuns.clear(), sessionBindings.clear(), cache.clear(), await server.stop()),
+    close: async () => (
+      activeTokens.clear(),
+      runToToken.clear(),
+      sessionBindings.clear(),
+      cache.clear(),
+      await server.stop()
+    ),
   };
 }
