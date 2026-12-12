@@ -28,5 +28,9 @@ async function runCancel(ctx: { app: App; screen: Screen; browser: Browser }, st
   expect(nav).toBe('navigate');
 }
 
-test('cancel a queued run from the detail page and poll to cancelled', ADM, (c) => runCancel(c, 'queued'));
-test('cancel a running run only signals the worker', ADM, (c) => runCancel(c, 'running'));
+test('cancel a queued run from the detail page and poll to cancelled', ADM, ({ app, screen, browser }) =>
+  runCancel({ app, screen, browser }, 'queued'),
+);
+test('cancel a running run only signals the worker', ADM, ({ app, screen, browser }) =>
+  runCancel({ app, screen, browser }, 'running'),
+);
