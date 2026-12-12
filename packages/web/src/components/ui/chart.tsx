@@ -64,14 +64,21 @@ const pickKey = (...cs: unknown[]): string => {
   return 'value';
 };
 
-function getCfg(config: ChartConfig, payload: unknown, key: string) {
-  if (typeof payload !== 'object' || payload === null) return undefined;
+function resolveCfgKey(payload: unknown, key: string): string {
+  if (typeof payload !== 'object' || payload === null) return key;
   const p = payload as Record<string, unknown>;
   const inner =
     typeof p.payload === 'object' && p.payload !== null ? (p.payload as Record<string, unknown>) : undefined;
-  const lk = typeof p[key] === 'string' ? p[key] : inner && typeof inner[key] === 'string' ? inner[key] : key;
+  return typeof p[key] === 'string' ? p[key] : inner && typeof inner[key] === 'string' ? inner[key] : key;
+}
+
+function getCfg(config: ChartConfig, payload: unknown, key: string) {
+  if (typeof payload !== 'object' || payload === null) return undefined;
+  const lk = resolveCfgKey(payload, key);
   return lk in config ? config[lk] : config[key];
 }
+
+const keyPart = (value: unknown) => (typeof value === 'string' || typeof value === 'number' ? String(value) : '');
 
 export function ChartTooltipContent({
   active,
@@ -112,6 +119,16 @@ export function ChartTooltipContent({
 
   if (!active || !payload?.length) return null;
   const nest = payload.length === 1 && indicator !== 'dot';
+  const seen = new Map<string, number>();
+  const rows = [];
+  for (const item of payload) {
+    if (item.type === 'none') continue;
+    const k = pickKey(nameKey, item.name, item.dataKey);
+    const base = `${resolveCfgKey(item, k)}-${keyPart(item.dataKey)}-${keyPart(item.name)}`;
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    rows.push({ item, cfg: getCfg(config, item, k), rowKey: count === 1 ? base : `${base}#${count}` });
+  }
 
   return (
     <div
@@ -123,57 +140,53 @@ export function ChartTooltipContent({
     >
       {!nest && tooltipLabel}
       <div className="grid gap-1.5">
-        {payload
-          .filter((i) => i.type !== 'none')
-          .map((item, idx) => {
-            const k = pickKey(nameKey, item.name, item.dataKey);
-            const cfg = getCfg(config, item, k);
-            const c = color ?? item.payload?.fill ?? item.color;
-            return (
-              <div
-                key={`${k}-${String(item.dataKey ?? item.name ?? '')}`}
-                className={cn(
-                  'flex w-full flex-wrap items-stretch gap-2 [&>svg]:h-2.5 [&>svg]:w-2.5 [&>svg]:text-muted-foreground',
-                  indicator === 'dot' && 'items-center',
-                )}
-              >
-                {formatter && item?.value !== undefined && item.name ? (
-                  formatter(item.value, item.name, item, idx, item.payload)
-                ) : (
-                  <>
-                    {cfg?.icon ? (
-                      <cfg.icon />
-                    ) : (
-                      !hideIndicator && (
-                        <div
-                          className={cn('shrink-0 rounded-[2px] border-(--color-border) bg-(--color-bg)', {
-                            'h-2.5 w-2.5': indicator === 'dot',
-                            'w-1': indicator === 'line',
-                            'w-0 border-[1.5px] border-dashed bg-transparent': indicator === 'dashed',
-                            'my-0.5': nest && indicator === 'dashed',
-                          })}
-                          style={{ '--color-bg': c, '--color-border': c } as React.CSSProperties}
-                        />
-                      )
-                    )}
-                    <div className={cn('flex flex-1 justify-between', nest ? 'items-end' : 'items-center')}>
-                      <div className="grid gap-1.5">
-                        {nest && tooltipLabel}
-                        <span className="text-muted-foreground">
-                          {nameFormatter ? nameFormatter(`${item.name ?? ''}`) : (cfg?.label ?? item.name)}
-                        </span>
-                      </div>
-                      {item.value != null && (
-                        <span className="font-mono font-medium text-foreground tabular-nums">
-                          {typeof item.value === 'number' ? item.value.toLocaleString() : String(item.value)}
-                        </span>
-                      )}
+        {rows.map(({ item, cfg, rowKey }, idx) => {
+          const c = color ?? item.payload?.fill ?? item.color;
+          return (
+            <div
+              key={rowKey}
+              className={cn(
+                'flex w-full flex-wrap items-stretch gap-2 [&>svg]:h-2.5 [&>svg]:w-2.5 [&>svg]:text-muted-foreground',
+                indicator === 'dot' && 'items-center',
+              )}
+            >
+              {formatter && item?.value !== undefined && item.name ? (
+                formatter(item.value, item.name, item, idx, item.payload)
+              ) : (
+                <>
+                  {cfg?.icon ? (
+                    <cfg.icon />
+                  ) : (
+                    !hideIndicator && (
+                      <div
+                        className={cn('shrink-0 rounded-[2px] border-(--color-border) bg-(--color-bg)', {
+                          'h-2.5 w-2.5': indicator === 'dot',
+                          'w-1': indicator === 'line',
+                          'w-0 border-[1.5px] border-dashed bg-transparent': indicator === 'dashed',
+                          'my-0.5': nest && indicator === 'dashed',
+                        })}
+                        style={{ '--color-bg': c, '--color-border': c } as React.CSSProperties}
+                      />
+                    )
+                  )}
+                  <div className={cn('flex flex-1 justify-between', nest ? 'items-end' : 'items-center')}>
+                    <div className="grid gap-1.5">
+                      {nest && tooltipLabel}
+                      <span className="text-muted-foreground">
+                        {nameFormatter ? nameFormatter(`${item.name ?? ''}`) : (cfg?.label ?? item.name)}
+                      </span>
                     </div>
-                  </>
-                )}
-              </div>
-            );
-          })}
+                    {item.value != null && (
+                      <span className="font-mono font-medium text-foreground tabular-nums">
+                        {typeof item.value === 'number' ? item.value.toLocaleString() : String(item.value)}
+                      </span>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -188,27 +201,31 @@ export function ChartLegendContent({
 }: React.ComponentProps<'div'> & { hideIcon?: boolean; nameKey?: string } & R.DefaultLegendContentProps) {
   const { config } = useChart();
   if (!payload?.length) return null;
+  const seen = new Map<string, number>();
+  const rows = [];
+  for (const item of payload) {
+    if (item.type === 'none') continue;
+    const k = pickKey(nameKey, item.dataKey);
+    const base = `${resolveCfgKey(item, k)}-${keyPart(item.dataKey)}-${keyPart(item.value)}`;
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    rows.push({ item, cfg: getCfg(config, item, k), rowKey: count === 1 ? base : `${base}#${count}` });
+  }
   return (
     <div className={cn('flex items-center justify-center gap-4', verticalAlign === 'top' ? 'pb-3' : 'pt-3', className)}>
-      {payload
-        .filter((i) => i.type !== 'none')
-        .map((item) => {
-          const k = pickKey(nameKey, item.dataKey);
-          const cfg = getCfg(config, item, k);
-          return (
-            <div
-              key={`${k}-${String(item.value ?? item.dataKey ?? '')}`}
-              className="flex items-center gap-1.5 text-muted-foreground [&>svg]:h-3 [&>svg]:w-3 [&>svg]:text-muted-foreground"
-            >
-              {cfg?.icon && !hideIcon ? (
-                <cfg.icon />
-              ) : (
-                <div className="h-2 w-2 shrink-0 rounded-[2px]" style={{ backgroundColor: item.color }} />
-              )}
-              {cfg?.label}
-            </div>
-          );
-        })}
+      {rows.map(({ item, cfg, rowKey }) => (
+        <div
+          key={rowKey}
+          className="flex items-center gap-1.5 text-muted-foreground [&>svg]:h-3 [&>svg]:w-3 [&>svg]:text-muted-foreground"
+        >
+          {cfg?.icon && !hideIcon ? (
+            <cfg.icon />
+          ) : (
+            <div className="h-2 w-2 shrink-0 rounded-[2px]" style={{ backgroundColor: item.color }} />
+          )}
+          {cfg?.label}
+        </div>
+      ))}
     </div>
   );
 }
