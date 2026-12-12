@@ -34,7 +34,7 @@ async function runDrizzleChecks(root: string, migDir: string, count: number, tmp
   if (!bin) return `${P} 找不到 drizzle-kit 可执行文件: ${join(root, 'node_modules/.bin/drizzle-kit')}`;
   const stale = findStaleDistPackages(root, ['shared', 'core']);
   if (stale.length)
-    return `${P} workspace dist 产物缺失或过期 (${stale.map((i) => `${i.pkg}: ${i.reason} ${i.detail}`).join(', ')})，请先运行 bun run emit:dist（或 bun run typecheck:backend）后再执行 bun run lint:db`;
+    return `${P} workspace dist 产物缺失或过期 (${stale.map((i) => `${i.pkg}: ${i.reason} ${i.detail}`).join(', ')})，请先运行 bun run emit:dist 后再执行 bun run lint:db`;
   const [cmd, dbDir] = [bin.endsWith('.cjs') ? [process.execPath, bin] : [bin], join(root, 'packages/db')];
   mkdirSync(tmpDir, { recursive: true });
   const scratch = mkdtempSync(join(tmpDir, 'db-drift-'));
