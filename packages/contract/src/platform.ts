@@ -176,6 +176,14 @@ export const opsContract = {
       p: typeIdObj({ id: 'schedule', runId: 'run' }),
       e: C,
     }),
+    runNow: schM(
+      'POST:201 /{id}/run',
+      obj({ runId: S.typeIdSchema('run'), conversationId: S.typeIdSchema('conversation') }),
+      {
+        p: schP,
+        e: ['CONFLICT', 'AGENT_DISABLED', 'BUDGET_EXCEEDED', 'CONTENT_BLOCKED', 'CONTENT_APPROVAL_REQUIRED'],
+      },
+    ),
   },
   agentStats: ep('GET /agents/{id}/stats', 'agents.read', S.agentStatsSchema, {
     p: typeIdParam('agent'),

@@ -18,7 +18,7 @@ function mkTempDir(prefix = 'agentport-cli-test-'): string {
   return dir;
 }
 
-async function runSubprocess(args: readonly string[], env?: Record<string, string | undefined>) {
+async function runSubprocess(args: readonly string[], env?: Record<string, string | undefined>, stdinText?: string) {
   const proc = Bun.spawn([process.execPath, CLI_ENTRY, ...args], {
     cwd: REPO_ROOT,
     env: {
@@ -27,7 +27,7 @@ async function runSubprocess(args: readonly string[], env?: Record<string, strin
       TMPDIR: process.env.TMPDIR,
       ...env,
     },
-    stdin: 'ignore',
+    stdin: stdinText !== undefined ? new Blob([stdinText]) : 'ignore',
     stdout: 'pipe',
     stderr: 'pipe',
   });
@@ -406,5 +406,313 @@ describe('runs instruct --idempotency-key & --json stdout purity', () => {
       status: 'succeeded',
       outputText: 'all done',
     });
+  });
+});
+
+describe('developer workflow commands: agents trial, runs watch, runs steer & --help', () => {
+  const sseResponse = (chunks: readonly string[]) =>
+    new Response(chunks.join(''), {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+
+  it('exposes agents trial, runs watch, and runs steer in --help and --help --json', async () => {
+    const jsonHelp = await runSubprocess(['--help', '--json']);
+    expect(jsonHelp.exitCode).toBe(0);
+    expect(jsonHelp.stderr).toBe('');
+    const parsed = JSON.parse(jsonHelp.stdout) as { commands: Array<{ name: string; usage: string }> };
+    const names = parsed.commands.map((c) => c.name);
+    expect(names).toContain('agents trial');
+    expect(names).toContain('runs watch');
+    expect(names).toContain('runs steer');
+
+    const ttyHelp = await withCapturedTty(() => runCli(['--help']));
+    expect(ttyHelp.code).toBe(0);
+    expect(ttyHelp.stdout).toContain('agents trial');
+    expect(ttyHelp.stdout).toContain('runs watch');
+    expect(ttyHelp.stdout).toContain('runs steer');
+  });
+
+  it('runs agents trial in TTY and --json modes, streaming progress and downloading outputs into --output-dir', async () => {
+    let getCount = 0;
+    const baseUrl = startMockServer((req, url, bodyText) => {
+      if (req.method === 'POST' && url.pathname === '/api/v1/runs') {
+        const body = JSON.parse(bodyText) as { agentId: string; message: string };
+        expect(body.agentId).toBe('agt_trial_1');
+        expect(body.message).toBe('生成周报');
+        return Response.json(
+          { runId: 'run_trial_1', conversationId: 'conv_trial_1', status: 'queued', metadata: {} },
+          { status: 202, headers: { 'x-request-id': 'req_trial_1', 'idempotency-key': 'trial-k1' } },
+        );
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/runs/run_trial_1') {
+        getCount += 1;
+        const done = getCount % 2 === 0;
+        return Response.json({
+          id: 'run_trial_1',
+          agentId: 'agt_trial_1',
+          conversationId: 'conv_trial_1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          startedAt: '2026-01-01T00:00:01.000Z',
+          endedAt: done ? '2026-01-01T00:00:03.000Z' : null,
+          error: null,
+          outputText: done ? '周报已生成。' : null,
+          costUsd: 0.005,
+          turns: 2,
+          inputTokens: 50,
+          outputTokens: 80,
+          status: done ? 'succeeded' : 'running',
+          trigger: 'event',
+          errorKind: null,
+          pendingAction: null,
+          metadata: {},
+          outputs: done
+            ? [{ path: 'reports/weekly.md', mediaType: 'text/markdown', size: 15, sha256: 'sha_weekly' }]
+            : [],
+        });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/runs/run_trial_1/events') {
+        return sseResponse([
+          'id: 1-0\ndata: {"type":"tool_start","toolUseId":"tu_1","name":"write_file"}\n\n',
+          'id: 2-0\ndata: {"type":"tool_result","toolUseId":"tu_1","content":"ok","todos":[{"content":"写周报","status":"completed","activeForm":"写周报"}]}\n\n',
+          'id: 3-0\ndata: {"type":"text_delta","text":"周报已生成。"}\n\n',
+          'id: 4-0\ndata: {"type":"run_finished","status":"succeeded","turns":2,"costUsd":0.005}\n\n',
+        ]);
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/runs/run_trial_1/outputs/download') {
+        expect(url.searchParams.get('path')).toBe('reports/weekly.md');
+        return new Response('# Weekly Report', {
+          status: 200,
+          headers: {
+            'content-type': 'text/markdown',
+            'content-disposition': 'attachment; filename="weekly.md"',
+          },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const dir = mkTempDir();
+    const outDirTty = join(dir, 'tty-out');
+    const origCfg = process.env.AGENTPORT_CONFIG_PATH;
+    process.env.AGENTPORT_CONFIG_PATH = join(dir, 'config.json');
+    const tty = await withCapturedTty(() =>
+      runCli([
+        'agents',
+        'trial',
+        'agt_trial_1',
+        '--prompt',
+        '生成周报',
+        '--output-dir',
+        outDirTty,
+        '--idempotency-key',
+        'trial-k1',
+        '--url',
+        baseUrl,
+        '--token',
+        'atk_trial_1234',
+      ]),
+    ).finally(() => {
+      if (origCfg === undefined) delete process.env.AGENTPORT_CONFIG_PATH;
+      else process.env.AGENTPORT_CONFIG_PATH = origCfg;
+    });
+
+    expect(tty.code).toBe(0);
+    expect(tty.stdout).toContain('周报已生成。');
+    expect(tty.stdout).toContain('--- outputs ---');
+    expect(tty.stdout).toContain('reports/weekly.md');
+    expect(tty.stderr).toContain('[tool:start] write_file (tu_1)');
+    expect(tty.stderr).toContain('[tool:result] tu_1 (todos 1/1)');
+    expect(tty.stderr).toContain('[done] status=succeeded');
+    expect(await Bun.file(join(outDirTty, 'reports', 'weekly.md')).text()).toBe('# Weekly Report');
+
+    const outDirJson = join(dir, 'json-out');
+    const jsonRes = await runSubprocess(
+      [
+        'agents',
+        'trial',
+        'agt_trial_1',
+        '--prompt',
+        '生成周报',
+        '--output-dir',
+        outDirJson,
+        '--url',
+        baseUrl,
+        '--token',
+        'atk_trial_1234',
+        '--json',
+      ],
+      { AGENTPORT_CONFIG_PATH: join(dir, 'config.json') },
+    );
+
+    expect(jsonRes.exitCode).toBe(0);
+    expect(jsonRes.stderr).toBe('');
+    const lines = jsonRes.stdout
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines[0]).toMatchObject({ type: 'accepted', runId: 'run_trial_1' });
+    const summary = lines.at(-1);
+    expect(summary).toMatchObject({
+      type: 'summary',
+      run: { id: 'run_trial_1', status: 'succeeded' },
+      outputs: [{ path: 'reports/weekly.md' }],
+      downloaded: [{ path: 'reports/weekly.md', bytes: 15 }],
+    });
+    expect(await Bun.file(join(outDirJson, 'reports', 'weekly.md')).text()).toBe('# Weekly Report');
+  });
+
+  it('watches an active run with --last-event-id and --save-outputs, and rejects path traversal outputs', async () => {
+    let getCount = 0;
+    const seenLastEventIds: Array<string | null> = [];
+    const baseUrl = startMockServer((req, url) => {
+      if (req.method === 'GET' && url.pathname === '/api/v1/runs/run_watch_1') {
+        getCount += 1;
+        const done = getCount > 1;
+        return Response.json({
+          id: 'run_watch_1',
+          agentId: 'agt_1',
+          conversationId: 'conv_1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          startedAt: '2026-01-01T00:00:01.000Z',
+          endedAt: done ? '2026-01-01T00:00:02.000Z' : null,
+          error: null,
+          outputText: done ? '完成' : null,
+          costUsd: 0.001,
+          turns: 1,
+          inputTokens: 10,
+          outputTokens: 20,
+          status: done ? 'succeeded' : 'running',
+          trigger: 'event',
+          errorKind: null,
+          pendingAction: null,
+          metadata: {},
+          outputs: done ? [{ path: 'out.txt', mediaType: 'text/plain', size: 5, sha256: 'sha_out' }] : [],
+        });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/runs/run_watch_1/events') {
+        seenLastEventIds.push(req.headers.get('last-event-id'));
+        return sseResponse([
+          'id: 8-0\ndata: {"type":"text_delta","text":"完成"}\n\n',
+          'id: 9-0\ndata: {"type":"run_finished","status":"succeeded","turns":1,"costUsd":0.001}\n\n',
+        ]);
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/runs/run_watch_1/outputs/download') {
+        return new Response('hello', { status: 200, headers: { 'content-type': 'text/plain' } });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/runs/run_evil') {
+        return Response.json({
+          id: 'run_evil',
+          agentId: 'agt_1',
+          conversationId: 'conv_1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          startedAt: '2026-01-01T00:00:01.000Z',
+          endedAt: '2026-01-01T00:00:02.000Z',
+          error: null,
+          outputText: 'done',
+          costUsd: 0,
+          turns: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          status: 'succeeded',
+          trigger: 'event',
+          errorKind: null,
+          pendingAction: null,
+          metadata: {},
+          outputs: [{ path: '../escape.txt', mediaType: 'text/plain', size: 3, sha256: 'sha_bad' }],
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const dir = mkTempDir();
+    const saveDir = join(dir, 'saved');
+    const res = await runSubprocess(
+      [
+        'runs',
+        'watch',
+        'run_watch_1',
+        '--last-event-id',
+        '7-0',
+        '--save-outputs',
+        saveDir,
+        '--url',
+        baseUrl,
+        '--token',
+        'atk_watch_1234',
+        '--json',
+      ],
+      { AGENTPORT_CONFIG_PATH: join(dir, 'config.json') },
+    );
+
+    expect(res.exitCode).toBe(0);
+    expect(seenLastEventIds).toEqual(['7-0']);
+    expect(res.stderr).toBe('');
+    expect(await Bun.file(join(saveDir, 'out.txt')).text()).toBe('hello');
+
+    const bad = await runSubprocess(
+      ['runs', 'watch', 'run_evil', '--save-outputs', saveDir, '--url', baseUrl, '--token', 'atk_watch_1234', '--json'],
+      { AGENTPORT_CONFIG_PATH: join(dir, 'config.json') },
+    );
+    expect(bad.exitCode).toBe(1);
+    expect(bad.stderr).toContain('非法的产出文件路径');
+  });
+
+  it('supports runs steer via --message flag and via piped stdin', async () => {
+    const received: Array<{ key: string | null; body: unknown }> = [];
+    const baseUrl = startMockServer((req, url, bodyText) => {
+      if (req.method === 'POST' && url.pathname === '/api/v1/runs/run_steer_1/instructions') {
+        const key = req.headers.get('idempotency-key');
+        received.push({ key, body: JSON.parse(bodyText) });
+        return Response.json(
+          { id: `rin_${received.length}`, runId: 'run_steer_1', createdAt: '2026-01-01T00:00:00.000Z' },
+          {
+            status: 201,
+            headers: { 'x-request-id': `req_steer_${received.length}`, 'idempotency-key': key ?? '' },
+          },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const dir = mkTempDir();
+    const env = { AGENTPORT_CONFIG_PATH: join(dir, 'config.json') };
+
+    const viaFlag = await runSubprocess(
+      [
+        'runs',
+        'steer',
+        'run_steer_1',
+        '--message',
+        '先补充风险分析',
+        '--idempotency-key',
+        'steer-flag-1',
+        '--url',
+        baseUrl,
+        '--token',
+        'atk_steer_1234',
+        '--json',
+      ],
+      env,
+    );
+    expect(viaFlag.exitCode).toBe(0);
+    expect(viaFlag.stderr).toBe('');
+    expect(JSON.parse(viaFlag.stdout)).toMatchObject({
+      id: 'rin_1',
+      runId: 'run_steer_1',
+      idempotencyKey: 'steer-flag-1',
+    });
+
+    const viaPipe = await runSubprocess(
+      ['runs', 'steer', 'run_steer_1', '--url', baseUrl, '--token', 'atk_steer_1234', '--json'],
+      env,
+      '从 stdin 管道追加结论\n',
+    );
+    expect(viaPipe.exitCode).toBe(0);
+    expect(viaPipe.stderr).toBe('');
+    expect(JSON.parse(viaPipe.stdout)).toMatchObject({ id: 'rin_2', runId: 'run_steer_1' });
+
+    expect(received[0]).toEqual({ key: 'steer-flag-1', body: { content: '先补充风险分析' } });
+    expect(received[1]?.body).toEqual({ content: '从 stdin 管道追加结论\n' });
   });
 });
