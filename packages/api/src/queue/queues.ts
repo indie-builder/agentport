@@ -37,6 +37,8 @@ export function configureQueueProducer(url: string, log?: Logger): void {
   logger ??= log;
 }
 
+export const hasRedisUrl = (): boolean => redisUrl !== undefined;
+
 export const requireRedisUrl = (): string => {
   if (redisUrl === undefined) throw new Error('Queue producer used before configureQueueProducer(redisUrl)');
   return redisUrl;

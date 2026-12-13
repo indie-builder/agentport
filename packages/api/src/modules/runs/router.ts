@@ -10,7 +10,7 @@ import { RUN_NOT_FOUND_MESSAGE } from '../../http/errors.js';
 import { routerFor } from '../../http/orpc.js';
 import { requireCursorPage } from '../../http/pagination.js';
 import { statWorkspaceOutput } from '../../lib/outputs.js';
-import { publishApprovalWake } from '../../queue/producer.js';
+import { publishApprovalWake, publishUserEvent } from '../../queue/producer.js';
 import { toApi as toApiSkill } from '../skills/api.js';
 import { answerRunQuestion, authorizeRun, authorizeRunFeedback, RUN_MISSING, runListOpts } from './access.js';
 import { recheckRunApproval } from './approval-policy.js';
@@ -20,8 +20,9 @@ const os = routerFor(runsContract);
 const auditRun = domainAudit('agent.run');
 
 async function decide(c: Ctx, id: string, aprId: string, dec: 'approve' | 'deny') {
-  await authorizeRun(c, id, 'runs.approve');
-  const args = { runId: id, approvalId: aprId, businessId: actorOf(c), decision: dec };
+  const run = await authorizeRun(c, id, 'runs.approve');
+  const actor = actorOf(c);
+  const args = { runId: id, approvalId: aprId, businessId: actor, decision: dec };
   const res = await runs.decideToolApproval(c.db, args, recheckRunApproval(c.log, c.config.APP_SECRET_KEY));
   if (res.kind === 'not_found') notFound('approval');
   if (res.kind === 'conflict') fail('CONFLICT', '工具审批已失效、被拒绝或运行已结束，请刷新后重试');
@@ -30,6 +31,8 @@ async function decide(c: Ctx, id: string, aprId: string, dec: 'approve' | 'deny'
   const warn = (err: unknown) =>
     c.log.warn({ err, runId: id, approvalId: aprId }, 'approval notification mark-read failed');
   await repo.notifications.markBySource(c.db, 'approval', `approval:${id}:${aprId}`).catch(warn);
+  for (const target of new Set([actor, ...(run.initiatedBy ? [run.initiatedBy] : [])]))
+    void publishUserEvent(target, { type: 'notification_unread' });
   await auditRun(c, dec === 'approve' ? 'approved' : 'denied', id, { approvalId: aprId, serverId, toolName });
   const ts = dec === 'approve' ? approvedAt : deniedAt;
   if (!ts) fail('CONFLICT', dec === 'approve' ? '工具审批未批准' : '工具审批未拒绝');

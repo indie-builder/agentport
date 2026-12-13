@@ -5,6 +5,7 @@ import { repo } from '@agentport/db';
 import { requireUser } from '../../http/access.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
+import { publishUserEvent } from '../../queue/producer.js';
 
 const os = routerFor(notificationsContract);
 const ntf = repo.notifications;
@@ -29,11 +30,15 @@ export const notificationsRouter = os.router({
   markRead: os.markRead.handler(async ({ input: { params }, context: c }) => {
     const biz = requireUser(c).businessId;
     if (!(await ntf.markRead(c.db, biz, params.id))) fail('NOT_FOUND', '通知不存在或不属于你');
-    return unread(c, biz);
+    const res = await unread(c, biz);
+    void publishUserEvent(biz, { type: 'notification_unread', count: res.unreadCount });
+    return res;
   }),
   markAllRead: os.markAllRead.handler(async ({ context: c }) => {
     const biz = requireUser(c).businessId;
     await ntf.markAllRead(c.db, biz);
-    return unread(c, biz);
+    const res = await unread(c, biz);
+    void publishUserEvent(biz, { type: 'notification_unread', count: res.unreadCount });
+    return res;
   }),
 });

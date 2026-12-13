@@ -14,6 +14,11 @@ export const isActiveJobState = (state: string): boolean => ACTIVE_JOB_STATES.ha
 export const STREAM_TTL_SECONDS = 3600;
 export const STREAM_TERMINAL_TTL_SECONDS = 60;
 export const SSE_HEARTBEAT_MS = 15_000;
+export const USER_EVENTS_HEARTBEAT_MS = 25_000;
+export const CHAT_PREWARM_COOLDOWN_MS = 5_000;
+export const STAGED_ATTACHMENT_TTL_MS = 3_600_000;
+export const CHAT_PREWARM_CHANNEL = 'agentport:chat:prewarm';
+export const userEventsChannel = (businessId: string): string => `agentport:user:events:${businessId}`;
 export const STREAM_INTERRUPTED_MESSAGE = '事件流中断，请刷新页面或重试';
 export const SERVER_SHUTDOWN_MESSAGE = 'Server shutting down';
 export const RUN_QUEUE_MAX_WAITING = 100;

@@ -326,3 +326,7 @@ export const chatAttachmentInputsSchema = arr(chatAttachmentInputSchema).max(
   ATTACHMENT_LIMITS.count,
   `每条消息最多 ${ATTACHMENT_LIMITS.count} 个附件`,
 );
+export const chatAttachmentIdsSchema = arr(z.uuid('附件 id 必须是 UUID')).max(
+  ATTACHMENT_LIMITS.count,
+  `每条消息最多 ${ATTACHMENT_LIMITS.count} 个附件`,
+);

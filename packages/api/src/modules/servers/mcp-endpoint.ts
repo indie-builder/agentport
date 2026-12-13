@@ -8,7 +8,12 @@ import { LRUCache } from 'lru-cache';
 import { bearerToken, tokenMatches } from '../../http/bearer.js';
 import type { AppContext, RequestContext } from '../../http/context.js';
 import { INVALID_BEARER_TOKEN_MESSAGE } from '../../http/errors.js';
-import { isRunCancelRequested, openRunCancelWake, publishChannelEventSafely } from '../../queue/producer.js';
+import {
+  isRunCancelRequested,
+  openRunCancelWake,
+  publishChannelEventSafely,
+  publishUserEvent,
+} from '../../queue/producer.js';
 import { buildDataDomainServer } from '../data-domains/mcp.js';
 import { buildKnowledgeServer } from '../knowledge/mcp.js';
 import { toApiTool } from '../mcp-kit.js';
@@ -132,6 +137,10 @@ export async function requestToolApproval(
       }),
     ),
   );
+  for (const businessId of recipients) {
+    void publishUserEvent(businessId, { type: 'approval_pending', runId });
+    void publishUserEvent(businessId, { type: 'notification_unread' });
+  }
   if (chId !== null) {
     const evt = {
       type: 'approval.requested' as const,

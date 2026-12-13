@@ -12,11 +12,13 @@ import { withIdempotency } from '../../http/idempotency.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
 import { cursorOption, invalidCursor, requireCursorPage } from '../../http/pagination.js';
 import * as O from '../../lib/outputs.js';
+import { publishUserEvent } from '../../queue/producer.js';
 import { appendRunInstruction, authorizeRun } from '../runs/access.js';
 import { cancelAgentRun } from '../runs/enqueue.js';
 import { terminalRunEvent } from '../runs/stream.js';
 import * as A from './access.js';
 import { chatOpenuiRouter } from './openui.js';
+import { prewarmChat } from './prewarm.js';
 import * as U from './use-cases.js';
 
 const chat = repo.chat;
@@ -86,6 +88,7 @@ const chatMainRouter = {
     );
     return res === null ? { status: 204 as const, body: undefined } : { status: 202 as const, body: res };
   }),
+  prewarm: os.prewarm.handler(async ({ input: { body }, context: c }) => prewarmChat(requireUser(c), body, c)),
   regenerate: os.regenerate.handler(async ({ input: i, context: c }) => {
     const user = requireUser(c);
     const body = await withIdempotency(
@@ -132,8 +135,19 @@ const chatMainRouter = {
   }),
   cancelRun: os.cancelRun.handler(async ({ input: { params: p }, context: c }) => {
     const run = await authorizeRun(c, p.runId, 'runs.cancel');
-    if (terminalRunEvent(run) === null && (await cancelAgentRun(c, p.runId)) !== null)
-      await auditRun(c, 'cancelled', p.runId);
+    if (terminalRunEvent(run) === null) {
+      const cancelled = await cancelAgentRun(c, p.runId);
+      if (cancelled !== null) {
+        if (cancelled === 'queued' && run.initiatedBy)
+          void publishUserEvent(run.initiatedBy, {
+            type: 'run_status',
+            conversationId: run.conversationId,
+            runId: run.id,
+            status: 'cancelled',
+          });
+        await auditRun(c, 'cancelled', p.runId);
+      }
+    }
     return { ok: true };
   }),
   addInstruction: os.addInstruction.handler(async ({ input: { params: p, body }, context: c }) => {

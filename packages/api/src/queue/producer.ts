@@ -1,5 +1,6 @@
 import { closeQueueClients, closeWakeAndChannelPool, detachAllQueues } from './queues.js';
 import { shutdownStreamSubscriptions, stopStreamHub } from './streams.js';
+import { closeUserEventsHub } from './user-events.js';
 
 export {
   closeQueue,
@@ -30,8 +31,10 @@ export {
   subscribeRun,
   subscribeWebhookLive,
 } from './streams.js';
+export { publishChatPrewarm, publishUserEvent, subscribeUserEvents } from './user-events.js';
 
 export async function closeProducer(): Promise<void> {
+  closeUserEventsHub();
   stopStreamHub();
   closeWakeAndChannelPool();
   const closingQueues = Promise.allSettled(detachAllQueues().map((q) => q.close()));

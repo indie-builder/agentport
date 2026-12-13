@@ -14,7 +14,7 @@ import { domainAudit } from '../../http/audit.js';
 import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
 import { requireFound } from '../../http/orpc.js';
 import { cursorOption } from '../../http/pagination.js';
-import { isRunCancelRequested, publishRunWake } from '../../queue/producer.js';
+import { isRunCancelRequested, publishRunWake, publishUserEvent } from '../../queue/producer.js';
 import { enforceContentPolicy } from '../security/policy-gate.js';
 
 export const RUN_MISSING = '运行记录不存在，可能已被清理；请刷新运行列表';
@@ -97,6 +97,7 @@ export async function answerRunQuestion(
   await publishRunWake(runId);
   const warn = (err: unknown) => c.log.warn({ err, runId, requestId: reqId }, 'question notification mark-read failed');
   await repo.notifications.markBySource(c.db, 'question', sourceId).catch(warn);
+  void publishUserEvent(actorOf(c), { type: 'notification_unread' });
   await auditQ(c, 'responded', runId, { requestId: reqId, status: q.status });
   return publicRunQuestion(q);
 }

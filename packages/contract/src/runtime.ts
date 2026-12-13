@@ -56,6 +56,7 @@ const [cv, cvId] = res('/conversations', { perm: 'conversations', entity: 'conve
 const chR = scope('/chat', { perm: 'conversations' });
 export const chatContract = {
   startRun: chR('POST:202', 'create', startOut, { b: S.chatRequestSchema, e: E_CHAT, rl: 20, detailed: true }),
+  prewarm: chR('POST:202 /prewarm', 'auth', S.chatPrewarmResponseSchema, { b: S.chatPrewarmRequestSchema }),
   regenerate: chR('POST:202 /{conversationId}/regenerate', 'update', regenOut, {
     p: typeIdObj({ conversationId: 'conversation' }),
     e: E_CHAT,

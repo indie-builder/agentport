@@ -213,13 +213,37 @@ export const chatRequestSchema = TS('agentId:so,conversationId:so', {
     )
     .nullable(),
   attachments: Z.chatAttachmentInputsSchema.optional(),
+  attachmentIds: Z.chatAttachmentIdsSchema.optional(),
   openuiAction: openUiActionSchema.optional(),
   output: outputRefSchema.optional(),
-}).refine((v) => (v.message !== null && v.message.trim().length > 0) || (v.attachments?.length ?? 0) > 0, {
-  message: '消息正文或附件至少提供一项',
-  path: ['message'],
-});
+})
+  .refine(
+    (v) =>
+      (v.message !== null && v.message.trim().length > 0) ||
+      (v.attachments?.length ?? 0) > 0 ||
+      (v.attachmentIds?.length ?? 0) > 0,
+    {
+      message: '消息正文或附件至少提供一项',
+      path: ['message'],
+    },
+  )
+  .refine((v) => (v.attachments?.length ?? 0) + (v.attachmentIds?.length ?? 0) <= Z.ATTACHMENT_LIMITS.count, {
+    message: `每条消息最多 ${Z.ATTACHMENT_LIMITS.count} 个附件`,
+    path: ['attachmentIds'],
+  });
 export type ChatRequest = Inf<typeof chatRequestSchema>;
+export const stagedAttachmentResponseSchema = T('attachmentId:uuid,name:ne,size:pi', {
+  mediaType: attachmentMimeTypeSchema,
+});
+export const chatPrewarmRequestSchema = TS('agentId:ne,conversationId:neo');
+export const chatPrewarmResponseSchema = obj({ accepted: Z.b });
+export const userRealtimeEventSchema = du('type', [
+  T('type:l:run_status,conversationId:so,runId:so,status:so'),
+  T('type:l:approval_pending,conversationId:so,runId:so'),
+  T('type:l:question_pending,conversationId:so,runId:so'),
+  T('type:l:notification_unread,count:nio'),
+]);
+export type UserRealtimeEvent = Inf<typeof userRealtimeEventSchema>;
 export const chatMessageRoleSchema = E('user,assistant,tool');
 export type ChatMessageRole = Inf<typeof chatMessageRoleSchema>;
 export const progressTodoSchema = T('content,activeForm,status:e:pending|in_progress|completed');

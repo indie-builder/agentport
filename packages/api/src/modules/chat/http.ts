@@ -1,10 +1,15 @@
-import { fail, statConversationAttachment } from '@agentport/core';
+import {
+  cleanupExpiredStagedAttachments,
+  fail,
+  stageAttachmentStream,
+  statConversationAttachment,
+} from '@agentport/core';
 import { repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { Hono } from 'hono';
 import { z } from 'zod';
 
-import { authorize } from '../../http/access.js';
+import { authorize, requireUser } from '../../http/access.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
 import * as H from '../../http/context.js';
 import { access } from '../../http/middleware.js';
@@ -32,8 +37,42 @@ async function statOut(c: H.HttpContext) {
 
 export function registerChatHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDependencies): void {
   const readConv = access({ kind: 'permission', permissionId: 'conversations.read' });
+  const createConv = access({ kind: 'permission', permissionId: 'conversations.create' });
   const readRuns = access({ kind: 'permission', permissionId: 'runs.read' });
   app.on('POST', '/api/chat', requestBodyLimit(S.ATTACHMENT_LIMITS.bodyBytes));
+  app.on('POST', '/api/chat/attachments', requestBodyLimit(S.ATTACHMENT_LIMITS.bodyBytes));
+  app.post('/api/chat/attachments', createConv, async (c) => {
+    const ctx = H.requestContext(c);
+    const user = requireUser(ctx);
+    const contentType = c.req.header('content-type') ?? '';
+    if (!contentType.toLowerCase().includes('multipart/form-data'))
+      fail('UNSUPPORTED_MEDIA_TYPE', '请使用 multipart/form-data 上传附件');
+    const form = await c.req.raw
+      .formData()
+      .catch(() => fail('INVALID_INPUT', '无法解析 multipart 表单数据', { path: '/file' }));
+    const entry = form.get('file');
+    if (!(entry instanceof File)) fail('INVALID_INPUT', '缺少 file 文件字段', { path: '/file' });
+    const staged = await stageAttachmentStream({
+      root: ctx.config.WORKSPACES_DIR,
+      businessId: user.businessId,
+      filename: entry.name,
+      stream: entry.stream(),
+      declaredMime: entry.type || undefined,
+      declaredSize: entry.size,
+    });
+    void cleanupExpiredStagedAttachments({ root: ctx.config.WORKSPACES_DIR, businessId: user.businessId }).catch(
+      () => undefined,
+    );
+    return c.json(
+      S.stagedAttachmentResponseSchema.parse({
+        attachmentId: staged.id,
+        name: staged.filename,
+        mediaType: staged.mimeType,
+        size: staged.size,
+      }),
+      201,
+    );
+  });
   app.get('/api/chat/:runId/events', readRuns, async (c) => {
     const [ctx, { runId }] = [H.requestContext(c), H.parseRequest(c, runReq).params];
     const initialRun = await authorizeRun(ctx, runId, 'runs.read');
