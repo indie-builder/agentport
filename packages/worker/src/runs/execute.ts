@@ -430,9 +430,15 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       outcome.status === 'succeeded' ||
       (outcome.inputTokens ?? 0) > 0 ||
       (outcome.outputTokens ?? 0) > 0 ||
+      outcome.hasToolActivity === true ||
       outcome.events.some((e) => e.type === 'tool_start' || e.type === 'tool_result');
     const sdkSessionId = willRetry || (channelId !== null && !modelExecuted) ? undefined : outcome.sessionId;
-    const forked = outcome.events.find((e) => e.type === 'session_forked');
+    const forkedSessionId =
+      outcome.forkedSessionId ??
+      (() => {
+        const ev = outcome.events.find((e) => e.type === 'session_forked');
+        return ev?.type === 'session_forked' ? ev.sessionId : undefined;
+      })();
     let persisted: Awaited<ReturnType<typeof persistRunMessages>> | undefined;
     let msgSaveErr: string | undefined;
     const skipPersist = willRetry || (replacesRunId !== undefined && outcome.status !== 'succeeded');
@@ -440,15 +446,12 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
     if (!skipPersist) {
       try {
         const canFork =
-          !willRetry &&
-          (channelId === null || modelExecuted) &&
-          forked?.type === 'session_forked' &&
-          sessionsDir !== null;
+          !willRetry && (channelId === null || modelExecuted) && forkedSessionId !== undefined && sessionsDir !== null;
         const uuidMap =
           canFork && sessionsDir
             ? await Out.readForkUuidMap(
                 sessionsDir,
-                forked.sessionId,
+                forkedSessionId,
                 new Set(await C.listConversationMessageUuids(db, conversationId)),
               )
             : undefined;
@@ -458,7 +461,7 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
           replacesRunId,
           modelExecuted: channelId && modelExecuted ? true : undefined,
         });
-        const [events, projectChannelReply] = [outcome.events, !willRetry];
+        const [events, projectChannelReply] = [RC.takeOutcomeEvents(outcome), !willRetry];
         const base = {
           agentId,
           conversationId,
@@ -474,7 +477,11 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       } catch (err) {
         msgSaveErr = S.errorText(err);
         runLog.error({ err }, 'failed to persist run messages');
+      } finally {
+        RC.releaseOutcomeEvents(outcome);
       }
+    } else {
+      RC.releaseOutcomeEvents(outcome);
     }
 
     const { written: msgsWritten = false, messages: persistedMsgs = [], channelMessage: chMsg } = persisted ?? {};

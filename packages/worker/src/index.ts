@@ -108,6 +108,8 @@ try {
   sessionSandboxes = new SessionSandboxes({
     provider,
     idleTimeoutMs: c.SANDBOX_IDLE_TIMEOUT_MS,
+    warmRunnerTtlMs: c.SANDBOX_WARM_RUNNER_TTL_MS,
+    maxWarmShells: c.SANDBOX_MAX_WARM_SHELLS,
     maxActive: c.SANDBOX_MAX_ACTIVE,
     resolveRuntimeEnvironment,
     logger,

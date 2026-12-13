@@ -7,22 +7,36 @@ import {
   buildSupervisorFallbackFrame,
   capMarked,
   RUNNER_OUTPUT_MAX_BYTES,
+  serializeChatEventLines,
   serializeSupervisorOutputLines,
   wrapRunnerEventLine,
 } from './framing.js';
-import { isEntry, pumpNdjson, pumpStream, writeJson } from './ndjson.js';
+import { isEntry, pumpNdjson } from './ndjson.js';
+import type { RunnerSessionHandle, RunnerSessionOptions } from './runner.js';
 
-type RunExit = { code: number | null; signal: string | null };
 type StartInput = Extract<S.SupervisorInput, { type: 'start' }>;
 type RejectCode = Extract<S.SupervisorOutput, { type: 'rejected' }>['code'];
+type ProcEntry = { pid: number; ppid: number; pgid: number; state: string; comm: string };
+type StartRunnerFn = (opts: RunnerSessionOptions) => RunnerSessionHandle;
 
-const RUNNER_PATH = Bun.fileURLToPath(new URL('./runner.js', import.meta.url));
+export interface RunSupervisorOptions {
+  warmRunnerTtlMs?: number;
+  stdin?: AsyncIterable<Uint8Array | string> | ReadableStream<Uint8Array>;
+  writeStdout?: (chunk: string) => void;
+  writeStderr?: (chunk: string) => void;
+  startRunner?: StartRunnerFn;
+  hasStrayProcesses?: () => boolean;
+  settleProcessTree?: () => Promise<S.ExecutionSettlement>;
+}
+
+const DEFAULT_WARM_RUNNER_TTL_MS = 15_000;
 const [GRACE_MS, KILL_CHECK_MS, MAX_BYTES, RUNNER_MAX_BYTES] = [
   S.SUPERVISOR_CANCEL_GRACE_MS,
   500,
   S.SUPERVISOR_INPUT_MAX_BYTES,
   RUNNER_OUTPUT_MAX_BYTES,
 ];
+
 const quietly = <T>(fn: () => T): T | undefined => {
   try {
     return fn();
@@ -30,25 +44,20 @@ const quietly = <T>(fn: () => T): T | undefined => {
     return undefined;
   }
 };
-const sigGroup = (pid: number | undefined, sig: NodeJS.Signals) =>
-  pid && pid > 1 && pid !== process.pid ? quietly(() => process.kill(-pid, sig)) : undefined;
 const envEquals = (a: Record<string, string>, b: Record<string, string>) => {
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
 };
+const parseWarmRunnerTtlMs = (raw: string | undefined): number => {
+  if (raw === undefined || raw.trim() === '') return DEFAULT_WARM_RUNNER_TTL_MS;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_WARM_RUNNER_TTL_MS;
+};
 
-function liveProcesses(rootPid: number, keepWarm = false): number[] {
+function scanProcChildren(keepWarm: boolean): ProcEntry[] {
   const entries = process.platform === 'linux' ? quietly(() => readdirSync('/proc')) : undefined;
-  if (!entries) {
-    if (keepWarm || rootPid <= 1 || rootPid === process.pid) return [];
-    try {
-      process.kill(-rootPid, 0);
-      return [rootPid];
-    } catch (err) {
-      return S.hasErrorCode(err, 'EPERM') ? [rootPid] : [];
-    }
-  }
-  const byPid = new Map<number, [number, number, string, string]>();
+  if (!entries) return [];
+  const byPid = new Map<number, ProcEntry>();
   for (const e of entries) {
     if (!/^\d+$/.test(e)) continue;
     const raw = quietly(() => readFileSync(`/proc/${e}/stat`, 'utf8'));
@@ -56,124 +65,176 @@ function liveProcesses(rootPid: number, keepWarm = false): number[] {
     if (!raw || start === -1 || end === -1) continue;
     const [state, pp, pg] = raw.slice(end + 2).split(' ');
     const [ppid, pgid] = [Number(pp), Number(pg)];
-    if (state && Number.isFinite(ppid) && Number.isFinite(pgid))
-      byPid.set(Number(e), [ppid, pgid, state, raw.slice(start + 1, end)]);
+    if (state && Number.isFinite(ppid) && Number.isFinite(pgid)) {
+      const pid = Number(e);
+      byPid.set(pid, { pid, ppid, pgid, state, comm: raw.slice(start + 1, end) });
+    }
   }
   const dedicated = process.pid === 1 || process.ppid === 1;
   const descends = (pid: number) => {
-    for (let id = pid, seen = new Set<number>(), c = byPid.get(id); c && !seen.has(id); id = c[0], c = byPid.get(id)) {
-      if (c[0] === rootPid) return true;
-      if (c[0] <= 1) return false;
+    for (
+      let id = pid, seen = new Set<number>(), c = byPid.get(id);
+      c && !seen.has(id);
+      id = c.ppid, c = byPid.get(id)
+    ) {
+      if (c.ppid === process.pid) return true;
+      if (c.ppid <= 1) return false;
       seen.add(id);
     }
     return false;
   };
   let warmClaudeKept = false;
-  const live: number[] = [];
-  for (const [pid, [ppid, pgid, state, comm]] of [...byPid.entries()].sort((a, b) => a[0] - b[0])) {
-    const match = pgid === rootPid || descends(pid) || (dedicated && ppid === 1);
-    if (pid === process.pid || pid === 1 || state === 'Z' || !match || (keepWarm && pid === rootPid)) continue;
-    if (keepWarm && !warmClaudeKept && ppid === rootPid && comm === 'claude') {
+  const live: ProcEntry[] = [];
+  for (const entry of [...byPid.values()].sort((a, b) => a.pid - b.pid)) {
+    const match = descends(entry.pid) || (dedicated && entry.ppid === 1);
+    if (entry.pid === process.pid || entry.pid === 1 || entry.state === 'Z' || !match) continue;
+    if (keepWarm && !warmClaudeKept && entry.ppid === process.pid && entry.comm === 'claude') {
       warmClaudeKept = true;
       continue;
     }
-    live.push(pid);
+    live.push(entry);
   }
   return live;
 }
 
-async function settleRun(rootPid: number | undefined, exit: RunExit): Promise<S.ExecutionSettlement> {
-  if (rootPid === undefined) return { state: 'stopped', ...exit };
-  let live = liveProcesses(rootPid);
+function signalLiveChildren(entries: readonly ProcEntry[], sig: NodeJS.Signals) {
+  const groups = new Set<number>();
+  for (const e of entries) {
+    if (e.pgid > 1 && e.pgid !== process.pid && e.pgid !== process.ppid) groups.add(e.pgid);
+  }
+  for (const pgid of groups) quietly(() => process.kill(-pgid, sig));
+  for (const e of entries) {
+    if (e.pid > 1 && e.pid !== process.pid) quietly(() => process.kill(e.pid, sig));
+  }
+}
+
+async function settleChildProcesses(): Promise<S.ExecutionSettlement> {
+  let live = scanProcChildren(false);
   if (live.length) {
-    sigGroup(rootPid, 'SIGTERM');
-    for (const pid of live) if (pid > 1 && pid !== process.pid) quietly(() => process.kill(pid, 'SIGTERM'));
-    for (const end = Date.now() + GRACE_MS; Date.now() < end && live.length; live = liveProcesses(rootPid))
+    signalLiveChildren(live, 'SIGTERM');
+    for (const end = Date.now() + GRACE_MS; Date.now() < end && live.length; live = scanProcChildren(false))
       await Bun.sleep(50);
   }
   if (live.length) {
-    sigGroup(rootPid, 'SIGKILL');
-    for (const pid of live) if (pid > 1 && pid !== process.pid) quietly(() => process.kill(pid, 'SIGKILL'));
-    for (const end = Date.now() + KILL_CHECK_MS; Date.now() < end && live.length; live = liveProcesses(rootPid))
+    signalLiveChildren(live, 'SIGKILL');
+    for (const end = Date.now() + KILL_CHECK_MS; Date.now() < end && live.length; live = scanProcChildren(false))
       await Bun.sleep(50);
   }
   return live.length === 0
-    ? { state: 'stopped', ...exit }
-    : { state: 'unconfirmed', error: `processes still running after ${GRACE_MS}ms + SIGKILL: ${live.join(', ')}` };
+    ? { state: 'stopped', code: 0, signal: null }
+    : {
+        state: 'unconfirmed',
+        error: `processes still running after ${GRACE_MS}ms + SIGKILL: ${live.map((e) => e.pid).join(', ')}`,
+      };
 }
 
-export async function runSupervisor(signal?: AbortSignal): Promise<void> {
+let cachedStartRunner: StartRunnerFn | undefined;
+async function loadStartRunner(): Promise<StartRunnerFn> {
+  if (!cachedStartRunner) {
+    const mod = await import('./runner.js');
+    cachedStartRunner = mod.startRunnerSession;
+  }
+  return cachedStartRunner;
+}
+
+export async function runSupervisor(signal?: AbortSignal, opts: RunSupervisorOptions = {}): Promise<void> {
+  const warmRunnerTtlMs = opts.warmRunnerTtlMs ?? parseWarmRunnerTtlMs(process.env.AGENTPORT_WARM_RUNNER_TTL_MS);
+  const writeOut = opts.writeStdout ?? ((chunk: string) => void process.stdout.write(chunk));
+  const writeErr = opts.writeStderr ?? ((chunk: string) => void process.stderr.write(chunk));
+  const hasStray = opts.hasStrayProcesses ?? (() => scanProcChildren(true).length > 0);
+  const settleTree = opts.settleProcessTree ?? settleChildProcesses;
+  const writeRawJson = (v: unknown) => writeOut(`${JSON.stringify(v)}\n`);
   const emit = (o: S.SupervisorOutput): boolean => {
     const serialized = serializeSupervisorOutputLines(o, MAX_BYTES);
     if (!serialized.ok) return false;
-    for (const line of serialized.lines) process.stdout.write(`${line}\n`);
+    for (const line of serialized.lines) writeOut(`${line}\n`);
     return true;
   };
   const reject = (runId: string, code: RejectCode, message: string) => {
     if (!emit({ type: 'rejected', runId, code, message })) {
-      writeJson({ type: 'rejected', runId: '', code, message: capMarked(message, 4_096) });
+      writeRawJson({ type: 'rejected', runId: '', code, message: capMarked(message, 4_096) });
     }
   };
   const stderr = (runId: string, text: string) => {
     const frame: Extract<S.SupervisorOutput, { type: 'stderr' }> = { type: 'stderr', runId, text };
-    if (!emit(frame)) writeJson(buildSupervisorFallbackFrame(frame));
+    if (!emit(frame)) writeRawJson(buildSupervisorFallbackFrame(frame));
   };
-  let active: ReturnType<typeof spawnRun> | undefined;
-  let warm: ReturnType<typeof spawnRun> | undefined;
 
-  function spawnRun(input: StartInput) {
+  const internalAc = new AbortController();
+  let fatalError: string | undefined;
+  const stopSignal = signal ? AbortSignal.any([signal, internalAc.signal]) : internalAc.signal;
+
+  let active: ReturnType<typeof createInProcessRun> | undefined;
+  let warm: ReturnType<typeof createInProcessRun> | undefined;
+  let warmTimer: NodeJS.Timeout | undefined;
+  let chain = Promise.resolve();
+
+  const clearWarmTimer = () => {
+    if (!warmTimer) return;
+    clearTimeout(warmTimer);
+    warmTimer = undefined;
+  };
+  const scheduleWarmEvict = (target: ReturnType<typeof createInProcessRun>) => {
+    clearWarmTimer();
+    if (warmRunnerTtlMs <= 0 || stopSignal.aborted) return;
+    warmTimer = setTimeout(() => {
+      warmTimer = undefined;
+      chain = chain.then(async () => {
+        if (warm !== target || active !== undefined || stopSignal.aborted) return;
+        warm = undefined;
+        const st = await target.shutdown();
+        if (st.state !== 'stopped') {
+          fatalError = `warm runner eviction failed: ${st.error}`;
+          writeErr(`[supervisor] ${fatalError}\n`);
+          internalAc.abort();
+        }
+      });
+    }, warmRunnerTtlMs);
+    warmTimer.unref();
+  };
+
+  function createInProcessRun(input: StartInput, startRunner: StartRunnerFn) {
     const [persistentKey, baseEnv] = [input.task.persistentKey, { ...input.env }];
     let [runId, lastRunId] = [input.runId, input.runId];
     let sessionId: string | undefined;
-    const proc = Bun.spawn([process.execPath, RUNNER_PATH], {
-      detached: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, ...input.env },
-    });
-    const [exitP, startP] = [Promise.withResolvers<RunExit>(), Promise.withResolvers<void>()];
-    let [everStarted, turnStarted, startSettled, cancelling] = [false, false, false, false];
-    let [exited, turnActive, sawRunFinished, usedNextTurn] = [false, true, false, false];
-    let turnStartP: Promise<void> = startP.promise;
-    let [startError, outputError] = [undefined as string | undefined, undefined as string | undefined];
+    let [cancelling, exited, turnActive, sawRunFinished, usedNextTurn, readyToEmit] = [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+    ];
+    let pendingIdle: { fired: boolean; sessionId?: string | undefined } = { fired: false };
+    const bufferedEvents: S.ChatEvent[] = [];
+    let outputError: string | undefined;
+    let killTimer: NodeJS.Timeout | undefined;
+    let settlementResult: S.ExecutionSettlement = { state: 'stopped', code: 0, signal: null };
+    const sessionAc = new AbortController();
 
-    let sendChain: Promise<void> = Promise.resolve();
-    const send = (v: unknown): Promise<void> => {
-      const payload = `${JSON.stringify(v)}\n`;
-      const run = async () => {
-        await proc.stdin.write(payload);
-        await proc.stdin.flush();
-      };
-      const next = sendChain.then(run, run);
-      sendChain = next.catch(() => undefined);
-      return next;
+    const clearKillTimer = () => {
+      if (!killTimer) return;
+      clearTimeout(killTimer);
+      killTimer = undefined;
     };
-    const term = () => quietly(() => proc.kill('SIGTERM'));
-    const cancelProc = () => ((cancelling = true), term());
-    const endStdin = () => quietly(() => void Promise.resolve(proc.stdin.end()).catch(() => {}));
-    const failStart = (error: string) => {
-      if (startSettled) return;
-      [startSettled, startError] = [true, error];
-      startP.resolve();
-    };
-    const isFastTextDelta = (v: unknown): boolean => {
-      if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
-      const o = v as Record<string, unknown>;
-      if (o.type !== 'text_delta' || typeof o.text !== 'string') return false;
-      if (
-        o.blockIndex !== undefined &&
-        (typeof o.blockIndex !== 'number' || !Number.isInteger(o.blockIndex) || o.blockIndex < 0)
-      )
-        return false;
-      if (o.sdkUuid !== undefined && typeof o.sdkUuid !== 'string') return false;
-      if (o.parentToolUseId !== undefined && typeof o.parentToolUseId !== 'string') return false;
-      if (o.streamBlockId !== undefined && typeof o.streamBlockId !== 'string') return false;
-      return true;
+    let session!: RunnerSessionHandle;
+    const triggerAbort = () => {
+      cancelling = true;
+      sessionAc.abort();
+      session?.closeInput();
+      session?.abort();
+      if (!killTimer && !exited) {
+        killTimer = setTimeout(() => {
+          killTimer = undefined;
+          if (!exited) signalLiveChildren(scanProcChildren(false), 'SIGKILL');
+        }, GRACE_MS);
+        killTimer.unref();
+      }
     };
     const failOversize = (reason: string) => {
       if (outputError) return;
       outputError = capMarked(reason, 4_096);
-      out.stop();
-      if (turnActive && turnStarted && !sawRunFinished) {
+      if (turnActive && !sawRunFinished) {
         sawRunFinished = true;
         const sid = sessionId ? { sessionId } : {};
         const sent = emit({
@@ -183,163 +244,126 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
         });
         if (!sent) stderr(runId, `[supervisor] ${outputError}\n`);
       }
-      term();
-      setTimeout(() => !exited && sigGroup(proc.pid, 'SIGKILL'), GRACE_MS).unref();
+      triggerAbort();
     };
-    const onOutLine = (line: string) => {
-      if (Buffer.byteLength(line, 'utf8') > RUNNER_MAX_BYTES) {
-        return failOversize(`runner output line exceeds ${RUNNER_MAX_BYTES} bytes`);
-      }
-      let raw: unknown;
-      try {
-        raw = JSON.parse(line);
-      } catch {
-        return stderr(lastRunId, '[supervisor] runner emitted non-JSON output\n');
-      }
-      if (isFastTextDelta(raw)) {
-        if (turnActive) {
-          const wrapped = wrapRunnerEventLine(runId, line, RUNNER_MAX_BYTES, MAX_BYTES);
-          if (!wrapped.ok) return failOversize(wrapped.reason);
-          process.stdout.write(`${wrapped.line}\n`);
-        }
-        return;
-      }
-      const p = S.runnerOutputSchema.safeParse(raw);
-      if (!p.success) return stderr(lastRunId, '[supervisor] runner emitted a non-contract event\n');
-      const ev = p.data;
-      if (ev.type === 'turn_idle') {
-        if (ev.sessionId) sessionId = ev.sessionId;
-        // 非预期 idle 或除 runner 与单 claude 外存在遗留子进程时，强制标准退出清理确保零孤儿残留。
-        const okKeep = turnActive && !cancelling && sawRunFinished && persistentKey !== undefined;
-        if (!okKeep || liveProcesses(proc.pid, true).length > 0) {
-          if (turnActive && !cancelling) cancelProc();
-          return;
-        }
-        turnActive = false;
-        if (active === handle) active = undefined;
-        warm = handle;
-        emit({ type: 'settled', runId, code: 0, signal: null, stopped: true });
-        return;
-      }
-      if (turnActive && !emit({ type: 'event', runId, event: ev })) {
-        return failOversize(`supervisor wrapped ${ev.type} event exceeds ${MAX_BYTES} bytes`);
-      }
+    const onRunnerLog = (msg: string) => stderr(lastRunId, `[runner] ${msg}\n`);
+    const deliverEvent = (ev: S.ChatEvent) => {
+      if (outputError) return;
       if (ev.type === 'run_finished') [sawRunFinished, sessionId] = [true, ev.sessionId ?? sessionId];
+      if (!turnActive) return;
+      for (const line of serializeChatEventLines(ev, RUNNER_MAX_BYTES, onRunnerLog)) {
+        const wrapped = wrapRunnerEventLine(runId, line, RUNNER_MAX_BYTES, MAX_BYTES);
+        if (!wrapped.ok) return failOversize(wrapped.reason);
+        writeOut(`${wrapped.line}\n`);
+      }
     };
-    const out = pumpNdjson(proc.stdout, {
-      maxBytes: RUNNER_MAX_BYTES,
-      onLine: (line) => !outputError && onOutLine(line),
-      onOverflow: () => failOversize(`runner output line exceeds ${RUNNER_MAX_BYTES} bytes`),
-      onError: (err) => stderr(lastRunId, `[supervisor] runner stdout error: ${S.errorText(err)}\n`),
-    });
-    const errStream = pumpStream(
-      proc.stderr,
-      (t) => stderr(lastRunId, t),
-      undefined,
-      (err) => process.stderr.write(`[supervisor] runner stderr error: ${S.errorText(err)}\n`),
-    );
-    const pumpDone = Promise.all([out.done, errStream.done]).then(() => undefined);
-    const stopStreams = () => (out.stop(), errStream.stop(), pumpDone);
+    const onEvent = (ev: S.ChatEvent) => {
+      if (!readyToEmit) bufferedEvents.push(ev);
+      else deliverEvent(ev);
+    };
+    const deliverTurnIdle = (idleSessionId?: string) => {
+      if (idleSessionId) sessionId = idleSessionId;
+      // 非预期 idle 或除单 claude 外存在遗留子进程时，强制标准退出清理确保零孤儿残留。
+      const okKeep = turnActive && !cancelling && !outputError && sawRunFinished && persistentKey !== undefined;
+      if (!okKeep || hasStray()) {
+        if (turnActive && !cancelling) triggerAbort();
+        return;
+      }
+      turnActive = false;
+      if (active === handle) active = undefined;
+      warm = handle;
+      emit({ type: 'settled', runId, code: 0, signal: null, stopped: true });
+      scheduleWarmEvict(handle);
+    };
+    const onTurnIdle = (idleSessionId?: string) => {
+      if (!readyToEmit) pendingIdle = { fired: true, sessionId: idleSessionId };
+      else deliverTurnIdle(idleSessionId);
+    };
 
-    void proc.exited.then((code) => {
-      exited = true;
-      const sig = typeof proc.signalCode === 'string' ? proc.signalCode : null;
-      exitP.resolve({ code: proc.signalCode === null ? code : null, signal: sig });
+    session = startRunner({
+      task: input.task,
+      env: input.env,
+      signal: sessionAc.signal,
+      onEvent,
+      onTurnIdle,
+      onLog: onRunnerLog,
     });
-    void send(input.task).then(
-      () => {
-        if (startSettled) return;
-        startSettled = everStarted = turnStarted = true;
-        emit({ type: 'started', runId });
-        startP.resolve();
-      },
-      (err: unknown) => failStart(S.errorText(err)),
-    );
+    emit({ type: 'started', runId });
+    readyToEmit = true;
 
     const handle = {
       get runId() {
         return runId;
       },
       canReuseFor(next: StartInput) {
-        const alive = !exited && proc.exitCode === null && proc.signalCode === null && !cancelling && !outputError;
+        const alive = !exited && !cancelling && !outputError;
         const sameSess = sessionId !== undefined && next.task.resumeSessionId === sessionId;
         const sameKey = persistentKey !== undefined && next.task.persistentKey === persistentKey;
         return alive && !turnActive && sameKey && sameSess && envEquals(baseEnv, next.env);
       },
-      async beginNextTurn(next: StartInput) {
-        if (exited || cancelling || proc.exitCode !== null) return false;
+      beginNextTurn(next: StartInput) {
+        if (exited || cancelling || outputError || turnActive) return false;
         runId = lastRunId = next.runId;
-        [sawRunFinished, turnActive, turnStarted] = [false, true, false];
-        const turnP = Promise.withResolvers<void>();
-        turnStartP = turnP.promise;
-        try {
-          const { prompt, userMessageUuid, dynamicMcpServers } = next.task;
-          await send({
-            type: 'next_turn',
-            runId: next.runId,
-            prompt,
-            userMessageUuid,
-            ...(dynamicMcpServers ? { dynamicMcpServers } : {}),
-          } satisfies S.RunnerNextTurn);
-          if (exited || cancelling) {
-            turnActive = false;
-            return false;
-          }
-          turnStarted = usedNextTurn = true;
-          emit({ type: 'started', runId: next.runId });
-          return true;
-        } catch {
-          turnActive = false;
-          return false;
-        } finally {
-          turnP.resolve();
-        }
+        [sawRunFinished, turnActive, usedNextTurn] = [false, true, true];
+        const { prompt, userMessageUuid, dynamicMcpServers } = next.task;
+        emit({ type: 'started', runId: next.runId });
+        session.sendCommand({
+          type: 'next_turn',
+          runId: next.runId,
+          prompt,
+          userMessageUuid,
+          ...(dynamicMcpServers ? { dynamicMcpServers } : {}),
+        } satisfies S.RunnerNextTurn);
+        return true;
       },
       cancel() {
-        if (!cancelling && !exited && turnActive) cancelProc();
+        if (!cancelling && !exited && turnActive) triggerAbort();
       },
       forward(cmd: S.SandboxInputCommand) {
-        if (exited || proc.exitCode !== null || !turnActive)
+        if (exited || cancelling || !turnActive)
           return reject(runId, 'NOT_ACTIVE', `run ${runId} is no longer accepting input`);
-        void send(cmd).catch((err: unknown) =>
-          reject(runId, 'NOT_ACTIVE', `failed to forward input: ${S.errorText(err)}`),
-        );
+        session.sendCommand(cmd);
       },
-      async shutdown() {
+      async shutdown(): Promise<S.ExecutionSettlement> {
         if (!exited) {
-          endStdin();
-          cancelProc();
-          await Promise.race([exitP.promise, Bun.sleep(GRACE_MS)]);
-          if (!exited) sigGroup(proc.pid, 'SIGKILL');
-          await exitP.promise;
+          session.closeInput();
+          triggerAbort();
+          await Promise.race([session.done, Bun.sleep(GRACE_MS + KILL_CHECK_MS)]);
+          if (!exited) {
+            signalLiveChildren(scanProcChildren(false), 'SIGKILL');
+            await Promise.race([session.done, Bun.sleep(KILL_CHECK_MS)]);
+          }
         }
         await finish;
+        return settlementResult;
       },
     };
+
     const clear = () => {
-      endStdin();
+      clearKillTimer();
       if (active === handle) active = undefined;
-      if (warm === handle) warm = undefined;
+      if (warm === handle) {
+        clearWarmTimer();
+        warm = undefined;
+      }
     };
+    active = handle;
+    for (const ev of bufferedEvents.splice(0)) deliverEvent(ev);
+    if (pendingIdle.fired) deliverTurnIdle(pendingIdle.sessionId);
     const finish = (async () => {
-      const exit = await exitP.promise;
-      if (warm === handle) warm = undefined;
-      await Promise.race([turnStartP, Bun.sleep(1_000)]);
-      failStart(startError ?? 'runner exited before accepting the task');
-      if (!everStarted) {
-        await stopStreams();
-        reject(runId, 'SPAWN_FAILED', startError ?? 'runner failed to start');
-        return clear();
+      await session.done.catch((err: unknown) =>
+        stderr(lastRunId, `[supervisor] runner crashed: ${S.errorText(err)}\n`),
+      );
+      exited = true;
+      clearKillTimer();
+      if (warm === handle) {
+        clearWarmTimer();
+        warm = undefined;
       }
-      let st = await settleRun(proc.pid, exit);
-      const drained = await Promise.race([pumpDone.then(() => true), Bun.sleep(GRACE_MS).then(() => false)]);
-      if (!drained) {
-        await stopStreams();
-        if (st.state === 'stopped')
-          st = { state: 'unconfirmed', error: `runner stdio stayed open after ${GRACE_MS}ms` };
-      }
+      let st = await settleTree();
       if (outputError) st = { state: 'unconfirmed', error: outputError };
-      if (turnActive && turnStarted) {
+      settlementResult = st;
+      if (turnActive) {
         const ok0 = st.state === 'stopped' && st.code === 0 && st.signal === null;
         if (usedNextTurn && !sawRunFinished && ok0 && !cancelling) {
           const error = 'warm runner exited before completing next turn';
@@ -353,8 +377,8 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
         const settledFrame: Extract<S.SupervisorOutput, { type: 'settled' }> =
           st.state === 'stopped'
             ? { type: 'settled', runId, code: st.code, signal: st.signal, stopped: true }
-            : { type: 'settled', runId, ...exit, stopped: false, error: st.error };
-        if (!emit(settledFrame)) writeJson(buildSupervisorFallbackFrame(settledFrame));
+            : { type: 'settled', runId, code: null, signal: null, stopped: false, error: st.error };
+        if (!emit(settledFrame)) writeRawJson(buildSupervisorFallbackFrame(settledFrame));
       }
       clear();
     })();
@@ -377,18 +401,25 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
     const input = parsed.data;
     if (input.type === 'start') {
       if (active) return reject(input.runId, 'BUSY', `run ${active.runId} is still active`);
+      clearWarmTimer();
       if (warm) {
         const prev = warm;
         warm = undefined;
         if (prev.canReuseFor(input)) {
           active = prev;
-          if (await prev.beginNextTurn(input)) return;
+          if (prev.beginNextTurn(input)) return;
           if (active === prev) active = undefined;
         }
-        await prev.shutdown();
+        const st = await prev.shutdown();
+        if (st.state !== 'stopped') {
+          reject(input.runId, 'SPAWN_FAILED', st.error);
+          internalAc.abort();
+          return;
+        }
       }
       try {
-        active = spawnRun(input);
+        const startRunner = opts.startRunner ?? (await loadStartRunner());
+        createInProcessRun(input, startRunner);
       } catch (err) {
         reject(input.runId, 'SPAWN_FAILED', S.errorText(err));
       }
@@ -401,26 +432,28 @@ export async function runSupervisor(signal?: AbortSignal): Promise<void> {
   };
 
   emit({ type: 'ready' });
-  if (signal?.aborted) return;
-  let chain = Promise.resolve();
-  const stdin = pumpNdjson(process.stdin, {
+  if (stopSignal.aborted) return;
+  const stdin = pumpNdjson(opts.stdin ?? process.stdin, {
     maxBytes: MAX_BYTES,
     onLine: (line) => {
-      if (!signal?.aborted) chain = chain.then(() => handleLine(line));
+      if (!stopSignal.aborted) chain = chain.then(() => handleLine(line));
     },
     onOverflow: (max) => reject('', 'INVALID_COMMAND', `input line exceeds ${max} bytes`),
-    onError: (err) => process.stderr.write(`[supervisor] stdin error: ${S.errorText(err)}\n`),
+    onError: (err) => writeErr(`[supervisor] stdin error: ${S.errorText(err)}\n`),
   });
-  const aborted = signal
-    ? new Promise<void>((r) => signal.addEventListener('abort', () => r(), { once: true }))
-    : stdin.done;
+  const aborted = new Promise<void>((r) => {
+    if (stopSignal.aborted) r();
+    else stopSignal.addEventListener('abort', () => r(), { once: true });
+  });
   try {
     await Promise.race([stdin.done, aborted]);
     stdin.stop();
     await chain;
   } finally {
+    clearWarmTimer();
     await (active ?? warm)?.shutdown();
   }
+  if (fatalError !== undefined) throw new Error(fatalError);
 }
 
 if (isEntry(import.meta.url)) {

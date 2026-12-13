@@ -13,6 +13,105 @@ import type {
   SessionSandboxSpec,
 } from './sandbox/sessions.js';
 
+const EVENT_COMPACT_CHUNK_BYTES = 64 * 1024;
+const EVENT_TEXT_ENCODER = new TextEncoder();
+const EVENT_TEXT_DECODER = new TextDecoder();
+
+/**
+ * 紧凑运行期持久化事件缓冲：
+ * - 按 toolUseId 原地去重 question_updated、跳过空白 assistant_text，不滞留无落库价值的条目；
+ * - 单批超过 64 KiB 时立即以原生 Zstd 压缩为堆外紧凑 Uint8Array 块并释放 JS 对象，大幅压低长 run 堆峰值；
+ * - 落库时通过 drain() 逐块解压并即时丢弃已消费块，确保单次遍历即可完成消息与 OpenUI 持久化。
+ */
+export class PersistedEventBuffer {
+  private readonly chunks: Uint8Array[] = [];
+  private readonly pending: S.ChatEvent[] = [];
+  private readonly questions = new Map<string, S.PublicRunQuestion>();
+  private pendingBytes = 0;
+  private compressedBytesTotal = 0;
+  private _hasToolActivity = false;
+  private _forkedSessionId: string | undefined;
+
+  get hasToolActivity(): boolean {
+    return this._hasToolActivity;
+  }
+  get forkedSessionId(): string | undefined {
+    return this._forkedSessionId;
+  }
+  get chunkCount(): number {
+    return this.chunks.length;
+  }
+  get compressedBytes(): number {
+    return this.compressedBytesTotal;
+  }
+
+  push(event: S.ChatEvent, approxBytes: number): void {
+    if (event.type === 'question_updated') {
+      this.questions.set(event.question.toolUseId, event.question);
+      return;
+    }
+    if (event.type === 'session_forked') {
+      this._forkedSessionId ??= event.sessionId;
+      return;
+    }
+    if (event.type === 'assistant_text' && event.text.trim().length === 0) return;
+    if (event.type === 'tool_start' || event.type === 'tool_result') this._hasToolActivity = true;
+    this.pending.push(event);
+    this.pendingBytes += approxBytes;
+    if (this.pendingBytes >= EVENT_COMPACT_CHUNK_BYTES) this.compactPending();
+  }
+
+  private compactPending(): void {
+    if (this.pending.length === 0) return;
+    const ndjson = this.pending.map((e) => JSON.stringify(e)).join('\n');
+    this.pending.length = 0;
+    this.pendingBytes = 0;
+    const compressed = Bun.zstdCompressSync(EVENT_TEXT_ENCODER.encode(ndjson), { level: 1 });
+    this.chunks.push(compressed);
+    this.compressedBytesTotal += compressed.byteLength;
+  }
+
+  *drain(): Generator<S.ChatEvent> {
+    while (this.chunks.length > 0) {
+      const chunk = this.chunks.shift();
+      if (!chunk) break;
+      this.compressedBytesTotal = Math.max(0, this.compressedBytesTotal - chunk.byteLength);
+      const raw = EVENT_TEXT_DECODER.decode(Bun.zstdDecompressSync(chunk));
+      for (const line of raw.split('\n')) {
+        if (line) yield JSON.parse(line) as S.ChatEvent;
+      }
+    }
+    for (const ev of this.pending.splice(0)) yield ev;
+    this.pendingBytes = 0;
+    for (const question of this.questions.values()) yield { type: 'question_updated', question };
+    this.questions.clear();
+    if (this._forkedSessionId !== undefined) {
+      const sid = this._forkedSessionId;
+      this._forkedSessionId = undefined;
+      yield { type: 'session_forked', sessionId: sid };
+    }
+  }
+
+  clear(): void {
+    this.chunks.length = 0;
+    this.pending.length = 0;
+    this.questions.clear();
+    this.pendingBytes = 0;
+    this.compressedBytesTotal = 0;
+  }
+}
+
+export function takeOutcomeEvents(outcome: SandboxRunOutcome): Iterable<S.ChatEvent> {
+  if (outcome.eventBuffer) return outcome.eventBuffer.drain();
+  const list = outcome.events.splice(0);
+  return list;
+}
+
+export function releaseOutcomeEvents(outcome: SandboxRunOutcome): void {
+  outcome.eventBuffer?.clear();
+  outcome.events.length = 0;
+}
+
 export interface SandboxRunOutcome {
   status: S.TerminalRunStatus;
   sandboxId: string;
@@ -32,6 +131,9 @@ export interface SandboxRunOutcome {
   error?: string;
   failure?: RunFailure;
   cleanupError?: string;
+  hasToolActivity?: boolean;
+  forkedSessionId?: string;
+  eventBuffer?: PersistedEventBuffer;
   events: S.ChatEvent[];
 }
 export interface RunCancelHandle {
@@ -348,7 +450,7 @@ export async function runInSandbox(input: {
 }): Promise<SandboxRunOutcome> {
   const { db, run, logger, lease, cancel, timeoutMs } = input;
   const runId = run.id;
-  const events: S.ChatEvent[] = [];
+  const eventBuffer = new PersistedEventBuffer();
   let reported: Partial<Extract<S.ChatEvent, { type: 'run_finished' }>> = {};
   const stderr = { text: '', dropped: 0 };
   const [pB, tB] = [
@@ -356,10 +458,12 @@ export async function runInSandbox(input: {
     { n: 0, b: 0, over: false },
   ];
   const assignId = createStreamBlockIds();
-  const publish = (e: S.ChatEvent, serialized?: string) =>
-    void publishRun(runId, e, logger, serialized !== undefined ? { serialized } : undefined).catch((err) =>
+  const publishSerialized = (refreshTtl: boolean, serialized: string) =>
+    void appendStreamEvent(getPub(logger), S.runStreamKey(runId), undefined, { refreshTtl, serialized }).catch((err) =>
       logger.warn({ err, runId }, 'publish failed'),
     );
+  const publish = (e: S.ChatEvent, serialized?: string) =>
+    publishSerialized(shouldRefreshTtl(runId, e), serialized ?? JSON.stringify(e));
   const excerpt = (max: number) => {
     const body = S.redactSecrets(stderr.text.slice(-max).trim());
     return !body ? '' : stderr.dropped > 0 || stderr.text.length > max ? `[…stderr truncated]\n${body}` : body;
@@ -376,13 +480,12 @@ export async function runInSandbox(input: {
       st.over = true;
       const msg = persist ? 'sandbox persisted event stream overflowed' : 'sandbox event stream overflowed';
       logger.warn({ runId, events: st.n, [persist ? 'persistedBytes' : 'eventBytes']: st.b }, msg);
-      if (persist) events.push({ type: 'error', message: OVERFLOW_MSG });
       return publish({ type: 'replay_truncated', reason: 'budget' });
     }
     st.n += 1;
     st.b += sz;
-    if (persist) events.push(e);
-    publish(e, serialized);
+    if (persist) eventBuffer.push(e, sz);
+    publishSerialized(shouldRefreshTtl(runId, e), serialized);
   };
   const qFailed = Promise.withResolvers<string>();
   const subscribeWake = (fn: () => void) => openRunWake(runId, fn, logger);
@@ -429,7 +532,16 @@ export async function runInSandbox(input: {
       error,
       failure,
     });
-    return { sandboxId: lease.sandboxId, settlement, events, status, ...opt };
+    return {
+      sandboxId: lease.sandboxId,
+      settlement,
+      eventBuffer,
+      events: [],
+      status,
+      ...(eventBuffer.hasToolActivity ? { hasToolActivity: true } : {}),
+      ...(eventBuffer.forkedSessionId ? { forkedSessionId: eventBuffer.forkedSessionId } : {}),
+      ...opt,
+    };
   };
   const onEvent = (parsed: S.ChatEvent) => {
     const event = assignId(parsed);
@@ -556,6 +668,8 @@ export async function runInSandbox(input: {
 
   let out = await execute();
   await qRt.settle(out.status === 'succeeded' ? 'finished' : out.status);
+  if (eventBuffer.hasToolActivity) out.hasToolActivity = true;
+  if (eventBuffer.forkedSessionId) out.forkedSessionId = eventBuffer.forkedSessionId;
   if (out.status === 'succeeded' && pB.over)
     out = { ...out, status: 'failed', error: OVERFLOW_MSG, failure: new RunFailure('agent', OVERFLOW_MSG) };
   const qErr = qRt.error();

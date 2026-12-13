@@ -45,6 +45,8 @@ const CANCEL_GRACE_MS = S.SUPERVISOR_CANCEL_GRACE_MS + 2_000;
 const IDLE_RETRY_MS = 30_000;
 const MAX_DESTROY_RETRIES = 3;
 const CAPACITY_WAIT_MS = 25_000;
+const DEFAULT_WARM_RUNNER_TTL_MS = 15_000;
+const DEFAULT_MAX_WARM_SHELLS = 2;
 const abortErr = () => Object.assign(new Error('session sandbox acquire aborted'), { name: 'AbortError' });
 const unconfirmed = (error: string): S.ExecutionSettlement => ({ state: 'unconfirmed', error });
 const cleanupFail = (id: string, why: string, cause: unknown) =>
@@ -141,6 +143,8 @@ export class SessionSandboxes {
     private readonly opts: {
       provider: SandboxProvider;
       idleTimeoutMs: number;
+      warmRunnerTtlMs?: number;
+      maxWarmShells?: number;
       maxActive: number;
       capacityWaitMs?: number;
       destroyRetryMs?: number;
@@ -238,10 +242,11 @@ export class SessionSandboxes {
       );
       if (sig.aborted) throw abortErr();
       await this.reserveSlot(e, sig);
+      const warmRunnerTtlMs = this.opts.warmRunnerTtlMs ?? DEFAULT_WARM_RUNNER_TTL_MS;
       e.sandbox = await this.opts.provider.create({
         image: e.runtimeEnvironment.imageId,
         workspaceDir: spec.workspaceDir,
-        env: {},
+        env: { AGENTPORT_WARM_RUNNER_TTL_MS: String(warmRunnerTtlMs) },
         name: `pace-session-${crypto.getRandomValues(new Uint8Array(6)).toHex()}`,
         entrypoint: 'bun',
         command: ['dist/session-supervisor.js'],
@@ -336,10 +341,12 @@ export class SessionSandboxes {
     const hadActive = e.active !== null;
     if (e.active) this.settle(e, e.active, unconfirmed('lease released before the run settled'));
     if (this.entries.get(e.conversationId) !== e) return;
-    if (!hadActive && reuse && !this.closed.signal.aborted && !e.broken && e.alive && e.sandbox) {
+    const maxWarmShells = this.opts.maxWarmShells ?? DEFAULT_MAX_WARM_SHELLS;
+    if (!hadActive && reuse && maxWarmShells > 0 && !this.closed.signal.aborted && !e.broken && e.alive && e.sandbox) {
       e.leaseHeld = false;
       e.currentRunId = null;
       this.scheduleIdleDestroy(e);
+      this.trimWarmShells(maxWarmShells);
       this.notifySlotWaiters();
       return;
     }
@@ -348,6 +355,24 @@ export class SessionSandboxes {
     } catch (err) {
       this.scheduleDestroyRetry(e, 'release');
       throw err;
+    }
+  }
+
+  private trimWarmShells(limit: number) {
+    const idle = [...this.entries.values()]
+      .filter((i) => i.slotHeld && i.alive && !isBusy(i) && !i.broken && !i.destroying)
+      .sort((a, b) => a.lastUsedSeq - b.lastUsedSeq);
+    const excess = idle.length - limit;
+    if (excess <= 0) return;
+    for (const victim of idle.slice(0, excess)) {
+      this.clearIdle(victim);
+      void track(
+        this.backgroundDestroys,
+        this.destroyEntry(victim).catch((err) => {
+          this.warn(victim, 'session sandbox warm shell trim failed', { err, sandboxId: victim.sandbox?.id });
+          this.scheduleDestroyRetry(victim, 'warm-trim');
+        }),
+      );
     }
   }
 

@@ -38,13 +38,18 @@ const parseToolInput = (raw?: string): unknown => {
   }
 };
 
-function buildMessageRows(events: S.ChatEvent[], alreadyRedacted = false): MessageRow[] {
+export function buildMessageRows(
+  events: Iterable<S.ChatEvent>,
+  alreadyRedacted = false,
+): { rows: MessageRow[]; hasToolActivity: boolean } {
   const rows: MessageRow[] = [];
-  const [tools, questions, answered] = [
+  const [tools, questions, answered, emittedToolRows] = [
     new Map<string, ToolMeta>(),
     new Map<string, S.PublicRunQuestion>(),
     new Set<string>(),
+    new Map<string, [Record<string, unknown>, Record<string, unknown>]>(),
   ];
+  let hasToolActivity = false;
   const redact = (t: string) => (alreadyRedacted ? t : S.redactSecrets(t));
   const redactJ = (j: string) => (alreadyRedacted ? j : S.redactJson(j));
   const metaOf = (id: string) => {
@@ -64,9 +69,10 @@ function buildMessageRows(events: S.ChatEvent[], alreadyRedacted = false): Messa
     extra: Record<string, unknown>,
     u?: string,
   ) => toolRow({ type: 'tool_use', id, name, input: parseToolInput(input), ...extra }, u);
-  for (const e of events) if (e.type === 'question_updated') questions.set(e.question.toolUseId, e.question);
   for (const e of events) {
-    if (e.type === 'assistant_text' && e.text.trim().length > 0) {
+    if (e.type === 'question_updated') {
+      questions.set(e.question.toolUseId, e.question);
+    } else if (e.type === 'assistant_text' && e.text.trim().length > 0) {
       const opt = defined({
         blockIndex: e.blockIndex,
         parentToolUseId: e.parentToolUseId,
@@ -79,6 +85,7 @@ function buildMessageRows(events: S.ChatEvent[], alreadyRedacted = false): Messa
         ...defined({ sdkMessageUuid: e.sdkUuid, streamBlockId: S.streamBlockIdOf(e) }),
       });
     } else if (e.type === 'tool_start') {
+      hasToolActivity = true;
       const m = metaOf(e.toolUseId);
       m.name = e.name;
       if (e.sdkUuid !== undefined) m.uuid = e.sdkUuid;
@@ -86,17 +93,19 @@ function buildMessageRows(events: S.ChatEvent[], alreadyRedacted = false): Messa
     } else if (e.type === 'tool_input') {
       metaOf(e.toolUseId).input = redactJ(e.json);
     } else if (e.type === 'tool_result') {
+      hasToolActivity = true;
       const id = e.toolUseId;
       answered.add(id);
-      const [m, q] = [tools.get(id), questions.get(id)];
+      const m = tools.get(id);
+      tools.delete(id);
       const [name, p, u] = [m?.name ?? null, e.parentToolUseId ?? m?.parent, e.sdkUuid ?? m?.uuid];
       const todos = e.todos?.map((t) => ({
         content: redact(t.content),
         activeForm: redact(t.activeForm),
         status: t.status,
       }));
-      const extra = defined({ parentToolUseId: p, question: q });
-      const resBody = {
+      const extra = defined({ parentToolUseId: p });
+      const resBody: Record<string, unknown> = {
         type: 'tool_result',
         toolUseId: id,
         name,
@@ -104,7 +113,17 @@ function buildMessageRows(events: S.ChatEvent[], alreadyRedacted = false): Messa
         ...defined({ todos }),
         ...extra,
       };
-      rows.push(toolUse(id, name, m?.input, extra, u), toolRow(resBody, u));
+      const useRow = toolUse(id, name, m?.input, extra, u);
+      const resRow = toolRow(resBody, u);
+      emittedToolRows.set(id, [useRow.content as Record<string, unknown>, resRow.content as Record<string, unknown>]);
+      rows.push(useRow, resRow);
+    }
+  }
+  for (const [id, q] of questions) {
+    const pair = emittedToolRows.get(id);
+    if (pair) {
+      pair[0].question = q;
+      pair[1].question = q;
     }
   }
   for (const id of new Set([...tools.keys(), ...questions.keys()])) {
@@ -120,7 +139,7 @@ function buildMessageRows(events: S.ChatEvent[], alreadyRedacted = false): Messa
       ),
     );
   }
-  return rows;
+  return { rows, hasToolActivity };
 }
 
 export async function persistRunMessages(
@@ -129,7 +148,7 @@ export async function persistRunMessages(
     agentId: string;
     conversationId: string;
     runId: string;
-    events: S.ChatEvent[];
+    events: Iterable<S.ChatEvent>;
     sdkSessionId?: string;
     modelExecuted?: boolean;
     uuidMap?: Array<{ from: string; to: string }>;
@@ -142,7 +161,7 @@ export async function persistRunMessages(
 ) {
   const { agentId, conversationId, runId, events, replacesRunId, uiFormat = 'markdown' } = input;
   const { sdkSessionId, uuidMap, modelExecuted, projectChannelReply = true, alreadyRedacted = false } = input;
-  const rows = buildMessageRows(events, alreadyRedacted);
+  const { rows, hasToolActivity } = buildMessageRows(events, alreadyRedacted);
   const excl = (replacesRunId ? [runId, replacesRunId] : [runId]).map((id) => sql`${MSG.runId} is distinct from ${id}`);
   const prevUiW = and(
     eq(MSG.conversationId, conversationId),
@@ -278,7 +297,7 @@ export async function persistRunMessages(
     }
     if (sdkSessionId !== undefined)
       await repo.chat.saveSdkState(tx, { conversationId, sdkSessionId, ...defined({ uuidMap }) });
-    const used = modelExecuted === true || events.some((e) => e.type === 'tool_start' || e.type === 'tool_result');
+    const used = modelExecuted === true || hasToolActivity;
     if (chId !== null && run.tId !== null && used) {
       const chCtx = { channelId: chId, agentId, conversationId, channelMessageId: run.tId };
       await repo.chat.consumeChannelContext(tx, chCtx);

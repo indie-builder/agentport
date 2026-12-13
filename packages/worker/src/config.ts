@@ -37,7 +37,9 @@ const envSchema = z
       .default('1g'),
     SANDBOX_CPUS: z.coerce.number().positive().default(1),
     SANDBOX_PIDS: posInt(128),
-    SANDBOX_IDLE_TIMEOUT_MS: posInt(300_000),
+    SANDBOX_IDLE_TIMEOUT_MS: posInt(90_000),
+    SANDBOX_WARM_RUNNER_TTL_MS: z.coerce.number().int().min(0).default(15_000),
+    SANDBOX_MAX_WARM_SHELLS: z.coerce.number().int().min(0).default(2),
     SANDBOX_MAX_ACTIVE: posInt(6),
     AGENT_MAX_CONCURRENT: posInt(2),
     ONE_SHOT_MAX_CONCURRENT: posInt(1),
@@ -106,6 +108,11 @@ export const modelProxyUpstream = (base: string | undefined, inContainer = exist
   const v = base ?? ANTHROPIC_DEFAULT_BASE_URL;
   return inContainer ? toDockerHostUrl(v) : v;
 };
+
+export const dockerClientEnv = (): { DOCKER_HOST?: string | undefined; DOCKER_CONTEXT?: string | undefined } => ({
+  DOCKER_HOST: process.env.DOCKER_HOST,
+  DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
+});
 
 export function sdkEnv(cwd: string, baseUrl: string | undefined): Record<string, string> {
   const env: Record<string, string> = {

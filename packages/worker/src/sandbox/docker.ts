@@ -2,29 +2,17 @@ import { resolve } from 'node:path';
 
 import { CONFIG_CONTAINER_DIR, WORKSPACE_CONTAINER_DIR } from '@agentport/shared';
 
-export interface SandboxCreateOptions {
-  image: string;
-  workspaceDir: string;
-  env: Record<string, string>;
-  name?: string;
-  extraMounts?: Array<{ hostPath: string; containerPath: string; readonly?: boolean }>;
-  entrypoint?: string;
-  command?: string[];
-  init?: boolean;
-  signal?: AbortSignal;
-}
-export interface SandboxChild {
-  readonly stdin: {
-    write(data: string | Uint8Array): number | Promise<number>;
-    end?(): number | Promise<number> | void;
-  };
-  readonly stdout: ReadableStream<Uint8Array>;
-  readonly stderr: ReadableStream<Uint8Array>;
-  readonly exited: Promise<number>;
-  readonly exitCode: number | null;
-  readonly signalCode: NodeJS.Signals | number | null;
-  kill(signal?: NodeJS.Signals | number): void;
-}
+import { dockerClientEnv } from '../config.js';
+import {
+  createContainerViaSocket,
+  inspectDockerImageViaSocket,
+  removeDockerContainerViaSocket,
+  resolveDockerSocketPath,
+  type SandboxChild,
+  type SandboxCreateOptions,
+} from './docker-socket.js';
+
+export type { SandboxChild, SandboxCreateOptions };
 export interface Sandbox {
   id: string;
   child: SandboxChild;
@@ -122,6 +110,13 @@ async function dockerCmd(args: string[], timeoutMs?: number, signal?: AbortSigna
 }
 
 export async function resolveLocalImageId(image: string): Promise<string | null> {
+  const socketPath = resolveDockerSocketPath(dockerClientEnv());
+  if (socketPath) {
+    const r = await inspectDockerImageViaSocket(socketPath, image, CLEANUP_MS);
+    if (r.ok) return r.id.trim() || null;
+    if (r.missing) return null;
+    throw new Error(`docker image inspect ${image} failed: ${r.error}`);
+  }
   const r = await dockerCmd(['image', 'inspect', '--format', '{{.Id}}', image], CLEANUP_MS);
   if (r.ok) return r.stdout.trim() || null;
   if (r.missing) return null;
@@ -133,6 +128,7 @@ export class DockerSandboxProvider implements SandboxProvider {
   private readonly pending = new Set<Promise<unknown>>();
   private readonly verifiedImages = new Set<string>();
   private readonly closed = new AbortController();
+  private readonly socketPath: string | null;
 
   constructor(
     private readonly opts: {
@@ -143,8 +139,16 @@ export class DockerSandboxProvider implements SandboxProvider {
       closing?: AbortSignal;
       runCmd?: typeof runDockerProcess;
       spawnRun?: (args: string[]) => SandboxChild;
+      socketPath?: string | null;
     },
-  ) {}
+  ) {
+    this.socketPath =
+      opts.socketPath !== undefined
+        ? opts.socketPath
+        : opts.spawnRun || opts.runCmd
+          ? null
+          : resolveDockerSocketPath(dockerClientEnv());
+  }
 
   private cmd = (args: string[], timeoutMs?: number, signal?: AbortSignal) =>
     dockerCmd(args, timeoutMs, signal, this.opts.runCmd);
@@ -175,9 +179,20 @@ export class DockerSandboxProvider implements SandboxProvider {
       ];
       this.running.add(name);
       try {
-        const child = this.opts.spawnRun
-          ? this.opts.spawnRun(runArgs)
-          : Bun.spawn(['docker', ...runArgs], { stdio: ['pipe', 'pipe', 'pipe'] });
+        const child = this.socketPath
+          ? await createContainerViaSocket({
+              socketPath: this.socketPath,
+              name,
+              create: o,
+              memory: this.opts.memory,
+              cpus: this.opts.cpus,
+              pids: this.opts.pids,
+              egress: this.opts.egress,
+              signal: sig,
+            })
+          : this.opts.spawnRun
+            ? this.opts.spawnRun(runArgs)
+            : Bun.spawn(['docker', ...runArgs], { stdio: ['pipe', 'pipe', 'pipe'] });
         if (!sig.aborted) return { id: name, child };
         child.kill('SIGKILL');
         throw abortErr();
@@ -243,13 +258,23 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   async ensureImage(image: string, signal: AbortSignal) {
     if (this.verifiedImages.has(image)) return;
-    const r = await this.cmd(['image', 'inspect', '--format', '{{.Id}}', image], CLEANUP_MS);
-    if (r.ok) {
-      this.verifiedImages.add(image);
-      if (r.stdout.trim()) this.verifiedImages.add(r.stdout.trim());
-      return;
+    if (this.socketPath) {
+      const r = await inspectDockerImageViaSocket(this.socketPath, image, CLEANUP_MS, signal);
+      if (r.ok) {
+        this.verifiedImages.add(image);
+        if (r.id.trim()) this.verifiedImages.add(r.id.trim());
+        return;
+      }
+      if (!r.missing) throw new Error(`docker image inspect ${image} failed: ${r.error}`);
+    } else {
+      const r = await this.cmd(['image', 'inspect', '--format', '{{.Id}}', image], CLEANUP_MS);
+      if (r.ok) {
+        this.verifiedImages.add(image);
+        if (r.stdout.trim()) this.verifiedImages.add(r.stdout.trim());
+        return;
+      }
+      if (!r.missing) throw new Error(`docker image inspect ${image} failed${errDetail(r.stderr)}`);
     }
-    if (!r.missing) throw new Error(`docker image inspect ${image} failed${errDetail(r.stderr)}`);
     if (/^(sha256:)?[a-f0-9]{64}$/i.test(image))
       throw new Error(`sandbox image ${image} is not present locally; refusing to pull an immutable image id`);
     const pulled = await this.cmd(['pull', image], undefined, signal).catch((err) => {
@@ -261,6 +286,7 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   private async removeContainer(id: string) {
+    if (this.socketPath) return removeDockerContainerViaSocket(this.socketPath, id, CLEANUP_MS);
     const r = await this.cmd(['rm', '-f', id], CLEANUP_MS);
     if (r.ok || r.missing) return;
     if (!/removal of container .* is already in progress/i.test(r.stderr))
