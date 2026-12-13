@@ -1,3 +1,4 @@
+import { isUnifiedMode, localBus } from '@agentport/core';
 import * as S from '@agentport/shared';
 import { RedisClient } from 'bun';
 
@@ -28,13 +29,17 @@ export function createUserEventsHub(deps: {
   createSubscriber: () => UserEventsSubscriberClient;
   getPublisher: () => UserEventsPublisherClient | null;
   onError?: ((err: unknown) => void) | undefined;
+  useLocalBus?: (() => boolean) | undefined;
 }): UserEventsHub {
   type Entry = {
     channel: string;
     listeners: Set<UserEventListener>;
     onMsg: (payload: string, received: string) => void;
     ready: Promise<void>;
+    unsubscribeLocal?: (() => void) | undefined;
+    viaRedis: boolean;
   };
+  const shouldUseLocalBus = deps.useLocalBus ?? isUnifiedMode;
   let sub: UserEventsSubscriberClient | undefined;
   let connected = false;
   const channels = new Map<string, Entry>();
@@ -52,6 +57,7 @@ export function createUserEventsHub(deps: {
         return;
       }
       for (const entry of channels.values()) {
+        if (!entry.viaRedis) continue;
         void Promise.resolve(c.subscribe(entry.channel, entry.onMsg)).catch((err) => deps.onError?.(err));
       }
     };
@@ -60,7 +66,6 @@ export function createUserEventsHub(deps: {
 
   return {
     subscribe(businessId: string, listener: UserEventListener) {
-      const c = getSub();
       let entry = channels.get(businessId);
       if (!entry) {
         const channel = S.userEventsChannel(businessId);
@@ -77,14 +82,21 @@ export function createUserEventsHub(deps: {
             }
           }
         };
-        const cur: Entry = { channel, listeners, onMsg, ready: Promise.resolve() };
-        const drop = (err: unknown) => {
-          if (channels.get(businessId) === cur) channels.delete(businessId);
-          throw err;
-        };
-        cur.ready = Promise.resolve(c.subscribe(channel, onMsg)).then(() => undefined, drop);
-        cur.ready.catch(() => undefined);
-        channels.set(businessId, (entry = cur));
+        if (shouldUseLocalBus()) {
+          const unsubscribeLocal = localBus.subscribe(channel, (payload) => onMsg(payload, channel));
+          entry = { channel, listeners, onMsg, ready: Promise.resolve(), unsubscribeLocal, viaRedis: false };
+          channels.set(businessId, entry);
+        } else {
+          const c = getSub();
+          const cur: Entry = { channel, listeners, onMsg, ready: Promise.resolve(), viaRedis: true };
+          const drop = (err: unknown) => {
+            if (channels.get(businessId) === cur) channels.delete(businessId);
+            throw err;
+          };
+          cur.ready = Promise.resolve(c.subscribe(channel, onMsg)).then(() => undefined, drop);
+          cur.ready.catch(() => undefined);
+          channels.set(businessId, (entry = cur));
+        }
       }
       entry.listeners.add(listener);
       const bound = entry;
@@ -99,15 +111,22 @@ export function createUserEventsHub(deps: {
           cur.listeners.delete(listener);
           if (cur.listeners.size > 0) return;
           channels.delete(businessId);
-          void Promise.resolve(sub?.unsubscribe(cur.channel, cur.onMsg)).catch(() => undefined);
+          cur.unsubscribeLocal?.();
+          if (cur.viaRedis) void Promise.resolve(sub?.unsubscribe(cur.channel, cur.onMsg)).catch(() => undefined);
         },
       };
     },
     async publish(businessId: string, event: S.UserRealtimeEvent): Promise<void> {
+      const channel = S.userEventsChannel(businessId);
+      const payload = JSON.stringify(event);
+      if (shouldUseLocalBus()) {
+        localBus.publish(channel, payload);
+        return;
+      }
       const pub = deps.getPublisher();
       if (!pub) return;
       try {
-        await pub.publish(S.userEventsChannel(businessId), JSON.stringify(event));
+        await pub.publish(channel, payload);
       } catch (err) {
         deps.onError?.(err);
       }
@@ -118,6 +137,7 @@ export function createUserEventsHub(deps: {
       return { users: channels.size, listeners, hasSubscriber: sub !== undefined };
     },
     close() {
+      for (const entry of channels.values()) entry.unsubscribeLocal?.();
       channels.clear();
       if (sub) {
         sub.onclose = () => undefined;
@@ -148,6 +168,10 @@ export async function publishChatPrewarm(payload: {
   requestedAt: number;
   conversationId?: string | undefined;
 }): Promise<boolean> {
+  if (isUnifiedMode()) {
+    localBus.publish(S.CHAT_PREWARM_CHANNEL, JSON.stringify(payload));
+    return true;
+  }
   if (!hasRedisUrl()) return false;
   try {
     await getCommandClient().publish(S.CHAT_PREWARM_CHANNEL, JSON.stringify(payload));

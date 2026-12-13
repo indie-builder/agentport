@@ -1,5 +1,5 @@
 import { createServiceLogger, logEvent, requestScopedLogger } from '@agentport/core/logger';
-import { createDb } from '@agentport/db';
+import { createDb, type Database, type DatabaseClient } from '@agentport/db';
 import { SESSION_CLEANUP_TIMEOUT_MS } from '@agentport/shared';
 import { Hono } from 'hono';
 import { requestId } from 'hono/request-id';
@@ -43,6 +43,8 @@ export async function buildApp(
   options: {
     timeout?: ((request: Request, seconds: number) => void) | undefined;
     sessionCleanupTimeoutMs?: number | undefined;
+    db?: Database | undefined;
+    client?: DatabaseClient | undefined;
   } = {},
 ): Promise<AppRuntime> {
   const sessionCleanupTimeoutMs = options.sessionCleanupTimeoutMs ?? SESSION_CLEANUP_TIMEOUT_MS;
@@ -55,7 +57,10 @@ export async function buildApp(
   });
   configureQueueProducer(config.REDIS_URL, log);
   configureScheduleLogger(log);
-  const { db, client } = createDb(config.DATABASE_URL, { max: config.DB_POOL_MAX });
+  const ownsDb = options.db === undefined;
+  const { db, client } = options.db
+    ? { db: options.db, client: options.client ?? options.db.$client }
+    : createDb(config.DATABASE_URL, { max: config.DB_POOL_MAX });
   const app = new Hono<HttpEnv>();
   const { trustProxy } = resolveRuntimeFlags(config);
   const context: AppContext = {
@@ -75,7 +80,7 @@ export async function buildApp(
       closing ??= (async () => {
         closeSharedRedis();
         await Promise.allSettled([security.close(), closeScheduleQueue(), closeJobWaiters()]);
-        await client.close();
+        if (ownsDb) await client.close();
       })();
       return closing;
     },

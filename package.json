@@ -58,6 +58,7 @@
   "scripts": {
     "dev": "bun scripts/emit-backend-dist.ts && bun run --parallel emit:dist:watch dev:services",
     "dev:services": "bun run --parallel --filter './packages/*' dev",
+    "start:unified": "bun scripts/unified-server.ts",
     "up": "bash scripts/up.sh",
     "down": "bash scripts/down.sh",
     "build": "bun scripts/emit-backend-dist.ts --all && bun check -b tsconfig.json && bun run --filter @agentport/web build",

@@ -1,8 +1,12 @@
+import { isUnifiedMode, localBus } from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
+import { CHAT_PREWARM_CHANNEL } from '@agentport/shared';
 import { RedisClient } from 'bun';
 
 export const USER_EVENTS_CHANNEL_PREFIX = 'agentport:user:events:';
 export const userEventsChannel = (userId: string): string => `${USER_EVENTS_CHANNEL_PREFIX}${userId}`;
+const isLocalBusChannel = (channel: string): boolean =>
+  channel === CHAT_PREWARM_CHANNEL || channel.startsWith(USER_EVENTS_CHANNEL_PREFIX);
 
 export interface UserRealtimeEvent {
   type: 'run_status' | 'approval_pending' | 'question_pending' | 'notification_unread';
@@ -92,6 +96,16 @@ export function subscribeSharedChannel(
   listener: (message: string, channel: string) => void,
   opts?: { logger?: Logger; redisUrl?: string; onReconnect?: () => void },
 ): SharedSubscription {
+  if (isUnifiedMode() && isLocalBusChannel(channel)) {
+    const unsubscribe = localBus.subscribe(channel, (msg) => listener(msg, channel));
+    return {
+      ready: Promise.resolve(),
+      close: () => {
+        unsubscribe();
+        return Promise.resolve();
+      },
+    };
+  }
   const sub = getSharedSubscriber(opts?.logger, opts?.redisUrl);
   let state = channels.get(channel);
   if (!state) {
@@ -151,6 +165,9 @@ export async function publishSharedChannel(
   logger?: Logger,
   urlOverride?: string,
 ): Promise<number> {
+  if (isUnifiedMode() && isLocalBusChannel(channel)) {
+    return localBus.publish(channel, payload);
+  }
   const pub = getSharedPublisher(logger, urlOverride);
   if (typeof pub.publish === 'function') return pub.publish(channel, payload);
   return Number(await pub.send('PUBLISH', [channel, payload]));
@@ -159,7 +176,12 @@ export async function publishSharedChannel(
 export function publishUserEvent(userId: string | null | undefined, event: UserRealtimeEvent, logger: Logger): void {
   if (!userId) return;
   const ch = userEventsChannel(userId);
-  void publishSharedChannel(ch, JSON.stringify(event), logger).catch((err) => {
+  const payload = JSON.stringify(event);
+  if (isUnifiedMode()) {
+    localBus.publish(ch, payload);
+    return;
+  }
+  void publishSharedChannel(ch, payload, logger).catch((err) => {
     logger.warn({ err, userId, eventType: event.type }, 'user realtime event publish failed');
   });
 }

@@ -64,12 +64,17 @@ export async function prewarmChat(
   const now = deps?.now?.() ?? Date.now();
   if (!defaultPrewarmLimiter.tryAcquire(user.businessId, now)) return { accepted: false };
 
-  const publish = deps?.publish ?? publishChatPrewarm;
-  const accepted = await publish({
+  const payload = {
     ...(body.conversationId !== undefined && { conversationId: body.conversationId }),
     agentId: agent.id,
     userId: user.businessId,
     requestedAt: now,
-  });
+  };
+  if (!deps?.publish && C.isUnifiedMode()) {
+    C.localBus.publish(S.CHAT_PREWARM_CHANNEL, JSON.stringify(payload));
+    return { accepted: true };
+  }
+  const publish = deps?.publish ?? publishChatPrewarm;
+  const accepted = await publish(payload);
   return { accepted };
 }

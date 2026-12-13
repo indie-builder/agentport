@@ -7,6 +7,7 @@ export * from './attachments.js';
 export * from './errors.js';
 export * from './knowledge-chunking.js';
 export * from './knowledge-models.js';
+export * from './local-bus.js';
 export * from './official-files.js';
 export * from './openapi.js';
 export * from './openui.js';
