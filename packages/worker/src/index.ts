@@ -6,12 +6,17 @@ import { createDb, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 
 import { createWorkerLogger, loadConfig } from './config.js';
-import { startDataDomainBuildReconciler, startDataDomainBuildWorker } from './data-domains/build.js';
+import {
+  configureWrenContainer,
+  startDataDomainBuildReconciler,
+  startDataDomainBuildWorker,
+} from './data-domains/build.js';
 import { startDataDomainEnrichmentReconciler, startDataDomainEnrichmentWorker } from './data-domains/enrich.js';
 import { closeEvalRunQueue, createEvalFailedHandler, runEvalJob } from './eval-runner.js';
 import { onRunJobFailed } from './handlers.js';
+import { OnDemandContainerController } from './infra/on-demand-containers.js';
 import { startWebhookDeliveryReconciler } from './integrations/deliver.js';
-import { configureDoclingConcurrency } from './knowledge/docling.js';
+import { configureDoclingConcurrency, configureDoclingContainer } from './knowledge/docling.js';
 import { startKnowledgeWorker } from './knowledge/queue.js';
 import { startKnowledgeReconciler } from './knowledge/reconcile.js';
 import { startKnowledgeScheduler } from './knowledge/scheduler.js';
@@ -37,6 +42,7 @@ import {
 } from './runtime-environments/lifecycle.js';
 import { DockerSandboxProvider } from './sandbox/docker.js';
 import { registerNativePlugins, registerSandboxProbe } from './sandbox/one-shot.js';
+import { createDbPrewarmSpecResolver, startPrewarmConsumer } from './sandbox/prewarm.js';
 import { closeSessionRuntime, startSessionCleanupChannel } from './sandbox/session-cleanup.js';
 import { SessionSandboxes } from './sandbox/sessions.js';
 import { startReconciler } from './scheduling/reconcile.js';
@@ -67,6 +73,29 @@ const provider = new DockerSandboxProvider({
 });
 const workers: ShutdownStep[] = [];
 const steps: ShutdownStep[] = [];
+if (c.DOCLING_SCALE_TO_ZERO && c.DOCLING_URL) {
+  const doclingController = new OnDemandContainerController({
+    enabled: true,
+    containerName: c.DOCLING_CONTAINER_NAME,
+    idleStopMs: c.DOCLING_IDLE_STOP_MS,
+    healthUrl: `${c.DOCLING_URL.replace(/\/+$/, '')}/health`,
+    ...(c.DOCLING_TOKEN ? { healthHeaders: { 'X-Api-Key': c.DOCLING_TOKEN } } : {}),
+    logger,
+  });
+  configureDoclingContainer(doclingController);
+  steps.push(['docling container controller', () => doclingController.close()]);
+}
+if (c.WREN_SCALE_TO_ZERO && c.WREN_RUNTIME_URL) {
+  const wrenController = new OnDemandContainerController({
+    enabled: true,
+    containerName: c.WREN_CONTAINER_NAME,
+    idleStopMs: c.WREN_IDLE_STOP_MS,
+    healthUrl: `${c.WREN_RUNTIME_URL.replace(/\/+$/, '')}/health`,
+    logger,
+  });
+  configureWrenContainer(wrenController);
+  steps.push(['wren container controller', () => wrenController.close()]);
+}
 let modelProxy: Awaited<ReturnType<typeof startWorkerModelProxy>> | undefined;
 let sessionSandboxes: SessionSandboxes | undefined;
 let sessionCleanup: Awaited<ReturnType<typeof startSessionCleanupChannel>> | undefined;
@@ -117,6 +146,20 @@ try {
   });
   const activeSandboxes = sessionSandboxes;
   sessionCleanup = await startSessionCleanupChannel({ redisUrl: c.REDIS_URL, logger, sessions: activeSandboxes });
+  const prewarmConsumer = await startPrewarmConsumer({
+    logger,
+    sessions: activeSandboxes,
+    redisUrl: c.REDIS_URL,
+    prepareSpec: createDbPrewarmSpecResolver({
+      db,
+      logger,
+      workspacesDir,
+      hostWorkspacesDir,
+      resolveRuntimeEnvironment,
+      ensureImage: (img, sig) => provider.ensureImage(img, sig),
+    }),
+  });
+  steps.push(['chat prewarm consumer', () => prewarmConsumer.close()]);
   await sweepStaleWorkspaces(db, workspacesDir, logger);
 
   const base = { db, logger, redisUrl: c.REDIS_URL };

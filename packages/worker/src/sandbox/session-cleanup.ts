@@ -1,8 +1,8 @@
 import type { Logger } from '@agentport/core/logger';
 import * as S from '@agentport/shared';
-import { RedisClient } from 'bun';
 
 import { waitClose } from '../queue-worker.js';
+import { publishSharedChannel, subscribeSharedChannel } from '../redis-pubsub.js';
 import type { SessionSandboxes } from './sessions.js';
 
 export interface SessionCleanupChannel {
@@ -16,15 +16,7 @@ export async function startSessionCleanupChannel(opts: {
   requestChannel?: string;
 }): Promise<SessionCleanupChannel> {
   const { redisUrl, logger, sessions, requestChannel: reqCh = S.SESSION_CLEANUP_REQUEST_CHANNEL } = opts;
-  const [sub, pub] = [new RedisClient(redisUrl), new RedisClient(redisUrl)];
-  let [releasing, closed, connected] = [false, false, false];
-  const closeClients = () => {
-    releasing = true;
-    sub.close();
-    pub.close();
-  };
-  sub.onclose = (err) => !releasing && logger.warn({ err }, 'session cleanup subscriber error');
-  pub.onclose = (err) => !releasing && logger.warn({ err }, 'session cleanup publisher error');
+  let closed = false;
   const inFlight = new Set<Promise<void>>();
   const handle = async ({ requestId, deadline, targets }: S.SessionCleanupRequest) => {
     const errors: string[] = [];
@@ -42,9 +34,9 @@ export async function startSessionCleanupChannel(opts: {
     const body: S.SessionCleanupAck = errors.length
       ? { requestId, ok: false, error: errors.join('; ') }
       : { requestId, ok: true };
-    await pub
-      .publish(S.sessionCleanupAckChannel(requestId), JSON.stringify(body))
-      .catch((err) => logger.warn({ err, requestId }, 'session cleanup ack publish failed'));
+    await publishSharedChannel(S.sessionCleanupAckChannel(requestId), JSON.stringify(body), logger, redisUrl).catch(
+      (err) => logger.warn({ err, requestId }, 'session cleanup ack publish failed'),
+    );
   };
   const listener = (payload: string, ch: string) => {
     if (ch !== reqCh || closed) return;
@@ -57,28 +49,17 @@ export async function startSessionCleanupChannel(opts: {
       .catch((err) => logger.warn({ err, requestId: req.requestId }, 'session cleanup request failed'))
       .finally(() => inFlight.delete(task));
   };
-  sub.onconnect = () => {
-    if (!connected) connected = true;
-    else if (!closed)
-      void sub.subscribe(reqCh, listener).catch((err) => logger.warn({ err }, 'session cleanup resubscribe failed'));
-  };
-  await sub.subscribe(reqCh, listener).catch((err) => {
-    closeClients();
+  const sub = subscribeSharedChannel(reqCh, listener, { logger, redisUrl });
+  await sub.ready.catch(async (err) => {
+    await sub.close();
     throw err;
   });
   return {
     async close(timeoutMs = S.SESSION_CLEANUP_TIMEOUT_MS) {
       if (closed) return;
       closed = true;
-      try {
-        const drain = sub
-          .unsubscribe(reqCh, listener)
-          .catch(() => undefined)
-          .then(() => Promise.allSettled(inFlight));
-        if (!(await waitClose(drain, timeoutMs))) throw new Error(`session cleanup drain exceeded ${timeoutMs}ms`);
-      } finally {
-        closeClients();
-      }
+      const drain = sub.close().then(() => Promise.allSettled(inFlight));
+      if (!(await waitClose(drain, timeoutMs))) throw new Error(`session cleanup drain exceeded ${timeoutMs}ms`);
     },
   };
 }

@@ -4,6 +4,7 @@ import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { z } from 'zod';
 
+import type { OnDemandContainerController } from '../infra/on-demand-containers.js';
 import { startIntervalTicker } from '../interval-ticker.js';
 import { LONG_JOB_LOCK_OPTIONS, startRedisWorker } from '../queue-worker.js';
 
@@ -16,6 +17,13 @@ const buildResSchema = z.discriminatedUnion('ok', [
 
 export type WrenBuildResult = z.infer<typeof buildResSchema>;
 const emptyFail = (error: string): WrenBuildResult => ({ ok: false, error, log: '', logTruncated: false });
+
+type ContainerLease = Pick<OnDemandContainerController, 'withContainer'>;
+let wrenContainer: ContainerLease | undefined;
+
+export function configureWrenContainer(controller: ContainerLease | undefined): void {
+  wrenContainer = controller;
+}
 
 export async function requestWrenBuild(input: {
   wrenRuntimeUrl: string;
@@ -32,15 +40,21 @@ export async function requestWrenBuild(input: {
     timeout.abort();
   }, input.timeoutMs ?? BUILD_TIMEOUT_MS);
 
-  let [resStatus, resOk, rawText] = [0, false, ''];
-  try {
+  const reqSignal = AbortSignal.any([timeout.signal, input.signal]);
+  const doFetch = async () => {
     const res = await fetch(`${input.wrenRuntimeUrl.replace(/\/+$/, '')}/build`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ projectFiles: input.projectFiles, datasource: input.datasource }),
-      signal: AbortSignal.any([timeout.signal, input.signal]),
+      signal: reqSignal,
     });
-    [resStatus, resOk, rawText] = [res.status, res.ok, await res.text()];
+    return [res.status, res.ok, await res.text()] as const;
+  };
+  let [resStatus, resOk, rawText] = [0, false, ''];
+  try {
+    [resStatus, resOk, rawText] = wrenContainer
+      ? await wrenContainer.withContainer(doFetch, reqSignal)
+      : await doFetch();
   } catch {
     return emptyFail(
       timedOut ? BUILD_TIMEOUT_MESSAGE : input.signal.aborted ? BUILD_ABORTED_MESSAGE : 'wren runtime 请求失败',

@@ -3,6 +3,7 @@ import { isRecord } from '@agentport/core/record';
 import { errorText } from '@agentport/shared';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 
+import type { OnDemandContainerController } from '../infra/on-demand-containers.js';
 import * as K from './connector-kit.js';
 
 const DOCLING_TIMEOUT_MS = 10 * 60 * 1000;
@@ -24,9 +25,16 @@ const pErr = (code: ConstructorParameters<typeof core.KnowledgeParseError>[0], m
 const refList = (raw: unknown) =>
   Array.isArray(raw) ? raw.map((c) => (isRecord(c) && typeof c.$ref === 'string' ? c.$ref : '')).filter(Boolean) : [];
 
+type ContainerLease = Pick<OnDemandContainerController, 'withContainer'>;
+
 let doclingLimit = 1;
 let doclingActive = 0;
+let doclingContainer: ContainerLease | undefined;
 const doclingWaiters: Array<() => void> = [];
+
+export function configureDoclingContainer(controller: ContainerLease | undefined): void {
+  doclingContainer = controller;
+}
 
 function drainDoclingWaiters(): void {
   while (doclingActive < doclingLimit && doclingWaiters.length > 0) {
@@ -655,30 +663,41 @@ export async function parseWithDocling({
       'to_formats=json,do_ocr=true,do_table_structure=true,target_type=inbody,image_export_mode=embedded,include_images=true';
     for (const p of fields.split(',')) form.append(...(p.split('=') as [string, string]));
     const timeout = AbortSignal.timeout(DOCLING_TIMEOUT_MS);
-    let res: Response;
-    try {
-      res = await fetch(endpoint, {
-        method: 'POST',
-        body: form,
-        redirect: 'manual',
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        ...(parserKey ? { headers: { 'X-Api-Key': parserKey } } : {}),
-      });
-    } catch (err) {
-      if (signal?.aborted) throw pErr('aborted', 'Docling 解析已取消');
-      if (timeout.aborted) throw pErr('upstream_http', `Docling 超过 ${DOCLING_TIMEOUT_MS}ms 未响应`);
-      throw pErr('upstream_http', `请求 Docling 失败: ${errorText(err)}`);
-    }
-    if ([301, 302, 303, 307, 308].includes(res.status)) {
-      await res.body?.cancel();
-      throw pErr('redirect', `Docling 返回重定向 ${res.status}，需要把 ${endpoint} 指向最终地址`);
-    }
-    if (!res.ok) throw pErr('upstream_http', `Docling 返回 HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    const reqSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const fetchRaw = async (): Promise<unknown> => {
+      let res: Response;
+      try {
+        res = await fetch(endpoint, {
+          method: 'POST',
+          body: form,
+          redirect: 'manual',
+          signal: reqSignal,
+          ...(parserKey ? { headers: { 'X-Api-Key': parserKey } } : {}),
+        });
+      } catch (err) {
+        if (signal?.aborted) throw pErr('aborted', 'Docling 解析已取消');
+        if (timeout.aborted) throw pErr('upstream_http', `Docling 超过 ${DOCLING_TIMEOUT_MS}ms 未响应`);
+        throw pErr('upstream_http', `请求 Docling 失败: ${errorText(err)}`);
+      }
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        await res.body?.cancel();
+        throw pErr('redirect', `Docling 返回重定向 ${res.status}，需要把 ${endpoint} 指向最终地址`);
+      }
+      if (!res.ok) throw pErr('upstream_http', `Docling 返回 HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      try {
+        return await res.json();
+      } catch {
+        throw pErr('invalid_response', 'Docling 返回的不是合法 JSON');
+      }
+    };
     let raw: unknown;
     try {
-      raw = await res.json();
-    } catch {
-      throw pErr('invalid_response', 'Docling 返回的不是合法 JSON');
+      raw = doclingContainer ? await doclingContainer.withContainer(fetchRaw, reqSignal) : await fetchRaw();
+    } catch (err) {
+      if (err instanceof core.KnowledgeParseError) throw err;
+      if (signal?.aborted) throw pErr('aborted', 'Docling 解析已取消');
+      if (timeout.aborted) throw pErr('upstream_http', `Docling 超过 ${DOCLING_TIMEOUT_MS}ms 未响应`);
+      throw pErr('upstream_http', `启动或请求 Docling 失败: ${errorText(err)}`);
     }
     if (!isRecord(raw) || typeof raw.status !== 'string')
       throw pErr('invalid_response', 'Docling 响应不符合约定: 缺少 status');

@@ -3,7 +3,7 @@ import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, eq, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 
-import { clearRunCancel, publishChannelEventSafely, publishRun } from './runner-client.js';
+import { clearRunCancel, publishChannelEventSafely, publishRun, publishUserEvent } from './runner-client.js';
 
 export type RunFinishedEvent = Extract<S.ChatEvent, { type: 'run_finished' }>;
 const { agentRuns: AR, budgetLimits: BL } = schema;
@@ -63,12 +63,15 @@ export async function claimRunTerminal(input: {
 type RunTerminalRow = NonNullable<Awaited<ReturnType<typeof claimRunTerminal>>>;
 
 export async function notifyRunTerminal(
-  input: { db: Database; status: S.TerminalRunStatus; error?: string | null | undefined },
+  input: { db: Database; status: S.TerminalRunStatus; error?: string | null | undefined; logger?: Logger },
   row: RunTerminalRow,
 ) {
-  const { db, status, error } = input;
-  const { id, agentId, channelId, initiatedBy, scheduleId, trigger, costUsd, departmentId } = row;
+  const { db, status, error, logger } = input;
+  const { id, agentId, channelId, conversationId, initiatedBy, scheduleId, trigger, costUsd, departmentId } = row;
   const N = repo.notifications;
+  const pulseUnread = (userId: string) => {
+    if (logger) publishUserEvent(userId, { type: 'notification_unread', conversationId, runId: id }, logger);
+  };
   if (status === 'failed' || status === 'timeout') {
     const body =
       status === 'timeout'
@@ -82,6 +85,7 @@ export async function notifyRunTerminal(
       if (schedRecipient) {
         const n = { businessId: schedRecipient, scheduleId, runId: id, title: '定时任务运行失败', body };
         await N.createScheduleFailedNotification(db, n);
+        pulseUnread(schedRecipient);
       }
     }
     if (initiatedBy && initiatedBy !== schedRecipient) {
@@ -89,6 +93,7 @@ export async function notifyRunTerminal(
       const [title, sourceId] = [status === 'timeout' ? '运行超时' : '运行失败', `run-failed:${id}`];
       const note = { businessId: initiatedBy, kind: 'run_failed' as const, title, body, link, sourceId };
       await N.createNotification(db, note);
+      pulseUnread(initiatedBy);
     }
   }
   if (costUsd === null) return;
@@ -130,6 +135,7 @@ export async function notifyRunTerminal(
           await N.createNotification(tx, note);
           await repo.security.enqueueWebhookEvent(tx, wh);
         });
+        pulseUnread(owner);
       }),
     );
   }
@@ -182,9 +188,16 @@ export async function finalizeRun(
     clearRunCancel(runId, logger).catch(warn('clear run cancel failed', runId)),
     publishChannel(),
   ]);
+  if (row.initiatedBy) {
+    publishUserEvent(
+      row.initiatedBy,
+      { type: 'run_status', conversationId: row.conversationId, runId: id, status: event.status },
+      logger,
+    );
+  }
   await Promise.all([
     writeWorkerAudit(db, logger, runId, input.audit).catch(warn('run finished audit failed', runId)),
-    notifyRunTerminal({ db, status: event.status, error: event.error }, row).catch(
+    notifyRunTerminal({ db, status: event.status, error: event.error, logger }, row).catch(
       warn('run terminal notification failed'),
     ),
   ]);

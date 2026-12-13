@@ -115,6 +115,53 @@ export async function inspectDockerImageViaSocket(
   return { ok: false, missing: res.status === 404, error: res.detail || `HTTP ${res.status}` };
 }
 
+export async function inspectDockerContainerRunningViaSocket(
+  socketPath: string,
+  name: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ ok: true; running: boolean } | { ok: false; missing: boolean; error: string }> {
+  const res = await dockerApiRequest(socketPath, `/containers/${encodeURIComponent(name)}/json`, {
+    timeoutMs,
+    signal,
+  });
+  if (res.ok) {
+    const data = JSON.parse(res.text) as { State?: { Running?: unknown } };
+    return { ok: true, running: data.State?.Running === true };
+  }
+  return { ok: false, missing: res.status === 404, error: res.detail || `HTTP ${res.status}` };
+}
+
+export async function startDockerContainerViaSocket(
+  socketPath: string,
+  name: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ ok: true; alreadyRunning: boolean } | { ok: false; missing: boolean; error: string }> {
+  const res = await dockerApiRequest(socketPath, `/containers/${encodeURIComponent(name)}/start`, {
+    method: 'POST',
+    timeoutMs,
+    signal,
+  });
+  if (res.ok || res.status === 304) return { ok: true, alreadyRunning: res.status === 304 };
+  return { ok: false, missing: res.status === 404, error: res.detail || `HTTP ${res.status}` };
+}
+
+export async function stopDockerContainerViaSocket(
+  socketPath: string,
+  name: string,
+  stopGraceSec: number,
+  timeoutMs: number,
+): Promise<{ ok: true; alreadyStopped: boolean } | { ok: false; missing: boolean; error: string }> {
+  const sec = Math.max(0, Math.floor(stopGraceSec));
+  const res = await dockerApiRequest(socketPath, `/containers/${encodeURIComponent(name)}/stop?t=${sec}`, {
+    method: 'POST',
+    timeoutMs,
+  });
+  if (res.ok || res.status === 304) return { ok: true, alreadyStopped: res.status === 304 };
+  return { ok: false, missing: res.status === 404, error: res.detail || `HTTP ${res.status}` };
+}
+
 export async function removeDockerContainerViaSocket(socketPath: string, id: string, timeoutMs: number): Promise<void> {
   const encoded = encodeURIComponent(id);
   const res = await dockerApiRequest(socketPath, `/containers/${encoded}?force=1`, {

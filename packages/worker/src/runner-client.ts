@@ -2,8 +2,15 @@ import { appendStreamEvent, isRetryableFailure, RunFailure } from '@agentport/co
 import type { Logger } from '@agentport/core/logger';
 import type { Database } from '@agentport/db';
 import * as S from '@agentport/shared';
-import { RedisClient } from 'bun';
+import type { RedisClient } from 'bun';
 
+import {
+  closeSharedRedis,
+  configureSharedRedis,
+  getSharedPublisher,
+  publishUserEvent,
+  subscribeSharedChannel,
+} from './redis-pubsub.js';
 import { createInstructionRuntime, createQuestionRuntime, createStreamBlockIds } from './runner-runtimes.js';
 import { SandboxCleanupError } from './sandbox/docker.js';
 import type {
@@ -179,57 +186,14 @@ const ALWAYS_REFRESH = new Set(
 const infraErr = (e: unknown) => new RunFailure('infra', S.errorText(e));
 const unconfirmed = (e: unknown): S.ExecutionSettlement => ({ state: 'unconfirmed', error: S.errorText(e) });
 
-let redisUrl = 'redis://localhost:6379';
-let [serviceLogger, publisher, cancelSub]: [Logger?, RedisClient?, RedisClient?] = [];
-let createRedisClient: ((url: string) => RedisClient) | undefined;
-type WakeChannelEntry = {
-  listeners: Set<() => void>;
-  onMsg: (msg: string, ch: string) => void;
-  ready: Promise<void>;
-  subscribed: () => boolean;
-};
-const [cancelHandlers, wakeHandlers, runStreamCounts] = [
-  new Map<string, Set<(msg: string, ch: string) => void>>(),
-  new Map<string, WakeChannelEntry>(),
-  new Map<string, number>(),
-];
+const runStreamCounts = new Map<string, number>();
+
+export { publishUserEvent };
 
 export function configureRunnerClient(url: string, logger?: Logger, createClient?: (url: string) => RedisClient) {
-  redisUrl = url;
-  if (logger) serviceLogger = logger;
-  if (createClient !== undefined) createRedisClient = createClient;
+  configureSharedRedis(url, logger, createClient);
 }
-const openRedis = (logger: Logger) => {
-  const c = createRedisClient ? createRedisClient(redisUrl) : new RedisClient(redisUrl);
-  c.onclose = (err) => (serviceLogger ?? logger).warn({ err }, 'redis error');
-  return c;
-};
-const getPub = (logger: Logger) => (publisher ??= openRedis(logger));
-
-function getCancelSub(logger: Logger) {
-  if (cancelSub) return cancelSub;
-  const sub = (cancelSub = openRedis(logger));
-  let connected = false;
-  sub.onconnect = () => {
-    if (!connected) return void (connected = true);
-    const onErr = (err: unknown) => (serviceLogger ?? logger).warn({ err }, 'cancel resubscribe failed');
-    for (const [ch, set] of cancelHandlers) {
-      for (const fn of set) {
-        const check = async () => {
-          if (await getPub(logger).exists(ch)) fn(S.RUN_CANCEL_PAYLOAD, ch);
-        };
-        void sub.subscribe(ch, fn).then(check).catch(onErr);
-      }
-    }
-    const onWakeErr = (err: unknown) => (serviceLogger ?? logger).warn({ err }, 'wake resubscribe failed');
-    for (const [ch, entry] of wakeHandlers) {
-      void sub.subscribe(ch, entry.onMsg).then(() => {
-        for (const fn of entry.listeners) fn();
-      }, onWakeErr);
-    }
-  };
-  return sub;
-}
+const getPub = (logger: Logger) => getSharedPublisher(logger);
 
 function shouldRefreshTtl(runId: string, event: S.ChatEvent): boolean {
   const count = runStreamCounts.get(runId) ?? 0;
@@ -282,75 +246,65 @@ export async function publishChannelEventSafely(
   }
 }
 export async function closeRunnerClient() {
-  const clients = [publisher, cancelSub];
-  publisher = cancelSub = undefined;
-  createRedisClient = undefined;
-  cancelHandlers.clear();
-  wakeHandlers.clear();
   runStreamCounts.clear();
-  for (const c of clients) {
-    if (!c) continue;
-    c.onclose = () => undefined;
-    c.close();
-  }
+  await closeSharedRedis();
 }
 
 export function openRunWake(runId: string, onWake: () => void, logger: Logger) {
-  const [redis, ch] = [getCancelSub(logger), S.runWakeKey(runId)];
-  let entry = wakeHandlers.get(ch);
-  if (!entry) {
-    const listeners = new Set<() => void>();
-    const onMsg = () => {
-      for (const fn of listeners) fn();
-    };
-    let subscribed = false;
-    const cur: WakeChannelEntry = { listeners, onMsg, ready: Promise.resolve(), subscribed: () => subscribed };
-    cur.ready = redis.subscribe(ch, onMsg).then(
-      () => {
-        subscribed = true;
-      },
-      (err) => {
-        if (wakeHandlers.get(ch) === cur) wakeHandlers.delete(ch);
-        logger.warn({ err, runId }, 'run wake subscribe failed');
-      },
-    );
-    wakeHandlers.set(ch, (entry = cur));
-  }
-  entry.listeners.add(onWake);
+  const ch = S.runWakeKey(runId);
   let closed = false;
+  const sub = subscribeSharedChannel(
+    ch,
+    () => {
+      if (!closed) onWake();
+    },
+    {
+      logger,
+      onReconnect: () => {
+        if (!closed) onWake();
+      },
+    },
+  );
+  const ready = sub.ready.catch((err) => {
+    logger.warn({ err, runId }, 'run wake subscribe failed');
+  });
   return {
-    ready: entry.ready,
+    ready,
     close() {
       if (closed) return;
       closed = true;
-      if (wakeHandlers.get(ch) !== entry) return;
-      entry.listeners.delete(onWake);
-      if (entry.listeners.size === 0) {
-        wakeHandlers.delete(ch);
-        void entry.ready
-          .catch(() => undefined)
-          .then(() => (entry.subscribed() && cancelSub === redis ? redis.unsubscribe(ch, entry.onMsg) : undefined))
-          .catch((err) => logger.warn({ err, runId }, 'run wake unsubscribe failed'));
-      }
+      void sub.close();
     },
   };
 }
 
 export function openRunCancel(runId: string, logger: Logger, signal?: AbortSignal): RunCancelHandle {
-  const [redis, ch, ac] = [getCancelSub(logger), S.runCancelKey(runId), new AbortController()];
-  let [closed, subscribed] = [false, false];
+  const [ch, ac] = [S.runCancelKey(runId), new AbortController()];
+  let closed = false;
   const trigger = () => {
     if (!closed) ac.abort();
   };
   if (signal?.aborted) ac.abort();
   else signal?.addEventListener('abort', trigger, { once: true });
-  const subFn = (_m: string, got: string) => {
-    if (got === ch) trigger();
-  };
-  cancelHandlers.set(ch, (cancelHandlers.get(ch) ?? new Set()).add(subFn));
+  const sub = subscribeSharedChannel(
+    ch,
+    (_m, got) => {
+      if (got === ch) trigger();
+    },
+    {
+      logger,
+      onReconnect: () => {
+        void getPub(logger)
+          .exists(ch)
+          .then((yes) => {
+            if (!closed && yes) trigger();
+          })
+          .catch((err) => logger.warn({ err, runId }, 'cancel reconnect check failed'));
+      },
+    },
+  );
   const ready = (async () => {
-    await redis.subscribe(ch, subFn);
-    subscribed = true;
+    await sub.ready;
     if (!closed && (await getPub(logger).exists(ch))) trigger();
   })();
   ready.catch(() => undefined);
@@ -371,14 +325,8 @@ export function openRunCancel(runId: string, logger: Logger, signal?: AbortSigna
     close() {
       if (closed) return;
       closed = true;
-      const s = cancelHandlers.get(ch);
-      s?.delete(subFn);
-      if (s?.size === 0) cancelHandlers.delete(ch);
       signal?.removeEventListener('abort', trigger);
-      void ready
-        .catch(() => undefined)
-        .then(() => (subscribed && cancelSub === redis ? redis.unsubscribe(ch, subFn) : undefined))
-        .catch((err) => logger.warn({ err, runId }, 'cancel unsubscribe failed'));
+      void sub.close();
     },
   };
 }
@@ -440,7 +388,7 @@ export async function acquireSessionSandbox(
 
 export async function runInSandbox(input: {
   db: Database;
-  run: { id: string; initiatedBy: string | null; channelId: string | null };
+  run: { id: string; initiatedBy: string | null; channelId: string | null; conversationId?: string | null };
   timeoutMs: number;
   task: S.SandboxTaskInput;
   lease: SessionSandboxLease;
@@ -496,6 +444,7 @@ export async function runInSandbox(input: {
     (e) => accept(true, e),
     (m) => qFailed.resolve(m),
     subscribeWake,
+    (userId, ev) => publishUserEvent(userId, ev, logger),
   );
   const iRt = createInstructionRuntime(db, runId, run.channelId !== null, logger, subscribeWake);
   const mkOut = (

@@ -9,6 +9,13 @@ import { z } from 'zod';
 const repoRoot = Bun.fileURLToPath(new URL('../../../', import.meta.url));
 const fromRoot = (p: string) => (isAbsolute(p) ? p : resolve(repoRoot, p));
 const posInt = (d: number) => z.coerce.number().int().positive().default(d);
+const envBool = (d: boolean) =>
+  z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.stringbool({ truthy: ['true', '1'], falsy: ['false', '0'] }).default(d),
+  );
+const nonEmpty = (d: string) =>
+  z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().trim().min(1).default(d));
 const optModel = z
   .string()
   .optional()
@@ -67,7 +74,13 @@ const envSchema = z
     DOCLING_URL: z.preprocess((v) => (v === '' ? undefined : v), z.string().url().optional()),
     DOCLING_TOKEN: z.string().optional(),
     DOCLING_MAX_CONCURRENT: posInt(1),
+    DOCLING_SCALE_TO_ZERO: envBool(false),
+    DOCLING_CONTAINER_NAME: nonEmpty('agentport-docling-1'),
+    DOCLING_IDLE_STOP_MS: posInt(60_000),
     WREN_RUNTIME_URL: s.WREN_RUNTIME_URL,
+    WREN_SCALE_TO_ZERO: envBool(false),
+    WREN_CONTAINER_NAME: nonEmpty('agentport-wren-runtime-1'),
+    WREN_IDLE_STOP_MS: posInt(120_000),
     KNOWLEDGE_DIR: s.KNOWLEDGE_DIR,
     KNOWLEDGE_WIKI_MODEL: z.string().optional(),
     KNOWLEDGE_SUMMARY_MODEL: optModel,

@@ -126,6 +126,9 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
     await db.update(AR).set({ status: 'queued', startedAt: null }).where(runningW).catch(onErr);
     throw err;
   }
+  if (run.initiatedBy) {
+    RC.publishUserEvent(run.initiatedBy, { type: 'run_status', conversationId, runId, status: 'running' }, runLog);
+  }
   void Fin.writeWorkerAudit(db, runLog, runId, {
     action: 'agent.run.started',
     status: 'ok',
@@ -619,6 +622,9 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         errorKind: cur.errorKind,
       });
       await Fin.publishRunFinished({ db, logger: runLog, runId, event: curEv, audit: auditFor(cur.status) });
+      if (run.initiatedBy) {
+        RC.publishUserEvent(run.initiatedBy, { type: 'run_status', conversationId, runId, status: cur.status }, runLog);
+      }
     }
     runLog.info(
       {
