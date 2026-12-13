@@ -95,6 +95,7 @@ export function ChatRunFooter({ onRetry }: { onRetry: () => void }) {
 export function ChatColumn(p: {
   agentCtx: AgentSelectCtx;
   agent: AgentSummary | null;
+  prewarmAgentId: string | null;
   title: string;
   conversationId: string | null;
   deleting: boolean;
@@ -213,6 +214,8 @@ export function ChatColumn(p: {
         )}
         <Composer
           agent={p.agent}
+          prewarmAgentId={p.prewarmAgentId}
+          enablePreupload
           enabled={p.composerEnabled}
           {...(p.agentUnavailable ? { placeholder: '所属专家不可用，无法继续发送' } : {})}
           send={p.send}

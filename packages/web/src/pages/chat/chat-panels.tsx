@@ -20,6 +20,7 @@ import { AgentPicker } from '../../components/agent/agent-picker.js';
 import { IconBtn, listRowCls, SpinIcon } from '../../components/chat/chat-thread/parts.js';
 import { RowActionsMenu, useRowActionsMenu } from '../../components/row-actions-menu.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
+import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
 import * as DM from '../../components/ui/dropdown-menu.js';
 import { defined } from '../../components/ui/part-class.js';
@@ -30,6 +31,7 @@ import { type RunMetrics, useChatStore } from '../../lib/chat-store.js';
 import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import { formatRelative } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
+import { useBackgroundRunsStore } from '../../lib/user-events.js';
 import type { OpenUiStateSaveInput } from '../../openui/renderer.js';
 
 export type HistoryEntry = { id: string; title: string; updatedAt: string };
@@ -131,6 +133,7 @@ export function HistorySidebar(p: {
 }) {
   const trigger = useTriggerFocus();
   const menu = useRowActionsMenu<HistoryEntry>();
+  const backgroundSlots = useBackgroundRunsStore((s) => s.slots);
   const q = p.conversations;
   const history = (q.data ?? []).map((c) => ({
     id: c.id,
@@ -169,42 +172,62 @@ export function HistorySidebar(p: {
           />
         )}
         <ul className="flex flex-col gap-0.5">
-          {history.map((c) => (
-            <li key={c.id} className="group relative">
-              <ButtonPrimitive
-                type="button"
-                aria-current={c.id === p.conversationId ? 'true' : undefined}
-                onClick={() => p.onOpen(c.id)}
-                className={listRowCls(c.id === p.conversationId, 'flex-col items-start gap-0 px-2.5 py-2 pr-8')}
-              >
-                <span className="block w-full truncate text-sm">{c.title}</span>
-                <span className="mt-0.5 block text-xs text-muted-foreground">{formatRelative(c.updatedAt)}</span>
-              </ButtonPrimitive>
-              <span className={HOVER_REVEAL}>
-                <DM.DropdownMenuTrigger
-                  controller={menu}
-                  payload={c}
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`操作「${c.title}」`}
-                      disabled={p.branching !== null}
-                      onFocus={trigger.track}
-                      onPointerDown={trigger.track}
-                      onClick={trigger.track}
-                    >
-                      <SpinIcon
-                        busy={p.branching === c.id}
-                        cls="size-3.5"
-                        icon={<EllipsisVertical className="size-3.5" />}
-                      />
-                    </Button>
-                  }
-                />
-              </span>
-            </li>
-          ))}
+          {history.map((c) => {
+            const slot = backgroundSlots[c.id];
+            const isRunningSlot = slot !== undefined && (slot.status === 'queued' || slot.status === 'running');
+            return (
+              <li key={c.id} className="group relative">
+                <ButtonPrimitive
+                  type="button"
+                  aria-current={c.id === p.conversationId ? 'true' : undefined}
+                  onClick={() => p.onOpen(c.id)}
+                  className={listRowCls(c.id === p.conversationId, 'flex-col items-start gap-0 px-2.5 py-2 pr-8')}
+                >
+                  <span className="block w-full truncate text-sm">{c.title}</span>
+                  <span className="mt-0.5 flex w-full items-center gap-1.5 text-xs text-muted-foreground">
+                    <span className="truncate">{formatRelative(c.updatedAt)}</span>
+                    {slot?.pendingAction === 'approval' ? (
+                      <StatusBadge tone="warn" className="ml-auto shrink-0">
+                        待审批
+                      </StatusBadge>
+                    ) : slot?.pendingAction === 'question' ? (
+                      <StatusBadge tone="brand" className="ml-auto shrink-0">
+                        待回答
+                      </StatusBadge>
+                    ) : isRunningSlot ? (
+                      <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-2xs text-fg">
+                        <span className="status-dot shrink-0" data-kind="running" aria-hidden="true" />
+                        运行中
+                      </span>
+                    ) : null}
+                  </span>
+                </ButtonPrimitive>
+                <span className={HOVER_REVEAL}>
+                  <DM.DropdownMenuTrigger
+                    controller={menu}
+                    payload={c}
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`操作「${c.title}」`}
+                        disabled={p.branching !== null}
+                        onFocus={trigger.track}
+                        onPointerDown={trigger.track}
+                        onClick={trigger.track}
+                      >
+                        <SpinIcon
+                          busy={p.branching === c.id}
+                          cls="size-3.5"
+                          icon={<EllipsisVertical className="size-3.5" />}
+                        />
+                      </Button>
+                    }
+                  />
+                </span>
+              </li>
+            );
+          })}
         </ul>
         {q.hasNextPage && (
           <div className="flex justify-center px-2 pt-2">

@@ -1,32 +1,24 @@
-import { type KnowledgeBase, knowledgeTargetSchema } from '@agentport/shared';
-import { Filter, Save, Search } from 'lucide-react';
+import type { KnowledgeBase } from '@agentport/shared';
+import { Check, Filter, Plus, Save, Search } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { Controller } from 'react-hook-form';
-import { z } from 'zod';
 
-import {
-  errorMessage,
-  type KnowledgeContentKind,
-  type KnowledgeSearchHit,
-  type KnowledgeSearchResponse,
-} from '../../lib/api.js';
-import { downloadJson } from '../../lib/browser-files.js';
+import type { KnowledgeContentKind, KnowledgeSearchHit, KnowledgeSearchResponse } from '../../lib/api.js';
+import { isHitInEvalCases, selectKnowledgeEvalBase, useKnowledgeEvalStore } from '../../lib/knowledge-eval.js';
 import * as Q from '../../lib/queries.js';
 import { readStorage, writeStorage } from '../../lib/storage.js';
-import { toastError, toastSuccess } from '../../lib/toast.js';
-import { useZodForm } from '../../lib/use-zod-form.js';
-import { SwitchField, TextareaField } from '../form-dialog.js';
+import { toast, toastError, toastSuccess } from '../../lib/toast.js';
 import { PageNote } from '../page.js';
 import { SearchInput } from '../search-input.js';
 import * as St from '../states.js';
 import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
-import { FieldError, FieldGroup } from '../ui/field.js';
 import { defined } from '../ui/part-class.js';
 import * as Pop from '../ui/popover.js';
 import * as T from '../ui/table.js';
 import * as Cit from './knowledge-citations.js';
 import * as C from './knowledge-common.js';
+
+export { KnowledgeEvaluations } from './knowledge-eval-panel.js';
 
 type FaqRetrievalOptions = {
   onlyRecommended?: boolean | undefined;
@@ -45,15 +37,6 @@ type KnowledgeSearchState = FaqRetrievalOptions & {
 
 const ALL_KINDS: KnowledgeContentKind[] = ['document', 'faq', 'wiki'];
 const DIAG_COLS = ['关键词', '向量', 'RRF', '重排'] as const;
-const EVAL_HEADERS: readonly [string, boolean][] = [
-  ['查询', false],
-  ['命中', false],
-  ['Recall@K', true],
-  ['MRR', true],
-  ['分块 Recall@K', true],
-  ['耗时', true],
-  ['警告', false],
-];
 const OPT_CLS =
   'flex cursor-pointer items-center gap-2 rounded-item px-1 py-1 text-sm text-fg transition-colors duration-150 ease-out-soft hover:bg-hover';
 const scoreStep = (id: string, label: string, value: number, onChange: (n: number | null) => void) => (
@@ -160,7 +143,19 @@ function MultiFilter<T extends string>({
   );
 }
 
-function HitRow({ hit, index, onOpen }: { hit: KnowledgeSearchHit; index: number; onOpen: () => void }) {
+function HitRow({
+  hit,
+  index,
+  onOpen,
+  inEval,
+  onAddToEval,
+}: {
+  hit: KnowledgeSearchHit;
+  index: number;
+  onOpen: () => void;
+  inEval?: boolean;
+  onAddToEval?: () => void;
+}) {
   const loc = C.locatorLabel(hit.locator) ?? Cit.citationPageLabel(Cit.citationFromHit(hit));
   const where = [loc, hit.heading].filter(Boolean).join(' · ');
   const excerpt = hit.quote.length > 40 ? `${hit.quote.slice(0, 40)}…` : hit.quote;
@@ -207,6 +202,23 @@ function HitRow({ hit, index, onOpen }: { hit: KnowledgeSearchHit; index: number
         <Button variant="link" size="xs" aria-label={openLabel} onClick={onOpen}>
           查看原文
         </Button>
+        {onAddToEval && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={Boolean(inEval)}
+            aria-label={inEval ? `${hit.title} 已在评估集` : `将「${hit.title}」加入评估集`}
+            onClick={onAddToEval}
+          >
+            {inEval ? (
+              <Check data-icon="inline-start" aria-hidden="true" />
+            ) : (
+              <Plus data-icon="inline-start" aria-hidden="true" />
+            )}
+            {inEval ? '已在评估集' : '加入评估集'}
+          </Button>
+        )}
         {hit.sourceUrl && (
           <a
             href={hit.sourceUrl}
@@ -225,9 +237,13 @@ function HitRow({ hit, index, onOpen }: { hit: KnowledgeSearchHit; index: number
 export function KnowledgeSearchResults({
   result,
   emptyTitle,
+  isInEval,
+  onAddToEval,
 }: {
   result: KnowledgeSearchResponse;
   emptyTitle: string;
+  isInEval?: (hit: KnowledgeSearchHit) => boolean;
+  onAddToEval?: (hit: KnowledgeSearchHit) => void;
 }) {
   const [cited, setCited] = useState<Cit.KnowledgeCitation | null>(null);
   const d = result.diagnostics;
@@ -272,7 +288,18 @@ export function KnowledgeSearchResults({
       ) : (
         <ul className="flex flex-col">
           {result.hits.map((h, i) => (
-            <HitRow key={h.chunkId} hit={h} index={i} onOpen={() => setCited(Cit.citationFromHit(h))} />
+            <HitRow
+              key={h.chunkId}
+              hit={h}
+              index={i}
+              onOpen={() => setCited(Cit.citationFromHit(h))}
+              {...(onAddToEval
+                ? {
+                    inEval: isInEval?.(h) ?? false,
+                    onAddToEval: () => onAddToEval(h),
+                  }
+                : {})}
+            />
           ))}
         </ul>
       )}
@@ -401,6 +428,7 @@ export function SearchTab({
   canUpdate = false,
   state,
   onChange,
+  onOpenEvaluations,
 }: {
   baseId: string;
   base?: KnowledgeBase | undefined;
@@ -408,6 +436,7 @@ export function SearchTab({
   canUpdate?: boolean;
   state: KnowledgeSearchState;
   onChange: (patch: Partial<KnowledgeSearchState>, replace?: boolean) => void;
+  onOpenEvaluations?: () => void;
 }) {
   const q = state.q ?? '';
   const [draft, setDraft] = useState(q);
@@ -421,6 +450,13 @@ export function SearchTab({
   const [folders, tags] = [Q.useKnowledgeFolders(baseId), Q.useKnowledgeTags(baseId)];
   const terms = state.q ?? '';
   const result = Q.useKnowledgeSearch(baseId, { ...defined(state), q: terms });
+  const ensureEvalBase = useKnowledgeEvalStore((s) => s.ensureBase);
+  const addEvalHit = useKnowledgeEvalStore((s) => s.addHit);
+  const evalCases = useKnowledgeEvalStore((s) => selectKnowledgeEvalBase(s, baseId).cases);
+
+  useEffect(() => {
+    ensureEvalBase(baseId);
+  }, [baseId, ensureEvalBase]);
 
   useEffect(() => {
     if (hydratedRef.current === baseId) return;
@@ -566,195 +602,26 @@ export function SearchTab({
       ) : result.isError ? (
         <St.ErrorState error={result.error} onRetry={() => void result.refetch()} />
       ) : (
-        result.data && <KnowledgeSearchResults result={result.data} emptyTitle="没有匹配的分块" />
-      )}
-    </div>
-  );
-}
-
-const splitEntries = (raw: string) =>
-  raw
-    .split(/[\n,]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-const parseTargets = (raw: string) =>
-  splitEntries(raw).map((v) => {
-    const i = v.indexOf(':');
-    return i <= 0 ? { kind: '', id: v } : { kind: v.slice(0, i), id: v.slice(i + 1) };
-  });
-const targetsSchema = z
-  .array(knowledgeTargetSchema.extend({ id: z.string().min(1) }))
-  .min(1)
-  .max(50);
-const chunksSchema = z.array(z.string().min(1)).max(100);
-const evalSchema = z.object({
-  query: z.string().trim().min(1).max(500),
-  targets: z
-    .string()
-    .refine(
-      (r) => targetsSchema.safeParse(parseTargets(r)).success,
-      '请填写 1–50 个有效目标（document:ID、faq:ID 或 wiki:ID）',
-    )
-    .transform((r) => targetsSchema.parse(parseTargets(r))),
-  chunks: z
-    .string()
-    .refine((r) => chunksSchema.safeParse(splitEntries(r)).success, '最多填写 100 个分块 ID')
-    .transform((r) => chunksSchema.parse(splitEntries(r))),
-  limit: z
-    .string()
-    .trim()
-    .refine((r) => {
-      const n = Number(r);
-      return r !== '' && Number.isInteger(n) && n >= 1 && n <= 50;
-    }, '检索条数 K 需为 1–50 的整数')
-    .transform(Number),
-  rerank: z.boolean(),
-});
-
-export function KnowledgeEvaluations({ baseId, canExecute }: { baseId: string; canExecute: boolean }) {
-  const evaluation = Q.useEvaluateKnowledgeRetrieval(baseId);
-  const [formError, setFormError] = useState<string | null>(null);
-  const form = useZodForm(evalSchema, {
-    defaultValues: { query: '', targets: '', chunks: '', limit: '10', rerank: true },
-  });
-  const [pending, report] = [evaluation.isPending, evaluation.data];
-  const pct = (v: number | null) => (v === null ? '—' : `${(v * 100).toFixed(1)}%`);
-
-  return (
-    <div className="flex min-w-0 flex-col gap-4">
-      <form
-        noValidate
-        className="flex flex-col gap-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!canExecute || pending) return;
-          void form.handleSubmit((v) => {
-            setFormError(null);
-            evaluation.mutate(
-              {
-                cases: [
-                  {
-                    q: v.query,
-                    expectedTargets: v.targets,
-                    ...(v.chunks.length ? { expectedChunkIds: v.chunks } : {}),
-                  },
-                ],
-                limit: v.limit,
-                rerank: v.rerank,
-              },
-              { onError: (r) => setFormError(errorMessage(r)) },
-            );
-          })();
-        }}
-      >
-        <FieldGroup className="grid grid-cols-2 gap-5">
-          {(
-            [
-              ['query', '查询'],
-              ['targets', '期望目标', '每行一个 document:ID、faq:ID 或 wiki:ID。'],
-              ['chunks', '期望分块 ID（可选）'],
-            ] as const
-          ).map(([name, label, description]) => (
-            <TextareaField
-              key={name}
-              control={form.control}
-              name={name}
-              label={label}
-              disabled={pending}
-              description={description}
-            />
-          ))}
-          <div className="flex flex-col items-start gap-4">
-            <Controller
-              control={form.control}
-              name="limit"
-              render={({ field, fieldState }) => {
-                const n = field.value.trim() ? Number(field.value) : Number.NaN;
-                return (
-                  <C.NumericStepField
-                    id="knowledge-evaluation-limit"
-                    label="检索条数 K"
-                    value={Number.isFinite(n) ? n : null}
-                    disabled={pending}
-                    invalid={Boolean(fieldState.error)}
-                    error={fieldState.error?.message}
-                    inputRef={field.ref}
-                    onBlur={field.onBlur}
-                    inputMode="numeric"
-                    inputClassName="w-32 max-w-32"
-                    onChange={(next) => field.onChange(next === null ? '' : String(next))}
-                  />
-                );
-              }}
-            />
-            <SwitchField control={form.control} name="rerank" label="重排" disabled={pending} />
-          </div>
-        </FieldGroup>
-        <FieldError role="alert">{formError}</FieldError>
-        <div className="flex justify-end gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={!report || pending}
-            onClick={() => report && downloadJson(report, `retrieval-evaluation-${baseId}.json`)}
-          >
-            下载结果
-          </Button>
-          {canExecute && (
-            <Button type="submit" disabled={pending} aria-busy={pending}>
-              {pending ? '评估中…' : '运行评估'}
-            </Button>
-          )}
-        </div>
-      </form>
-      {report && (
-        <T.Table aria-label="检索评估结果">
-          <T.TableHeader>
-            <T.TableRow>
-              {EVAL_HEADERS.map(([label, num]) => (
-                <T.TableHead key={label} className={num ? 'text-right' : undefined}>
-                  {label}
-                </T.TableHead>
-              ))}
-            </T.TableRow>
-          </T.TableHeader>
-          <T.TableBody>
-            {[
-              ...report.results.map((r) => ({
-                key: r.q,
-                cells: [
-                  r.q,
-                  r.hit ? '命中' : '未命中',
-                  pct(r.recallAtK),
-                  r.reciprocalRank.toFixed(3),
-                  pct(r.chunkRecallAtK),
-                  `${r.elapsedMs} ms`,
-                  `${r.degraded ? '检索降级 ' : ''}${r.warnings.map((w) => w.message).join('；') || '—'}`,
-                ],
-              })),
-              {
-                key: '__total__',
-                cells: [
-                  '总体',
-                  '—',
-                  pct(report.recallAtK),
-                  report.mrr.toFixed(3),
-                  pct(report.chunkRecallAtK),
-                  '—',
-                  '—',
-                ],
-              },
-            ].map((row) => (
-              <T.TableRow key={row.key} hover="none">
-                {EVAL_HEADERS.map(([label, num], i) => (
-                  <T.TableCell key={label} className={num ? 'text-right font-mono tabular-nums' : undefined}>
-                    {row.cells[i]}
-                  </T.TableCell>
-                ))}
-              </T.TableRow>
-            ))}
-          </T.TableBody>
-        </T.Table>
+        result.data && (
+          <KnowledgeSearchResults
+            result={result.data}
+            emptyTitle="没有匹配的分块"
+            isInEval={(hit) => isHitInEvalCases(evalCases, terms, hit)}
+            onAddToEval={(hit) => {
+              const res = addEvalHit(baseId, terms, hit);
+              if (!res.added) return;
+              toast.success(
+                res.merged ? `已合并到现有评估用例（共 ${res.total} 条）` : `已加入评估集（共 ${res.total} 条用例）`,
+                onOpenEvaluations
+                  ? {
+                      duration: 5000,
+                      action: { label: '去批量评估', onAction: onOpenEvaluations },
+                    }
+                  : undefined,
+              );
+            }}
+          />
+        )
       )}
     </div>
   );

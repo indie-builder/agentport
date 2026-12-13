@@ -10,6 +10,7 @@ import { type DocumentTitleApi, DocumentTitleContext } from '../lib/document-tit
 import { useUnreadNotificationCount } from '../lib/queries/admin.js';
 import { logoutAccount, meQuery } from '../lib/queries/session.js';
 import { readStorage, writeStorage } from '../lib/storage.js';
+import { useUserEventsStream } from '../lib/user-events.js';
 import { AppSidebar, type NavItem, SIDEBAR_EASE } from './app-sidebar.js';
 import { Page, PageBody, PageHeader, PageTopbar } from './page.js';
 import { EmptyState } from './states.js';
@@ -106,7 +107,9 @@ function AccessDenied({
 
 export function AppShell() {
   const me = useQuery(meQuery);
-  const unread = useUnreadNotificationCount(me.data?.authenticated === true);
+  const authenticated = me.data?.authenticated === true;
+  useUserEventsStream(authenticated);
+  const unread = useUnreadNotificationCount(authenticated);
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const matchedRoute = useRouterState({ select: (s) => s.matches.at(-1)?.routeId });

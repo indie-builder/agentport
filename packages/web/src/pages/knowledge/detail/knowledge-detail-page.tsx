@@ -256,6 +256,7 @@ export function KnowledgeDetailPage() {
                   canUpdate={caps.update}
                   state={search}
                   onChange={(p, r) => go(p, r)}
+                  onOpenEvaluations={() => void go({ panel: 'evaluations', q: undefined }, true)}
                 />
               </TabsContent>
               <TabsContent value="evaluations">

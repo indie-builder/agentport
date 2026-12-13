@@ -20,6 +20,7 @@ import { writeStorage } from '../../lib/storage.js';
 import { toast, toastError, toastSuccess } from '../../lib/toast.js';
 import { useChatStream } from '../../lib/use-chat-stream.js';
 import { MEDIA_LG, MEDIA_XL, useMediaQuery } from '../../lib/use-media-query.js';
+import { useBackgroundRunsStore } from '../../lib/user-events.js';
 import {
   ChatColumn,
   ChatRunFooter,
@@ -263,7 +264,8 @@ function ChatWorkspace(p: {
       { runId: activeRunId, approvalId: item.id },
       {
         onSettled: () => (approvalInFlight.current = false),
-        onSuccess: (d) =>
+        onSuccess: (d) => {
+          if (conversationId) useBackgroundRunsStore.getState().clearPendingAction(conversationId);
           toastSuccess(
             kind === 'approve'
               ? d.waiting
@@ -272,7 +274,8 @@ function ChatWorkspace(p: {
               : d.waiting
                 ? `已拒绝 ${item.toolName}；等待中的调用会立即收到拒绝`
                 : '已拒绝工具；本次调用不会执行。',
-          ),
+          );
+        },
         onError: toastError,
       },
     );
@@ -505,6 +508,7 @@ function ChatWorkspace(p: {
     <ChatColumn
       agentCtx={agentCtx}
       agent={agent}
+      prewarmAgentId={historyAgentId}
       title={title}
       conversationId={conversationId}
       deleting={deleteMut.isPending}

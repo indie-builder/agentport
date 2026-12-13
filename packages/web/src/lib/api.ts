@@ -172,8 +172,8 @@ export const api = {
   ) => (await rpc.chat.callOpenuiTool({ params: { conversationId, toolName }, body })).body,
   approveOpenUiTool: (conversationId: string, approvalId: string) =>
     rpc.chat.approveOpenuiTool({ params: { conversationId, approvalId } }),
-  sendChat: async (body: S.ChatRequest): Promise<ChatAccepted> => {
-    const res = await rpc.chat.startRun({ body });
+  sendChat: async (body: S.ChatRequest & { attachmentIds?: string[] }): Promise<ChatAccepted> => {
+    const res = await rpc.chat.startRun({ body: body as S.ChatRequest });
     if (res.status === 202) return res.body;
     throw new ApiError(204, '该操作已在本地完成，不需要发起运行。');
   },

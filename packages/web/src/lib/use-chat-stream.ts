@@ -10,7 +10,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { api, ApiError, type ChatAccepted, type ConversationDetail, errorMessage, type RunDetail } from './api.js';
-import { readFileBase64 } from './browser-files.js';
+import { resolveChatAttachmentsPayload } from './browser-files.js';
 import * as CS from './chat-state.js';
 import { shouldAutoFlushQueuedMessage } from './chat-steering.js';
 import {
@@ -575,16 +575,17 @@ export function useChatStream({
         { kind: 'user', text: body, ...(optAtts.length ? { attachments: optAtts } : {}) },
       ]);
       try {
-        const payload = atts.length
-          ? await Promise.all(atts.map(async (f) => ({ filename: f.name, dataBase64: await readFileBase64(f) })))
-          : [];
+        const { attachmentIds, attachments } = atts.length
+          ? await resolveChatAttachmentsPayload(atts)
+          : { attachmentIds: [], attachments: [] };
         if (!isGen(gen)) return;
         const acc = await api.sendChat({
           ...(agentId === null ? {} : { agentId }),
           message: body,
           ...(cid ? { conversationId: cid } : {}),
           ...(action ? { openuiAction: action } : {}),
-          ...(payload.length ? { attachments: payload } : {}),
+          ...(attachmentIds.length ? { attachmentIds } : {}),
+          ...(attachments.length ? { attachments } : {}),
           ...(outputRef ? { output: outputRef } : {}),
         });
         if (!isGen(gen)) return;

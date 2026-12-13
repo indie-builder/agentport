@@ -48,4 +48,5 @@ export async function logoutAccount(): Promise<void> {
   await rpc.auth.logout().catch(() => undefined);
   clearSessionQueries();
   (await import('../chat-store.js')).useChatStore.getState().reset();
+  (await import('../user-events.js')).useBackgroundRunsStore.getState().reset();
 }

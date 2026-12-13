@@ -8,12 +8,21 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   memo,
   type RefObject,
+  useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { can } from '../../../lib/access.js';
+import {
+  getAttachmentUploadStatus,
+  getAttachmentUploadVersion,
+  preuploadChatAttachments,
+  subscribeAttachmentUploads,
+} from '../../../lib/browser-files.js';
+import { createChatPrewarmer } from '../../../lib/chat-prewarm.js';
 import {
   extractClipboardFiles,
   resolveComposerSubmitMode,
@@ -38,6 +47,8 @@ const ACCEPT = 'txt,md,csv,tsv,json,jsonl,png,jpg,jpeg,gif,webp,pdf'
 
 type ComposerProps = {
   agent?: AgentSummary | null;
+  prewarmAgentId?: string | null;
+  enablePreupload?: boolean;
   send: ReturnType<typeof useChatStream>['send'];
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   welcome?: boolean;
@@ -80,6 +91,9 @@ export const Composer = memo(function Composer(p: ComposerProps) {
   const [err, setErr] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
+  const prewarmerRef = useRef<ReturnType<typeof createChatPrewarmer> | null>(null);
+  prewarmerRef.current ??= createChatPrewarmer();
+  useSyncExternalStore(subscribeAttachmentUploads, getAttachmentUploadVersion, getAttachmentUploadVersion);
   const canSend = p.canSend ?? can(me.data, 'conversations.create');
   const ready = p.historyReady ?? true;
   const canAttach = p.canAttach ?? true;
@@ -93,6 +107,26 @@ export const Composer = memo(function Composer(p: ComposerProps) {
   const attachments = canAttach ? s.files : [];
   const hasContent = Boolean(input.trim()) || attachments.length > 0;
   const hasText = Boolean(input.trim());
+  const prewarmTargetAgentId = p.agent?.id ?? p.prewarmAgentId ?? null;
+
+  useEffect(() => {
+    const prewarmer = prewarmerRef.current;
+    if (!prewarmer) return;
+    prewarmer.schedule({
+      text: input,
+      agentId: prewarmTargetAgentId,
+      conversationId: s.conversationId,
+      running,
+      enabled: enabled && ready && canSend,
+    });
+  }, [input, prewarmTargetAgentId, s.conversationId, running, enabled, ready, canSend]);
+
+  useEffect(
+    () => () => {
+      prewarmerRef.current?.cancel();
+    },
+    [],
+  );
 
   const enqueueCurrent = () => {
     if (!hasContent) return;
@@ -142,6 +176,7 @@ export const Composer = memo(function Composer(p: ComposerProps) {
     const res = validateAttachmentFiles(s.files, selected);
     if (!res.ok) return setErr(res.error);
     s.setFiles(res.files);
+    if (p.enablePreupload) preuploadChatAttachments(selected);
     setErr(null);
   };
 
@@ -274,7 +309,19 @@ export const Composer = memo(function Composer(p: ComposerProps) {
                   state="idle"
                   removeDisabled={locked}
                   onRemove={(idx) => s.setFiles(s.files.filter((_, i) => i !== idx))}
-                  items={attachments.map((f) => ({ name: f.name, size: f.size, isImage: f.type.startsWith('image/') }))}
+                  items={attachments.map((f) => {
+                    const status = p.enablePreupload ? getAttachmentUploadStatus(f) : null;
+                    return {
+                      name: f.name,
+                      size: f.size,
+                      isImage: f.type.startsWith('image/'),
+                      ...(status === 'uploading'
+                        ? { state: 'uploading' as const, statusLabel: '上传中…' }
+                        : status === 'done'
+                          ? { state: 'done' as const, statusLabel: '已就绪' }
+                          : {}),
+                    };
+                  })}
                 />
               </div>
             )}

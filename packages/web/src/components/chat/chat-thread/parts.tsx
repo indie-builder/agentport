@@ -73,7 +73,15 @@ function middleTruncate(name: string, max = 24) {
   return `${stem.slice(0, Math.ceil(avail / 2))}…${tail ? stem.slice(-tail) : ''}${ext}`;
 }
 
-export type AttachmentEntry = { id?: string; name: string; size: number; isImage: boolean; downloadUrl?: string };
+export type AttachmentEntry = {
+  id?: string;
+  name: string;
+  size: number;
+  isImage: boolean;
+  downloadUrl?: string;
+  state?: 'idle' | 'uploading' | 'processing' | 'error' | 'done';
+  statusLabel?: string;
+};
 
 export function AttachmentList(p: {
   items: AttachmentEntry[];
@@ -91,13 +99,15 @@ export function AttachmentList(p: {
         seen.set(base, n);
         const sizeText = F.formatBytes(it.size);
         return (
-          <A.Attachment key={it.id ?? `${base}#${n}`} role="listitem" size="sm" state={p.state}>
+          <A.Attachment key={it.id ?? `${base}#${n}`} role="listitem" size="sm" state={it.state ?? p.state}>
             <A.AttachmentMedia variant={it.isImage ? 'image' : 'icon'}>
               {it.isImage ? <Image aria-hidden="true" /> : <FileText aria-hidden="true" />}
             </A.AttachmentMedia>
             <A.AttachmentContent>
               <A.AttachmentTitle title={it.name}>{middleTruncate(it.name)}</A.AttachmentTitle>
-              <A.AttachmentDescription>{sizeText}</A.AttachmentDescription>
+              <A.AttachmentDescription>
+                {it.statusLabel ? `${sizeText} · ${it.statusLabel}` : sizeText}
+              </A.AttachmentDescription>
             </A.AttachmentContent>
             {p.onRemove && (
               <A.AttachmentActions>
