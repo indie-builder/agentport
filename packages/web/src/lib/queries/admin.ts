@@ -1,7 +1,7 @@
 import type * as S from '@agentport/shared';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 
-import { ApiError, type AuditQuery } from '../api.js';
+import { api, ApiError, type AuditQuery } from '../api.js';
 import { rpc } from '../orpc.js';
 import { toastError } from '../toast.js';
 import * as F from './_factory.js';
@@ -230,6 +230,10 @@ export const useCreateSchedule = F.bodyM(sc.create, undefined, scSet);
 export const useUpdateSchedule = F.idInM(sc.update, undefined, scSet);
 export const useDeleteSchedule = F.idM(sc.remove, undefined, scSet);
 export const useRetryScheduleRun = F.sIdPM('runId', sc.retry, (id) => [scRuns(id), opsKeys.schedules], true);
+export const useRunScheduleNow = F.mut(
+  (id: string) => api.runScheduleNow(id),
+  (c, _, id) => F.inv(c, scRuns(id), opsKeys.schedules),
+);
 
 // --- Security ---
 const sec = rpc.security;

@@ -6,9 +6,11 @@ import * as CC from '../../components/crud-collection.js';
 import * as S from '../../components/integrations/shared.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
+import { copyTextToClipboard } from '../../lib/chat-steering.js';
+import { buildCliLoginCommand } from '../../lib/cli-commands.js';
 import { formatDateTime } from '../../lib/format.js';
 import * as q from '../../lib/queries.js';
-import { toastSuccess } from '../../lib/toast.js';
+import { toastError, toastSuccess } from '../../lib/toast.js';
 import {
   dtCell,
   IntegrationTab,
@@ -45,10 +47,24 @@ export function TokensTab(p: SharedTabProps & { status: TokenStatus; onRotate: (
     [allRows, now, p.status, term],
   );
   const scopesText = (t: ApiToken) => t.scopes.map((sc) => S.SCOPE_LABEL[sc]).join('、');
+  const cliLoginCmd = buildCliLoginCommand();
+  const copyCliLogin = async () => {
+    const ok = await copyTextToClipboard(cliLoginCmd);
+    if (ok) toastSuccess('已复制 CLI 登录命令');
+    else toastError(new Error('无法复制，请选择内容后手动复制。'));
+  };
 
   return (
     <IntegrationTab
       {...p}
+      headerActions={
+        <>
+          <Button variant="outline" onClick={() => void copyCliLogin()}>
+            <I.Terminal data-icon="inline-start" aria-hidden="true" /> 复制 CLI 命令
+          </Button>
+          {p.headerActions}
+        </>
+      }
       queryRes={tokens}
       allRows={allRows}
       rows={rows}
@@ -123,6 +139,7 @@ export function TokensTab(p: SharedTabProps & { status: TokenStatus; onRotate: (
               ['令牌 ID', S.copyInline(t.id, '复制令牌 ID'), true],
               ['前缀', `${t.tokenPrefix}…`, true],
               ['请求头', 'Authorization: Bearer <token>', true],
+              ['CLI 登录命令', S.copyInline(cliLoginCmd, '复制 CLI 登录命令'), true],
               ['并发运行上限', t.maxConcurrentRuns === null ? '不限' : `${t.maxConcurrentRuns} 个并发`],
               S.isGraceActive(t.previousTokenExpiresAt) && [
                 '轮换宽限期',

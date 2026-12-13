@@ -97,7 +97,7 @@ function ChannelWorkspace(p: {
   const lastReadRef = useRef(0);
   const { ref: runSheetTriggerRef, capture: captureRunTrigger } = useTriggerFocus();
   const [olderExhausted, setOlderExhausted] = useState(false);
-  const [runSheetId, setRunSheetId] = useState<string | null>(null);
+  const [runSheet, setRunSheet] = useState<{ runId: string; outputPath?: string } | null>(null);
   const [handoff, setHandoff] = useState<{ runId: string; sourceAgentId: string } | null>(null);
 
   const agById = useMemo(() => new Map((agents.data ?? []).map((a) => [a.id, a])), [agents.data]);
@@ -209,7 +209,10 @@ function ChannelWorkspace(p: {
   );
 
   const openRunSheet = useCallback(
-    (rid: string, el: HTMLElement) => (captureRunTrigger(el), setRunSheetId(rid)),
+    (rid: string, el: HTMLElement, outputPath?: string) => (
+      captureRunTrigger(el),
+      setRunSheet(outputPath ? { runId: rid, outputPath } : { runId: rid })
+    ),
     [captureRunTrigger],
   );
   const canHandoffFrom = useCallback(
@@ -354,11 +357,12 @@ function ChannelWorkspace(p: {
 
       <ChannelRunSheet
         channelId={ch.id}
-        runId={runSheetId}
-        canAnswer={runSheetId !== null && canAnswerFor(runSheetId)}
+        runId={runSheet?.runId ?? null}
+        initialOutputPath={runSheet?.outputPath ?? null}
+        canAnswer={runSheet !== null && canAnswerFor(runSheet.runId)}
         canWrite={role !== 'viewer'}
         triggerRef={runSheetTriggerRef}
-        onClose={() => setRunSheetId(null)}
+        onClose={() => setRunSheet(null)}
       />
       {handoff && (
         <ChannelHandoffDialog

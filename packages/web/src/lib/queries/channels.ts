@@ -81,13 +81,13 @@ export const useRespondToChannelQuestion = (id: string) =>
     ({ runId, requestId, response }) => ch.respondToRunQuestion({ params: { id, runId, requestId }, body: response }),
     (runId) => channelKeys.runQuestions(id, runId),
   );
-export const useChannelRunOutputs = (id: string, runId: string | null) =>
+export const useChannelRunOutputs = (id: string, runId: string | null, staleTime = 0) =>
   F.usePaged(
     channelKeys.runOutputs(id, runId),
     (c, s) => ch.runOutputs({ params: { id, runId: runId ?? '' }, query: F.pg(50, c) }, F.sig(s)),
     {
       enabled: runId !== null,
-      staleTime: 0,
+      staleTime,
     },
   );
 export const useChannelRunOutputContent = (id: string, r: string, p: string | null) =>

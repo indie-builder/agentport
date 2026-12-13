@@ -16,6 +16,7 @@ import { createTimeInputController, TimeInput } from '../../components/ui/time-i
 import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group.js';
 import { ApiError, errorMessage } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
+import { formatCronRunTime, getNextCronRuns } from '../../lib/cron-preview.js';
 import * as Q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 
@@ -328,10 +329,15 @@ export function ScheduleDialog({
               </F.FieldGroup>
               <Watch
                 control={form.control}
-                name={['frequency', 'timezone']}
-                render={([frequency, timezone]) => {
+                name={['frequency', 'time', 'weekdays', 'cron', 'timezone']}
+                render={([frequency, time, weekdays, cron, timezone]) => {
                   const tzChoices =
                     timezone && !KNOWN_TZ.has(timezone) ? [{ value: timezone, label: timezone }, ...TZ_OPTS] : TZ_OPTS;
+                  const effectiveCron =
+                    frequency === 'custom' ? cron : (serializeCron(frequency, time, weekdays) ?? '');
+                  const previewRuns = effectiveCron.trim()
+                    ? getNextCronRuns(effectiveCron, 3, timezone ? { timeZone: timezone } : undefined)
+                    : null;
                   return (
                     <F.FieldSet variant="aside" className="w-full gap-5 @min-[800px]:self-start">
                       <F.FieldLegend className="mb-0 flex h-8 items-center">执行计划</F.FieldLegend>
@@ -400,6 +406,28 @@ export function ScheduleDialog({
                             description="五段：分 时 日 月 周，按任务时区解析；切换频率会替换此表达式。"
                           />
                         )}
+                        <div className="flex flex-col gap-1.5 rounded-item border border-line bg-surface px-3 py-2.5">
+                          <span className="text-xs font-medium text-muted-foreground">接下来 3 次执行时间</span>
+                          {previewRuns && previewRuns.length > 0 ? (
+                            <ol className="flex flex-col gap-1">
+                              {previewRuns.map((dt, idx) => (
+                                <li
+                                  key={dt.getTime()}
+                                  className="flex items-center gap-2 font-mono text-xs tabular-nums text-fg"
+                                >
+                                  <span className="text-muted-foreground">{idx + 1}.</span>
+                                  <span>{formatCronRunTime(dt, timezone || undefined)}</span>
+                                </li>
+                              ))}
+                            </ol>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              {effectiveCron.trim()
+                                ? '表达式无法匹配未来执行时间，请检查格式'
+                                : '选择时间或输入 cron 表达式以预览'}
+                            </p>
+                          )}
+                        </div>
                         <FD.SwitchField {...fp} name="enabled" label="启用" />
                       </F.FieldGroup>
                     </F.FieldSet>

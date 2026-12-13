@@ -64,6 +64,39 @@ export function mergeChannelMessages(
   return [...byKey.values()].sort((a, b) => a.seq - b.seq || a.createdAt.localeCompare(b.createdAt));
 }
 
+export const MENTION_ALL_ID = '__all__';
+export const CHANNEL_CONFIRM_ALL_THRESHOLD = 3;
+
+const MENTION_ALL_RE = /(?:^|\s)@all(?=$|[^\p{L}\p{N}_])/iu;
+
+export function hasMentionAllToken(text: string): boolean {
+  return MENTION_ALL_RE.test(text);
+}
+
+export function matchesMentionAllQuery(query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return q === '' || 'all'.startsWith(q) || '全部'.includes(q);
+}
+
+export function buildMentionOptions<T extends { agentId: string; name: string; autoWakeOnAll: boolean }>(
+  bound: readonly T[],
+  query: string,
+): Array<{ agentId: string; name: string }> {
+  const autoWakeCount = bound.filter((a) => a.autoWakeOnAll).length;
+  const q = query.toLowerCase();
+  const agents = bound
+    .filter((a) => a.name.toLowerCase().includes(q))
+    .map((a) => ({ agentId: a.agentId, name: a.name }));
+  if (autoWakeCount > 0 && matchesMentionAllQuery(query)) {
+    return [{ agentId: MENTION_ALL_ID, name: `@all（全部已绑定专家 · ${autoWakeCount}）` }, ...agents];
+  }
+  return agents;
+}
+
+export function shouldConfirmMentionAll(targetCount: number): boolean {
+  return targetCount > CHANNEL_CONFIRM_ALL_THRESHOLD;
+}
+
 export function mentionQueryAt(text: string, caret: number): { start: number; query: string } | null {
   const before = text.slice(0, caret);
   const start = before.lastIndexOf('@');

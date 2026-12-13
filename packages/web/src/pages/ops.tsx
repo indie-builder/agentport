@@ -18,7 +18,7 @@ import { can } from '../lib/access.js';
 import { errorMessage } from '../lib/api.js';
 import * as fmt from '../lib/format.js';
 import * as Q from '../lib/queries.js';
-import { toastError, toastSuccess } from '../lib/toast.js';
+import { toast, toastError, toastSuccess } from '../lib/toast.js';
 import { ScheduleDialog } from './ops/schedule-dialog.js';
 
 const OUT_SM = { variant: 'outline', size: 'sm' } as const;
@@ -72,12 +72,14 @@ const BASE_COLS: DataColumn<Schedule>[] = [
 
 export function SchedulesPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const search = useSearch({ from: '/_shell/schedules' });
   const view: ListView = search.view ?? 'cards';
   const schedules = Q.useSchedules();
   const agents = Q.useExperts();
   const toggle = Q.useToggleSchedule();
   const remove = Q.useDeleteSchedule();
+  const runNow = Q.useRunScheduleNow();
   const canManage = can(useQuery(Q.meQuery).data, 'schedules.manage');
   const [dialog, setDialog] = useState<'create' | Schedule | null>(null);
   const [deleting, setDeleting] = useState<Schedule | null>(null);
@@ -101,14 +103,38 @@ export function SchedulesPage() {
       }
     />
   );
-  const actions = (s: Schedule, withSw: boolean) => (
-    <div className="ml-auto flex items-center justify-end gap-1.5">
-      {iconBtn(`执行历史 ${s.name}`, I.History, (e) => runsInsp.open(s, e.currentTarget))}
-      {withSw && toggleSw(s)}
-      {iconBtn(`编辑 ${s.name}`, I.Pencil, () => !rowBusy && setDialog(s), rowBusy)}
-      {iconBtn(`删除 ${s.name}`, I.Trash2, () => !rowBusy && setDeleting(s), rowBusy)}
-    </div>
-  );
+  const triggerNow = (s: Schedule) => {
+    if (!canManage || (runNow.isPending && runNow.variables === s.id)) return;
+    runNow.mutate(s.id, {
+      onSuccess: ({ runId }) => {
+        toast.success(`已触发「${s.name}」立即执行`, {
+          duration: 6000,
+          action: {
+            label: '查看运行',
+            onAction: () =>
+              void navigate({
+                to: '/runs/$runId',
+                params: { runId },
+                search: { backTo: location.href },
+              }),
+          },
+        });
+      },
+      onError: toastError,
+    });
+  };
+  const actions = (s: Schedule, withSw: boolean) => {
+    const runningNow = runNow.isPending && runNow.variables === s.id;
+    return (
+      <div className="ml-auto flex items-center justify-end gap-1.5">
+        {canManage && iconBtn(`立即执行 ${s.name}`, I.Play, () => triggerNow(s), rowBusy || runningNow)}
+        {iconBtn(`执行历史 ${s.name}`, I.History, (e) => runsInsp.open(s, e.currentTarget))}
+        {withSw && toggleSw(s)}
+        {iconBtn(`编辑 ${s.name}`, I.Pencil, () => !rowBusy && setDialog(s), rowBusy)}
+        {iconBtn(`删除 ${s.name}`, I.Trash2, () => !rowBusy && setDeleting(s), rowBusy)}
+      </div>
+    );
+  };
   const createBtn = canManage ? (
     <Button ref={createBtnRef} onClick={() => setDialog('create')}>
       <I.Plus data-icon="inline-start" aria-hidden="true" /> 新建定时任务
@@ -133,7 +159,7 @@ export function SchedulesPage() {
       rows={items}
       rowKey={(s) => s.id}
       rowLabel={(s) => s.name}
-      columns={[...BASE_COLS, sc<Schedule>('actions', '操作', '152px', (s) => actions(s, true), 'le')]}
+      columns={[...BASE_COLS, sc<Schedule>('actions', '操作', '184px', (s) => actions(s, true), 'le')]}
       tableLabel="定时任务列表"
       view={view}
       loadingRows={3}

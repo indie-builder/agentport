@@ -9,9 +9,11 @@ import * as S from '../../components/integrations/shared.js';
 import { WebhookDeliveriesSection } from '../../components/integrations/webhook-deliveries-section.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
+import { copyTextToClipboard } from '../../lib/chat-steering.js';
+import { buildCliListenCommand } from '../../lib/cli-commands.js';
 import { formatDateTime } from '../../lib/format.js';
 import * as q from '../../lib/queries.js';
-import { toastSuccess } from '../../lib/toast.js';
+import { toastError, toastSuccess } from '../../lib/toast.js';
 import {
   dtCell,
   hookBadge,
@@ -81,9 +83,24 @@ export function WebhooksTab(
     );
   };
 
+  const cliListenCmd = buildCliListenCommand();
+  const copyCliListen = async () => {
+    const ok = await copyTextToClipboard(cliListenCmd);
+    if (ok) toastSuccess('已复制 CLI 监听命令');
+    else toastError(new Error('无法复制，请选择内容后手动复制。'));
+  };
+
   return (
     <IntegrationTab
       {...p}
+      headerActions={
+        <>
+          <Button variant="outline" onClick={() => void copyCliListen()}>
+            <I.Terminal data-icon="inline-start" aria-hidden="true" /> 复制 CLI 命令
+          </Button>
+          {p.headerActions}
+        </>
+      }
       inspectorRef={insp}
       queryRes={endpoints}
       allRows={allRows}
@@ -188,6 +205,14 @@ export function WebhooksTab(
                 isIn && ['入站 URL', S.copyInline(S.inUrl(e.id), '复制入站 URL'), true],
                 isIn && ['请求方法', 'POST', true],
                 !isIn && ['目标 URL', e.url ? S.copyInline(e.url, '复制目标 URL') : '—', true],
+                !isIn && [
+                  'CLI 本地调试',
+                  S.copyInline(
+                    buildCliListenCommand(undefined, { forwardTo: e.url ?? undefined, events: e.events }),
+                    '复制 CLI 监听命令',
+                  ),
+                  true,
+                ],
                 !isIn && [
                   '连续失败次数',
                   span(
