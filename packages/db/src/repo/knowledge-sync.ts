@@ -486,7 +486,15 @@ export const updateModelProfile = (db: Database, id: string, patch: ProfilePatch
 
 type ImpChunk = Omit<
   typeof kc.$inferSelect,
-  'baseId' | 'documentId' | 'versionId' | 'folderId' | 'embedding' | 'searchVector' | 'createdAt' | 'updatedAt'
+  | 'baseId'
+  | 'documentId'
+  | 'versionId'
+  | 'folderId'
+  | 'embedding'
+  | 'searchVector'
+  | 'isCurrentVersion'
+  | 'createdAt'
+  | 'updatedAt'
 >;
 type ImpVer = Omit<typeof kdv.$inferSelect, 'documentId' | 'embeddingProfileId' | 'createdAt'> & { chunks: ImpChunk[] };
 type ImpDoc = Omit<
@@ -555,6 +563,7 @@ export const importKnowledgePackage = (
               versionId: v.id,
               folderId: cols.folderId,
               embedding: null,
+              isCurrentVersion: v.id === currentVersionId,
             })),
           ),
         );

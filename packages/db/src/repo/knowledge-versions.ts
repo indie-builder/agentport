@@ -6,7 +6,7 @@ import {
   KNOWLEDGE_DOCUMENT_NOT_FOUND_MESSAGE,
 } from '@agentport/core';
 import { knowledgeBaseSettingsSchema, type KnowledgeFaq, knowledgeJobPayloadSchema } from '@agentport/shared';
-import { and, asc, desc, eq, type SQL, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ne, type SQL, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
@@ -50,6 +50,17 @@ export const setDraftPubTx = (tx: Transaction, pub: 'published' | 'superseded', 
     .set({ metadata })
     .where(and(isDraftSql, ...where));
 };
+
+export async function syncCurrentVersionChunksTx(tx: Transaction, documentId: string, versionId: string) {
+  await tx
+    .update(kc)
+    .set({ isCurrentVersion: false })
+    .where(and(eq(kc.documentId, documentId), ne(kc.versionId, versionId), eq(kc.isCurrentVersion, true)));
+  await tx
+    .update(kc)
+    .set({ isCurrentVersion: true })
+    .where(and(eq(kc.documentId, documentId), eq(kc.versionId, versionId), eq(kc.isCurrentVersion, false)));
+}
 
 // ── Versions ──
 
@@ -188,6 +199,7 @@ const runActivate = (db: DbHandle, o: ActivateOpts) =>
     const verPatch = { currentVersionId: verId, contentHash: ver.blobSha256, ...st, updatedAt: new Date() };
     const row = await docs.update(tx, docId, verPatch);
     if (row) {
+      await syncCurrentVersionChunksTx(tx, docId, verId);
       if (manual && doc.currentVersionId !== verId) await KB.markWikiStaleByDocumentsTx(tx, [docId]);
       await KB.auditInTx(tx, o.audit, row.id);
     }

@@ -150,12 +150,12 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
             fail('CONFLICT', `记忆目录解压后超过 ${S.AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES} 字节，无法打包下载`);
           files[f.name] = content.content;
         }
-        const body = encodePackage(files);
+        const body = await encodePackage(files);
         if (body.byteLength > S.AGENT_PACKAGE_MAX_BYTES)
           fail('CONFLICT', `记忆目录压缩后超过 ${S.AGENT_PACKAGE_MAX_BYTES} 字节，无法打包下载`);
         return body;
       },
     );
-    return attachmentResponse(new Uint8Array(archive), `${row.slug}-memory.zip`, 'application/zip');
+    return attachmentResponse(archive, `${row.slug}-memory.zip`, 'application/zip');
   });
 }

@@ -4,12 +4,12 @@ import {
   type AnyPgColumn,
   check,
   customType,
+  halfvec,
   index,
   jsonb,
   pgTable,
   primaryKey,
   text,
-  vector,
 } from 'drizzle-orm/pg-core';
 
 import * as H from './helpers.js';
@@ -129,8 +129,9 @@ export const knowledgeChunks = pgTable(
     heading: text('heading'),
     ...txtDefs('content searchText'),
     searchVector: tsvector('search_vector').generatedAlwaysAs(sql`to_tsvector('simple', search_text)`),
-    embedding: vector('embedding', { dimensions: S.KNOWLEDGE_EMBEDDING_DIMENSIONS }),
+    embedding: halfvec('embedding', { dimensions: S.KNOWLEDGE_EMBEDDING_DIMENSIONS }),
     enabled: boolDef('enabled', true),
+    isCurrentVersion: boolDef('is_current_version', true),
     editedByUser: boolDef('edited_by_user'),
     locator: jsonCol<S.KnowledgeLocator>('locator'),
     tokenCount: intDef('token_count'),
@@ -150,8 +151,11 @@ export const knowledgeChunks = pgTable(
     ),
     idx('knowledge_chunks_parent_lookup_idx', [t.versionId, t.parentOrdinal, t.ordinal, t.id], nn(t.parentOrdinal)),
     index('knowledge_chunks_embedding_idx')
-      .using('hnsw', t.embedding.op('vector_cosine_ops'))
-      .where(sql`${t.enabled} and ${t.embedding} is not null`),
+      .using(
+        'hnsw',
+        sql`(binary_quantize(${t.embedding})::bit(${sql.raw(String(S.KNOWLEDGE_EMBEDDING_DIMENSIONS))})) bit_hamming_ops`,
+      )
+      .where(sql`${t.enabled} and ${t.isCurrentVersion} and ${t.embedding} is not null`),
     inCheck('knowledge_chunks_kind_check', t.kind, S.knowledgeChunkKindSchema),
     inCheck('knowledge_chunks_index_role_check', t.indexRole, S.knowledgeChunkIndexRoleSchema),
   ],

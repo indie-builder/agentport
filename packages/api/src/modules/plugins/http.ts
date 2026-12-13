@@ -47,7 +47,7 @@ export function registerPluginsHttp(app: Hono<HttpEnv>): void {
     const { id } = idParams.parse(c.req.param());
     const raw = await srv.getPlugin(ctx.db, id);
     const r = await requireResource(ctx, raw, 'plugins.export', 'plugin', 'read', NF);
-    const zip = new Uint8Array(encodePackageEntries(await srv.listPluginFiles(ctx.db, r.id)));
+    const zip = await encodePackageEntries(await srv.listPluginFiles(ctx.db, r.id));
     return attachmentResponse(zip, `${r.slug}.zip`, 'application/zip');
   });
 }

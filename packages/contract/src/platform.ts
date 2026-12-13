@@ -42,6 +42,7 @@ const pub = (reason: string) => ({ kind: 'public', reason }) as const;
 export const authNativeContract = {
   login: ep('POST /auth/login', pub('login'), ok, { b: loginBodySchema, rl: 10 }),
   logout: ep('POST /auth/logout', pub('logout'), ok),
+  bootstrap: ep('GET /bootstrap', 'auth', S.authBootstrapSchema),
 };
 export const authContract = {
   me: ep('GET /auth/me', pub('auth status'), S.authMeSchema),

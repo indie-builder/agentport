@@ -3,7 +3,6 @@ import type { McpJsonArtifactEntry, PreviewMcpJsonArtifactEntry } from '@agentpo
 import { openuiSystemPrompt } from './openui.js';
 import { renderWorkspace as renderWorkspaceBase, type WorkspaceFiles, type WorkspaceInput } from './workspace.js';
 
-export { extractToolResult } from '@openuidev/lang-core';
 export * from './attachments.js';
 export * from './errors.js';
 export * from './knowledge-chunking.js';

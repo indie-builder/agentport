@@ -1,0 +1,417 @@
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+
+import { AppError, hashMcpToken } from '@agentport/core';
+import { createServiceLogger } from '@agentport/core/logger';
+import { type Database, repo } from '@agentport/db';
+import type { ApiTool, PermissionGrant, Principal } from '@agentport/shared';
+import { Hono } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+
+import type { Config } from '../src/config.js';
+import type { AuthService } from '../src/http/auth.js';
+import type { AppContext, HttpEnv, RequestContext } from '../src/http/context.js';
+import { errorProblem } from '../src/http/errors.js';
+import {
+  decodeZipEntries,
+  encodePackage,
+  encodePackageEntries,
+  packBinaryZipVerified,
+  packTextZipVerified,
+  readZipUpload,
+} from '../src/lib/package-zip.js';
+import { registerAuthRoutes } from '../src/modules/auth/routes.js';
+import { normalizeFaqQuestion } from '../src/modules/knowledge/faq-io.js';
+import { invalidateGeneratedToolsCache, serverMcpResponse } from '../src/modules/servers/mcp-endpoint.js';
+
+const APP_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url');
+const silentLogger = createServiceLogger({ service: 'api', env: 'test', version: '0.0.0', level: 'silent' });
+const spies: Array<{ mockRestore(): void }> = [];
+
+afterEach(() => {
+  while (spies.length > 0) spies.pop()?.mockRestore();
+  invalidateGeneratedToolsCache();
+});
+
+function makeTestConfig(overrides: Partial<Config> = {}): Config {
+  return {
+    NODE_ENV: 'test',
+    LOG_LEVEL: 'error',
+    REDIS_URL: 'redis://127.0.0.1:6379',
+    DATABASE_URL: 'postgres://agentport:agentport@127.0.0.1:5432/agentport',
+    DB_POOL_MAX: 2,
+    WORKSPACES_DIR: '/tmp',
+    KNOWLEDGE_DIR: '/tmp',
+    SANDBOX_IMAGE: 'agentport/sandbox:dev',
+    SANDBOX_API_URL: 'http://127.0.0.1:3000',
+    APP_SECRET_KEY,
+    ANTHROPIC_BASE_URL: 'http://127.0.0.1:9999',
+    PORT: 3000,
+    SELF_URL: 'http://127.0.0.1:3000',
+    ADMIN_USER: 'admin',
+    ADMIN_PASSWORD: 'test-admin-password-123',
+    JWT_SECRET: '0123456789abcdef0123456789abcdef',
+    CORS_ORIGINS: 'http://localhost:5173',
+    APPROVAL_WAIT_MS: 60_000,
+    GENERATED_PRIVATE_HOST_ALLOWLIST: '',
+    MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST: '',
+    KNOWLEDGE_PRIVATE_HOST_ALLOWLIST: '',
+    WEBHOOK_PRIVATE_HOST_ALLOWLIST: '',
+    WREN_RUNTIME_URL: '',
+    DB_PREPARE: true,
+    FAST_TEST_PASSWORD_HASH: true,
+    ...overrides,
+  };
+}
+
+function makeRequestContext(overrides: Partial<RequestContext> = {}): RequestContext {
+  const base: AppContext = {
+    db: {} as Database,
+    client: {} as AppContext['client'],
+    config: makeTestConfig(),
+    log: silentLogger,
+    auth: {} as AuthService,
+    authenticate: async () => undefined,
+  };
+  return {
+    ...base,
+    principal: null,
+    requestId: 'req_test_1',
+    request: new Request('http://127.0.0.1/api/bootstrap'),
+    responseHeaders: new Headers(),
+    remoteAddress: '127.0.0.1',
+    startedAt: performance.now(),
+    limit: async () => undefined,
+    limitGlobal: async () => undefined,
+    ...overrides,
+  };
+}
+
+async function expectReject(promise: Promise<unknown>, match?: string): Promise<void> {
+  const err = await promise.then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(AppError);
+  if (match !== undefined) expect((err as AppError).message).toContain(match);
+}
+
+describe('package-zip async boundaries & security limits', () => {
+  test('round-trips UTF-8 text and UNIX executable bit via async zip/unzip', async () => {
+    const archive = await encodePackageEntries([
+      { path: 'CLAUDE.md', content: '# 专家提示词\n你好世界', executable: false },
+      { path: 'hooks/check.sh', content: '#!/bin/sh\necho ok\n', executable: true },
+    ]);
+
+    const entries = await decodeZipEntries(archive);
+    expect(entries.get('CLAUDE.md')?.data.toString('utf8')).toBe('# 专家提示词\n你好世界');
+    expect(entries.get('CLAUDE.md')?.executable).toBe(false);
+    expect(entries.get('hooks/check.sh')?.data.toString('utf8')).toBe('#!/bin/sh\necho ok\n');
+    expect(entries.get('hooks/check.sh')?.executable).toBe(true);
+
+    const req = new Request('http://127.0.0.1/upload', {
+      method: 'POST',
+      headers: { 'content-type': 'application/zip' },
+      body: archive,
+    });
+    const uploaded = await readZipUpload(req, 'fallback');
+    expect(uploaded.get('CLAUDE.md')?.content).toBe('# 专家提示词\n你好世界');
+    expect(uploaded.get('hooks/check.sh')?.executable).toBe(true);
+  });
+
+  test('enforces path traversal, entry count, entry size, total size, content-type, and corrupt data checks', async () => {
+    await expectReject(encodePackage({ '../escape.txt': 'nope' }));
+    await expectReject(encodePackage({ '/abs.txt': 'nope' }));
+    await expectReject(encodePackage({ 'a\\b.txt': 'nope' }));
+
+    const twoFiles = await encodePackage({ 'a.txt': 'hello', 'b.txt': 'world!' });
+    await expectReject(decodeZipEntries(twoFiles, { maxEntries: 1, maxUncompressedBytes: 1024 }), '文件数超过 1 个');
+    await expectReject(
+      decodeZipEntries(twoFiles, { maxEntries: 10, maxEntryBytes: 5, maxUncompressedBytes: 1024 }),
+      '超过 5 字节',
+    );
+    await expectReject(decodeZipEntries(twoFiles, { maxEntries: 10, maxUncompressedBytes: 8 }), '总大小超过 8 字节');
+    await expectReject(decodeZipEntries(Buffer.from('not-a-zip-archive')), '不是有效的 ZIP 包');
+
+    await expectReject(
+      readZipUpload(
+        new Request('http://127.0.0.1/upload', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        }),
+        'fallback',
+      ),
+      'application/zip',
+    );
+
+    await expectReject(
+      packTextZipVerified([{ path: 'a.txt', content: 'abcdef', executable: false }], {
+        maxBytes: 10,
+        overMsg: 'too big',
+        verifyPrefix: 'verify: ',
+      }),
+      'too big',
+    );
+
+    await expectReject(
+      packBinaryZipVerified(
+        { 'bin/data.bin': new Uint8Array(64) },
+        {
+          maxBytes: 1024,
+          limits: { maxEntries: 10, maxEntryBytes: 32, maxUncompressedBytes: 1024 },
+          label: '测试包',
+          splitHint: '请拆分',
+          verifyPrefix: 'verify: ',
+        },
+      ),
+      '超过 32 字节',
+    );
+  });
+});
+
+describe('GET /api/bootstrap', () => {
+  function createBootstrapApp(
+    getSession: () => Promise<{ response: unknown; headers: Headers }>,
+    principal: Principal | null = null,
+  ) {
+    const app = new Hono<HttpEnv>();
+    const db = {} as Database;
+    app.use('*', async (c, next) => {
+      const ctx = makeRequestContext({
+        db,
+        principal,
+        request: c.req.raw,
+        auth: {
+          api: { getSession },
+        } as unknown as AuthService,
+      });
+      c.set('context', ctx);
+      await next();
+      ctx.responseHeaders.forEach((v, k) => {
+        if (k !== 'set-cookie') c.header(k, v);
+      });
+      for (const cookie of ctx.responseHeaders.getSetCookie()) c.header('set-cookie', cookie, { append: true });
+    });
+    app.onError((error, c) => {
+      const req = c.get('context');
+      const body = errorProblem(req.requestId, error);
+      return c.body(JSON.stringify(body), body.status as ContentfulStatusCode, {
+        'content-type': 'application/problem+json; charset=utf-8',
+      });
+    });
+    registerAuthRoutes(app, async () => undefined);
+    return { app, db };
+  }
+
+  test('returns 401 with private, no-store when unauthenticated', async () => {
+    const { app } = createBootstrapApp(async () => ({ response: null, headers: new Headers() }));
+    const res = await app.request('http://127.0.0.1/api/bootstrap');
+    expect(res.status).toBe(401);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+  });
+
+  test('revokes sessions and returns 401 with private, no-store for disabled accounts', async () => {
+    const revokeSpy = spyOn(repo.access, 'revokeAuthUserSessions').mockResolvedValue(undefined);
+    spies.push(revokeSpy);
+    const { app } = createBootstrapApp(async () => ({
+      response: {
+        session: { id: 'sess_dis' },
+        user: { id: 'auth_u1', businessId: 'u_dis', username: 'dis', name: 'Disabled', disabled: true },
+      },
+      headers: new Headers(),
+    }));
+
+    const res = await app.request('http://127.0.0.1/api/bootstrap');
+    expect(res.status).toBe(401);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(revokeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns user, roles, grants, deduplicated permissions, and businessId-scoped unreadNotificationCount', async () => {
+    const grants: PermissionGrant[] = [
+      { permissionId: 'agents.read', scope: 'owned_agents' },
+      { permissionId: 'agents.read', scope: 'authorized_agents' },
+      { permissionId: 'conversations.read', scope: 'own_data' },
+    ];
+    const accessSpy = spyOn(repo.access, 'getUserAccess').mockResolvedValue({
+      roles: [{ id: 'role_1', name: 'Member', systemKey: null }],
+      grants,
+    });
+    const unreadSpy = spyOn(repo.notifications, 'unreadCount').mockResolvedValue(7);
+    spies.push(accessSpy, unreadSpy);
+
+    const sessionHeaders = new Headers();
+    sessionHeaders.append('set-cookie', 'agentport.session_token=refreshed; Path=/; HttpOnly');
+    const { app, db } = createBootstrapApp(async () => ({
+      response: {
+        session: { id: 'sess_ok' },
+        user: { id: 'auth_u2', businessId: 'emp_42', username: 'alice', name: 'Alice', disabled: false },
+      },
+      headers: sessionHeaders,
+    }));
+
+    const res = await app.request('http://127.0.0.1/api/bootstrap');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(res.headers.get('set-cookie')).toContain('agentport.session_token=refreshed');
+    expect(await res.json()).toEqual({
+      user: { businessId: 'emp_42', username: 'alice', name: 'Alice' },
+      roles: [{ id: 'role_1', name: 'Member', systemKey: null }],
+      grants,
+      permissions: ['agents.read', 'conversations.read'],
+      unreadNotificationCount: 7,
+    });
+    expect(accessSpy).toHaveBeenCalledWith(db, 'emp_42');
+    expect(unreadSpy).toHaveBeenCalledWith(db, 'emp_42');
+  });
+});
+
+describe('mcp-endpoint compiled tool cache & lazy faq-io opencc', () => {
+  const sampleToolRow = {
+    id: 'tool_1',
+    serverId: 'srv_gen_1',
+    name: 'get_ticket',
+    description: 'Fetch ticket',
+    method: 'GET' as const,
+    pathTemplate: '/tickets/{id}',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+    outputSchema: null,
+    paramsIn: 'query' as const,
+    enabled: true,
+    approvalMode: 'allow' as const,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  };
+
+  function makeMcpToolsListRequest(token: string, runId?: string) {
+    return new Request('http://127.0.0.1/mcp/srv_gen_1', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...(runId ? { 'x-agentport-run-id': runId } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+  }
+
+  test('caches compiled generated tools by (serverId, updatedAt) and invalidates cleanly', async () => {
+    let updatedAt = new Date('2026-06-01T00:00:00.000Z');
+    const getServerSpy = spyOn(repo.servers, 'getServer').mockImplementation(async () => ({
+      id: 'srv_gen_1',
+      name: 'Support API',
+      description: '',
+      kind: 'generated',
+      config: { baseUrl: 'https://api.example.com', mcpToken: 'secret-token' },
+      secretsEncrypted: null,
+      ownerBusinessId: 'emp_1',
+      lastTestedAt: null,
+      lastTestOk: null,
+      lastToolCount: null,
+      lastTestRuntimeEnvironment: null,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      updatedAt,
+    }));
+    const listToolsSpy = spyOn(repo.servers, 'listApiTools').mockResolvedValue([sampleToolRow]);
+    spies.push(getServerSpy, listToolsSpy);
+
+    const ctx = makeRequestContext();
+    const r1 = await serverMcpResponse(makeMcpToolsListRequest('secret-token'), ctx, 'srv_gen_1');
+    expect(r1.status).toBe(200);
+    expect(await r1.text()).toContain('get_ticket');
+    expect(listToolsSpy).toHaveBeenCalledTimes(1);
+    expect(getServerSpy).toHaveBeenCalledTimes(1);
+
+    // Same (serverId, updatedAt) hits LRU cache without re-querying api_tools
+    const r2 = await serverMcpResponse(makeMcpToolsListRequest('secret-token'), ctx, 'srv_gen_1');
+    expect(r2.status).toBe(200);
+    expect(await r2.text()).toContain('get_ticket');
+    expect(listToolsSpy).toHaveBeenCalledTimes(1);
+
+    // Rejects invalid bearer token even when compiled tools are cached
+    await expectReject(serverMcpResponse(makeMcpToolsListRequest('wrong-token'), ctx, 'srv_gen_1'));
+
+    // New updatedAt misses cache and reloads tools
+    updatedAt = new Date('2026-06-01T00:05:00.000Z');
+    const r3 = await serverMcpResponse(makeMcpToolsListRequest('secret-token'), ctx, 'srv_gen_1');
+    expect(r3.status).toBe(200);
+    expect(listToolsSpy).toHaveBeenCalledTimes(2);
+
+    // Explicit invalidation clears cached entry for that serverId
+    invalidateGeneratedToolsCache('srv_gen_1');
+    const r4 = await serverMcpResponse(makeMcpToolsListRequest('secret-token'), ctx, 'srv_gen_1');
+    expect(r4.status).toBe(200);
+    expect(listToolsSpy).toHaveBeenCalledTimes(3);
+  });
+
+  test('authenticates run token per request and isolates run snapshot tool cache', async () => {
+    const runToken = 'ephemeral-run-token';
+    const snapTool: ApiTool = {
+      id: 'tool_snap',
+      serverId: 'srv_gen_1',
+      name: 'snapshot_tool',
+      description: 'Snapshot tool',
+      method: 'GET',
+      pathTemplate: '/snap',
+      inputSchema: { type: 'object', properties: {} },
+      paramsIn: 'query',
+      enabled: true,
+      approvalMode: 'allow',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const serverRow = {
+      id: 'srv_gen_1',
+      name: 'Support API',
+      description: '',
+      kind: 'generated' as const,
+      config: { baseUrl: 'https://api.example.com', mcpToken: 'static-token' },
+      secretsEncrypted: null,
+      ownerBusinessId: 'emp_1',
+      lastTestedAt: null,
+      lastTestOk: null,
+      lastToolCount: null,
+      lastTestRuntimeEnvironment: null,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-06-01T00:00:00.000Z'),
+    };
+    spies.push(
+      spyOn(repo.servers, 'getServer').mockResolvedValue(serverRow),
+      spyOn(repo.runs, 'getRunToken').mockResolvedValue({
+        hash: hashMcpToken(runToken),
+        expiresAt: new Date(Date.now() + 60_000),
+      }),
+      spyOn(repo.runs, 'getRunServerSnapshot').mockResolvedValue({
+        id: serverRow.id,
+        name: serverRow.name,
+        kind: serverRow.kind,
+        config: { baseUrl: 'https://api.example.com' },
+        secretsEncrypted: null,
+        updatedAt: serverRow.updatedAt.toISOString(),
+        tools: [snapTool],
+      }),
+      spyOn(repo.runs, 'getRunAgentId').mockResolvedValue('agt_1'),
+    );
+    const listToolsSpy = spyOn(repo.servers, 'listApiTools').mockResolvedValue([sampleToolRow]);
+    spies.push(listToolsSpy);
+
+    const mockDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [{ status: 'running' }],
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    const ctx = makeRequestContext({ db: mockDb });
+
+    const res = await serverMcpResponse(makeMcpToolsListRequest(runToken, 'run_42'), ctx, 'srv_gen_1');
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('snapshot_tool');
+    expect(listToolsSpy).toHaveBeenCalledTimes(0);
+  });
+
+  test('lazily initializes opencc-js in normalizeFaqQuestion', () => {
+    expect(normalizeFaqQuestion('  繁體中文 測試 https://example.com/a ？ ')).toBe('繁体中文测试');
+  });
+});

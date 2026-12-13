@@ -1,12 +1,35 @@
+import { createRequire } from 'node:module';
+
 import { errorText, type OpenUiToolDescriptor, segmentOpenUi } from '@agentport/shared';
 import { openUiPromptOptions } from '@agentport/shared/openui';
-import * as Lang from '@openuidev/lang-core';
+import type * as Lang from '@openuidev/lang-core';
 import { LRUCache } from 'lru-cache';
 
-import spec from './generated/openui.spec.json' with { type: 'json' };
+type OpenUiSpec = {
+  root: string;
+  schema: Lang.LibraryJSONSchema;
+  components: Lang.LibrarySpec['components'];
+  componentGroups: NonNullable<Lang.LibrarySpec['componentGroups']>;
+};
+
+const requireFromHere = createRequire(import.meta.url);
+let langMod: typeof Lang | undefined;
+let specCache: OpenUiSpec | undefined;
+let parserCache: ReturnType<typeof Lang.createParser> | undefined;
+
+const loadLang = (): typeof Lang => (langMod ??= requireFromHere('@openuidev/lang-core') as typeof Lang);
+const loadSpec = (): OpenUiSpec => (specCache ??= requireFromHere('./generated/openui.spec.json') as OpenUiSpec);
+const loadParser = (): ReturnType<typeof Lang.createParser> => {
+  if (!parserCache) {
+    const spec = loadSpec();
+    parserCache = loadLang().createParser(spec.schema, spec.root);
+  }
+  return parserCache;
+};
+
+export const extractToolResult: typeof Lang.extractToolResult = (...args) => loadLang().extractToolResult(...args);
 
 const promptCache = new LRUCache<string, string>({ max: 32 });
-const parser = Lang.createParser(spec.schema, spec.root);
 const INLINE_PREAMBLE =
   'This section defines how to embed interactive UI using `openui-lang`, a declarative UI language, alongside plain Markdown. Only code wrapped in a ```openui-lang ... ``` fenced block is rendered as UI — never output bare, unfenced openui-lang code. The Examples below show only the inner program body; whenever you output UI, always wrap it in a ```openui-lang fence. Reply in plain Markdown for simple questions or pure explanations. When rendering structured UI, start each fenced block with `root = Card(...)` (or emit only changed/new statements when editing an existing UI). If any general rule below mentions a single-Card full response or complete program output, this section takes precedence in `inlineMode` and `editMode`: keep UI inside ```openui-lang fences and emit incremental patches when editing an existing UI.';
 const TOOL_EXAMPLES = [
@@ -44,7 +67,8 @@ export function openuiSystemPrompt(tools: OpenUiToolDescriptor[] = []): string {
   if (cached !== undefined) return cached;
   const { tools: _ignored, examples, additionalRules, ...options } = openUiPromptOptions();
   const hasTools = tools.length > 0;
-  const prompt = Lang.generateSystemPrompt({
+  const spec = loadSpec();
+  const prompt = loadLang().generateSystemPrompt({
     library: { root: spec.root, components: spec.components, componentGroups: spec.componentGroups },
     promptOptions: {
       ...options,
@@ -67,12 +91,13 @@ export function openuiSystemPrompt(tools: OpenUiToolDescriptor[] = []): string {
 export function declaredOpenUiTools(program: string): ReadonlySet<string> {
   const trimmed = program.trim();
   if (!trimmed) return new Set();
-  const parsed = parser.parse(trimmed);
+  const lang = loadLang();
+  const parsed = loadParser().parse(trimmed);
   const ctx = { getState: (name: string) => parsed.stateDeclarations[name] ?? null, resolveRef: () => null };
   const tools = new Set<string>();
   for (const stmt of [...parsed.queryStatements, ...parsed.mutationStatements]) {
     if (!stmt.toolAST) continue;
-    const val = stmt.toolAST.k === 'Str' ? stmt.toolAST.v : Lang.evaluate(stmt.toolAST, ctx);
+    const val = stmt.toolAST.k === 'Str' ? stmt.toolAST.v : lang.evaluate(stmt.toolAST, ctx);
     if (typeof val === 'string' && val) tools.add(val);
   }
   return tools;
@@ -87,6 +112,8 @@ const fence = (p: string) => `\`\`\`openui-lang\n${p}\n\`\`\``;
 type DiagCode = 'missing-baseline' | 'merge-failed' | 'invalid-program' | 'validation-error';
 
 export function resolveOpenUiResponseDetailed(previous: string, response: string) {
+  const lang = loadLang();
+  const parser = loadParser();
   const baseline = new Map(
     segmentOpenUi(previous)
       .filter((s) => s.kind === 'openui' && s.text.trim() !== '' && isCompleteProgram(parser.parse(s.text)))
@@ -135,7 +162,7 @@ export function resolveOpenUiResponseDetailed(previous: string, response: string
       parts.push(fence(patch));
       continue;
     }
-    const patchStmts = parsedPatch.meta.statementCount ? Lang.split(Lang.tokenize(patch)) : null;
+    const patchStmts = parsedPatch.meta.statementCount ? lang.split(lang.tokenize(patch)) : null;
     const hasExplicitRoot = patchStmts?.some((s) => s.id === 'root') ?? false;
     if (!patchStmts) {
       keepPrev(blockKey, base, `UI segment ${blockKey} contains no valid openui-lang statements`);
@@ -147,7 +174,7 @@ export function resolveOpenUiResponseDetailed(previous: string, response: string
     }
     let merged: string;
     try {
-      merged = Lang.mergeStatements(base, patch, 'root').trim();
+      merged = lang.mergeStatements(base, patch, 'root').trim();
     } catch (error) {
       preserve(blockKey, base, 'merge-failed', errorText(error));
       continue;
@@ -158,9 +185,9 @@ export function resolveOpenUiResponseDetailed(previous: string, response: string
       continue;
     }
     if (hasExplicitRoot) {
-      const mergedIds = new Set(Lang.split(Lang.tokenize(merged)).map((s) => s.id));
+      const mergedIds = new Set(lang.split(lang.tokenize(merged)).map((s) => s.id));
       if (
-        patchStmts.some((s) => s.id !== 'root' && Lang.parseExpression(s.tokens).k !== 'Null' && !mergedIds.has(s.id))
+        patchStmts.some((s) => s.id !== 'root' && lang.parseExpression(s.tokens).k !== 'Null' && !mergedIds.has(s.id))
       ) {
         keepPrev(blockKey, base, `UI segment ${blockKey} declares root with unreachable statements`);
         continue;

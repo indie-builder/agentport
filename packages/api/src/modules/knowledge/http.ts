@@ -9,7 +9,6 @@ import {
 } from '@agentport/core';
 import { repo } from '@agentport/db';
 import type { PermissionId } from '@agentport/shared';
-import { zipSync } from 'fflate';
 import type { Hono } from 'hono';
 import { z } from 'zod';
 
@@ -19,7 +18,7 @@ import { requestBodyLimit } from '../../http/body-limit.js';
 import { actorOf, type HttpEnv, requestContext } from '../../http/context.js';
 import { PAYLOAD_TOO_LARGE_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
-import { isSafeSingleSegment } from '../../lib/package-zip.js';
+import { isSafeSingleSegment, zipEntriesAsync } from '../../lib/package-zip.js';
 import * as M from './common.js';
 import { KNOWLEDGE_UPLOAD_BODY_LIMIT } from './documents.js';
 import { FAQ_MAX_BYTES } from './faq-io.js';
@@ -143,7 +142,7 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
       if ((total += data.length) > BATCH_MAX) fail('PAYLOAD_TOO_LARGE', '所选文档原件合计超过 64MiB 上限');
       entries[uniqueZipName(item.originalFilename, usedLower)] = data;
     }
-    return attachmentResponse(zipSync(entries, { level: 6 }), `${base.slug}-documents.zip`, 'application/zip');
+    return attachmentResponse(await zipEntriesAsync(entries), `${base.slug}-documents.zip`, 'application/zip');
   });
 
   app.post('/api/knowledge/bases/import', perm('knowledge.import'), async (c) => {

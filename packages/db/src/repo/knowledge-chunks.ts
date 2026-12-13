@@ -1,5 +1,6 @@
 import { DOCUMENT_VERSION_STALE_MESSAGE, fail, KNOWLEDGE_DOCUMENT_NOT_FOUND_MESSAGE } from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
+import { KNOWLEDGE_EMBEDDING_DIMENSIONS } from '@agentport/shared';
 import { and, asc, eq, getTableColumns, type SQL, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
@@ -19,6 +20,7 @@ import {
   omit,
   requireDoc,
   stale,
+  syncCurrentVersionChunksTx,
   versions,
 } from './knowledge-versions.js';
 import { containsPattern } from './like.js';
@@ -71,7 +73,7 @@ export const replaceChunks = (db: Database, i: InsertChunksInput & { jobId: stri
     const badJob = p?.type !== 'ingest' || p.publish !== 'draft' || p.documentId !== docId || p.versionId !== verId;
     conflict(badJob || isAborted(), '草稿索引任务已失效或取消');
     await tx.delete(kc).where(eq(kc.versionId, verId));
-    await insertChunks(tx, i);
+    await insertChunks(tx, { ...i, chunks: i.chunks.map((c) => ({ ...c, isCurrentVersion: false })) });
     conflict(isAborted(), '草稿索引任务已取消');
   });
 
@@ -113,7 +115,7 @@ export async function readVersionText(db: Database, verId: string, maxChars: num
 export const listChunks = (db: Database, verId: string, o?: KB.PageOptions) =>
   chunks.page(db, { where: [eq(kc.versionId, verId)], column: kc.ordinal, direction: 'asc', ...KB.pageOpts(o) });
 
-const CHUNK_OMIT = ['baseId', 'folderId', 'searchVector', 'createdAt', 'updatedAt'] as const;
+const CHUNK_OMIT = ['baseId', 'folderId', 'searchVector', 'isCurrentVersion', 'createdAt', 'updatedAt'] as const;
 const CHUNK_SUMMARY_COLS = omit(getTableColumns(kc), [...CHUNK_OMIT, 'searchText', 'embedding'] as const);
 const chunkAsc = C.orderPair(kc.ordinal, kc.id, 'asc');
 
@@ -208,8 +210,9 @@ export async function patchChunkEmbeddings(
       .slice(off, off + 200)
       .map((u) => sql`(${u.id}, ${u.embedding ? `[${u.embedding.join(',')}]` : null})`);
     const vals = sql.join(rows, sql`, `);
+    const dims = sql.raw(String(KNOWLEDGE_EMBEDDING_DIMENSIONS));
     await db.execute(
-      sql`update knowledge_chunks as c set embedding = v.embedding::vector, updated_at = now() from (values ${vals}) as v(id, embedding) where c.id = v.id`,
+      sql`update knowledge_chunks as c set embedding = v.embedding::halfvec(${dims}), updated_at = now() from (values ${vals}) as v(id, embedding) where c.id = v.id`,
     );
   }
 }
@@ -401,6 +404,7 @@ export const editDocumentChunks = (
     }
 
     const document = requireDoc(await docs.update(tx, doc.id, { currentVersionId: ver.id, updatedAt: new Date() }));
+    await syncCurrentVersionChunksTx(tx, doc.id, ver.id);
     const chunk =
       editedOrd === null ? null : await C.getOne(tx, kc, eq(kc.versionId, ver.id), eq(kc.ordinal, editedOrd));
     await KB.markWikiStaleByDocumentsTx(tx, [doc.id]);

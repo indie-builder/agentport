@@ -1,6 +1,6 @@
 import { fail, isAppError } from '@agentport/core';
 import { AGENT_PACKAGE_MAX_ENTRIES, AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES } from '@agentport/shared';
-import { unzipSync, type Zippable, zipSync } from 'fflate';
+import { unzip, type UnzipFileInfo, zip, type Zippable } from 'fflate';
 import type { z } from 'zod';
 
 const MAX_PATH = 512;
@@ -152,7 +152,32 @@ function precheckCentral(d: Buffer, limits: ZipReadLimits = AGENT_LIMITS) {
   return { eocd, meta };
 }
 
-export function encodePackageEntries(files: ReadonlyArray<{ path: string; content: string; executable: boolean }>) {
+const toZeroCopyBuffer = (u8: Uint8Array): Buffer => Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
+
+export function zipEntriesAsync(entries: Zippable, level: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 = 6): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    zip(entries, { level }, (err, data) => {
+      if (err) reject(err);
+      else resolve(toZeroCopyBuffer(data));
+    });
+  });
+}
+
+function unzipEntriesAsync(
+  data: Uint8Array,
+  filter: (file: UnzipFileInfo) => boolean,
+): Promise<Record<string, Uint8Array>> {
+  return new Promise((resolve, reject) => {
+    unzip(data, { filter }, (err, files) => {
+      if (err) reject(err);
+      else resolve(files);
+    });
+  });
+}
+
+export async function encodePackageEntries(
+  files: ReadonlyArray<{ path: string; content: string; executable: boolean }>,
+): Promise<Buffer> {
   const entries: Zippable = {};
   const enc = new TextEncoder();
   for (const f of files) {
@@ -162,17 +187,20 @@ export function encodePackageEntries(files: ReadonlyArray<{ path: string; conten
       { os: UNIX_HOST, attrs: ((f.executable ? 0o100755 : 0o100644) << 16) >>> 0 },
     ];
   }
-  return Buffer.from(zipSync(entries, { level: 6 }));
+  return zipEntriesAsync(entries);
 }
 
-export const encodePackage = (files: Record<string, string>) =>
+export const encodePackage = (files: Record<string, string>): Promise<Buffer> =>
   encodePackageEntries(Object.entries(files).map(([path, content]) => ({ path, content, executable: false })));
 
-export function decodeZipEntries(data: Buffer, limits: ZipReadLimits = AGENT_LIMITS): Map<string, ZipFileEntry> {
+export async function decodeZipEntries(
+  data: Buffer,
+  limits: ZipReadLimits = AGENT_LIMITS,
+): Promise<Map<string, ZipFileEntry>> {
   const { eocd, meta } = precheckCentral(data, limits);
   let raw: Record<string, Uint8Array>;
   try {
-    raw = unzipSync(data.subarray(0, eocd + 22), { filter: (f) => meta.has(f.name) });
+    raw = await unzipEntriesAsync(data.subarray(0, eocd + 22), (f) => meta.has(f.name));
   } catch {
     invalid(ZIP_CORRUPT_MESSAGE);
   }
@@ -184,14 +212,14 @@ export function decodeZipEntries(data: Buffer, limits: ZipReadLimits = AGENT_LIM
     if (bytes.length !== m.oSize) invalid(`ZIP 条目「${name}」实际大小与中央目录不符`, name);
     total += bytes.length;
     assertLimit(total, limits.maxUncompressedBytes, `ZIP 解压后总大小超过 ${limits.maxUncompressedBytes} 字节`);
-    files.set(name, { data: Buffer.from(bytes), executable: m.exec });
+    files.set(name, { data: toZeroCopyBuffer(bytes), executable: m.exec });
   }
   return files;
 }
 
-function decodePackageEntries(data: Buffer) {
+async function decodePackageEntries(data: Buffer) {
   const files = new Map<string, { content: string; executable: boolean }>();
-  for (const [path, e] of decodeZipEntries(data))
+  for (const [path, e] of await decodeZipEntries(data))
     files.set(path, {
       content: decodeUtf8(e.data, `「${path}」不是 UTF-8 文本；包内只支持文本资源`, path),
       executable: e.executable,
@@ -199,10 +227,10 @@ function decodePackageEntries(data: Buffer) {
   return files;
 }
 
-export function packTextZipVerified(
+export async function packTextZipVerified(
   files: ReadonlyArray<{ path: string; content: string; executable: boolean }>,
   opts: { maxBytes: number; overMsg: string; verifyPrefix: string; limits?: ZipReadLimits },
-) {
+): Promise<Buffer> {
   const lim = opts.limits ?? AGENT_LIMITS;
   const entries: Zippable = {};
   const enc = new TextEncoder();
@@ -227,15 +255,15 @@ export function packTextZipVerified(
     if (!isAppError(err)) throw err;
     fail('CONFLICT', `${opts.verifyPrefix}${err.message}`, { cause: err });
   }
-  const body = Buffer.from(zipSync(entries, { level: 6 }));
+  const body = await zipEntriesAsync(entries);
   assertLimit(body.byteLength, opts.maxBytes, opts.overMsg, 'CONFLICT');
   return body;
 }
 
-export function packBinaryZipVerified(
+export async function packBinaryZipVerified(
   entries: Record<string, Uint8Array>,
   opts: { maxBytes: number; limits: ZipReadLimits; label: string; splitHint: string; verifyPrefix: string },
-) {
+): Promise<Buffer> {
   const { limits: lim, label, splitHint } = opts;
   const list = Object.entries(entries);
   assertLimit(list.length, lim.maxEntries, `${label}条目数超过 ${lim.maxEntries} 个，无法导出`, 'CONFLICT');
@@ -264,7 +292,7 @@ export function packBinaryZipVerified(
     );
   }
   const overMsg = `${label}压缩后超过 ${opts.maxBytes} 字节，${splitHint}`;
-  const body = Buffer.from(zipSync(entries, { level: 6 }));
+  const body = await zipEntriesAsync(entries);
   assertLimit(body.byteLength, opts.maxBytes, overMsg, 'CONFLICT');
   if (list.length === 0) fail('CONFLICT', `${opts.verifyPrefix}ZIP 包是空的`);
   return body;
@@ -274,7 +302,7 @@ export async function readZipUpload(req: Request, fallback: string) {
   if (req.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/zip')
     fail('UNSUPPORTED_MEDIA_TYPE', '不支持的 Content-Type，请使用 application/zip');
   try {
-    return decodePackageEntries(Buffer.from(await req.arrayBuffer()));
+    return await decodePackageEntries(Buffer.from(await req.arrayBuffer()));
   } catch (err) {
     if (isAppError(err)) throw err;
     fail('INVALID_INPUT', err instanceof Error ? err.message : fallback);
