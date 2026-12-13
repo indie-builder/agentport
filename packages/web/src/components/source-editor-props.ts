@@ -1,4 +1,4 @@
-type SourceLanguage = 'json' | 'markdown' | 'text';
+export type SourceLanguage = 'json' | 'markdown' | 'text';
 
 export type SourceEditorProps = {
   value: string;
@@ -12,4 +12,5 @@ export type SourceEditorProps = {
   language?: SourceLanguage | undefined;
   className?: string | undefined;
   onBlur?: (() => void) | undefined;
+  onModEnter?: (() => void) | undefined;
 };

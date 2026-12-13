@@ -88,14 +88,15 @@ export function SourceEditorInner({
   readOnly = false,
   language = 'text',
   onBlur,
+  onModEnter,
 }: InnerProps) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const syncing = useRef(false);
-  const handlers = useRef({ onChange, onBlur });
+  const handlers = useRef({ onChange, onBlur, onModEnter });
   useEffect(() => {
-    handlers.current = { onChange, onBlur };
-  }, [onChange, onBlur]);
+    handlers.current = { onChange, onBlur, onModEnter };
+  }, [onChange, onBlur, onModEnter]);
 
   const [c] = useState(() => ({
     ro: new Compartment(),
@@ -127,7 +128,19 @@ export function SourceEditorInner({
           bracketMatching(),
           indentOnInput(),
           search(),
-          keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+          keymap.of([
+            {
+              key: 'Mod-Enter',
+              run: () => {
+                if (!handlers.current.onModEnter) return false;
+                handlers.current.onModEnter();
+                return true;
+              },
+            },
+            ...defaultKeymap,
+            ...historyKeymap,
+            ...searchKeymap,
+          ]),
           phrases,
           EditorView.lineWrapping,
           editorTheme,

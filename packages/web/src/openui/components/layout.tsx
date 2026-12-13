@@ -1,6 +1,6 @@
 import { useIsStreaming, useTriggerAction } from '@openuidev/react-lang';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import type { LucideIcon } from 'lucide-react';
+import { CircleDot, type LucideIcon } from 'lucide-react';
 import * as React from 'react';
 
 import { Markdown } from '../../components/markdown.js';
@@ -19,7 +19,6 @@ import {
   TimelineTitle,
 } from '../../components/ui/timeline.js';
 import { cn } from '../../lib/cn.js';
-import * as OPENUI_ICONS from './icon-registry.js';
 import {
   type AnyRenderer,
   asArray,
@@ -39,13 +38,41 @@ import {
   ValueText,
 } from './shared.js';
 
-const ICON_BY_LOWER = new Map<string, LucideIcon>(Object.entries(OPENUI_ICONS).map(([k, v]) => [k.toLowerCase(), v]));
+let iconByLower: Map<string, LucideIcon> | null = null;
+let iconRegistryPromise: Promise<Map<string, LucideIcon>> | null = null;
+const loadIconRegistry = () => {
+  iconRegistryPromise ??= import('./icon-registry.js').then((mod) => {
+    iconByLower = new Map<string, LucideIcon>(Object.entries(mod).map(([k, v]) => [k.toLowerCase(), v as LucideIcon]));
+    return iconByLower;
+  });
+  return iconRegistryPromise;
+};
 const CATEGORY_FALLBACKS = Object.fromEntries(
   'accessibility:Accessibility,account:User,animals:Cat,arrows:ArrowRight,brands:Box,buildings:Building,charts:ChartLine,communication:MessageSquare,connectivity:Wifi,cursors:MousePointer,design:Palette,development:Code,devices:Smartphone,emoji:FaceSlightlySmiling,files:File,finance:DollarSign,food-beverage:CookingPot,gaming:Gamepad,home:House,layout:LayoutGrid,mail:Mail,math:Calculator,medical:HeartPulse,multimedia:ListMusic,nature:TreePine,navigation:MapPin,notifications:Bell,people:Users,photography:Camera,science:Microscope,seasons:Sun,security:Shield,shapes:Circle,shopping:ShoppingCart,social:Share2,sports:Trophy,sustainability:Leaf,text:Type,time:Clock,tools:Wrench,transportation:Car,travel:Plane,weather:Cloud'
     .split(',')
     .map((p) => p.split(':') as [string, string]),
 );
-const lookupIcon = (n?: string) => (n ? ICON_BY_LOWER.get(n.replace(/[-_\s]+/g, '').toLowerCase()) : undefined);
+const lookupIcon = (map: Map<string, LucideIcon> | null, n?: string) =>
+  map && n ? map.get(n.replace(/[-_\s]+/g, '').toLowerCase()) : undefined;
+
+function OpenUiIcon({ props }: RenderProps<{ name: string; category?: string }>) {
+  const [map, setMap] = React.useState<Map<string, LucideIcon> | null>(() => iconByLower);
+  React.useEffect(() => {
+    if (map) return;
+    let active = true;
+    void loadIconRegistry().then((loaded) => {
+      if (active) setMap(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [map]);
+  const Icon =
+    lookupIcon(map, str(props.name)) ??
+    lookupIcon(map, CATEGORY_FALLBACKS[str(props.category).trim().toLowerCase()]) ??
+    CircleDot;
+  return React.createElement(Icon, { 'aria-hidden': true });
+}
 
 const ICON_BADGE_TONES = {
   neutral: 'bg-chip text-fg',
@@ -509,13 +536,7 @@ export const LAYOUT_RENDERERS: Record<string, AnyRenderer> = {
       {...(props.decorative === undefined ? {} : { decorative: props.decorative })}
     />
   ),
-  Icon: ({ props }: RenderProps<{ name: string; category?: string }>) => {
-    const Icon =
-      lookupIcon(str(props.name)) ??
-      lookupIcon(CATEGORY_FALLBACKS[str(props.category).trim().toLowerCase()]) ??
-      OPENUI_ICONS.CircleDot;
-    return <Icon aria-hidden="true" />;
-  },
+  Icon: OpenUiIcon,
   Text: renderText(false),
   BoldText: renderText(true),
   IconText: ({

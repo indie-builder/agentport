@@ -21,11 +21,13 @@ export function AgentEditorToolbar(p: {
   locked: boolean;
   pending: boolean;
   dirty: boolean;
+  childDirty: boolean;
   guarded: boolean;
   canSave: boolean;
   allowedInvalid: boolean;
   enabledVal: boolean;
   exporting: boolean;
+  trialOpen: boolean;
   dupTriggerRef: RefObject<HTMLButtonElement | null>;
   allow: (id: PermissionId) => boolean;
   onTabChange: (next: Sh.TabId, details?: { cancel: () => void }) => void;
@@ -33,7 +35,8 @@ export function AgentEditorToolbar(p: {
   onFocusAllowedTools: () => void;
   onCancelChanges: () => void;
   onSave: () => void;
-  onOpenOverlay: (overlay: 'trial' | 'publish' | 'history' | 'duplicate' | 'offline') => void;
+  onToggleTrial: () => void;
+  onOpenOverlay: (overlay: 'publish' | 'history' | 'duplicate' | 'offline') => void;
   onPreparePublish: () => void;
   onExportChange: (exporting: boolean) => void;
   onDeleteRequest: () => void;
@@ -107,6 +110,7 @@ export function AgentEditorToolbar(p: {
                 disabled={!p.dirty || p.pending || p.allowedInvalid || !p.canSave}
                 aria-busy={p.pending}
                 aria-describedby={p.allowedInvalid ? 'agent-save-hint' : undefined}
+                title={p.dirty ? '保存草稿 (⌘S)' : '已保存 (⌘S)'}
                 onClick={p.onSave}
               >
                 {p.pending ? (
@@ -120,17 +124,30 @@ export function AgentEditorToolbar(p: {
                 )}
               </Button>
               {p.allow('agents.config.update') && p.allow('agents.use') && (
-                <Button variant="outline" disabled={p.pending} onClick={() => p.onOpenOverlay('trial')}>
+                <Button
+                  variant={p.trialOpen ? 'secondary' : 'outline'}
+                  disabled={p.pending}
+                  aria-pressed={p.trialOpen}
+                  onClick={p.onToggleTrial}
+                >
                   <Play /> 试跑
                 </Button>
               )}
               {p.allow('agents.publish') && (
                 <Button
-                  disabled={p.pending || p.guarded}
-                  title={p.guarded ? '先保存草稿再发布' : undefined}
+                  disabled={p.pending || p.allowedInvalid || p.childDirty || (p.dirty && !p.canSave)}
+                  title={
+                    p.childDirty
+                      ? '先保存当前子面板修改再发布'
+                      : p.dirty && !p.canSave
+                        ? '当前修改缺少保存权限'
+                        : p.dirty
+                          ? '静默保存当前草稿并打开发布确认'
+                          : undefined
+                  }
                   onClick={p.onPreparePublish}
                 >
-                  <Rocket /> 发布
+                  <Rocket /> {p.dirty && p.canSave && !p.childDirty ? '保存并发布' : '发布'}
                 </Button>
               )}
               {p.allow('agents.versions.read') && (

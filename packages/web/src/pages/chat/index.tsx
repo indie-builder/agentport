@@ -44,6 +44,8 @@ import {
 } from './chat-panels.js';
 import { WelcomeState } from './welcome-state.js';
 
+let chatChunksPrefetched = false;
+
 export function ChatPage() {
   const search = useSearch({ from: '/_shell/chat' });
   const navigate = useNavigate();
@@ -51,6 +53,21 @@ export function ChatPage() {
   const conversationId = search.conversation ?? null;
   const detail = Q.useConversation(conversationId);
   const serverAgentId = detail.data?.conversation.agentId ?? null;
+
+  useEffect(() => {
+    if (chatChunksPrefetched) return;
+    const warm = () => {
+      chatChunksPrefetched = true;
+      void import('../../components/markdown.js');
+      void import('../../openui/renderer.js');
+    };
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(warm, { timeout: 1_500 });
+      return () => cancelIdleCallback(id);
+    }
+    const id = setTimeout(warm, 300);
+    return () => clearTimeout(id);
+  }, []);
 
   useEffect(() => {
     if (serverAgentId && serverAgentId !== search.agent)

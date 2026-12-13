@@ -1,6 +1,6 @@
-import { knowledgeTargetSchema } from '@agentport/shared';
-import { Filter, Search } from 'lucide-react';
-import { useId, useState } from 'react';
+import { type KnowledgeBase, knowledgeTargetSchema } from '@agentport/shared';
+import { Filter, Save, Search } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { z } from 'zod';
 
@@ -12,6 +12,8 @@ import {
 } from '../../lib/api.js';
 import { downloadJson } from '../../lib/browser-files.js';
 import * as Q from '../../lib/queries.js';
+import { readStorage, writeStorage } from '../../lib/storage.js';
+import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
 import { SwitchField, TextareaField } from '../form-dialog.js';
 import { PageNote } from '../page.js';
@@ -348,14 +350,62 @@ export function KnowledgeSearchResults({
   );
 }
 
+const KB_SEARCH_DEFAULTS_PREFIX = 'agentport:kb-search-defaults:';
+const TUNED_KEYS = [
+  'kinds',
+  'rerank',
+  'minVectorScore',
+  'onlyRecommended',
+  'faqPriority',
+  'faqDirectAnswerThreshold',
+] as const;
+
+type KnowledgeSearchDefaults = Pick<KnowledgeSearchState, (typeof TUNED_KEYS)[number]>;
+
+function readSavedSearchDefaults(baseId: string): KnowledgeSearchDefaults | null {
+  const raw = readStorage(`${KB_SEARCH_DEFAULTS_PREFIX}${baseId}`);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const out: KnowledgeSearchDefaults = {};
+    if (Array.isArray(parsed.kinds)) {
+      const valid = parsed.kinds.filter((k): k is KnowledgeContentKind =>
+        ALL_KINDS.includes(k as KnowledgeContentKind),
+      );
+      if (valid.length > 0 && valid.length < ALL_KINDS.length) out.kinds = valid;
+    }
+    if (typeof parsed.rerank === 'boolean') out.rerank = parsed.rerank;
+    if (typeof parsed.minVectorScore === 'number' && parsed.minVectorScore >= -1 && parsed.minVectorScore <= 1) {
+      out.minVectorScore = parsed.minVectorScore;
+    }
+    if (typeof parsed.onlyRecommended === 'boolean') out.onlyRecommended = parsed.onlyRecommended;
+    if (typeof parsed.faqPriority === 'boolean') out.faqPriority = parsed.faqPriority;
+    if (
+      typeof parsed.faqDirectAnswerThreshold === 'number' &&
+      parsed.faqDirectAnswerThreshold >= -1 &&
+      parsed.faqDirectAnswerThreshold <= 1
+    ) {
+      out.faqDirectAnswerThreshold = parsed.faqDirectAnswerThreshold;
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 export function SearchTab({
   baseId,
+  base,
   canExecute,
+  canUpdate = false,
   state,
   onChange,
 }: {
   baseId: string;
+  base?: KnowledgeBase | undefined;
   canExecute: boolean;
+  canUpdate?: boolean;
   state: KnowledgeSearchState;
   onChange: (patch: Partial<KnowledgeSearchState>, replace?: boolean) => void;
 }) {
@@ -366,9 +416,54 @@ export function SearchTab({
     setPrevQ(q);
     setDraft(q);
   }
+  const updateBase = Q.useUpdateKnowledgeBase();
+  const hydratedRef = useRef<string | null>(null);
   const [folders, tags] = [Q.useKnowledgeFolders(baseId), Q.useKnowledgeTags(baseId)];
   const terms = state.q ?? '';
   const result = Q.useKnowledgeSearch(baseId, { ...defined(state), q: terms });
+
+  useEffect(() => {
+    if (hydratedRef.current === baseId) return;
+    hydratedRef.current = baseId;
+    const hasExplicitTuning = TUNED_KEYS.some((k) => state[k] !== undefined);
+    if (hasExplicitTuning) return;
+    const saved = readSavedSearchDefaults(baseId);
+    if (saved) onChange(saved, true);
+  }, [baseId, onChange, state]);
+
+  const applyAsDefaults = async () => {
+    const preset: KnowledgeSearchDefaults = {
+      ...(state.kinds ? { kinds: state.kinds } : {}),
+      ...(state.rerank === false ? { rerank: false } : {}),
+      ...(state.minVectorScore !== undefined ? { minVectorScore: state.minVectorScore } : {}),
+      ...(state.onlyRecommended ? { onlyRecommended: true } : {}),
+      ...(state.faqPriority ? { faqPriority: true } : {}),
+      ...(state.faqDirectAnswerThreshold !== undefined
+        ? { faqDirectAnswerThreshold: state.faqDirectAnswerThreshold }
+        : {}),
+    };
+    const nextVectorScore = state.minVectorScore ?? 0.3;
+    try {
+      if (base && canUpdate) {
+        await updateBase.mutateAsync({
+          baseId,
+          patch: {
+            settings: {
+              ...base.settings,
+              imageProcessing: {
+                ...base.settings.imageProcessing,
+                imageVectorMinScore: nextVectorScore,
+              },
+            },
+          },
+        });
+      }
+      writeStorage(`${KB_SEARCH_DEFAULTS_PREFIX}${baseId}`, JSON.stringify(preset));
+      toastSuccess('已应用为本库默认检索配置');
+    } catch (err) {
+      toastError(err);
+    }
+  };
 
   if (!canExecute)
     return (
@@ -443,6 +538,20 @@ export function SearchTab({
           />{' '}
           诊断
         </span>
+        {canUpdate && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="ml-auto"
+            disabled={updateBase.isPending}
+            aria-busy={updateBase.isPending}
+            onClick={() => void applyAsDefaults()}
+          >
+            <Save data-icon="inline-start" aria-hidden="true" />
+            {updateBase.isPending ? '应用中…' : '应用为本库默认检索配置'}
+          </Button>
+        )}
       </div>
       {terms === '' ? (
         <St.EmptyState

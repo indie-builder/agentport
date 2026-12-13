@@ -17,6 +17,7 @@ import { Button, buttonVariants } from '../../components/ui/button.js';
 import * as Fd from '../../components/ui/field.js';
 import { FileInput, FileInputTrigger, relativePath } from '../../components/ui/file-input.js';
 import { defined } from '../../components/ui/part-class.js';
+import * as Tb from '../../components/ui/tabs.js';
 import { Textarea } from '../../components/ui/textarea.js';
 import { can } from '../../lib/access.js';
 import type { DataDomain, DataDomainVersion } from '../../lib/api.js';
@@ -35,6 +36,7 @@ import {
   QueryLogsSection,
 } from './data-domain-sections.js';
 import { AsyncGate, byteLen, mono, muted, onlineBadge } from './data-domain-shared.js';
+import { DATA_DOMAIN_TABS, type DataDomainTab, resolveDataDomainTab } from './data-domain-tabs.js';
 import { SemanticFilesWorkbench, SqlPlaygroundCard } from './data-domain-workbench.js';
 
 const BUILD_ACCEPT = '.json,.yaml,.yml,.txt,.md,.csv,.toml,.sql';
@@ -216,226 +218,262 @@ function DataDomainDetailInner({ dataDomainId }: { dataDomainId: string }) {
     col('actions', '操作', verActCell, { width: '56px', locked: true, align: 'end' }),
   ];
 
+  const activeTab = resolveDataDomainTab(search);
+
   return (
     <Page>
-      <PageTopbar>
-        <PageHeader
-          title={current.name}
-          eyebrow={onlineBadge(current.onlineVersionId)}
-          description={`${current.slug} · ${current.datasource}`}
-          leading={<BackLink to={backTo} label={search.backTo ? '返回来源' : '返回数据域列表'} />}
-          actions={
-            canBuild || canUpdate || canDelete ? (
-              <>
-                {canBuild && (
-                  <Button
-                    variant="outline"
-                    disabled={interacting || testSaved.isPending}
-                    aria-busy={testSaved.isPending}
-                    onClick={() =>
-                      testSaved.mutate(undefined, {
-                        onSuccess: (r) => {
-                          setTestSavedRes(r);
-                          if (r.ok) toastSuccess('连接成功');
-                          else toastError(new Error(r.error ?? '连接失败'));
-                        },
-                        onError: (err) => {
-                          setTestSavedRes({ ok: false, error: errorMessage(err) });
-                          toastError(err);
-                        },
-                      })
-                    }
-                  >
-                    <L.Plug data-icon="inline-start" aria-hidden="true" />
-                    {testSaved.isPending ? '测试中…' : '测试连接'}
-                  </Button>
-                )}
-                {canUpdate && (
-                  <Button ref={editRef} disabled={interacting} onClick={() => setEditing(true)}>
-                    <L.Pencil data-icon="inline-start" aria-hidden="true" /> 编辑
-                  </Button>
-                )}
-                {canDelete && (
-                  <RowActionTrigger menu={headerMenu} row={current} label="更多操作" onTrigger={delFocus.capture} />
-                )}
-              </>
-            ) : undefined
+      <Tb.Tabs
+        value={activeTab}
+        onValueChange={(next, d) => {
+          d.cancel();
+          if (
+            next !== activeTab &&
+            (next === 'modeling' || next === 'sql' || next === 'approvals' || next === 'versions')
+          ) {
+            patchSearch({ tab: next as DataDomainTab });
           }
-        />
-      </PageTopbar>
-      <PageBody>
-        {domain.isError && <ErrorState error={domain.error} onRetry={() => void domain.refetch()} />}
-        <PageSection title="配置" divided={false}>
-          <RecordRows
-            rows={[
-              { label: '标识', value: current.slug, mono: true },
-              { label: '数据源', value: current.datasource, mono: true },
-              { label: '查询审批', value: current.queryApprovalMode === 'all' ? '每次查询需审批' : '关闭' },
-              {
-                label: '连接器',
-                value: (
-                  <span className="inline-flex flex-wrap items-center justify-end gap-2">
-                    {mono(connectorName, 'text-fg')}
-                    {canServers && (
-                      <Link
-                        to="/servers"
-                        search={{ q: connectorName, kind: 'data_domain' }}
-                        className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                      >
-                        去连接器查看
-                      </Link>
-                    )}
-                  </span>
-                ),
-              },
-              ...(current.description ? [{ label: '描述', value: current.description }] : []),
-            ]}
+        }}
+        className="flex min-h-0 flex-1 flex-col gap-4"
+      >
+        <PageTopbar>
+          <PageHeader
+            title={current.name}
+            eyebrow={onlineBadge(current.onlineVersionId)}
+            description={`${current.slug} · ${current.datasource}`}
+            leading={<BackLink to={backTo} label={search.backTo ? '返回来源' : '返回数据域列表'} />}
+            actions={
+              canBuild || canUpdate || canDelete ? (
+                <>
+                  {canBuild && (
+                    <Button
+                      variant="outline"
+                      disabled={interacting || testSaved.isPending}
+                      aria-busy={testSaved.isPending}
+                      onClick={() =>
+                        testSaved.mutate(undefined, {
+                          onSuccess: (r) => {
+                            setTestSavedRes(r);
+                            if (r.ok) toastSuccess('连接成功');
+                            else toastError(new Error(r.error ?? '连接失败'));
+                          },
+                          onError: (err) => {
+                            setTestSavedRes({ ok: false, error: errorMessage(err) });
+                            toastError(err);
+                          },
+                        })
+                      }
+                    >
+                      <L.Plug data-icon="inline-start" aria-hidden="true" />
+                      {testSaved.isPending ? '测试中…' : '测试连接'}
+                    </Button>
+                  )}
+                  {canUpdate && (
+                    <Button ref={editRef} disabled={interacting} onClick={() => setEditing(true)}>
+                      <L.Pencil data-icon="inline-start" aria-hidden="true" /> 编辑
+                    </Button>
+                  )}
+                  {canDelete && (
+                    <RowActionTrigger menu={headerMenu} row={current} label="更多操作" onTrigger={delFocus.capture} />
+                  )}
+                </>
+              ) : undefined
+            }
           />
+          <Tb.TabsList variant="line" aria-label="数据域工作区">
+            {DATA_DOMAIN_TABS.map((t) => (
+              <Tb.TabsTrigger key={t.id} value={t.id}>
+                {t.label}
+              </Tb.TabsTrigger>
+            ))}
+          </Tb.TabsList>
+        </PageTopbar>
+        <PageBody>
+          {domain.isError && <ErrorState error={domain.error} onRetry={() => void domain.refetch()} />}
           {testSavedRes && (
             <p role="status" className={testSavedRes.ok ? 'text-sm text-success' : 'text-sm text-danger'}>
               {testSavedRes.ok ? '连接成功' : `连接失败：${testSavedRes.error ?? '未知错误'}`}
             </p>
           )}
-          <p className="text-sm text-muted-foreground">
-            在「专家编辑 → 能力 → 数据域」中选择「{current.name}」，专家即可通过该数据域查询。
-          </p>
-        </PageSection>
 
-        <SemanticFilesWorkbench
-          domainId={current.id}
-          domainSlug={current.slug}
-          versions={shownVersions}
-          onlineVersionId={current.onlineVersionId}
-          selectedVersionId={activeWorkbenchVersionId}
-          onSelectVersion={setWorkbenchVersionId}
-          canBuild={canBuild}
-        />
-        <SqlPlaygroundCard
-          domainId={current.id}
-          readyVersions={readyVersions}
-          onlineVersionId={current.onlineVersionId}
-          canBuild={canBuild}
-          canUpdate={canUpdate}
-        />
-        <IdentitiesSection id={current.id} canUpdate={canUpdate} />
-        <ApprovalsSection id={current.id} canUpdate={canUpdate} search={search} patch={patchSearch} />
-        <QueryLogsSection id={current.id} search={search} patch={patchSearch} />
+          <Tb.TabsContent value="modeling" className="flex min-w-0 flex-col gap-6">
+            <SemanticFilesWorkbench
+              domainId={current.id}
+              domainSlug={current.slug}
+              versions={shownVersions}
+              onlineVersionId={current.onlineVersionId}
+              selectedVersionId={activeWorkbenchVersionId}
+              onSelectVersion={setWorkbenchVersionId}
+              canBuild={canBuild}
+            />
+            <EnrichmentSection id={current.id} readyVersions={readyVersions} canBuild={canBuild} />
+          </Tb.TabsContent>
 
-        <PageSection title="版本">
-          <AsyncGate
-            q={versions}
-            count={shownVersions.length}
-            empty={{
-              variant: 'stage',
-              icon: <L.Upload aria-hidden="true" />,
-              title: '发布首个构建版本',
-              description: '在下方导入 Wren 项目文件或从数据库生成 MDL 草稿以创建版本。',
-            }}
-          >
-            {() => (
-              <DataTable
-                rows={shownVersions}
-                columns={versionCols}
-                rowKey={(v) => v.id}
-                label="构建版本列表"
-                hideRowCount
+          <Tb.TabsContent value="sql" className="flex min-w-0 flex-col gap-6">
+            <SqlPlaygroundCard
+              domainId={current.id}
+              readyVersions={readyVersions}
+              onlineVersionId={current.onlineVersionId}
+              canBuild={canBuild}
+              canUpdate={canUpdate}
+            />
+          </Tb.TabsContent>
+
+          <Tb.TabsContent value="approvals" className="flex min-w-0 flex-col gap-6">
+            <ApprovalsSection id={current.id} canUpdate={canUpdate} search={search} patch={patchSearch} />
+            <QueryLogsSection id={current.id} search={search} patch={patchSearch} />
+          </Tb.TabsContent>
+
+          <Tb.TabsContent value="versions" className="flex min-w-0 flex-col gap-6">
+            <PageSection title="配置" divided={false}>
+              <RecordRows
+                rows={[
+                  { label: '标识', value: current.slug, mono: true },
+                  { label: '数据源', value: current.datasource, mono: true },
+                  { label: '查询审批', value: current.queryApprovalMode === 'all' ? '每次查询需审批' : '关闭' },
+                  {
+                    label: '连接器',
+                    value: (
+                      <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                        {mono(connectorName, 'text-fg')}
+                        {canServers && (
+                          <Link
+                            to="/servers"
+                            search={{ q: connectorName, kind: 'data_domain' }}
+                            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                          >
+                            去连接器查看
+                          </Link>
+                        )}
+                      </span>
+                    ),
+                  },
+                  ...(current.description ? [{ label: '描述', value: current.description }] : []),
+                ]}
               />
-            )}
-          </AsyncGate>
-        </PageSection>
+              <p className="text-sm text-muted-foreground">
+                在「专家编辑 → 能力 → 数据域」中选择「{current.name}」，专家即可通过该数据域查询。
+              </p>
+            </PageSection>
 
-        {canBuild && (
-          <PageSection title="导入 Wren 项目文件并构建">
-            <Fd.Field data-disabled={interacting} data-invalid={Boolean(importError)}>
-              <div className="flex flex-wrap items-center gap-2">
-                {(['files', 'directory'] as const).map((kind) => (
-                  <FileInput
-                    key={kind}
-                    {...(kind === 'files' ? { multiple: true, accept: BUILD_ACCEPT } : { directory: true })}
-                    disabled={interacting}
-                    className="contents"
-                    onValueChange={(fs, d) => {
-                      d.cancel();
-                      void addFiles(fs);
-                    }}
-                  >
-                    <FileInputTrigger id={`${current.id}-project-${kind}`} variant="outline">
-                      {kind === 'files' ? (
-                        <>
-                          <L.Upload data-icon="inline-start" aria-hidden="true" /> 选择文件
-                        </>
-                      ) : (
-                        '选择文件夹'
-                      )}
-                    </FileInputTrigger>
-                  </FileInput>
-                ))}
-                <Button
-                  type="button"
-                  disabled={interacting || Object.keys(projectFiles).length === 0 || Boolean(importError)}
-                  aria-busy={createVersion.isPending}
-                  onClick={() => void submitBuild()}
-                >
-                  {createVersion.isPending ? '提交中…' : '构建新版本'}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={interacting}
-                  aria-busy={generateMdl.isPending}
-                  onClick={() =>
-                    generateMdl.mutate(current.id, {
-                      onSuccess: () => toastSuccess('已提交结构反射，正在生成草稿版本'),
-                      onError: toastError,
-                    })
-                  }
-                >
-                  <L.Database data-icon="inline-start" aria-hidden="true" />{' '}
-                  {generateMdl.isPending ? '提交中…' : '从数据库生成 MDL 草稿'}
-                </Button>
-              </div>
-              <Fd.FieldDescription>
-                多选文件或选择整个项目文件夹；目录层级会保留。单个文件不超过 {formatBytes(FILE_MAX)}，合计不超过{' '}
-                {formatBytes(TOTAL_MAX)}，提交后由构建队列处理。
-              </Fd.FieldDescription>
-            </Fd.Field>
-            {Object.keys(projectFiles).length > 0 && (
-              <ul aria-label="待构建文件" className="border-t">
-                {Object.entries(projectFiles).map(([name, content]) => (
-                  <li key={name} className="flex items-center gap-3 border-b py-1.5 text-sm last:border-b-0">
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs" title={name}>
-                      {name}
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">{formatBytes(byteLen(content))}</span>
+            <PageSection title="版本">
+              <AsyncGate
+                q={versions}
+                count={shownVersions.length}
+                empty={{
+                  variant: 'stage',
+                  icon: <L.Upload aria-hidden="true" />,
+                  title: '发布首个构建版本',
+                  description: '在下方导入 Wren 项目文件或从数据库生成 MDL 草稿以创建版本。',
+                }}
+              >
+                {() => (
+                  <DataTable
+                    rows={shownVersions}
+                    columns={versionCols}
+                    rowKey={(v) => v.id}
+                    label="构建版本列表"
+                    hideRowCount
+                  />
+                )}
+              </AsyncGate>
+            </PageSection>
+
+            {canBuild && (
+              <PageSection title="导入 Wren 项目文件并构建">
+                <Fd.Field data-disabled={interacting} data-invalid={Boolean(importError)}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(['files', 'directory'] as const).map((kind) => (
+                      <FileInput
+                        key={kind}
+                        {...(kind === 'files' ? { multiple: true, accept: BUILD_ACCEPT } : { directory: true })}
+                        disabled={interacting}
+                        className="contents"
+                        onValueChange={(fs, d) => {
+                          d.cancel();
+                          void addFiles(fs);
+                        }}
+                      >
+                        <FileInputTrigger id={`${current.id}-project-${kind}`} variant="outline">
+                          {kind === 'files' ? (
+                            <>
+                              <L.Upload data-icon="inline-start" aria-hidden="true" /> 选择文件
+                            </>
+                          ) : (
+                            '选择文件夹'
+                          )}
+                        </FileInputTrigger>
+                      </FileInput>
+                    ))}
                     <Button
                       type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`移除 ${name}`}
-                      disabled={interacting}
-                      onClick={() => {
-                        setImportError(null);
-                        setProjectFiles((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => k !== name)));
-                      }}
+                      disabled={interacting || Object.keys(projectFiles).length === 0 || Boolean(importError)}
+                      aria-busy={createVersion.isPending}
+                      onClick={() => void submitBuild()}
                     >
-                      <L.X aria-hidden="true" />
+                      {createVersion.isPending ? '提交中…' : '构建新版本'}
                     </Button>
-                  </li>
-                ))}
-              </ul>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={interacting}
+                      aria-busy={generateMdl.isPending}
+                      onClick={() =>
+                        generateMdl.mutate(current.id, {
+                          onSuccess: () => toastSuccess('已提交结构反射，正在生成草稿版本'),
+                          onError: toastError,
+                        })
+                      }
+                    >
+                      <L.Database data-icon="inline-start" aria-hidden="true" />{' '}
+                      {generateMdl.isPending ? '提交中…' : '从数据库生成 MDL 草稿'}
+                    </Button>
+                  </div>
+                  <Fd.FieldDescription>
+                    多选文件或选择整个项目文件夹；目录层级会保留。单个文件不超过 {formatBytes(FILE_MAX)}，合计不超过{' '}
+                    {formatBytes(TOTAL_MAX)}，提交后由构建队列处理。
+                  </Fd.FieldDescription>
+                </Fd.Field>
+                {Object.keys(projectFiles).length > 0 && (
+                  <ul aria-label="待构建文件" className="border-t">
+                    {Object.entries(projectFiles).map(([name, content]) => (
+                      <li key={name} className="flex items-center gap-3 border-b py-1.5 text-sm last:border-b-0">
+                        <span className="min-w-0 flex-1 truncate font-mono text-xs" title={name}>
+                          {name}
+                        </span>
+                        <span className="shrink-0 text-xs text-muted-foreground">{formatBytes(byteLen(content))}</span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`移除 ${name}`}
+                          disabled={interacting}
+                          onClick={() => {
+                            setImportError(null);
+                            setProjectFiles((prev) =>
+                              Object.fromEntries(Object.entries(prev).filter(([k]) => k !== name)),
+                            );
+                          }}
+                        >
+                          <L.X aria-hidden="true" />
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {skippedCount > 0 && (
+                  <p role="status" className="text-xs text-muted-foreground">
+                    已跳过 {skippedCount} 个忽略目录（.git / .wren / target / node_modules /
+                    __pycache__）或不支持格式的文件。
+                  </p>
+                )}
+                <Fd.FieldError>{importError}</Fd.FieldError>
+              </PageSection>
             )}
-            {skippedCount > 0 && (
-              <p role="status" className="text-xs text-muted-foreground">
-                已跳过 {skippedCount} 个忽略目录（.git / .wren / target / node_modules /
-                __pycache__）或不支持格式的文件。
-              </p>
-            )}
-            <Fd.FieldError>{importError}</Fd.FieldError>
-          </PageSection>
-        )}
 
-        <EnrichmentSection id={current.id} readyVersions={readyVersions} canBuild={canBuild} />
-      </PageBody>
+            <IdentitiesSection id={current.id} canUpdate={canUpdate} />
+          </Tb.TabsContent>
+        </PageBody>
+      </Tb.Tabs>
 
       <RowActionsMenu
         menu={headerMenu}

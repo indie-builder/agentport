@@ -255,6 +255,7 @@ export const runtimeEnvironmentDetailSearchSchema = searchObj({
 });
 export const dataDomainsSearchSchema = qView;
 export const dataDomainDetailSearchSchema = searchObj({
+  tab: e('modeling', 'sql', 'approvals', 'versions'),
   version: ne,
   approvalStatus: e('all', 'pending', 'approved', 'rejected'),
   queryStatus: en(E.DATA_DOMAIN_QUERY_LOG_STATUSES),

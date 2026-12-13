@@ -26,6 +26,7 @@ import {
   permissionCatalogQuery,
   roleMatrixQuery,
   schedulesInfiniteQuery,
+  searchQuery,
   securityApprovalsInfiniteQuery,
   securityEventsInfiniteQuery,
   securityPoliciesQuery,
@@ -34,20 +35,21 @@ import {
 } from './preload.js';
 import { ME_QUERY_KEY, meQuery } from './session.js';
 
-export { accountQuery, healthLiveQuery, healthMetricsQuery, healthReadyQuery, permissionCatalogQuery, roleMatrixQuery };
+export {
+  accountQuery,
+  healthLiveQuery,
+  healthMetricsQuery,
+  healthReadyQuery,
+  permissionCatalogQuery,
+  roleMatrixQuery,
+  searchQuery,
+};
 
 // --- Audit, Search & Overview ---
 export const OVERVIEW_QUERY_KEY = F.OVERVIEW_QUERY_KEY;
 const S15 = { staleTime: 15_000 } as const;
 const S10 = { staleTime: 10_000 } as const;
 export const useAudit = (q: Omit<AuditQuery, 'before' | 'cursor' | 'limit'>) => useInfiniteQuery(auditInfiniteQuery(q));
-export const searchQuery = (q: string, limit: number) => {
-  const n = q.trim().slice(0, 128);
-  return F.qO(['search', n, limit], ({ signal }) => rpc.search.search({ query: { q: n, limit } }, F.sig(signal)), {
-    enabled: n.length > 0,
-    ...S15,
-  });
-};
 export const useAttention = (enabled = true) => useQuery({ ...attentionQuery, enabled, refetchInterval: 15_000 });
 export const useOverview = (enabled = true) => useQuery({ ...overviewQuery, enabled });
 export const useOverviewTimeseries = (days = 7, enabled = true) =>

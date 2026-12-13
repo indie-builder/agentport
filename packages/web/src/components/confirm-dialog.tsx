@@ -20,6 +20,7 @@ export function ConfirmDialog({
   onError,
   onCancel,
   finalFocus,
+  contentClassName,
 }: {
   open: boolean;
   onClose: () => void;
@@ -33,6 +34,7 @@ export function ConfirmDialog({
   onError?: (error: unknown) => void;
   onCancel?: () => void;
   finalFocus?: ComponentProps<typeof AD.AlertDialogContent>['finalFocus'];
+  contentClassName?: string;
 }) {
   const dialog = useDialogClose(onClose, open);
   const [pending, setPending] = useState(false);
@@ -74,7 +76,10 @@ export function ConfirmDialog({
       <AD.AlertDialogContent
         padding="none"
         gap="none"
-        className="flex max-h-[80dvh] w-[calc(100%-2rem)] max-w-md flex-col overflow-hidden sm:max-w-md"
+        className={cn(
+          'flex max-h-[80dvh] w-[calc(100%-2rem)] max-w-md flex-col overflow-hidden sm:max-w-md',
+          contentClassName,
+        )}
         {...(finalFocus === undefined ? {} : { finalFocus })}
       >
         <AD.AlertDialogHeader bordered padding="md" className="shrink-0">

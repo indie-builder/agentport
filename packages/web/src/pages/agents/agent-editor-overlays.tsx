@@ -3,15 +3,46 @@ import type { ReactNode, RefObject } from 'react';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { DetailInspector } from '../../components/detail-inspector.js';
+import { LineDiff } from '../../components/line-diff.js';
+import { LoadingState } from '../../components/states.js';
 import { Field, FieldError, FieldLabel } from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
 import { defined } from '../../components/ui/part-class.js';
 import { errorMessage } from '../../lib/api.js';
 import type { useFormBlocker } from '../../lib/form.js';
-import { DuplicateAgentDialog, TrialAgentDialog } from './create-agent-dialog.js';
+import { useAgentVersion } from '../../lib/queries.js';
+import { formatAgentDiffSnapshot } from './agent-templates.js';
+import { DuplicateAgentDialog } from './create-agent-dialog.js';
 import { VersionHistory } from './version-history.js';
 
-export type EditorOverlay = null | 'reload' | 'cancel' | 'history' | 'duplicate' | 'publish' | 'offline' | 'trial';
+export type EditorOverlay = null | 'reload' | 'cancel' | 'history' | 'duplicate' | 'publish' | 'offline';
+
+function PublishDraftDiff({ agent, canReadVersions }: { agent: Agent; canReadVersions: boolean }) {
+  const version = agent.publishedVersion ?? 0;
+  const online = useAgentVersion(agent.id, version, canReadVersions && version > 0);
+  if (agent.publishedVersion === null) {
+    return (
+      <p className="rounded-item border border-line bg-sunken px-3 py-2 text-xs text-muted-foreground">
+        首次发布：将直接创建线上 v1 版本。
+      </p>
+    );
+  }
+  if (!canReadVersions) return null;
+  if (online.isPending) return <LoadingState rows={2} />;
+  if (online.isError || !online.data) return null;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs font-medium text-muted-foreground">
+        变更对比（线上 v{agent.publishedVersion} → 当前草稿）
+      </span>
+      <LineDiff
+        before={formatAgentDiffSnapshot(online.data.snapshot)}
+        after={formatAgentDiffSnapshot(agent)}
+        emptyLabel="与当前线上版本一致（无文本配置差异）"
+      />
+    </div>
+  );
+}
 
 type ConfirmSpec = {
   title: string;
@@ -19,6 +50,7 @@ type ConfirmSpec = {
   label: string;
   tone?: 'default' | 'danger';
   disabled: boolean;
+  contentClassName?: string;
   onClose: () => void;
   onConfirm: () => Promise<void>;
   onError?: (e: unknown) => void;
@@ -108,19 +140,23 @@ export function AgentEditorOverlays(p: {
                 label: '发布',
                 tone: 'default',
                 disabled: p.publishPending,
+                contentClassName: 'max-w-2xl sm:max-w-2xl',
                 onClose: () => p.onCloseOverlay(p.publishPending),
                 extra: (
-                  <Field className="gap-1.5" data-disabled={pending || p.publishPending}>
-                    <FieldLabel htmlFor="agent-publish-note">发布说明（可选）</FieldLabel>
-                    <Input
-                      id="agent-publish-note"
-                      disabled={pending || p.publishPending}
-                      value={p.publishNote}
-                      maxLength={200}
-                      onChange={(e) => p.onPublishNoteChange(e.target.value)}
-                      placeholder="例如：调整系统提示词、绑定新技能"
-                    />
-                  </Field>
+                  <div className="flex flex-col gap-3">
+                    <PublishDraftDiff agent={full} canReadVersions={p.allow('agents.versions.read')} />
+                    <Field className="gap-1.5" data-disabled={pending || p.publishPending}>
+                      <FieldLabel htmlFor="agent-publish-note">发布说明（可选）</FieldLabel>
+                      <Input
+                        id="agent-publish-note"
+                        disabled={pending || p.publishPending}
+                        value={p.publishNote}
+                        maxLength={200}
+                        onChange={(e) => p.onPublishNoteChange(e.target.value)}
+                        placeholder="例如：调整系统提示词、绑定新技能"
+                      />
+                    </Field>
+                  </div>
                 ),
                 onConfirm: p.onConfirmPublish,
               }
@@ -147,6 +183,7 @@ export function AgentEditorOverlays(p: {
           confirmLabel: confirmSpec?.label,
           tone: confirmSpec?.tone,
           confirmDisabled: confirmSpec?.disabled,
+          contentClassName: confirmSpec?.contentClassName,
           onError: confirmSpec?.onError,
         })}
         onConfirm={async () => {
@@ -155,9 +192,6 @@ export function AgentEditorOverlays(p: {
       >
         {confirmSpec?.extra}
       </ConfirmDialog>
-      {full && overlay === 'trial' && (
-        <TrialAgentDialog agentId={full.id} disabled={pending} onClose={p.onClearOverlay} />
-      )}
       {full && (
         <DetailInspector
           item={overlay === 'history' ? full : null}

@@ -1,10 +1,32 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { createRootRouteWithContext, Outlet } from '@tanstack/react-router';
+import { createRootRouteWithContext, type ErrorComponentProps, Outlet } from '@tanstack/react-router';
+import { lazy, Suspense } from 'react';
 
-import { RootErrorFallback, RootNotFoundFallback } from '../components/route-fallbacks.js';
+const LazyRootErrorFallback = lazy(() =>
+  import('../components/route-fallbacks.js').then((m) => ({ default: m.RootErrorFallback })),
+);
+const LazyRootNotFoundFallback = lazy(() =>
+  import('../components/route-fallbacks.js').then((m) => ({ default: m.RootNotFoundFallback })),
+);
+
+function RootErrorBoundary(props: ErrorComponentProps) {
+  return (
+    <Suspense fallback={null}>
+      <LazyRootErrorFallback {...props} />
+    </Suspense>
+  );
+}
+
+function RootNotFoundBoundary() {
+  return (
+    <Suspense fallback={null}>
+      <LazyRootNotFoundFallback />
+    </Suspense>
+  );
+}
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: Outlet,
-  errorComponent: RootErrorFallback,
-  notFoundComponent: RootNotFoundFallback,
+  errorComponent: RootErrorBoundary,
+  notFoundComponent: RootNotFoundBoundary,
 });

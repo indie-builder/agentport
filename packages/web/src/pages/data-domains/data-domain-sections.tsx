@@ -31,8 +31,10 @@ import { useZodForm } from '../../lib/use-zod-form.js';
 import { ApprovalDecisionDialog, IdentityDialog } from './data-domain-dialogs.js';
 import { ProposalDiffInspector } from './data-domain-enrichment-diff.js';
 import { AsyncGate, mono, muted, PRE_CLS, SmBtn } from './data-domain-shared.js';
+import type { DataDomainTab } from './data-domain-tabs.js';
 
 export type DetailSearch = {
+  tab?: DataDomainTab | undefined;
   version?: string | undefined;
   approvalStatus?: 'all' | 'pending' | 'approved' | 'rejected' | undefined;
   queryStatus?: 'ok' | 'error' | undefined;
