@@ -63,7 +63,7 @@ function scopeSql(s: Scope): SQL {
       ? sql`and exists (select 1 from knowledge_wiki_sources wf join knowledge_documents df on df.id = wf.document_id where wf.page_id = d.metadata ->> 'wikiPageId' ${folderTagSql('df', q)})`
       : sql``;
   const wr = sql`exists (select 1 from knowledge_wiki_pages p where p.id = d.metadata ->> 'wikiPageId' and p.current_version_id = v.metadata ->> 'wikiVersionId' and ${K.readableWikiPageSql('p', baseId)})`;
-  return sql`c.base_id = ${baseId} and c.enabled and d.current_version_id = c.version_id
+  return sql`c.base_id = ${baseId} and c.enabled and c.is_current_version and d.current_version_id = c.version_id
     and ${K.readableDocumentSql('d')} and d.content_kind = any(${pgArr(q.kinds ?? ALL_KINDS, 'text')})
     and c.index_role = 'leaf' and (d.content_kind = 'wiki' or (1 = 1 ${folderTagSql('d', q)}))
     and (d.content_kind <> 'wiki' or (${wr} ${wf})) ${s.imgOn ? sql`` : sql`and c.metadata -> 'image' is null`}`;
@@ -72,6 +72,8 @@ function scopeSql(s: Scope): SQL {
 const COLS = sql`c.id as chunk_id, c.document_id, c.version_id, c.heading, c.content, c.page_from, c.page_to, c.metadata, c.locator, c.parent_ordinal, d.title, d.source_url, d.content_kind, d.metadata ->> 'wikiPageId' as wiki_page_id, v.metadata ->> 'wikiVersionId' as wiki_version_id`;
 const JOIN = sql`from knowledge_chunks c join knowledge_documents d on d.id = c.document_id join knowledge_document_versions v on v.id = c.version_id`;
 
+const VEC_DIM = sql.raw(String(S.KNOWLEDGE_EMBEDDING_DIMENSIONS));
+
 async function vecRows(db: Database, s: Scope, vec: number[], min: number, role: SQL) {
   const lit = `[${vec.join(',')}]`;
   const rows = await db.transaction(async (tx) => {
@@ -79,17 +81,19 @@ async function vecRows(db: Database, s: Scope, vec: number[], min: number, role:
     // PG underestimates join+jsonb selectivity and picks Seq Scan over HNSW; bias planner to HNSW+PK Nested Loop.
     await tx.execute(sql`set local enable_seqscan = off`);
     return tx.execute(sql`
-      select chunk_id, document_id, version_id, heading, content, page_from, page_to, metadata, locator,
-             parent_ordinal, title, source_url, content_kind, wiki_page_id, wiki_version_id, 1 - dist as rank
-      from (
-        select ${COLS}, (c.embedding <=> ${lit}::vector) as dist ${JOIN}
+      with coarse as materialized (
+        select ${COLS}, (c.embedding <=> ${lit}::halfvec(${VEC_DIM})) as dist ${JOIN}
         where ${scopeSql(s)} and v.embedding_profile_id = ${s.profileId} and ${role}
           and c.embedding is not null
-        order by c.embedding <=> ${lit}::vector
-        limit 50
-      ) sub
-      where sub.dist <= ${1 - min}
-      order by sub.dist, sub.chunk_id`);
+        order by binary_quantize(c.embedding)::bit(${VEC_DIM}) <~> binary_quantize(${lit}::halfvec(${VEC_DIM}))::bit(${VEC_DIM})
+        limit 200
+      )
+      select chunk_id, document_id, version_id, heading, content, page_from, page_to, metadata, locator,
+             parent_ordinal, title, source_url, content_kind, wiki_page_id, wiki_version_id, 1 - dist as rank
+      from coarse
+      where dist <= ${1 - min}
+      order by dist, chunk_id
+      limit 50`);
   });
   return z.array(rowSchema).parse(rows);
 }

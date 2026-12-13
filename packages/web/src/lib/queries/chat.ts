@@ -1,4 +1,4 @@
-import type { ConversationDetail, OutputContent } from '@agentport/shared';
+import type { OutputContent } from '@agentport/shared';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef } from 'react';
 
@@ -28,8 +28,7 @@ export const useConversation = (id: string | null) =>
   useInfiniteQuery({
     ...conversationInfiniteQuery(id),
     enabled: id !== null,
-    refetchOnMount: 'always',
-    select: (d): ConversationDetail => {
+    select: (d) => {
       const first = d.pages[0];
       if (!first) throw new Error('会话分页为空');
       return {
@@ -61,6 +60,7 @@ export const useOutputBlob = (id: string | null, r: string | null, p: string | n
   F.useNat<Blob>(['conversation-output-blob', id, r, p], outPath(id, r, p, 'download'), {
     enabled: hasAll(id, r, p) && enabled,
     ...F.M5,
+    gcTime: 30_000,
     responseType: 'blob',
   });
 export const useOutputShares = (id: string | null, r: string | null, p: string | null) =>

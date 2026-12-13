@@ -56,6 +56,7 @@ export function ChannelComposer(p: {
   const inputRef = useRef('');
   const pendingSend = useRef<{ id: string; key: string } | null>(null);
   const sendingRef = useRef(false);
+  const prevHasAllRef = useRef(false);
   const [input, setInput] = useState('');
   const [caret, setCaret] = useState(0);
   const [mentions, setMentions] = useState<MentionTarget[]>([]);
@@ -91,6 +92,7 @@ export function ChannelComposer(p: {
       pendingSend.current = { id: cid, key };
       setInput('');
       inputRef.current = '';
+      prevHasAllRef.current = false;
       setMentions([]);
       setMention(null);
       setNotifyAllPref(false);
@@ -117,6 +119,7 @@ export function ChannelComposer(p: {
         if (inputRef.current === '') {
           setInput(body);
           inputRef.current = body;
+          prevHasAllRef.current = CS.hasMentionAllToken(body);
           setMentions(prevMentions);
           setNotifyAllPref(mentionAll);
         }
@@ -139,15 +142,33 @@ export function ChannelComposer(p: {
     if (!notifyAll) return sendMessage(false);
     if (notifyOver)
       return toastError(new Error(`一次最多唤醒 ${CHANNEL_MAX_WAKE_AGENTS} 个智能体，请减少 @ 或关闭通知全部。`));
-    setConfirmNotify(true);
-  }, [canPost, input, notifyAll, notifyOver, postMsg.isPending, sendMessage]);
+    if (CS.shouldConfirmMentionAll(notifyTargets.length)) {
+      setConfirmNotify(true);
+      return;
+    }
+    return sendMessage(true);
+  }, [canPost, input, notifyAll, notifyOver, notifyTargets.length, postMsg.isPending, sendMessage]);
 
-  const mentionOpts = mention ? bound.filter((a) => a.name.toLowerCase().includes(mention.query.toLowerCase())) : [];
+  const mentionOpts = mention ? CS.buildMentionOptions(bound, mention.query) : [];
   const mentionMenu = useMentionList(
     {
       open: mention !== null && mentionOpts.length > 0,
       options: mentionOpts,
       onSelect: (id) => {
+        if (id === CS.MENTION_ALL_ID) {
+          const r = CS.applyMention(input, caret, 'all');
+          inputRef.current = r.text;
+          prevHasAllRef.current = true;
+          setInput(r.text);
+          setCaret(r.caret);
+          if (!wakeOver) setNotifyAllPref(true);
+          setMention(null);
+          requestAnimationFrame(() => {
+            textareaRef.current?.focus();
+            textareaRef.current?.setSelectionRange(r.caret, r.caret);
+          });
+          return;
+        }
         const t = mentionOpts.find((o) => o.agentId === id);
         if (!t) return;
         const r = CS.applyMention(input, caret, t.name);
@@ -168,17 +189,26 @@ export function ChannelComposer(p: {
     textareaRef,
   );
 
-  const changeInput = useCallback((next: string, pos: number | null) => {
-    const at = pos ?? next.length;
-    inputRef.current = next;
-    setInput(next);
-    setCaret(at);
-    setMention(CS.mentionQueryAt(next, at));
-    setMentions((prev) => {
-      const kept = CS.pruneMentions(next, prev);
-      return kept.length === prev.length ? prev : prev.filter((m) => kept.includes(m.agentId));
-    });
-  }, []);
+  const changeInput = useCallback(
+    (next: string, pos: number | null) => {
+      const at = pos ?? next.length;
+      inputRef.current = next;
+      setInput(next);
+      setCaret(at);
+      setMention(CS.mentionQueryAt(next, at));
+      const hasAll = CS.hasMentionAllToken(next);
+      if (hasAll !== prevHasAllRef.current) {
+        prevHasAllRef.current = hasAll;
+        if (hasAll && autoWake.length > 0 && !wakeOver) setNotifyAllPref(true);
+        else if (!hasAll) setNotifyAllPref(false);
+      }
+      setMentions((prev) => {
+        const kept = CS.pruneMentions(next, prev);
+        return kept.length === prev.length ? prev : prev.filter((m) => kept.includes(m.agentId));
+      });
+    },
+    [autoWake.length, wakeOver],
+  );
 
   const handleComposerKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLTextAreaElement>) => mentionMenu.api.keydown(e.nativeEvent),
@@ -232,7 +262,7 @@ export function ChannelComposer(p: {
         value={input}
         onValueChange={changeInput}
         onKeyDown={handleComposerKeyDown}
-        placeholder={canPost ? '输入消息，@ 智能体…' : '频道只读'}
+        placeholder={canPost ? '输入消息，@ 专家或 @all…' : '频道只读'}
       />
       <ConfirmDialog
         open={confirmNotify}

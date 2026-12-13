@@ -5,7 +5,7 @@ function contentDisposition(path: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
-export function attachmentResponse(body: string | Uint8Array, filename: string, mediaType: string): Response {
+export function attachmentResponse(body: string | Uint8Array | Blob, filename: string, mediaType: string): Response {
   return new Response(body, {
     headers: {
       'content-type': mediaType,

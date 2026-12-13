@@ -2,6 +2,8 @@ import type { Logger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 
+import type { UserRealtimeEvent } from './redis-pubsub.js';
+
 const [FALLBACK_POLL_MS, R] = [8_000, repo.runs];
 
 export type SubscribeRunWake = (onWake: () => void) => { readonly ready: Promise<void>; close(): void };
@@ -34,11 +36,12 @@ export function createStreamBlockIds(): (e: S.ChatEvent) => S.ChatEvent {
 
 export function createQuestionRuntime(
   db: Database,
-  run: { id: string; initiatedBy: string | null; channelId: string | null },
+  run: { id: string; initiatedBy: string | null; channelId: string | null; conversationId?: string | null },
   logger: Logger,
   record: (e: S.ChatEvent) => void,
   abort: (msg: string) => void,
   subscribeWake?: SubscribeRunWake,
+  onUserEvent?: (userId: string, event: UserRealtimeEvent) => void,
 ) {
   const runId = run.id;
   const [pending, sent] = [new Set<string>(), new Set<string>()];
@@ -139,6 +142,11 @@ export function createQuestionRuntime(
               await repo.notifications.createNotification(db, note).catch(onErr);
             }
             pending.add(q.requestId);
+            if (run.initiatedBy) {
+              const conv = run.conversationId ? { conversationId: run.conversationId } : {};
+              onUserEvent?.(run.initiatedBy, { type: 'question_pending', runId, ...conv, count: pending.size });
+              onUserEvent?.(run.initiatedBy, { type: 'notification_unread', runId, ...conv });
+            }
             emit(q);
             poll();
           } catch (err) {
@@ -152,6 +160,10 @@ export function createQuestionRuntime(
       enqueue('failed to close a question', async () => {
         for (const q of await R.closeQuestions(db, runId, 'closed', e.requestId)) emit(q);
         pending.delete(e.requestId);
+        if (run.initiatedBy) {
+          const conv = run.conversationId ? { conversationId: run.conversationId } : {};
+          onUserEvent?.(run.initiatedBy, { type: 'question_pending', runId, ...conv, count: pending.size });
+        }
         if (pending.size === 0) signalWake();
       });
       return true;

@@ -42,6 +42,7 @@ const pub = (reason: string) => ({ kind: 'public', reason }) as const;
 export const authNativeContract = {
   login: ep('POST /auth/login', pub('login'), ok, { b: loginBodySchema, rl: 10 }),
   logout: ep('POST /auth/logout', pub('logout'), ok),
+  bootstrap: ep('GET /bootstrap', 'auth', S.authBootstrapSchema),
 };
 export const authContract = {
   me: ep('GET /auth/me', pub('auth status'), S.authMeSchema),
@@ -175,6 +176,14 @@ export const opsContract = {
       p: typeIdObj({ id: 'schedule', runId: 'run' }),
       e: C,
     }),
+    runNow: schM(
+      'POST:201 /{id}/run',
+      obj({ runId: S.typeIdSchema('run'), conversationId: S.typeIdSchema('conversation') }),
+      {
+        p: schP,
+        e: ['CONFLICT', 'AGENT_DISABLED', 'BUDGET_EXCEEDED', 'CONTENT_BLOCKED', 'CONTENT_APPROVAL_REQUIRED'],
+      },
+    ),
   },
   agentStats: ep('GET /agents/{id}/stats', 'agents.read', S.agentStatsSchema, {
     p: typeIdParam('agent'),

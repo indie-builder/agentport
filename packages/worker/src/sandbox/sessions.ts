@@ -45,6 +45,8 @@ const CANCEL_GRACE_MS = S.SUPERVISOR_CANCEL_GRACE_MS + 2_000;
 const IDLE_RETRY_MS = 30_000;
 const MAX_DESTROY_RETRIES = 3;
 const CAPACITY_WAIT_MS = 25_000;
+const DEFAULT_WARM_RUNNER_TTL_MS = 15_000;
+const DEFAULT_MAX_WARM_SHELLS = 2;
 const abortErr = () => Object.assign(new Error('session sandbox acquire aborted'), { name: 'AbortError' });
 const unconfirmed = (error: string): S.ExecutionSettlement => ({ state: 'unconfirmed', error });
 const cleanupFail = (id: string, why: string, cause: unknown) =>
@@ -70,7 +72,7 @@ const makeExec = (i: Parameters<SessionSandboxLease['start']>[0]) => {
 };
 type ActiveExecution = ReturnType<typeof makeExec>;
 
-const makeEntry = (spec: SessionSandboxSpec, runId: string) => {
+const makeEntry = (spec: SessionSandboxSpec, runId: string | null) => {
   const readyWait = Promise.withResolvers<void>();
   void readyWait.promise.catch(() => undefined);
   return {
@@ -79,12 +81,13 @@ const makeEntry = (spec: SessionSandboxSpec, runId: string) => {
     spec,
     sandbox: null as Sandbox | null,
     runtimeEnvironment: null as S.ResolvedRuntimeEnvironment | null,
-    currentRunId: runId as string | null,
+    currentRunId: runId,
     leaseHeld: true,
     slotHeld: false,
     alive: true,
     broken: null as Error | null,
     destroying: null as Promise<void> | null,
+    prewarming: null as Promise<void> | null,
     idleTimer: null as NodeJS.Timeout | null,
     active: null as ActiveExecution | null,
     readyWait: readyWait as PromiseWithResolvers<void> | null,
@@ -141,6 +144,8 @@ export class SessionSandboxes {
     private readonly opts: {
       provider: SandboxProvider;
       idleTimeoutMs: number;
+      warmRunnerTtlMs?: number;
+      maxWarmShells?: number;
       maxActive: number;
       capacityWaitMs?: number;
       destroyRetryMs?: number;
@@ -164,6 +169,17 @@ export class SessionSandboxes {
     if (this.entries.get(e.conversationId) === e) this.entries.delete(e.conversationId);
   }
 
+  hasSession(conversationId: string): boolean {
+    const e = this.entries.get(conversationId);
+    return Boolean(e && e.alive && !e.broken && !e.destroying);
+  }
+  canPrewarm(): boolean {
+    const maxWarm = this.opts.maxWarmShells ?? DEFAULT_MAX_WARM_SHELLS;
+    return !this.closed.signal.aborted && maxWarm > 0 && this.usedSlots < this.opts.maxActive;
+  }
+  prewarm(spec: SessionSandboxSpec, signal: AbortSignal, holdMs: number): Promise<boolean> {
+    return track(this.pending, this.doPrewarm(spec, signal, holdMs));
+  }
   acquire(spec: SessionSandboxSpec, signal: AbortSignal, runId: string): Promise<SessionSandboxLease> {
     return track(this.pending, this.doAcquire(spec, signal, runId));
   }
@@ -196,10 +212,38 @@ export class SessionSandboxes {
     if (failures.length) throw new AggregateError(failures, `session sandbox close failed: ${conversationId}`);
   }
 
+  private async doPrewarm(spec: SessionSandboxSpec, signal: AbortSignal, holdMs: number): Promise<boolean> {
+    const sig = AbortSignal.any([signal, this.closed.signal]);
+    if (sig.aborted || !this.canPrewarm() || this.entries.has(spec.conversationId)) return false;
+    const prewarmDone = Promise.withResolvers<void>();
+    let entry: SessionEntry | undefined;
+    try {
+      entry = await this.createEntryRaw(spec, sig, null, prewarmDone.promise);
+      await this.releaseEntry(entry, true, holdMs);
+      return true;
+    } catch (err) {
+      if (!sig.aborted) {
+        this.opts.logger.debug({ err, conversationId: spec.conversationId }, 'session sandbox prewarm skipped');
+      }
+      return false;
+    } finally {
+      if (entry) entry.prewarming = null;
+      prewarmDone.resolve();
+    }
+  }
+
   private async doAcquire(spec: SessionSandboxSpec, signal: AbortSignal, runId: string): Promise<SessionSandboxLease> {
     const sig = AbortSignal.any([signal, this.closed.signal]);
     if (sig.aborted) throw abortErr();
-    const e = this.entries.get(spec.conversationId);
+    let e = this.entries.get(spec.conversationId);
+    if (e?.prewarming) {
+      const aborted = Promise.withResolvers<never>();
+      const onAbort = () => aborted.reject(abortErr());
+      sig.addEventListener('abort', onAbort, { once: true });
+      await Promise.race([e.prewarming, aborted.promise]).finally(() => sig.removeEventListener('abort', onAbort));
+      if (sig.aborted) throw abortErr();
+      e = this.entries.get(spec.conversationId);
+    }
     if (!e) return this.createEntry(spec, sig, runId);
     if (e.spec.agentId !== spec.agentId)
       throw new Error(`conversation ${spec.conversationId} belongs to agent ${e.spec.agentId}, not ${spec.agentId}`);
@@ -226,9 +270,20 @@ export class SessionSandboxes {
   }
 
   private async createEntry(spec: SessionSandboxSpec, sig: AbortSignal, runId: string) {
+    const e = await this.createEntryRaw(spec, sig, runId, null);
+    return this.leaseFor(e);
+  }
+
+  private async createEntryRaw(
+    spec: SessionSandboxSpec,
+    sig: AbortSignal,
+    runId: string | null,
+    prewarming: Promise<void> | null,
+  ): Promise<SessionEntry> {
     const cur = this.entries.get(spec.conversationId);
     if (cur) throw new Error(`session sandbox busy: ${spec.conversationId}`);
     const e = makeEntry(spec, runId);
+    e.prewarming = prewarming;
     this.entries.set(spec.conversationId, e);
     let sandboxId: string | null = null;
     try {
@@ -238,10 +293,11 @@ export class SessionSandboxes {
       );
       if (sig.aborted) throw abortErr();
       await this.reserveSlot(e, sig);
+      const warmRunnerTtlMs = this.opts.warmRunnerTtlMs ?? DEFAULT_WARM_RUNNER_TTL_MS;
       e.sandbox = await this.opts.provider.create({
         image: e.runtimeEnvironment.imageId,
         workspaceDir: spec.workspaceDir,
-        env: {},
+        env: { AGENTPORT_WARM_RUNNER_TTL_MS: String(warmRunnerTtlMs) },
         name: `pace-session-${crypto.getRandomValues(new Uint8Array(6)).toHex()}`,
         entrypoint: 'bun',
         command: ['dist/session-supervisor.js'],
@@ -275,7 +331,7 @@ export class SessionSandboxes {
       }
       throw err;
     }
-    return this.leaseFor(e);
+    return e;
   }
 
   private leaseFor(e: SessionEntry): SessionSandboxLease {
@@ -331,15 +387,17 @@ export class SessionSandboxes {
     return exec.done.finally(() => clearTimeout(timer));
   }
 
-  private async releaseEntry(e: SessionEntry, reuse: boolean) {
+  private async releaseEntry(e: SessionEntry, reuse: boolean, idleTimeoutMsOverride?: number) {
     if (e.destroying) return e.destroying;
     const hadActive = e.active !== null;
     if (e.active) this.settle(e, e.active, unconfirmed('lease released before the run settled'));
     if (this.entries.get(e.conversationId) !== e) return;
-    if (!hadActive && reuse && !this.closed.signal.aborted && !e.broken && e.alive && e.sandbox) {
+    const maxWarmShells = this.opts.maxWarmShells ?? DEFAULT_MAX_WARM_SHELLS;
+    if (!hadActive && reuse && maxWarmShells > 0 && !this.closed.signal.aborted && !e.broken && e.alive && e.sandbox) {
       e.leaseHeld = false;
       e.currentRunId = null;
-      this.scheduleIdleDestroy(e);
+      this.scheduleIdleDestroy(e, idleTimeoutMsOverride);
+      this.trimWarmShells(maxWarmShells);
       this.notifySlotWaiters();
       return;
     }
@@ -351,7 +409,25 @@ export class SessionSandboxes {
     }
   }
 
-  private scheduleIdleDestroy(e: SessionEntry) {
+  private trimWarmShells(limit: number) {
+    const idle = [...this.entries.values()]
+      .filter((i) => i.slotHeld && i.alive && !isBusy(i) && !i.broken && !i.destroying)
+      .sort((a, b) => a.lastUsedSeq - b.lastUsedSeq);
+    const excess = idle.length - limit;
+    if (excess <= 0) return;
+    for (const victim of idle.slice(0, excess)) {
+      this.clearIdle(victim);
+      void track(
+        this.backgroundDestroys,
+        this.destroyEntry(victim).catch((err) => {
+          this.warn(victim, 'session sandbox warm shell trim failed', { err, sandboxId: victim.sandbox?.id });
+          this.scheduleDestroyRetry(victim, 'warm-trim');
+        }),
+      );
+    }
+  }
+
+  private scheduleIdleDestroy(e: SessionEntry, idleTimeoutMsOverride?: number) {
     if (this.closed.signal.aborted || e.idleTimer || e.leaseHeld) return;
     e.lastUsedSeq = ++this.useSeq;
     const timer = setTimeout(() => {
@@ -361,7 +437,7 @@ export class SessionSandboxes {
         this.backgroundDestroys,
         this.destroyEntry(e).catch(() => this.scheduleDestroyRetry(e, 'idle')),
       );
-    }, this.opts.idleTimeoutMs);
+    }, idleTimeoutMsOverride ?? this.opts.idleTimeoutMs);
     timer.unref();
     e.idleTimer = timer;
   }

@@ -533,3 +533,116 @@ describe('runs.streamEvents SSE clean EOF vs resumable reconnect', () => {
     expect(denied.calls).toHaveLength(1);
   });
 });
+
+describe('runs.createAndWait, runs.steer, runs.listOutputs & runs.wait lastEventId', () => {
+  const baseRun = {
+    id: 'run_dev_1',
+    agentId: 'agt_1',
+    conversationId: 'conv_1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    startedAt: '2026-01-01T00:00:01.000Z',
+    endedAt: null,
+    error: null,
+    outputText: null,
+    costUsd: 0.01,
+    turns: 2,
+    inputTokens: 100,
+    outputTokens: 50,
+    status: 'running' as const,
+    trigger: 'event' as const,
+    errorKind: null,
+    pendingAction: null,
+    metadata: {},
+  };
+
+  it('creates run, invokes onAccepted & onEvent, streams SSE, and returns expanded outputs via createAndWait', async () => {
+    let getCount = 0;
+    const { client, calls } = makeClient((req) => {
+      if (req.method === 'POST' && req.url.endsWith('/api/v1/runs')) {
+        return jsonRes({ runId: 'run_dev_1', conversationId: 'conv_1', status: 'queued', metadata: {} }, 202, {
+          'x-request-id': 'req_cw_1',
+          'idempotency-key': req.headers.get('idempotency-key') ?? '',
+        });
+      }
+      if (req.method === 'GET' && req.url.includes('/api/v1/runs/run_dev_1?expand=outputs')) {
+        getCount += 1;
+        return jsonRes(
+          getCount === 1
+            ? baseRun
+            : {
+                ...baseRun,
+                status: 'succeeded',
+                endedAt: '2026-01-01T00:00:05.000Z',
+                outputText: 'done!',
+                outputs: [{ path: 'report.md', mediaType: 'text/markdown', size: 12, sha256: 'abc123' }],
+              },
+        );
+      }
+      if (req.method === 'GET' && req.url.endsWith('/api/v1/runs/run_dev_1/events')) {
+        return sseRes([
+          'id: 1-0\ndata: {"type":"text_delta","text":"done!"}\n\n',
+          'id: 2-0\ndata: {"type":"run_finished","status":"succeeded","turns":2,"costUsd":0.01}\n\n',
+        ]);
+      }
+      return problemRes({ status: 404, code: 'NOT_FOUND', message: 'not found' });
+    });
+
+    const acceptedIds: string[] = [];
+    const seenEvents: string[] = [];
+    const res = await client.runs.createAndWait(
+      { agentId: 'agt_1', message: 'generate report' },
+      {
+        idempotencyKey: 'idem-trial-1',
+        expand: ['outputs'],
+        onAccepted: (a) => acceptedIds.push(a.data.runId),
+        onEvent: (item) => seenEvents.push(item.event.type),
+      },
+    );
+
+    expect(acceptedIds).toEqual(['run_dev_1']);
+    expect(seenEvents).toEqual(['text_delta', 'run_finished']);
+    expect(res.idempotencyKey).toBe('idem-trial-1');
+    expect(res.run.status).toBe('succeeded');
+    expect(res.run.outputs).toEqual([{ path: 'report.md', mediaType: 'text/markdown', size: 12, sha256: 'abc123' }]);
+    expect(calls[0]?.headers.get('idempotency-key')).toBe('idem-trial-1');
+  });
+
+  it('forwards lastEventId in runs.wait, delegates runs.steer to instructions, and lists outputs via listOutputs', async () => {
+    let getCount = 0;
+    const { client, calls } = makeClient((req) => {
+      if (req.method === 'GET' && req.url.endsWith('/api/v1/runs/run_dev_1/events')) {
+        expect(req.headers.get('last-event-id')).toBe('9-0');
+        return sseRes(['id: 10-0\ndata: {"type":"run_finished","status":"succeeded"}\n\n']);
+      }
+      if (req.method === 'GET' && req.url.includes('/api/v1/runs/run_dev_1')) {
+        getCount += 1;
+        return jsonRes(
+          getCount === 1
+            ? baseRun
+            : {
+                ...baseRun,
+                status: 'succeeded',
+                outputs: [{ path: 'charts/a.png', mediaType: 'image/png', size: 42, sha256: 'def456' }],
+              },
+        );
+      }
+      if (req.method === 'POST' && req.url.endsWith('/api/v1/runs/run_dev_1/instructions')) {
+        return jsonRes({ id: 'rin_steer_1', runId: 'run_dev_1', createdAt: '2026-01-01T00:00:02.000Z' }, 201, {
+          'idempotency-key': req.headers.get('idempotency-key') ?? '',
+        });
+      }
+      return problemRes({ status: 404, code: 'NOT_FOUND', message: 'not found' });
+    });
+
+    const waited = await client.runs.wait('run_dev_1', { lastEventId: '9-0', expand: ['outputs'] });
+    expect(waited.status).toBe('succeeded');
+
+    const outputs = await client.runs.listOutputs('run_dev_1');
+    expect(outputs).toEqual([{ path: 'charts/a.png', mediaType: 'image/png', size: 42, sha256: 'def456' }]);
+
+    const steered = await client.runs.steer('run_dev_1', 'focus on Q4', { idempotencyKey: 'steer-key-1' });
+    expect(steered.data.id).toBe('rin_steer_1');
+    expect(steered.idempotencyKey).toBe('steer-key-1');
+    expect(calls.find((c) => c.method === 'POST')?.body).toBe(JSON.stringify({ content: 'focus on Q4' }));
+  });
+});

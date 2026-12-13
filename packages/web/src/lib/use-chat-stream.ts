@@ -3,15 +3,24 @@ import {
   type ChatRequest,
   type ConversationMessage,
   type ConversationRunMetrics,
+  type OutputRef,
 } from '@agentport/shared';
 import type { InfiniteData, QueryClient, UseQueryResult } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { api, ApiError, type ChatAccepted, type ConversationDetail, errorMessage, type RunDetail } from './api.js';
-import { readFileBase64 } from './browser-files.js';
+import { resolveChatAttachmentsPayload } from './browser-files.js';
 import * as CS from './chat-state.js';
-import { advancePhase, type ChatPhaseEvent, isActivePhase, type RunMetrics, useChatStore } from './chat-store.js';
+import { shouldAutoFlushQueuedMessage } from './chat-steering.js';
+import {
+  advancePhase,
+  type ChatPhaseEvent,
+  isActivePhase,
+  type QueuedMessage,
+  type RunMetrics,
+  useChatStore,
+} from './chat-store.js';
 import {
   AGENTS_QUERY_KEY,
   chatKeys,
@@ -21,7 +30,7 @@ import {
   withRunQuestion,
 } from './queries.js';
 import { openChatRunStream, type SseHandle } from './sse-stream.js';
-import { toastError } from './toast.js';
+import { toast, toastError, toastSuccess } from './toast.js';
 
 type TerminalStatus = RunMetrics['status'];
 type MetricWithStatus = ConversationRunMetrics & { status: TerminalStatus };
@@ -168,10 +177,14 @@ export function useChatStream({
 }: {
   agentId: string | null;
   onAccepted: (accepted: ChatAccepted, text: string) => void;
-  history?: Pick<UseQueryResult<ConversationDetail>, 'data' | 'isFetching' | 'isFetchedAfterMount' | 'isError'>;
+  history?: Pick<UseQueryResult<ConversationDetail>, 'data' | 'isFetching' | 'isFetchedAfterMount' | 'isError'> & {
+    isStale?: boolean;
+  };
 }) {
   const client = useQueryClient();
   const conversationId = useChatStore((s) => s.conversationId);
+  const phaseKind = useChatStore((s) => s.phase.kind);
+  const queuedCount = useChatStore((s) => s.queuedMessages.length);
   const histReq = useRef<string | null>(null);
   const baseItems = useRef<CS.ChatItem[]>([]);
   const handleRef = useRef<SseHandle | null>(null);
@@ -182,6 +195,9 @@ export function useChatStream({
   const [historyPrefix, setHistoryPrefix] = useState<CS.HistorySnapshot | null>(null);
   const regenSnap = useRef<RegenSnap | null>(null);
   const [regenerating, setRegenerating] = useState(false);
+  const [steering, setSteering] = useState(false);
+  const steeringRef = useRef(false);
+  const lastTerminalStatusRef = useRef<TerminalStatus | null>(null);
   const genRef = useRef(0);
   const mounted = useRef(true);
   const reqRef = useRef(0);
@@ -209,7 +225,7 @@ export function useChatStream({
   }, []);
   const closeStream = useCallback(() => {
     genRef.current += 1;
-    recovRef.current = histReq.current = regenSnap.current = null;
+    recovRef.current = histReq.current = regenSnap.current = lastTerminalStatusRef.current = null;
     setRegenerating(false);
     closeSource();
   }, [closeSource]);
@@ -335,6 +351,7 @@ export function useChatStream({
               return;
             }
             const [recovGen, needsRecov] = [genRef.current, truncRef.current];
+            lastTerminalStatusRef.current = ev.status;
             if (needsRecov) {
               recovRef.current = recovGen;
               dispatchPhase({ type: 'recoveryStart' });
@@ -382,12 +399,13 @@ export function useChatStream({
 
   useEffect(() => {
     const data = history?.data;
+    const readyFromCache = history?.isStale === false;
     if (
       !conversationId ||
       !data ||
       data.conversation.id !== conversationId ||
       history.isFetching ||
-      !history.isFetchedAfterMount ||
+      (!readyFromCache && !history.isFetchedAfterMount) ||
       history.isError ||
       hydratedRef.current === conversationId ||
       histReq.current === conversationId
@@ -502,6 +520,7 @@ export function useChatStream({
     history?.data,
     history?.isFetching,
     history?.isFetchedAfterMount,
+    history?.isStale,
     history?.isError,
     openStream,
     client,
@@ -529,17 +548,23 @@ export function useChatStream({
   );
 
   const send = useCallback(
-    async (text?: string, action?: ChatRequest['openuiAction']) => {
+    async (
+      text?: string,
+      action?: ChatRequest['openuiAction'],
+      override?: Pick<QueuedMessage, 'text' | 'attachments' | 'outputRef'> & { id?: string },
+    ) => {
       const s = gs();
       const { input, items, phase, conversationId: cid } = s;
-      const outputRef = text === undefined ? s.outputRef : null;
-      const atts = text === undefined ? s.pendingAttachments : [];
-      const body = (text ?? input).trim();
+      const fromComposer = text === undefined && override === undefined;
+      const outputRef: OutputRef | null = override ? override.outputRef : fromComposer ? s.outputRef : null;
+      const atts = override ? override.attachments : fromComposer ? s.pendingAttachments : [];
+      const body = (override ? override.text : (text ?? input)).trim();
       if (!mounted.current || (!body && !atts.length) || phase.kind !== 'idle') return;
       if (cid !== null && (hydratedRef.current !== cid || agentId === null)) return;
+      lastTerminalStatusRef.current = null;
       regenSnap.current = null;
       setRegenerating(false);
-      if (text === undefined) s.setInput('', false);
+      if (fromComposer) s.setInput('', false);
       const optAtts = atts.map((f) => ({
         filename: f.name,
         mimeType: f.type || attachmentMimeForFilename(f.name) || 'application/octet-stream',
@@ -550,35 +575,92 @@ export function useChatStream({
         { kind: 'user', text: body, ...(optAtts.length ? { attachments: optAtts } : {}) },
       ]);
       try {
-        const payload = atts.length
-          ? await Promise.all(atts.map(async (f) => ({ filename: f.name, dataBase64: await readFileBase64(f) })))
-          : [];
+        const { attachmentIds, attachments } = atts.length
+          ? await resolveChatAttachmentsPayload(atts)
+          : { attachmentIds: [], attachments: [] };
         if (!isGen(gen)) return;
         const acc = await api.sendChat({
           ...(agentId === null ? {} : { agentId }),
           message: body,
           ...(cid ? { conversationId: cid } : {}),
           ...(action ? { openuiAction: action } : {}),
-          ...(payload.length ? { attachments: payload } : {}),
+          ...(attachmentIds.length ? { attachmentIds } : {}),
+          ...(attachments.length ? { attachments } : {}),
           ...(outputRef ? { output: outputRef } : {}),
         });
         if (!isGen(gen)) return;
-        if (text === undefined && gs().input === '') s.clearDraft(cid, input);
+        if (fromComposer && gs().input === '') s.clearDraft(cid, input);
         s.setConversationId(acc.conversationId);
-        if (outputRef && gs().outputRef === outputRef) s.setOutputRef(null);
-        if (atts.length && gs().pendingAttachments === atts) s.setPendingAttachments([]);
+        if (fromComposer && outputRef && gs().outputRef === outputRef) s.setOutputRef(null);
+        if (fromComposer && atts.length && gs().pendingAttachments === atts) s.setPendingAttachments([]);
         onAcceptedRef.current(acc, body);
         attachAccepted(acc, gen, true);
       } catch (e) {
         if (!isGen(gen)) return;
         dispatchPhase({ type: 'finish' });
-        if (text === undefined && gs().input === '') gs().setInput(input);
+        if (fromComposer && gs().input === '') gs().setInput(input);
+        else if (override)
+          gs().prependQueuedMessage({
+            id: override.id ?? `q_retry_${Date.now()}`,
+            text: override.text,
+            attachments: override.attachments,
+            outputRef: override.outputRef,
+          });
         s.setItems([...items, { kind: 'notice', tone: 'error', text: errorMessage(e) }]);
         toastError(e);
       }
     },
     [agentId, attachAccepted],
   );
+
+  const steer = useCallback(async (text?: string) => {
+    const s = gs();
+    if (!mounted.current || steeringRef.current || !isActivePhase(s.phase)) return false;
+    if (text === undefined && s.pendingAttachments.length > 0) {
+      toast.info('运行中插话仅支持文字，请直接按 Enter 排队发送附件');
+      return false;
+    }
+    const raw = text ?? s.input;
+    const body = raw.trim();
+    if (!body) return false;
+    steeringRef.current = true;
+    setSteering(true);
+    try {
+      await api.addInstruction(s.phase.runId, body);
+      if (!mounted.current) return false;
+      if (text === undefined && gs().input === raw) {
+        gs().setInput('', false);
+        gs().clearDraft(s.conversationId, raw);
+      }
+      pushNotice('muted', `已实时插话：${body}`);
+      toastSuccess('已向运行中的助手插话');
+      return true;
+    } catch (e) {
+      if (mounted.current) toastError(e);
+      return false;
+    } finally {
+      steeringRef.current = false;
+      if (mounted.current) setSteering(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (
+      !shouldAutoFlushQueuedMessage({
+        phaseKind,
+        queuedCount,
+        lastTerminalStatus: lastTerminalStatusRef.current,
+        conversationId,
+        hydratedConversationId: hydratedRef.current,
+        agentId,
+      })
+    )
+      return;
+    const next = gs().shiftQueuedMessage();
+    if (!next) return;
+    lastTerminalStatusRef.current = null;
+    void send(undefined, undefined, next);
+  }, [phaseKind, queuedCount, conversationId, agentId, send]);
 
   const regenerate = useCallback(async () => {
     const s = gs();
@@ -657,6 +739,7 @@ export function useChatStream({
       hydratedRef.current = detail.conversationId;
       const status = detail.status as TerminalStatus;
       s.setItems((it) => CS.applyEvent(it, { type: 'run_finished', status }));
+      lastTerminalStatusRef.current = status;
       dispatchPhase({ type: 'finish' });
       commitMetrics(
         client,
@@ -681,6 +764,8 @@ export function useChatStream({
 
   return {
     send,
+    steer,
+    steering,
     regenerate,
     regenerating,
     closeStream,

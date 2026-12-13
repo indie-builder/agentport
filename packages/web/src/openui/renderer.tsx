@@ -101,6 +101,33 @@ export function filterVisibleDiagnostics(errors: RL.OpenUIError[]): RL.OpenUIErr
   );
 }
 
+const EFFECTIVE_PROGRAM_CACHE_MAX = 32;
+const effectiveProgramCache = new Map<string, string>();
+
+function hasBalancedDelimiters(src: string): boolean {
+  let [parens, brackets, braces] = [0, 0, 0];
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote !== null) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') parens += 1;
+    else if (ch === ')') parens -= 1;
+    else if (ch === '[') brackets += 1;
+    else if (ch === ']') brackets -= 1;
+    else if (ch === '{') braces += 1;
+    else if (ch === '}') braces -= 1;
+    if (parens < 0 || brackets < 0 || braces < 0) return false;
+  }
+  return quote === null && parens === 0 && brackets === 0 && braces === 0;
+}
+
 export function resolveEffectiveProgram(
   activeProgram: string,
   previousProgram: string | undefined,
@@ -108,14 +135,31 @@ export function resolveEffectiveProgram(
 ): string {
   const trimmed = activeProgram.trim();
   if (!streaming || !previousProgram || !trimmed) return activeProgram;
-  try {
-    const parsed = HAS_ROOT.test(activeProgram) ? previewParser.parse(trimmed) : null;
-    return !hasParsedRoot(parsed) || parsed.meta.unresolved.length > 0
-      ? RL.mergeStatements(previousProgram.trim(), trimmed, 'root')
-      : activeProgram;
-  } catch {
-    return activeProgram;
+  const prevTrimmed = previousProgram.trim();
+  if (!prevTrimmed) return activeProgram;
+  const cacheKey = `${prevTrimmed}\0${trimmed}`;
+  const cached = effectiveProgramCache.get(cacheKey);
+  if (cached !== undefined) {
+    effectiveProgramCache.delete(cacheKey);
+    effectiveProgramCache.set(cacheKey, cached);
+    return cached;
   }
+  let resolved = activeProgram;
+  try {
+    const parsed = HAS_ROOT.test(trimmed) && hasBalancedDelimiters(trimmed) ? previewParser.parse(trimmed) : null;
+    resolved =
+      !hasParsedRoot(parsed) || parsed.meta.unresolved.length > 0
+        ? RL.mergeStatements(prevTrimmed, trimmed, 'root')
+        : activeProgram;
+  } catch {
+    resolved = activeProgram;
+  }
+  if (effectiveProgramCache.size >= EFFECTIVE_PROGRAM_CACHE_MAX) {
+    const oldest = effectiveProgramCache.keys().next().value;
+    if (oldest !== undefined) effectiveProgramCache.delete(oldest);
+  }
+  effectiveProgramCache.set(cacheKey, resolved);
+  return resolved;
 }
 
 function createOpenUiToolProvider(
@@ -393,12 +437,9 @@ function OpenUiBlockInner(props: OpenUiBlockProps) {
 
   const toolProvider = toolProviderEntry?.client ?? null;
 
-  const deferredProgram = React.useDeferredValue(program);
-  const activeProgram = streaming ? deferredProgram : program;
-
   const effectiveProgram = React.useMemo(
-    () => resolveEffectiveProgram(activeProgram, previousProgram, streaming),
-    [activeProgram, streaming, previousProgram],
+    () => resolveEffectiveProgram(program, previousProgram, streaming),
+    [program, streaming, previousProgram],
   );
 
   const handleAction = (e: {

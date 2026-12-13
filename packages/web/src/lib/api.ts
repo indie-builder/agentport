@@ -177,6 +177,7 @@ export const api = {
     if (res.status === 202) return res.body;
     throw new ApiError(204, '该操作已在本地完成，不需要发起运行。');
   },
+  addInstruction: (runId: string, content: string) => rpc.chat.addInstruction({ params: { runId }, body: { content } }),
   saveOpenUiState: (
     conversationId: string,
     messageId: string,
@@ -198,5 +199,7 @@ export const api = {
   exportRuns: (q: { agentId?: string; status?: S.RunStatus; trigger?: S.RunTrigger; since?: string }) =>
     nativeRequest<{ format: string; exportedAt: string; items: S.RunListItem[] }>(`/runs/export${qs(q)}`),
   exportRun: (id: string) => nativeRequest<Record<string, unknown>>(`/runs/${id}/export`),
+  runScheduleNow: (id: string) =>
+    nativeRequest<{ runId: string; conversationId: string }>(`/schedules/${enc(id)}/run`, { method: 'POST' }),
   server: (id: string) => rpc.servers.get({ params: { id } }),
 };

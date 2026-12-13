@@ -62,6 +62,13 @@ export function advancePhase(p: ChatPhase, e: ChatPhaseEvent): ChatPhase {
   }
 }
 
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  attachments: File[];
+  outputRef: OutputRef | null;
+}
+
 export interface RunMetrics {
   runId: string;
   status: RunOutcome;
@@ -147,6 +154,7 @@ interface ChatWorkspaceState {
   lastRunId: string | null;
   outputRef: OutputRef | null;
   pendingAttachments: File[];
+  queuedMessages: QueuedMessage[];
   historyOpen: boolean;
   accountEpoch: number;
   setConversationId: (id: string | null) => void;
@@ -159,10 +167,17 @@ interface ChatWorkspaceState {
   setLastRunId: (runId: string | null) => void;
   setOutputRef: (ref: OutputRef | null) => void;
   setPendingAttachments: (files: File[]) => void;
+  enqueueMessage: (msg: Omit<QueuedMessage, 'id'>) => QueuedMessage;
+  prependQueuedMessage: (msg: QueuedMessage) => void;
+  removeQueuedMessage: (id: string) => void;
+  shiftQueuedMessage: () => QueuedMessage | null;
+  takeQueuedMessage: (id: string) => QueuedMessage | null;
   setHistoryOpen: (open: boolean) => void;
   resetConversation: (id: string | null, carryInput?: boolean) => void;
   reset: () => void;
 }
+
+let queuedSeq = 0;
 
 const initial = {
   conversationId: null,
@@ -173,10 +188,11 @@ const initial = {
   lastRunId: null,
   outputRef: null,
   pendingAttachments: [] as File[],
+  queuedMessages: [] as QueuedMessage[],
   historyOpen: false,
 };
 
-export const useChatStore = create<ChatWorkspaceState>()((set) => ({
+export const useChatStore = create<ChatWorkspaceState>()((set, get) => ({
   ...initial,
   accountEpoch: 0,
   input: readDraft(null),
@@ -219,6 +235,25 @@ export const useChatStore = create<ChatWorkspaceState>()((set) => ({
   setLastRunId: (lastRunId) => set({ lastRunId }),
   setOutputRef: (outputRef) => set({ outputRef }),
   setPendingAttachments: (pendingAttachments) => set({ pendingAttachments }),
+  enqueueMessage: (msg) => {
+    const entry: QueuedMessage = { ...msg, id: `q_${++queuedSeq}` };
+    set((s) => ({ queuedMessages: [...s.queuedMessages, entry] }));
+    return entry;
+  },
+  prependQueuedMessage: (msg) => set((s) => ({ queuedMessages: [msg, ...s.queuedMessages] })),
+  removeQueuedMessage: (id) => set((s) => ({ queuedMessages: s.queuedMessages.filter((m) => m.id !== id) })),
+  shiftQueuedMessage: () => {
+    const first = get().queuedMessages[0] ?? null;
+    if (!first) return null;
+    set((s) => ({ queuedMessages: s.queuedMessages.slice(1) }));
+    return first;
+  },
+  takeQueuedMessage: (id) => {
+    const found = get().queuedMessages.find((m) => m.id === id) ?? null;
+    if (!found) return null;
+    set((s) => ({ queuedMessages: s.queuedMessages.filter((m) => m.id !== id) }));
+    return found;
+  },
   setHistoryOpen: (historyOpen) => set({ historyOpen }),
   resetConversation: (conversationId, carryInput = false) =>
     set((s) => {

@@ -202,7 +202,7 @@ export async function exportKnowledgePackage(db: Database, dir: string, baseId: 
   await validateRefs(checked, contents);
   await validateAudio(checked, contents, true);
   entries['manifest.json'] = Buffer.from(JSON.stringify(checked), 'utf8');
-  const body = Z.packBinaryZipVerified(entries, {
+  const body = await Z.packBinaryZipVerified(entries, {
     maxBytes: KNOWLEDGE_PACKAGE_MAX_BYTES,
     limits: ZIP_LIM,
     label: '知识包',
@@ -230,7 +230,7 @@ export async function importKnowledgePackage(
   if (!archive.length) bad('知识包是空的');
   if (archive.length > KNOWLEDGE_PACKAGE_MAX_BYTES)
     C.fail('PAYLOAD_TOO_LARGE', `知识包超过 ${KNOWLEDGE_PACKAGE_MAX_BYTES} 字节`);
-  const files = Z.decodeZipEntries(archive, ZIP_LIM);
+  const files = await Z.decodeZipEntries(archive, ZIP_LIM);
   const rawM = files.get('manifest.json')?.data ?? bad('知识包缺少 manifest.json', 'manifest.json');
   if (rawM.length > MAX_MANIFEST) bad('manifest.json 超过大小上限', 'manifest.json');
   const m = Z.parseSchemaOrFail(

@@ -2,8 +2,15 @@ import { appendStreamEvent, isRetryableFailure, RunFailure } from '@agentport/co
 import type { Logger } from '@agentport/core/logger';
 import type { Database } from '@agentport/db';
 import * as S from '@agentport/shared';
-import { RedisClient } from 'bun';
+import type { RedisClient } from 'bun';
 
+import {
+  closeSharedRedis,
+  configureSharedRedis,
+  getSharedPublisher,
+  publishUserEvent,
+  subscribeSharedChannel,
+} from './redis-pubsub.js';
 import { createInstructionRuntime, createQuestionRuntime, createStreamBlockIds } from './runner-runtimes.js';
 import { SandboxCleanupError } from './sandbox/docker.js';
 import type {
@@ -12,6 +19,105 @@ import type {
   SessionSandboxLease,
   SessionSandboxSpec,
 } from './sandbox/sessions.js';
+
+const EVENT_COMPACT_CHUNK_BYTES = 64 * 1024;
+const EVENT_TEXT_ENCODER = new TextEncoder();
+const EVENT_TEXT_DECODER = new TextDecoder();
+
+/**
+ * 紧凑运行期持久化事件缓冲：
+ * - 按 toolUseId 原地去重 question_updated、跳过空白 assistant_text，不滞留无落库价值的条目；
+ * - 单批超过 64 KiB 时立即以原生 Zstd 压缩为堆外紧凑 Uint8Array 块并释放 JS 对象，大幅压低长 run 堆峰值；
+ * - 落库时通过 drain() 逐块解压并即时丢弃已消费块，确保单次遍历即可完成消息与 OpenUI 持久化。
+ */
+export class PersistedEventBuffer {
+  private readonly chunks: Uint8Array[] = [];
+  private readonly pending: S.ChatEvent[] = [];
+  private readonly questions = new Map<string, S.PublicRunQuestion>();
+  private pendingBytes = 0;
+  private compressedBytesTotal = 0;
+  private _hasToolActivity = false;
+  private _forkedSessionId: string | undefined;
+
+  get hasToolActivity(): boolean {
+    return this._hasToolActivity;
+  }
+  get forkedSessionId(): string | undefined {
+    return this._forkedSessionId;
+  }
+  get chunkCount(): number {
+    return this.chunks.length;
+  }
+  get compressedBytes(): number {
+    return this.compressedBytesTotal;
+  }
+
+  push(event: S.ChatEvent, approxBytes: number): void {
+    if (event.type === 'question_updated') {
+      this.questions.set(event.question.toolUseId, event.question);
+      return;
+    }
+    if (event.type === 'session_forked') {
+      this._forkedSessionId ??= event.sessionId;
+      return;
+    }
+    if (event.type === 'assistant_text' && event.text.trim().length === 0) return;
+    if (event.type === 'tool_start' || event.type === 'tool_result') this._hasToolActivity = true;
+    this.pending.push(event);
+    this.pendingBytes += approxBytes;
+    if (this.pendingBytes >= EVENT_COMPACT_CHUNK_BYTES) this.compactPending();
+  }
+
+  private compactPending(): void {
+    if (this.pending.length === 0) return;
+    const ndjson = this.pending.map((e) => JSON.stringify(e)).join('\n');
+    this.pending.length = 0;
+    this.pendingBytes = 0;
+    const compressed = Bun.zstdCompressSync(EVENT_TEXT_ENCODER.encode(ndjson), { level: 1 });
+    this.chunks.push(compressed);
+    this.compressedBytesTotal += compressed.byteLength;
+  }
+
+  *drain(): Generator<S.ChatEvent> {
+    while (this.chunks.length > 0) {
+      const chunk = this.chunks.shift();
+      if (!chunk) break;
+      this.compressedBytesTotal = Math.max(0, this.compressedBytesTotal - chunk.byteLength);
+      const raw = EVENT_TEXT_DECODER.decode(Bun.zstdDecompressSync(chunk));
+      for (const line of raw.split('\n')) {
+        if (line) yield JSON.parse(line) as S.ChatEvent;
+      }
+    }
+    for (const ev of this.pending.splice(0)) yield ev;
+    this.pendingBytes = 0;
+    for (const question of this.questions.values()) yield { type: 'question_updated', question };
+    this.questions.clear();
+    if (this._forkedSessionId !== undefined) {
+      const sid = this._forkedSessionId;
+      this._forkedSessionId = undefined;
+      yield { type: 'session_forked', sessionId: sid };
+    }
+  }
+
+  clear(): void {
+    this.chunks.length = 0;
+    this.pending.length = 0;
+    this.questions.clear();
+    this.pendingBytes = 0;
+    this.compressedBytesTotal = 0;
+  }
+}
+
+export function takeOutcomeEvents(outcome: SandboxRunOutcome): Iterable<S.ChatEvent> {
+  if (outcome.eventBuffer) return outcome.eventBuffer.drain();
+  const list = outcome.events.splice(0);
+  return list;
+}
+
+export function releaseOutcomeEvents(outcome: SandboxRunOutcome): void {
+  outcome.eventBuffer?.clear();
+  outcome.events.length = 0;
+}
 
 export interface SandboxRunOutcome {
   status: S.TerminalRunStatus;
@@ -32,6 +138,9 @@ export interface SandboxRunOutcome {
   error?: string;
   failure?: RunFailure;
   cleanupError?: string;
+  hasToolActivity?: boolean;
+  forkedSessionId?: string;
+  eventBuffer?: PersistedEventBuffer;
   events: S.ChatEvent[];
 }
 export interface RunCancelHandle {
@@ -77,57 +186,14 @@ const ALWAYS_REFRESH = new Set(
 const infraErr = (e: unknown) => new RunFailure('infra', S.errorText(e));
 const unconfirmed = (e: unknown): S.ExecutionSettlement => ({ state: 'unconfirmed', error: S.errorText(e) });
 
-let redisUrl = 'redis://localhost:6379';
-let [serviceLogger, publisher, cancelSub]: [Logger?, RedisClient?, RedisClient?] = [];
-let createRedisClient: ((url: string) => RedisClient) | undefined;
-type WakeChannelEntry = {
-  listeners: Set<() => void>;
-  onMsg: (msg: string, ch: string) => void;
-  ready: Promise<void>;
-  subscribed: () => boolean;
-};
-const [cancelHandlers, wakeHandlers, runStreamCounts] = [
-  new Map<string, Set<(msg: string, ch: string) => void>>(),
-  new Map<string, WakeChannelEntry>(),
-  new Map<string, number>(),
-];
+const runStreamCounts = new Map<string, number>();
+
+export { publishUserEvent };
 
 export function configureRunnerClient(url: string, logger?: Logger, createClient?: (url: string) => RedisClient) {
-  redisUrl = url;
-  if (logger) serviceLogger = logger;
-  if (createClient !== undefined) createRedisClient = createClient;
+  configureSharedRedis(url, logger, createClient);
 }
-const openRedis = (logger: Logger) => {
-  const c = createRedisClient ? createRedisClient(redisUrl) : new RedisClient(redisUrl);
-  c.onclose = (err) => (serviceLogger ?? logger).warn({ err }, 'redis error');
-  return c;
-};
-const getPub = (logger: Logger) => (publisher ??= openRedis(logger));
-
-function getCancelSub(logger: Logger) {
-  if (cancelSub) return cancelSub;
-  const sub = (cancelSub = openRedis(logger));
-  let connected = false;
-  sub.onconnect = () => {
-    if (!connected) return void (connected = true);
-    const onErr = (err: unknown) => (serviceLogger ?? logger).warn({ err }, 'cancel resubscribe failed');
-    for (const [ch, set] of cancelHandlers) {
-      for (const fn of set) {
-        const check = async () => {
-          if (await getPub(logger).exists(ch)) fn(S.RUN_CANCEL_PAYLOAD, ch);
-        };
-        void sub.subscribe(ch, fn).then(check).catch(onErr);
-      }
-    }
-    const onWakeErr = (err: unknown) => (serviceLogger ?? logger).warn({ err }, 'wake resubscribe failed');
-    for (const [ch, entry] of wakeHandlers) {
-      void sub.subscribe(ch, entry.onMsg).then(() => {
-        for (const fn of entry.listeners) fn();
-      }, onWakeErr);
-    }
-  };
-  return sub;
-}
+const getPub = (logger: Logger) => getSharedPublisher(logger);
 
 function shouldRefreshTtl(runId: string, event: S.ChatEvent): boolean {
   const count = runStreamCounts.get(runId) ?? 0;
@@ -180,75 +246,65 @@ export async function publishChannelEventSafely(
   }
 }
 export async function closeRunnerClient() {
-  const clients = [publisher, cancelSub];
-  publisher = cancelSub = undefined;
-  createRedisClient = undefined;
-  cancelHandlers.clear();
-  wakeHandlers.clear();
   runStreamCounts.clear();
-  for (const c of clients) {
-    if (!c) continue;
-    c.onclose = () => undefined;
-    c.close();
-  }
+  await closeSharedRedis();
 }
 
 export function openRunWake(runId: string, onWake: () => void, logger: Logger) {
-  const [redis, ch] = [getCancelSub(logger), S.runWakeKey(runId)];
-  let entry = wakeHandlers.get(ch);
-  if (!entry) {
-    const listeners = new Set<() => void>();
-    const onMsg = () => {
-      for (const fn of listeners) fn();
-    };
-    let subscribed = false;
-    const cur: WakeChannelEntry = { listeners, onMsg, ready: Promise.resolve(), subscribed: () => subscribed };
-    cur.ready = redis.subscribe(ch, onMsg).then(
-      () => {
-        subscribed = true;
-      },
-      (err) => {
-        if (wakeHandlers.get(ch) === cur) wakeHandlers.delete(ch);
-        logger.warn({ err, runId }, 'run wake subscribe failed');
-      },
-    );
-    wakeHandlers.set(ch, (entry = cur));
-  }
-  entry.listeners.add(onWake);
+  const ch = S.runWakeKey(runId);
   let closed = false;
+  const sub = subscribeSharedChannel(
+    ch,
+    () => {
+      if (!closed) onWake();
+    },
+    {
+      logger,
+      onReconnect: () => {
+        if (!closed) onWake();
+      },
+    },
+  );
+  const ready = sub.ready.catch((err) => {
+    logger.warn({ err, runId }, 'run wake subscribe failed');
+  });
   return {
-    ready: entry.ready,
+    ready,
     close() {
       if (closed) return;
       closed = true;
-      if (wakeHandlers.get(ch) !== entry) return;
-      entry.listeners.delete(onWake);
-      if (entry.listeners.size === 0) {
-        wakeHandlers.delete(ch);
-        void entry.ready
-          .catch(() => undefined)
-          .then(() => (entry.subscribed() && cancelSub === redis ? redis.unsubscribe(ch, entry.onMsg) : undefined))
-          .catch((err) => logger.warn({ err, runId }, 'run wake unsubscribe failed'));
-      }
+      void sub.close();
     },
   };
 }
 
 export function openRunCancel(runId: string, logger: Logger, signal?: AbortSignal): RunCancelHandle {
-  const [redis, ch, ac] = [getCancelSub(logger), S.runCancelKey(runId), new AbortController()];
-  let [closed, subscribed] = [false, false];
+  const [ch, ac] = [S.runCancelKey(runId), new AbortController()];
+  let closed = false;
   const trigger = () => {
     if (!closed) ac.abort();
   };
   if (signal?.aborted) ac.abort();
   else signal?.addEventListener('abort', trigger, { once: true });
-  const subFn = (_m: string, got: string) => {
-    if (got === ch) trigger();
-  };
-  cancelHandlers.set(ch, (cancelHandlers.get(ch) ?? new Set()).add(subFn));
+  const sub = subscribeSharedChannel(
+    ch,
+    (_m, got) => {
+      if (got === ch) trigger();
+    },
+    {
+      logger,
+      onReconnect: () => {
+        void getPub(logger)
+          .exists(ch)
+          .then((yes) => {
+            if (!closed && yes) trigger();
+          })
+          .catch((err) => logger.warn({ err, runId }, 'cancel reconnect check failed'));
+      },
+    },
+  );
   const ready = (async () => {
-    await redis.subscribe(ch, subFn);
-    subscribed = true;
+    await sub.ready;
     if (!closed && (await getPub(logger).exists(ch))) trigger();
   })();
   ready.catch(() => undefined);
@@ -269,14 +325,8 @@ export function openRunCancel(runId: string, logger: Logger, signal?: AbortSigna
     close() {
       if (closed) return;
       closed = true;
-      const s = cancelHandlers.get(ch);
-      s?.delete(subFn);
-      if (s?.size === 0) cancelHandlers.delete(ch);
       signal?.removeEventListener('abort', trigger);
-      void ready
-        .catch(() => undefined)
-        .then(() => (subscribed && cancelSub === redis ? redis.unsubscribe(ch, subFn) : undefined))
-        .catch((err) => logger.warn({ err, runId }, 'cancel unsubscribe failed'));
+      void sub.close();
     },
   };
 }
@@ -338,7 +388,7 @@ export async function acquireSessionSandbox(
 
 export async function runInSandbox(input: {
   db: Database;
-  run: { id: string; initiatedBy: string | null; channelId: string | null };
+  run: { id: string; initiatedBy: string | null; channelId: string | null; conversationId?: string | null };
   timeoutMs: number;
   task: S.SandboxTaskInput;
   lease: SessionSandboxLease;
@@ -348,7 +398,7 @@ export async function runInSandbox(input: {
 }): Promise<SandboxRunOutcome> {
   const { db, run, logger, lease, cancel, timeoutMs } = input;
   const runId = run.id;
-  const events: S.ChatEvent[] = [];
+  const eventBuffer = new PersistedEventBuffer();
   let reported: Partial<Extract<S.ChatEvent, { type: 'run_finished' }>> = {};
   const stderr = { text: '', dropped: 0 };
   const [pB, tB] = [
@@ -356,10 +406,12 @@ export async function runInSandbox(input: {
     { n: 0, b: 0, over: false },
   ];
   const assignId = createStreamBlockIds();
-  const publish = (e: S.ChatEvent, serialized?: string) =>
-    void publishRun(runId, e, logger, serialized !== undefined ? { serialized } : undefined).catch((err) =>
+  const publishSerialized = (refreshTtl: boolean, serialized: string) =>
+    void appendStreamEvent(getPub(logger), S.runStreamKey(runId), undefined, { refreshTtl, serialized }).catch((err) =>
       logger.warn({ err, runId }, 'publish failed'),
     );
+  const publish = (e: S.ChatEvent, serialized?: string) =>
+    publishSerialized(shouldRefreshTtl(runId, e), serialized ?? JSON.stringify(e));
   const excerpt = (max: number) => {
     const body = S.redactSecrets(stderr.text.slice(-max).trim());
     return !body ? '' : stderr.dropped > 0 || stderr.text.length > max ? `[…stderr truncated]\n${body}` : body;
@@ -376,13 +428,12 @@ export async function runInSandbox(input: {
       st.over = true;
       const msg = persist ? 'sandbox persisted event stream overflowed' : 'sandbox event stream overflowed';
       logger.warn({ runId, events: st.n, [persist ? 'persistedBytes' : 'eventBytes']: st.b }, msg);
-      if (persist) events.push({ type: 'error', message: OVERFLOW_MSG });
       return publish({ type: 'replay_truncated', reason: 'budget' });
     }
     st.n += 1;
     st.b += sz;
-    if (persist) events.push(e);
-    publish(e, serialized);
+    if (persist) eventBuffer.push(e, sz);
+    publishSerialized(shouldRefreshTtl(runId, e), serialized);
   };
   const qFailed = Promise.withResolvers<string>();
   const subscribeWake = (fn: () => void) => openRunWake(runId, fn, logger);
@@ -393,6 +444,7 @@ export async function runInSandbox(input: {
     (e) => accept(true, e),
     (m) => qFailed.resolve(m),
     subscribeWake,
+    (userId, ev) => publishUserEvent(userId, ev, logger),
   );
   const iRt = createInstructionRuntime(db, runId, run.channelId !== null, logger, subscribeWake);
   const mkOut = (
@@ -429,7 +481,16 @@ export async function runInSandbox(input: {
       error,
       failure,
     });
-    return { sandboxId: lease.sandboxId, settlement, events, status, ...opt };
+    return {
+      sandboxId: lease.sandboxId,
+      settlement,
+      eventBuffer,
+      events: [],
+      status,
+      ...(eventBuffer.hasToolActivity ? { hasToolActivity: true } : {}),
+      ...(eventBuffer.forkedSessionId ? { forkedSessionId: eventBuffer.forkedSessionId } : {}),
+      ...opt,
+    };
   };
   const onEvent = (parsed: S.ChatEvent) => {
     const event = assignId(parsed);
@@ -556,6 +617,8 @@ export async function runInSandbox(input: {
 
   let out = await execute();
   await qRt.settle(out.status === 'succeeded' ? 'finished' : out.status);
+  if (eventBuffer.hasToolActivity) out.hasToolActivity = true;
+  if (eventBuffer.forkedSessionId) out.forkedSessionId = eventBuffer.forkedSessionId;
   if (out.status === 'succeeded' && pB.over)
     out = { ...out, status: 'failed', error: OVERFLOW_MSG, failure: new RunFailure('agent', OVERFLOW_MSG) };
   const qErr = qRt.error();

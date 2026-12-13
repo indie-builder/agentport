@@ -22,6 +22,7 @@ export function ChatWorkspaceLayout(p: {
   workspaceToggleRef: RefObject<HTMLButtonElement | null>;
   composerRef: RefObject<HTMLTextAreaElement | null>;
   conversationId: string | null;
+  dataDomainRestricted?: boolean;
   output: OutputSelection | null;
   onSelectOutput: (s: OutputSelection) => void;
   renderHistory: (inSheet: boolean) => ReactNode;
@@ -64,6 +65,7 @@ export function ChatWorkspaceLayout(p: {
           <ConversationOutputs
             inline={false}
             conversationId={p.conversationId}
+            dataDomainRestricted={Boolean(p.dataDomainRestricted)}
             selection={p.output}
             onSelect={p.onSelectOutput}
             onFeedback={handleSheetFeedback}
@@ -120,6 +122,7 @@ export function ChatWorkspaceLayout(p: {
                   <ConversationOutputs
                     inline
                     conversationId={p.conversationId}
+                    dataDomainRestricted={Boolean(p.dataDomainRestricted)}
                     selection={p.output}
                     onSelect={p.onSelectOutput}
                     onFeedback={handleInlineFeedback}

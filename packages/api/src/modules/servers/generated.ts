@@ -38,6 +38,13 @@ type ApprovalEval = Pick<
   'effectiveMode' | 'baseline' | 'approved' | 'decisionHash' | 'matchedRuleIds'
 > & { approval?: { deniedAt: Date | null } | null };
 
+export interface CompiledGeneratedTool {
+  tool: ApiTool;
+  description: string;
+  inputSchema: ReturnType<typeof fromJsonSchema<Record<string, unknown>>>;
+  outputSchema?: ReturnType<typeof fromJsonSchema<Record<string, unknown>>>;
+}
+
 export interface GeneratedServerInput {
   serverId?: string | undefined;
   nodeEnv?: string | undefined;
@@ -46,6 +53,7 @@ export interface GeneratedServerInput {
   baseUrl: string;
   headers: Record<string, string>;
   tools: ApiTool[];
+  compiledTools?: readonly CompiledGeneratedTool[] | undefined;
   evaluateApproval?: (tool: ApiTool, baseUrl: string) => Promise<ApprovalEval>;
   recheckApproval?: (tool: ApiTool, baseUrl: string) => Promise<CallToolResult | string | null>;
   isRunActive?: () => Promise<boolean>;
@@ -175,18 +183,32 @@ async function runToolCall(tool: ApiTool, inp: GeneratedServerInput, args: Recor
     return errText(`上游返回非 JSON，无法满足 outputSchema：${err instanceof Error ? err.message : '解析失败'}`);
   }
 }
-export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
-  const server = new McpServer({ name: input.name, version: '1.0.0' });
+export function compileGeneratedTools(tools: readonly ApiTool[]): CompiledGeneratedTool[] {
   const toSchema = (s: Record<string, unknown>) =>
     fromJsonSchema<Record<string, unknown>>(s as Parameters<typeof fromJsonSchema>[0]);
-  for (const tool of input.tools) {
+  const compiled: CompiledGeneratedTool[] = [];
+  for (const tool of tools) {
     if (!tool.enabled) continue;
-    const cfg = {
+    compiled.push({
+      tool,
       description: tool.description || `${tool.method} ${tool.pathTemplate}`,
       inputSchema: toSchema(tool.inputSchema),
       ...(tool.outputSchema && { outputSchema: toSchema(tool.outputSchema) }),
+    });
+  }
+  return compiled;
+}
+
+export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
+  const server = new McpServer({ name: input.name, version: '1.0.0' });
+  const compiled = input.compiledTools ?? compileGeneratedTools(input.tools);
+  for (const entry of compiled) {
+    const cfg = {
+      description: entry.description,
+      inputSchema: entry.inputSchema,
+      ...(entry.outputSchema && { outputSchema: entry.outputSchema }),
     };
-    server.registerTool(tool.name, cfg, (args, ctx) => runToolCall(tool, input, args, ctx.mcpReq.signal));
+    server.registerTool(entry.tool.name, cfg, (args, ctx) => runToolCall(entry.tool, input, args, ctx.mcpReq.signal));
   }
   return server;
 }

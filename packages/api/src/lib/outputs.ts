@@ -1,7 +1,7 @@
 import { lstat, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-import { listOutputFiles, readOutputFile } from '@agentport/core';
+import { listOutputFiles, readOutputFile, statOutputFile } from '@agentport/core';
 import { hasErrorCode, type OutputFile, type OutputList, outputOwnerIdSchema, slugSchema } from '@agentport/shared';
 
 const PREVIEW_MAX_BYTES = 1024 * 1024;
@@ -37,6 +37,12 @@ export const OUTPUT_MISSING_MESSAGE = '成果文件不存在，可能已被清�
 export const SHARE_MISSING_MESSAGE = '分享不存在或已失效';
 
 type WorkspaceContext = { config: { WORKSPACES_DIR: string } };
+
+export const statWorkspaceOutput = (
+  context: WorkspaceContext,
+  input: { slug: string; conversationId: string; runId: string; path: string },
+): Promise<{ file: OutputFile; fullPath: string; size: number }> =>
+  statOutputFile({ root: context.config.WORKSPACES_DIR, ...input });
 
 export const readWorkspaceOutput = (
   context: WorkspaceContext,

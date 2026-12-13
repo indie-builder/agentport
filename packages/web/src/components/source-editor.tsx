@@ -18,6 +18,7 @@ export function SourceEditor({
   language = 'text',
   className,
   onBlur,
+  onModEnter,
 }: SourceEditorProps) {
   const shared = {
     id,
@@ -45,10 +46,31 @@ export function SourceEditor({
     >
       <Suspense
         fallback={
-          <Textarea {...shared} variant="bare" onValueChange={onChange} aria-invalid={ariaInvalid || undefined} />
+          <Textarea
+            {...shared}
+            variant="bare"
+            onValueChange={onChange}
+            aria-invalid={ariaInvalid || undefined}
+            onKeyDown={
+              onModEnter
+                ? (e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      onModEnter();
+                    }
+                  }
+                : undefined
+            }
+          />
         }
       >
-        <LazySourceEditor {...shared} onChange={onChange} aria-invalid={ariaInvalid} language={language} />
+        <LazySourceEditor
+          {...shared}
+          onChange={onChange}
+          aria-invalid={ariaInvalid}
+          language={language}
+          onModEnter={onModEnter}
+        />
       </Suspense>
     </div>
   );

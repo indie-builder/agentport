@@ -242,6 +242,14 @@ export const authMeSchema = du('authenticated', [
   }),
 ]);
 export type AuthMe = Inf<typeof authMeSchema>;
+export const authBootstrapSchema = sobj({
+  user: personalProfileSchema,
+  roles: arr(roleSummarySchema),
+  grants: arr(permissionGrantSchema),
+  permissions: arr(permissionIdSchema),
+  unreadNotificationCount: z.number().int().nonnegative(),
+});
+export type AuthBootstrap = Inf<typeof authBootstrapSchema>;
 
 const withScope = (ids: readonly PermissionId[], scope: AccessScope): PermissionGrant[] =>
   ids.map((permissionId) => ({ permissionId, scope }));

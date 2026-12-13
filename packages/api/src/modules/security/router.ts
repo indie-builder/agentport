@@ -7,6 +7,7 @@ import { domainAudit } from '../../http/audit.js';
 import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
+import { publishUserEvent } from '../../queue/producer.js';
 
 const [sec, os, audit] = [repo.security, routerFor(securityContract), domainAudit('security')];
 const [POL_NF, TOOL_NF] = ['内容策略不存在', '审批策略不存在'];
@@ -124,6 +125,7 @@ export const securityRouter = os.router({
         ...n2,
         sourceId: `policy-approval-decision:${row.id}`,
       });
+      void publishUserEvent(row.requestedBy, { type: 'notification_unread' });
       return row;
     }),
   },

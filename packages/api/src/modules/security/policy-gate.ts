@@ -3,6 +3,8 @@ import type { Logger } from '@agentport/core/logger';
 import { type Database, type DbHandle, repo, type Transaction } from '@agentport/db';
 import type { PolicySourceKind } from '@agentport/shared';
 
+import { publishUserEvent } from '../../queue/producer.js';
+
 const [sec, TTL_MS] = [repo.security, 15 * 60 * 1000];
 type Orig = 'chat' | 'regenerate' | 'channel' | 'trial' | 'mcp' | 'external' | 'schedule' | 'question';
 type PolicyIn<T> = Record<'requestId' | 'actor' | 'agentId' | 'sourceId', string> &
@@ -113,6 +115,7 @@ export async function enforceContentPolicy<T>(inp: PolicyIn<T>) {
     };
     const n = { ...n1, link: '/security?tab=approvals', sourceId: approval.id };
     await Promise.all(recs.map((businessId) => repo.notifications.createNotification(db, { ...n, businessId })));
+    for (const businessId of recs) void publishUserEvent(businessId, { type: 'notification_unread' });
   }
   return failContentApprovalRequired(approval.id, '审批后重试同一消息');
 }

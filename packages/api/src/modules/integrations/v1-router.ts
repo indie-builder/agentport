@@ -1,5 +1,4 @@
 import { externalV1Contract } from '@agentport/contract';
-import { envProviderDestination, fail, providerRouteDestination } from '@agentport/core';
 import { repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 
@@ -7,11 +6,10 @@ import { accessFilter, requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import { readIdempotencyKey, withIdempotency } from '../../http/idempotency.js';
-import { requireFound, routerFor } from '../../http/orpc.js';
+import { routerFor } from '../../http/orpc.js';
 import { collectPages, cursorOption, invalidCursor, mapPage, requireCursorPage } from '../../http/pagination.js';
 import { listWorkspaceOutputs } from '../../lib/outputs.js';
-import { publishRunWake } from '../../queue/producer.js';
-import { checkPromptPolicy } from '../runs/access.js';
+import { appendRunInstruction } from '../runs/access.js';
 import { cancelAgentRun } from '../runs/enqueue.js';
 import { authApiToken, authorizeExternalRun, submitExternalRun } from './auth.js';
 
@@ -122,26 +120,15 @@ export const v1Router = os.router({
       return withIdempotency(
         c,
         { scope: 'v1.runs.addInstruction', actor: tok.id, payload: { runId: run.id, content: body.content } },
-        async () => {
-          if (!S.isActiveRunStatus(run.status)) fail('CONFLICT', '运行已结束，不能追加指令');
-          const policy = await checkPromptPolicy(c, {
+        () =>
+          appendRunInstruction(c, {
+            run,
             actor: tok.ownerBusinessId,
-            agentId: run.agentId,
-            runId: run.id,
-            conversationId: run.conversationId,
+            content: body.content,
             origin: 'external',
-            sourceId: `instruction:${run.id}:${c.requestId}`,
-            texts: [body.content],
-            payload: ([text]) => ({ data: text, binding: { runId: run.id, content: text } }),
-          });
-          const fallbackDestination = providerRouteDestination(envProviderDestination(c.config.ANTHROPIC_BASE_URL));
-          const ins = { runId: run.id, body: policy.payload, createdBy: tok.ownerBusinessId, fallbackDestination };
-          const apr = policy.approvalId !== null ? { consumePolicyApprovalId: policy.approvalId } : {};
-          const created = requireFound(await repo.runs.createExternalRunInstruction(c.db, { ...ins, ...apr }), 'run');
-          await publishRunWake(run.id);
-          await auditIntegration(c, 'run.instruction_added', run.id, { instructionId: created.id, tokenId: tok.id });
-          return { id: created.id, runId: created.runId, createdAt: created.createdAt.toISOString() };
-        },
+            audit: (instructionId) =>
+              auditIntegration(c, 'run.instruction_added', run.id, { instructionId, tokenId: tok.id }),
+          }),
       );
     }),
   },

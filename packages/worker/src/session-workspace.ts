@@ -15,8 +15,16 @@ export const toHostWorkspacePath = (i: { workspacesDir: string; hostWorkspacesDi
 
 const { WORKSPACE_DIR_MODE: DIR_MODE, WORKSPACE_FILE_MODE: FILE_MODE } = core;
 const [IO_LIMIT, SYNC_CACHE_MAX] = [16, 256];
-type SyncEntry = { treeHash: string; files: Map<string, { hash: string; executable: boolean }> };
+type SyncEntry = {
+  treeHash: string;
+  files: Map<string, { hash: string; executable: boolean }>;
+  wsIno: number;
+  wsMtimeMs: number;
+  claudeIno: number;
+  claudeMtimeMs: number;
+};
 const syncCache = new Map<string, SyncEntry>();
+const renderedDefCache = new core.LRUCache<string, Omit<core.WorkspaceFiles, 'mcpJson'>>({ max: 64 });
 
 const lstatSafe = (p: string) => lstat(p).catch(() => null);
 const rmRf = (p: string) => rm(p, { recursive: true, force: true });
@@ -130,27 +138,44 @@ export async function syncWorkspaceToSession(
       lstatSafe(claudeDir),
       lstatSafe(join(claudeDir, 'agent-memory')),
     ]);
-    const warmOk =
+    const dirUnchanged =
       isRealDir(wsInfo) &&
+      isRealDir(claudeInfo) &&
       (!memInfo || isRealDir(memInfo)) &&
-      (
-        await Promise.all([
-          mapPool(desiredDirs, async (rel) => isRealDir(await lstatSafe(join(stableWs, rel))), lim),
-          mapPool(
-            entries,
-            async (e) => {
-              const info = await lstatSafe(join(stableWs, e.path));
-              return isRegFile(info) && (info.mode & 0o777) === (e.executable ? DIR_MODE : FILE_MODE);
-            },
-            lim,
-          ),
-        ])
-      ).every((r) => r.every(Boolean));
-    if (warmOk) {
+      wsInfo.ino === cached.wsIno &&
+      wsInfo.mtimeMs === cached.wsMtimeMs &&
+      claudeInfo.ino === cached.claudeIno &&
+      claudeInfo.mtimeMs === cached.claudeMtimeMs;
+    const warmOk =
+      dirUnchanged ||
+      (isRealDir(wsInfo) &&
+        isRealDir(claudeInfo) &&
+        (!memInfo || isRealDir(memInfo)) &&
+        (
+          await Promise.all([
+            mapPool(desiredDirs, async (rel) => isRealDir(await lstatSafe(join(stableWs, rel))), lim),
+            mapPool(
+              entries,
+              async (e) => {
+                const info = await lstatSafe(join(stableWs, e.path));
+                return isRegFile(info) && (info.mode & 0o777) === (e.executable ? DIR_MODE : FILE_MODE);
+              },
+              lim,
+            ),
+          ])
+        ).every((r) => r.every(Boolean)));
+    if (warmOk && isRealDir(wsInfo) && isRealDir(claudeInfo)) {
       if ((wsInfo.mode & 0o777) !== DIR_MODE) await chmod(stableWs, DIR_MODE);
-      if (claudeInfo && (claudeInfo.mode & 0o777) !== DIR_MODE) await chmod(claudeDir, DIR_MODE);
-      touchCache(cached);
+      if ((claudeInfo.mode & 0o777) !== DIR_MODE) await chmod(claudeDir, DIR_MODE);
       await syncMcpJson(stableWs, mcpContent);
+      const afterWs = await lstatSafe(stableWs);
+      touchCache({
+        ...cached,
+        wsIno: afterWs?.ino ?? wsInfo.ino,
+        wsMtimeMs: afterWs?.mtimeMs ?? wsInfo.mtimeMs,
+        claudeIno: claudeInfo.ino,
+        claudeMtimeMs: claudeInfo.mtimeMs,
+      });
       return treeHash;
     }
     syncCache.delete(stableWs);
@@ -195,7 +220,17 @@ export async function syncWorkspaceToSession(
       lim,
     );
     await syncMcpJson(stableWs, mcpContent);
-    touchCache({ treeHash, files: fileMap });
+    const [afterWs, afterClaude] = await Promise.all([lstatSafe(stableWs), lstatSafe(claudeDir)]);
+    if (isRealDir(afterWs) && isRealDir(afterClaude)) {
+      touchCache({
+        treeHash,
+        files: fileMap,
+        wsIno: afterWs.ino,
+        wsMtimeMs: afterWs.mtimeMs,
+        claudeIno: afterClaude.ino,
+        claudeMtimeMs: afterClaude.mtimeMs,
+      });
+    }
     return treeHash;
   } catch (err) {
     syncCache.delete(stableWs);
@@ -502,22 +537,36 @@ export async function prepareRunWorkspace(input: PrepareRunWorkspaceInput) {
   const subAgents = effChildren.map((r) =>
     parseAgent({ ...r, skills: skillsByAgent.get(r.id) ?? [], serverNames: serverNames.get(r.id) ?? [] }),
   );
-  const files = core.renderWorkspace(
-    toWorkspaceInput({
-      agent: parseAgent({ ...eff, uiFormat, serverNames: parentServers }),
-      servers,
-      skills: skillsWithFiles,
-      subAgents,
-      rules,
-      ...core.toOutputStyleSelection(styleRows),
-      workflows,
-      ...(eff.hooksEnabled && eff.hooksConfig && { hooks: eff.hooksConfig }),
-      hookFiles,
-      openuiTools,
-      plugins: runPlugins,
-      memoryPolicy,
-    }),
-  );
+  const immutableDefKey =
+    def !== null && children.every((c) => c.def !== null)
+      ? core.sha256Hex(JSON.stringify({ def, childDefs: children.map((c) => c.def), uiFormat, memoryPolicy }))
+      : null;
+  const cachedStatic = immutableDefKey ? renderedDefCache.get(immutableDefKey) : undefined;
+  const files: core.WorkspaceFiles = cachedStatic
+    ? {
+        ...cachedStatic,
+        mcpJson: `${JSON.stringify({ mcpServers: Object.fromEntries(servers.map((s) => [s.name, s.entry])) }, null, 2)}\n`,
+      }
+    : core.renderWorkspace(
+        toWorkspaceInput({
+          agent: parseAgent({ ...eff, uiFormat, serverNames: parentServers }),
+          servers,
+          skills: skillsWithFiles,
+          subAgents,
+          rules,
+          ...core.toOutputStyleSelection(styleRows),
+          workflows,
+          ...(eff.hooksEnabled && eff.hooksConfig && { hooks: eff.hooksConfig }),
+          hookFiles,
+          openuiTools,
+          plugins: runPlugins,
+          memoryPolicy,
+        }),
+      );
+  if (immutableDefKey && !cachedStatic) {
+    const { mcpJson: _mcpJson, ...staticFiles } = files;
+    renderedDefCache.set(immutableDefKey, staticFiles);
+  }
   return {
     files,
     servers,

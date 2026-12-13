@@ -2,6 +2,7 @@ import type { Agent, AgentInput, AgentPatch, AgentSummary, PermissionId } from '
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
+import { useShortcut } from '@ui-sdk/react/shortcuts';
 import { History } from 'lucide-react';
 import { type RefObject, useEffect, useRef, useState } from 'react';
 import { type Path, type PathValue, useWatch } from 'react-hook-form';
@@ -24,6 +25,7 @@ import { AgentEditorOverlays, type EditorOverlay } from './agent-editor-overlays
 import { AgentEditorToolbar } from './agent-editor-toolbar.js';
 import { AgentInstructions } from './agent-panels.js';
 import { WorkspaceFilesBrowser } from './agent-workspace-preview.js';
+import { LiveTrialDrawer } from './live-trial-drawer.js';
 import * as Sh from './shared.js';
 
 export function AgentEditor(p: {
@@ -61,6 +63,7 @@ export function AgentEditor(p: {
   const [reloading, setReloading] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [trialOpen, setTrialOpen] = useState(false);
   const [publishNote, setPublishNote] = useState('');
   const [childDirty, setChildDirty] = useState(false);
   const [childPending, setChildPending] = useState(false);
@@ -196,42 +199,70 @@ export function AgentEditor(p: {
     !(dirtyKeys.some((k) => Sh.bindingKeys.includes(k)) && !allow('agents.bindings.manage')) &&
     !(dirtyKeys.includes('enabled') && !allow('agents.enable'));
 
-  const save = () =>
-    void rhf.handleSubmit(
-      (draft) => {
-        const cur = baselineRef.current;
-        if (pending || !canSave || !cur) return;
-        const parsed = Sh.inputFromDraft(draft);
-        const input: AgentPatch = {};
-        for (const k of dirtyKeys) {
-          if (k === 'effort') input.effort = parsed.effort ?? null;
-          else (input as Record<keyof AgentPatch, unknown>)[k] = parsed[k];
-        }
-        if (!allow('agents.config.update')) for (const k of Sh.configKeys) delete input[k as keyof AgentPatch];
-        if (!allow('agents.bindings.manage')) for (const k of Sh.bindingKeys) delete input[k as keyof AgentPatch];
-        if (!allow('agents.enable')) delete input.enabled;
-        update.mutate(
-          { id: cur.id, input, expectedUpdatedAt: cur.updatedAt },
-          {
-            onSuccess: (saved) => {
-              if (saved.kind === 'detail') loadDraft(saved.agent);
-              toastSuccess('草稿已保存');
-            },
-            onError: (e) => {
-              applyProblemToForm(rhf, e);
-              if (e instanceof ApiError && e.status === 409) {
-                setConflictVersion(cur.updatedAt);
-                toastError(new Error('配置已被修改；当前草稿已保留，请加载最新配置后重新编辑。'));
-              } else toastError(e);
-            },
-          },
-        );
-      },
-      (invalid) => {
-        const sec = (Object.keys(invalid) as Array<keyof AgentInput>).map((k) => Sh.errorSections[k]).find(Boolean);
-        if (sec) focusSection(sec);
-      },
-    )();
+  const saveDraftAsync = (opts?: { silent?: boolean }): Promise<Agent | null> =>
+    new Promise((resolve) => {
+      void rhf.handleSubmit(
+        async (draft) => {
+          const cur = baselineRef.current;
+          if (pending || !canSave || !cur) return resolve(null);
+          const parsed = Sh.inputFromDraft(draft);
+          const input: AgentPatch = {};
+          for (const k of dirtyKeys) {
+            if (k === 'effort') input.effort = parsed.effort ?? null;
+            else (input as Record<keyof AgentPatch, unknown>)[k] = parsed[k];
+          }
+          if (!allow('agents.config.update')) for (const k of Sh.configKeys) delete input[k as keyof AgentPatch];
+          if (!allow('agents.bindings.manage')) for (const k of Sh.bindingKeys) delete input[k as keyof AgentPatch];
+          if (!allow('agents.enable')) delete input.enabled;
+          try {
+            const saved = await update.mutateAsync({ id: cur.id, input, expectedUpdatedAt: cur.updatedAt });
+            if (saved.kind === 'detail') {
+              loadDraft(saved.agent);
+              if (!opts?.silent) toastSuccess('草稿已保存');
+              resolve(saved.agent);
+              return;
+            }
+            if (!opts?.silent) toastSuccess('草稿已保存');
+            resolve(cur);
+          } catch (e) {
+            applyProblemToForm(rhf, e);
+            if (e instanceof ApiError && e.status === 409) {
+              setConflictVersion(cur.updatedAt);
+              toastError(new Error('配置已被修改；当前草稿已保留，请加载最新配置后重新编辑。'));
+            } else toastError(e);
+            resolve(null);
+          }
+        },
+        (invalid) => {
+          const sec = (Object.keys(invalid) as Array<keyof AgentInput>).map((k) => Sh.errorSections[k]).find(Boolean);
+          if (sec) focusSection(sec);
+          resolve(null);
+        },
+      )();
+    });
+
+  const save = () => {
+    void saveDraftAsync();
+  };
+
+  useShortcut(
+    full && tab === 'config' ? 'mod+s' : null,
+    () => {
+      if (dirty && !pending && canSave && !rhf.formState.errors.allowedTools) void saveDraftAsync();
+    },
+    { description: '保存当前专家草稿', allowInInput: true },
+  );
+
+  const preparePublish = async () => {
+    if (pending || childDirty) return;
+    if (dirty) {
+      if (!canSave || rhf.formState.errors.allowedTools) return;
+      const saved = await saveDraftAsync({ silent: true });
+      if (!saved) return;
+    }
+    setPublishNote('');
+    setOverlay('publish');
+  };
 
   if (availableTabs.length === 0) return null;
 
@@ -283,11 +314,13 @@ export function AgentEditor(p: {
         locked={locked}
         pending={pending}
         dirty={dirty}
+        childDirty={childDirty}
         guarded={guarded}
         canSave={canSave}
         allowedInvalid={Boolean(rhf.formState.errors.allowedTools)}
         enabledVal={enabledVal}
         exporting={exporting}
+        trialOpen={trialOpen}
         dupTriggerRef={dupTriggerRef}
         allow={allow}
         onTabChange={changeTab}
@@ -295,11 +328,9 @@ export function AgentEditor(p: {
         onFocusAllowedTools={() => focusSection('permissions', 'allowedTools')}
         onCancelChanges={() => setOverlay('cancel')}
         onSave={save}
+        onToggleTrial={() => setTrialOpen((v) => !v)}
         onOpenOverlay={setOverlay}
-        onPreparePublish={() => {
-          setPublishNote('');
-          setOverlay('publish');
-        }}
+        onPreparePublish={() => void preparePublish()}
         onExportChange={setExporting}
         onDeleteRequest={p.onDeleteRequest}
       />
@@ -318,50 +349,63 @@ export function AgentEditor(p: {
           />
         )}
         {full && tab === 'config' && (
-          <div className="grid items-start gap-5 md:grid-cols-[220px_minmax(0,1fr)]">
-            <nav aria-label="配置分区" className="min-w-0">
-              <ul className="flex flex-wrap gap-1 md:-mx-2 md:flex-col md:flex-nowrap md:gap-0.5">
-                {agentSections.map((i) => (
-                  <li key={i.id} className="min-w-0">
-                    <ButtonPrimitive
-                      aria-current={activeSection === i.id ? 'true' : undefined}
-                      onClick={() => focusSection(i.id)}
-                      className={cn(
-                        'flex w-full items-center rounded-icon px-2 py-1.5 text-sm transition-colors duration-150 ease-out-soft md:text-left',
-                        activeSection === i.id
-                          ? 'bg-selected font-medium text-selected-foreground'
-                          : 'text-muted-foreground hover:bg-hover',
-                      )}
-                    >
-                      {i.label}
-                    </ButtonPrimitive>
-                  </li>
-                ))}
-              </ul>
-            </nav>
-            <div className="min-w-0">
-              <form
-                noValidate
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (dirty && !pending) save();
-                }}
-              >
-                <div className="cds-card-surface rounded-card bg-surface px-6 py-5">
-                  <AgentConfigSection
-                    section={activeSection}
-                    full={full}
-                    isSubAgent={isSubAgent}
-                    control={control}
-                    getValues={() => rhf.getValues() as Sh.AgentDraft}
-                    set={set}
-                    configDisabled={pending || !allow('agents.config.update')}
-                    bindingsDisabled={pending || !allow('agents.bindings.manage')}
-                    canManageBindings={allow('agents.bindings.manage')}
-                  />
-                </div>
-              </form>
+          <div className="flex min-w-0 flex-col items-start gap-5 xl:flex-row">
+            <div className="grid min-w-0 flex-1 items-start gap-5 md:grid-cols-[200px_minmax(0,1fr)]">
+              <nav aria-label="配置分区" className="min-w-0">
+                <ul className="flex flex-wrap gap-1 md:-mx-2 md:flex-col md:flex-nowrap md:gap-0.5">
+                  {agentSections.map((i) => (
+                    <li key={i.id} className="min-w-0">
+                      <ButtonPrimitive
+                        aria-current={activeSection === i.id ? 'true' : undefined}
+                        onClick={() => focusSection(i.id)}
+                        className={cn(
+                          'flex w-full items-center rounded-icon px-2 py-1.5 text-sm transition-colors duration-150 ease-out-soft md:text-left',
+                          activeSection === i.id
+                            ? 'bg-selected font-medium text-selected-foreground'
+                            : 'text-muted-foreground hover:bg-hover',
+                        )}
+                      >
+                        {i.label}
+                      </ButtonPrimitive>
+                    </li>
+                  ))}
+                </ul>
+              </nav>
+              <div className="min-w-0">
+                <form
+                  noValidate
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (dirty && !pending) save();
+                  }}
+                >
+                  <div className="cds-card-surface rounded-card bg-surface px-6 py-5">
+                    <AgentConfigSection
+                      section={activeSection}
+                      full={full}
+                      isSubAgent={isSubAgent}
+                      control={control}
+                      getValues={() => rhf.getValues() as Sh.AgentDraft}
+                      set={set}
+                      configDisabled={pending || !allow('agents.config.update')}
+                      bindingsDisabled={pending || !allow('agents.bindings.manage')}
+                      canManageBindings={allow('agents.bindings.manage')}
+                    />
+                  </div>
+                </form>
+              </div>
             </div>
+            {trialOpen && (
+              <LiveTrialDrawer
+                agentId={full.id}
+                dirty={dirty}
+                canSave={canSave}
+                allowedInvalid={Boolean(rhf.formState.errors.allowedTools)}
+                disabled={pending}
+                onSaveDraftBeforeTrial={async () => (await saveDraftAsync({ silent: true })) !== null}
+                onClose={() => setTrialOpen(false)}
+              />
+            )}
           </div>
         )}
         {tab === 'files' && (

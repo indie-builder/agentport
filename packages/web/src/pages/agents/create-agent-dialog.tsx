@@ -1,5 +1,5 @@
 import { type Agent, agentDuplicateInputSchema, type AgentInput } from '@agentport/shared';
-import { Link, useNavigate } from '@tanstack/react-router';
+import { useNavigate } from '@tanstack/react-router';
 import { ChevronRight, EllipsisVertical, type LucideIcon } from 'lucide-react';
 import { type ComponentProps, type ReactElement, type Ref, useEffect, useRef, useState } from 'react';
 import { type UseFormReturn, useWatch } from 'react-hook-form';
@@ -10,19 +10,16 @@ import { FormDialog, FormField, SelectField, TextareaField } from '../../compone
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/motion-collapsible.js';
 import * as Ac from '../../components/ui/autocomplete.js';
 import { Button } from '../../components/ui/button.js';
-import { Dialog } from '../../components/ui/dialog.js';
 import * as Dm from '../../components/ui/dropdown-menu.js';
-import { Field, FieldLabel } from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
 import { defined } from '../../components/ui/part-class.js';
 import * as Sel from '../../components/ui/select.js';
-import { Textarea } from '../../components/ui/textarea.js';
 import { ApiError } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
-import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
-import { useCreateAgent, useDuplicateAgent, useTrialAgent } from '../../lib/queries.js';
+import { useCreateAgent, useDuplicateAgent } from '../../lib/queries.js';
 import { slugFromName } from '../../lib/slug.js';
-import { toastError, toastSuccess } from '../../lib/toast.js';
+import { toastSuccess } from '../../lib/toast.js';
+import { AGENT_TEMPLATES, type AgentTemplate, buildTemplateDraftPatch } from './agent-templates.js';
 import * as Sh from './shared.js';
 
 export type ActionMenuItem = {
@@ -174,6 +171,7 @@ function CreateAgentFields(p: {
 }) {
   const { form, pending, onTwinChange } = p;
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<AgentTemplate['id'] | null>(null);
   const role = useWatch({ control: form.control, name: 'role' });
   const isTwin = role === '数字分身';
   const prevRole = useRef(role);
@@ -184,9 +182,48 @@ function CreateAgentFields(p: {
     prevRole.current = role;
   }, [role, isTwin, form, onTwinChange]);
 
+  const applyTemplate = (template: AgentTemplate) => {
+    const patch = buildTemplateDraftPatch(template);
+    form.setValue('name', patch.name, { shouldDirty: true });
+    form.setValue('role', patch.role, { shouldDirty: true });
+    form.setValue('description', patch.description, { shouldDirty: true });
+    form.setValue('tags', patch.tags, { shouldDirty: true });
+    form.setValue('systemPrompt', patch.systemPrompt, { shouldDirty: true });
+    form.clearErrors();
+    setSelectedTemplateId(template.id);
+  };
+
   const showAdvanced = advancedOpen || Boolean(form.formState.errors.model || form.formState.errors.slug);
   return (
     <>
+      {!isTwin && (
+        <div className="flex flex-col gap-2">
+          <span className="text-xs font-medium text-muted-foreground">快速模板（可选，一键预填）</span>
+          <div className="grid grid-cols-2 gap-2">
+            {AGENT_TEMPLATES.map((tpl) => {
+              const active = selectedTemplateId === tpl.id;
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  disabled={pending}
+                  aria-pressed={active}
+                  onClick={() => applyTemplate(tpl)}
+                  className={cn(
+                    'flex flex-col items-start gap-0.5 rounded-item border px-3 py-2 text-left transition-colors duration-150 ease-out-soft outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring focus-visible:outline-offset-2 disabled:opacity-50',
+                    active
+                      ? 'border-line-strong bg-selected text-selected-foreground'
+                      : 'border-line bg-surface text-fg hover:bg-hover',
+                  )}
+                >
+                  <span className="text-sm font-medium">{tpl.name}</span>
+                  <span className="line-clamp-1 text-xs text-muted-foreground">{tpl.summary}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         <FormField
           control={form.control}
@@ -367,95 +404,5 @@ export function DuplicateAgentDialog(p: {
         </>
       )}
     </FormDialog>
-  );
-}
-
-export function TrialAgentDialog(p: { agentId: string; disabled: boolean; onClose: () => void }) {
-  const dialog = useDialogClose(p.onClose);
-  const trial = useTrialAgent();
-  const [prompt, setPrompt] = useState('');
-  const [result, setResult] = useState<{ runId: string; conversationId: string } | null>(null);
-  return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(trial.isPending, dialog.close)}
-    >
-      <DialogShell
-        title="试跑当前草稿"
-        description="试跑使用当前草稿（不含未保存的表单修改），不影响线上；记忆改动只以提案记录。"
-        closeDisabled={trial.isPending}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" disabled={trial.isPending} onClick={dialog.close}>
-              关闭
-            </Button>
-            <Button
-              type="submit"
-              form="agent-trial-form"
-              disabled={trial.isPending || !prompt.trim()}
-              aria-busy={trial.isPending}
-            >
-              {trial.isPending ? '启动中…' : '开始试跑'}
-            </Button>
-          </div>
-        }
-      >
-        <form
-          id="agent-trial-form"
-          noValidate
-          className="flex flex-col gap-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const text = prompt.trim();
-            if (!text || trial.isPending) return;
-            trial.mutate(
-              { id: p.agentId, prompt: text },
-              {
-                onSuccess: (r) => {
-                  setResult(r);
-                  toastSuccess('试跑已开始');
-                },
-                onError: toastError,
-              },
-            );
-          }}
-        >
-          <Field className="gap-1.5" data-disabled={p.disabled || trial.isPending}>
-            <FieldLabel htmlFor="agent-trial-prompt">输入</FieldLabel>
-            <Textarea
-              id="agent-trial-prompt"
-              rows={5}
-              value={prompt}
-              maxLength={20_000}
-              disabled={p.disabled || trial.isPending}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="例如：用一段话介绍你能帮团队完成什么"
-            />
-          </Field>
-          {result && (
-            <div className="flex flex-col gap-2 rounded-item bg-sunken px-3 py-2.5 text-sm">
-              <p>试跑已开始，运行完成后可查看详细过程与产出。</p>
-              <div className="flex flex-wrap gap-3">
-                <Link
-                  to="/runs/$runId"
-                  params={{ runId: result.runId }}
-                  className="text-fg underline underline-offset-4"
-                >
-                  查看运行
-                </Link>
-                <Link
-                  to="/chat"
-                  search={{ conversation: result.conversationId }}
-                  className="text-fg underline underline-offset-4"
-                >
-                  打开会话
-                </Link>
-              </div>
-            </div>
-          )}
-        </form>
-      </DialogShell>
-    </Dialog>
   );
 }

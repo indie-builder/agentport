@@ -21,7 +21,7 @@ export type StreamRunCtx = {
   canAnswerFor: (rid: string) => boolean;
   canHandoffFrom: (agentId: string) => boolean;
   pendingApprovals: readonly ChannelApproval[];
-  onOpenRun: (rid: string, el: HTMLElement) => void;
+  onOpenRun: (rid: string, el: HTMLElement, outputPath?: string) => void;
   onHandoff: (runId: string, sourceAgentId: string) => void;
 };
 

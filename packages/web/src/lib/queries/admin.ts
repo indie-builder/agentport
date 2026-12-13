@@ -1,7 +1,7 @@
 import type * as S from '@agentport/shared';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 
-import { ApiError, type AuditQuery } from '../api.js';
+import { api, ApiError, type AuditQuery } from '../api.js';
 import { rpc } from '../orpc.js';
 import { toastError } from '../toast.js';
 import * as F from './_factory.js';
@@ -26,6 +26,7 @@ import {
   permissionCatalogQuery,
   roleMatrixQuery,
   schedulesInfiniteQuery,
+  searchQuery,
   securityApprovalsInfiniteQuery,
   securityEventsInfiniteQuery,
   securityPoliciesQuery,
@@ -34,20 +35,21 @@ import {
 } from './preload.js';
 import { ME_QUERY_KEY, meQuery } from './session.js';
 
-export { accountQuery, healthLiveQuery, healthMetricsQuery, healthReadyQuery, permissionCatalogQuery, roleMatrixQuery };
+export {
+  accountQuery,
+  healthLiveQuery,
+  healthMetricsQuery,
+  healthReadyQuery,
+  permissionCatalogQuery,
+  roleMatrixQuery,
+  searchQuery,
+};
 
 // --- Audit, Search & Overview ---
 export const OVERVIEW_QUERY_KEY = F.OVERVIEW_QUERY_KEY;
 const S15 = { staleTime: 15_000 } as const;
 const S10 = { staleTime: 10_000 } as const;
 export const useAudit = (q: Omit<AuditQuery, 'before' | 'cursor' | 'limit'>) => useInfiniteQuery(auditInfiniteQuery(q));
-export const searchQuery = (q: string, limit: number) => {
-  const n = q.trim().slice(0, 128);
-  return F.qO(['search', n, limit], ({ signal }) => rpc.search.search({ query: { q: n, limit } }, F.sig(signal)), {
-    enabled: n.length > 0,
-    ...S15,
-  });
-};
 export const useAttention = (enabled = true) => useQuery({ ...attentionQuery, enabled, refetchInterval: 15_000 });
 export const useOverview = (enabled = true) => useQuery({ ...overviewQuery, enabled });
 export const useOverviewTimeseries = (days = 7, enabled = true) =>
@@ -195,7 +197,6 @@ export const useNotifications = (u: boolean) =>
   useInfiniteQuery({
     ...notificationsInfiniteQuery(u),
     refetchInterval: 30_000,
-    refetchIntervalInBackground: true,
     select: (d) => ({ items: d.pages.flatMap((p) => p.items), unreadCount: d.pages[0]?.unreadCount ?? 0 }),
   });
 export const useUnreadNotificationCount = F.sQ(['notifications', 'unread-count'], (o) => notif.unreadCount({}, o), {
@@ -229,6 +230,10 @@ export const useCreateSchedule = F.bodyM(sc.create, undefined, scSet);
 export const useUpdateSchedule = F.idInM(sc.update, undefined, scSet);
 export const useDeleteSchedule = F.idM(sc.remove, undefined, scSet);
 export const useRetryScheduleRun = F.sIdPM('runId', sc.retry, (id) => [scRuns(id), opsKeys.schedules], true);
+export const useRunScheduleNow = F.mut(
+  (id: string) => api.runScheduleNow(id),
+  (c, _, id) => F.inv(c, scRuns(id), opsKeys.schedules),
+);
 
 // --- Security ---
 const sec = rpc.security;

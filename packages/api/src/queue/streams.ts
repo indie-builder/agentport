@@ -11,6 +11,7 @@ import {
   runStreamKey,
   SERVER_SHUTDOWN_MESSAGE,
   STREAM_INTERRUPTED_MESSAGE,
+  STREAM_TERMINAL_TTL_SECONDS,
   webhookLiveConnectionName,
   webhookLiveStreamKey,
 } from '@agentport/shared';
@@ -31,10 +32,90 @@ const compareStreamIds = (a: string, b: string) => {
   return aMs !== bMs ? aMs - bMs : aSeq - bSeq;
 };
 
-const parseStreamEntry = <T>(entry: StreamEntry, parse: (p: string) => T | null): T | null => {
+type ParsedPayload<T> = { event: T; rawJson?: string };
+
+const optStr = (v: unknown): boolean => v === undefined || typeof v === 'string';
+const optNonNegInt = (v: unknown): boolean =>
+  v === undefined || (typeof v === 'number' && Number.isInteger(v) && v >= 0);
+const isNonNegInt = (v: unknown): boolean => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+const onlyKeys = (rec: Record<string, unknown>, allowed: ReadonlySet<string>): boolean => {
+  for (const k in rec) if (!allowed.has(k)) return false;
+  return true;
+};
+
+const TEXT_DELTA_KEYS = new Set(['type', 'text', 'blockIndex', 'sdkUuid', 'parentToolUseId', 'streamBlockId']);
+const TOOL_INPUT_KEYS = new Set(['type', 'toolUseId', 'json', 'parentToolUseId']);
+const BLOCK_START_KEYS = new Set(['type', 'blockIndex', 'kind', 'sdkUuid', 'parentToolUseId', 'streamBlockId']);
+const BLOCK_STOP_KEYS = new Set(['type', 'blockIndex', 'parentToolUseId']);
+
+function parseChatEventPayload(payload: string): ParsedPayload<S.ChatEvent> | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const t = rec.type;
+  if (
+    t === 'text_delta' &&
+    typeof rec.text === 'string' &&
+    optNonNegInt(rec.blockIndex) &&
+    optStr(rec.sdkUuid) &&
+    optStr(rec.parentToolUseId) &&
+    optStr(rec.streamBlockId) &&
+    onlyKeys(rec, TEXT_DELTA_KEYS)
+  ) {
+    return { event: rec as S.ChatEvent, rawJson: payload };
+  }
+  if (
+    t === 'tool_input' &&
+    typeof rec.toolUseId === 'string' &&
+    typeof rec.json === 'string' &&
+    optStr(rec.parentToolUseId) &&
+    onlyKeys(rec, TOOL_INPUT_KEYS)
+  ) {
+    return { event: rec as S.ChatEvent, rawJson: payload };
+  }
+  if (
+    t === 'assistant_block_start' &&
+    isNonNegInt(rec.blockIndex) &&
+    (rec.kind === 'text' || rec.kind === 'tool_use') &&
+    optStr(rec.sdkUuid) &&
+    optStr(rec.parentToolUseId) &&
+    optStr(rec.streamBlockId) &&
+    onlyKeys(rec, BLOCK_START_KEYS)
+  ) {
+    return { event: rec as S.ChatEvent, rawJson: payload };
+  }
+  if (
+    t === 'assistant_block_stop' &&
+    isNonNegInt(rec.blockIndex) &&
+    optStr(rec.parentToolUseId) &&
+    onlyKeys(rec, BLOCK_STOP_KEYS)
+  ) {
+    return { event: rec as S.ChatEvent, rawJson: payload };
+  }
+  const parsed = chatEventSchema.safeParse(raw);
+  return parsed.success ? { event: parsed.data } : null;
+}
+
+const parseStreamEntry = <T>(
+  entry: StreamEntry,
+  parse: (p: string) => ParsedPayload<T> | null,
+): ParsedPayload<T> | null => {
   const idx = entry[1].indexOf('payload');
   return parse((idx >= 0 ? entry[1][idx + 1] : undefined) ?? '');
 };
+
+export const expireRunStream = (runId: string): Promise<void> =>
+  getCommandClient()
+    .expire(runStreamKey(runId), STREAM_TERMINAL_TTL_SECONDS)
+    .then(
+      () => undefined,
+      () => undefined,
+    );
 
 function isStreamTrimmed(info: unknown): boolean {
   if (!info || typeof info !== 'object') return false;
@@ -53,14 +134,14 @@ const ERR_INTERRUPTED = { type: 'error' as const, message: STREAM_INTERRUPTED_ME
 
 export const subscribeRun = (
   runId: string,
-  cb: (e: S.ChatEvent, streamId?: string) => void | Promise<void>,
+  cb: (e: S.ChatEvent, streamId?: string, rawJson?: string) => void | Promise<void>,
   signal?: AbortSignal,
   lastEventId?: string,
 ) =>
   subscribeStream<S.ChatEvent>({
     key: runStreamKey(runId),
     connName: runEventsConnectionName(runId),
-    parse: (p) => parseJsonAs(p, chatEventSchema),
+    parse: parseChatEventPayload,
     shutdownEvent: ERR_SHUTDOWN,
     errorEvent: ERR_INTERRUPTED,
     cb,
@@ -79,7 +160,10 @@ export const subscribeChannel = (
   subscribeStream<S.ChannelEvent>({
     key: channelStreamKey(channelId),
     connName: channelEventsConnectionName(channelId),
-    parse: (p) => parseJsonAs(p, channelEventSchema),
+    parse: (p) => {
+      const event = parseJsonAs(p, channelEventSchema);
+      return event ? { event } : null;
+    },
     shutdownEvent: ERR_SHUTDOWN,
     errorEvent: ERR_INTERRUPTED,
     cb,
@@ -98,7 +182,10 @@ export const subscribeWebhookLive = (
   subscribeStream<S.LiveWebhookEvent>({
     key: webhookLiveStreamKey(ownerBusinessId),
     connName: webhookLiveConnectionName(ownerBusinessId),
-    parse: (p) => parseJsonAs(p, liveWebhookEventSchema),
+    parse: (p) => {
+      const event = parseJsonAs(p, liveWebhookEventSchema);
+      return event ? { event } : null;
+    },
     cb,
     signal,
     lastEventId: lastEventId ?? '$',
@@ -108,11 +195,11 @@ export const subscribeWebhookLive = (
 interface SubscribeStreamOptions<T> {
   key: string;
   connName: string;
-  parse: (payload: string) => T | null;
+  parse: (payload: string) => ParsedPayload<T> | null;
   shutdownEvent?: T | undefined;
   errorEvent?: T | undefined;
   onDisconnect?: ((reason: 'shutdown' | 'error' | 'backpressure') => void | Promise<void>) | undefined;
-  cb: (event: T, streamId?: string) => void | Promise<void>;
+  cb: (event: T, streamId?: string, rawJson?: string) => void | Promise<void>;
   signal?: AbortSignal | undefined;
   getReplayClient?: (() => Promise<RedisClient>) | undefined;
   lastEventId?: string | undefined;
@@ -337,8 +424,8 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
       if (closed) return;
       if (compareStreamIds(entry[0], lastId) <= 0) continue;
       lastId = entry[0];
-      const ev = parseStreamEntry(entry, parse);
-      if (ev) await cb(ev, entry[0]);
+      const parsed = parseStreamEntry(entry, parse);
+      if (parsed) await cb(parsed.event, entry[0], parsed.rawJson);
     }
   };
 
@@ -439,7 +526,7 @@ async function subscribeStream<T>(opts: SubscribeStreamOptions<T>): Promise<RunS
       }
       if (resumeId !== undefined && tailEntry && isTerminalEvent) {
         const tailEvent = parseStreamEntry(tailEntry, parse);
-        if (tailEvent !== null && isTerminalEvent(tailEvent) && compareStreamIds(resumeId, tailEntry[0]) >= 0)
+        if (tailEvent !== null && isTerminalEvent(tailEvent.event) && compareStreamIds(resumeId, tailEntry[0]) >= 0)
           atTerminalTail = true;
       }
       if (!atTerminalTail) await replayFrom(resumeId ? `(${resumeId}` : '0-0');

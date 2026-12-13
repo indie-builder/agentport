@@ -2,7 +2,7 @@ import { ERROR_META, problemSchema } from '@agentport/shared';
 import type { AnyContractRouter, OpenAPI } from '@orpc/contract';
 import { OpenAPIGenerator, type OpenAPIGeneratorGenerateOptions, toOpenAPISchema } from '@orpc/openapi';
 import { ZodToJsonSchemaConverter } from '@orpc/zod/zod4';
-import type { Hono } from 'hono';
+import type { Context, Hono } from 'hono';
 import { z } from 'zod';
 
 import { AUTH_COOKIE } from './auth.js';
@@ -160,27 +160,51 @@ export const buildExternalOpenApiDocument = (
   paths: OpenAPIGeneratorGenerateOptions['paths'] = {},
 ): Promise<OpenAPI.Document> => createOpenApiBuilders().buildExternal(contract, paths);
 
+async function respondOpenApi(c: Context<HttpEnv>, loadGz: () => Promise<Uint8Array<ArrayBuffer>>): Promise<Response> {
+  const gz = await loadGz();
+  if (/\bgzip\b/i.test(c.req.header('accept-encoding') ?? '')) {
+    return new Response(gz, {
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'content-encoding': 'gzip',
+        'content-length': String(gz.byteLength),
+        vary: 'Accept-Encoding',
+      },
+    });
+  }
+  const raw = Bun.gunzipSync(gz);
+  return new Response(raw, {
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'content-length': String(raw.byteLength),
+      vary: 'Accept-Encoding',
+    },
+  });
+}
+
 export function registerOpenApi(
   app: Hono<HttpEnv>,
   contract: AnyContractRouter,
   paths: OpenAPIGeneratorGenerateOptions['paths'] = {},
 ): void {
-  const builders = createOpenApiBuilders();
+  // 仅缓存 gzip 压缩后的字节（~250KB），释放 5.3MB OpenAPI JS AST 与生成器实例。
   const cached = (load: () => Promise<OpenAPI.Document>) => {
-    let doc: Promise<OpenAPI.Document> | undefined;
+    let gz: Promise<Uint8Array<ArrayBuffer>> | undefined;
     return () =>
-      (doc ??= load().catch((err) => {
-        doc = undefined;
-        throw err;
-      }));
+      (gz ??= load()
+        .then((doc) => Bun.gzipSync(Buffer.from(JSON.stringify(doc))))
+        .catch((err) => {
+          gz = undefined;
+          throw err;
+        }));
   };
-  const getExt = cached(() => builders.buildExternal(contract, paths));
-  const getInt = cached(() => builders.buildInternal(contract, paths));
+  const getExt = cached(() => createOpenApiBuilders().buildExternal(contract, paths));
+  const getInt = cached(() => createOpenApiBuilders().buildInternal(contract, paths));
   app.use('/api/docs/*', access({ kind: 'authenticated' }));
   app.get(
     '/api/v1/openapi.json',
     access({ kind: 'public', reason: 'public external integration OpenAPI contract' }),
-    async (c) => c.json(await getExt()),
+    (c) => respondOpenApi(c, getExt),
   );
   app.on(
     'GET',
@@ -191,8 +215,8 @@ export function registerOpenApi(
       return c.html(V1_DOCS_HTML);
     },
   );
-  app.on('GET', ['/api/openapi.json', '/api/docs/openapi.json'], access({ kind: 'authenticated' }), async (c) =>
-    c.json(await getInt()),
+  app.on('GET', ['/api/openapi.json', '/api/docs/openapi.json'], access({ kind: 'authenticated' }), (c) =>
+    respondOpenApi(c, getInt),
   );
   app.on('GET', ['/api/docs', '/api/docs/'], access({ kind: 'authenticated' }), (c) => {
     requestContext(c).responseHeaders.set('content-security-policy', DOCS_CSP);

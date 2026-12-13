@@ -1,8 +1,10 @@
+import { createRequire } from 'node:module';
+
 import { fail, isAppError, sha256Hex } from '@agentport/core';
 import type * as S from '@agentport/shared';
 import { FAQ_ANSWER_REQUIRED_MESSAGE } from '@agentport/shared';
 import { parse as parseCsv } from 'csv-parse/sync';
-import { Converter } from 'opencc-js';
+import type * as OpenCC from 'opencc-js';
 import type { z } from 'zod';
 
 import * as Z from '../../lib/package-zip.js';
@@ -35,7 +37,12 @@ const URL_RE = /(?:https?:\/\/|www\.)\S+/gi;
 const PUNCT_RE =
   /^[\s?.!,;:'"()[\]{}<>，。！？；：、（）【】《》“”‘’]+|[\s?.!,;:'"()[\]{}<>，。！？；：、（）【】《》“”‘’]+$/g;
 const HAN_SP = /(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu;
-const toSimp = Converter({ from: 't', to: 'cn' });
+const requireFromHere = createRequire(import.meta.url);
+let toSimpFn: ((text: string) => string) | undefined;
+const toSimp = (text: string) => {
+  const fn = (toSimpFn ??= (requireFromHere('opencc-js') as typeof OpenCC).Converter({ from: 't', to: 'cn' }));
+  return fn(text);
+};
 const bad: typeof Z.invalid = Z.invalid;
 const tooBig = (m: string): never => fail('PAYLOAD_TOO_LARGE', m);
 const iss = (field: string, code: string, message: string): S.KnowledgeFaqImportIssue => ({ field, code, message });
@@ -266,7 +273,7 @@ function cellText(cell: XRec | undefined, merged: boolean, shared: readonly Shar
   return { problem: CELL_ERR };
 }
 
-function parseXlsxRows(content: string): RawRow[] {
+async function parseXlsxRows(content: string): Promise<RawRow[]> {
   const compact = content.replace(/\s+/g, '');
   const data = Buffer.from(compact, 'base64');
   if (!data.length || data.toString('base64').replace(/=+$/u, '') !== compact.replace(/=+$/u, ''))
@@ -274,7 +281,7 @@ function parseXlsxRows(content: string): RawRow[] {
   if (data.length > FAQ_MAX_BYTES) tooBig('FAQ xlsx 文件超过 2MiB 上限');
   let entries: Map<string, Z.ZipFileEntry>;
   try {
-    entries = Z.decodeZipEntries(data, XLSX_LIM);
+    entries = await Z.decodeZipEntries(data, XLSX_LIM);
   } catch (err) {
     if (isAppError(err)) {
       if (err.message.includes('解压后总大小')) tooBig('FAQ xlsx 解压后超过 32MiB 上限');
@@ -430,7 +437,7 @@ export async function parseFaqImport(input: { format: 'json' | 'csv' | 'xlsx'; c
     const payload = Z.parseJsonStrict(input.content, 'FAQ JSON 无法解析');
     if (!Z.isRec(payload) || !Array.isArray(payload.items)) bad('FAQ JSON 必须是 { items: [...] }');
     raw = payload.items.map((v, i) => ({ row: i + 1, value: Z.isRec(v) ? v : { question: v } }));
-  } else raw = input.format === 'csv' ? parseCsvRows(input.content) : parseXlsxRows(input.content);
+  } else raw = input.format === 'csv' ? parseCsvRows(input.content) : await parseXlsxRows(input.content);
   if (!raw.length) bad('FAQ 导入内容为空');
   if (raw.length > MAX_ITEMS) tooBig(`FAQ 导入最多 ${MAX_ITEMS} 条`);
   const parsed = raw.map((r) => {

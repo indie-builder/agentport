@@ -20,6 +20,7 @@ import { createChatRouter } from '../modules/chat/router.js';
 import { dataDomainsRouter } from '../modules/data-domains/router.js';
 import { registerEvalHttp } from '../modules/eval/http.js';
 import { evalRouter } from '../modules/eval/router.js';
+import { registerEventsHttp } from '../modules/events/http.js';
 import { governanceRouter } from '../modules/governance/router.js';
 import { registerIntegrationsHttp } from '../modules/integrations/http.js';
 import { integrationsRouter } from '../modules/integrations/router.js';
@@ -108,6 +109,7 @@ export function registerRoutes(
   registerOutputSharesHttp(app);
   registerIntegrationsHttp(app, native);
   registerChatHttp(app, native);
+  registerEventsHttp(app, native);
   registerChannelsHttp(app, native);
   registerRunExportHttp(app);
   registerOpenApi(app, apiContract, nativeOpenAPIPaths);

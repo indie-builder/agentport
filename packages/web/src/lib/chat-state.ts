@@ -248,7 +248,10 @@ export function applyTextDeltas(items: ChatItem[], deltas: readonly TextDeltaEve
 type OpenUiSegment = ReturnType<typeof segmentOpenUi>[number];
 const segmentCache = new Map<string, readonly OpenUiSegment[]>();
 
-export function cachedSegmentOpenUi(text: string): readonly OpenUiSegment[] {
+export function cachedSegmentOpenUi(text: string, cacheable = true): readonly OpenUiSegment[] {
+  if (!cacheable) {
+    return text.length === 0 ? [] : text.includes('```') ? segmentOpenUi(text) : [{ kind: 'markdown', text }];
+  }
   const hit = segmentCache.get(text);
   if (hit !== undefined) {
     segmentCache.delete(text);

@@ -11,7 +11,7 @@ import { type SSEStreamingApi, streamSSE } from 'hono/streaming';
 
 import type { HttpContext, NativeHttpDependencies } from '../../http/context.js';
 import { beginSse } from '../../http/sse.js';
-import { type RunSubscription, subscribeRun } from '../../queue/producer.js';
+import { expireRunStream, type RunSubscription, subscribeRun } from '../../queue/producer.js';
 
 const RECHECK_MS = 2000;
 type TRun = Pick<
@@ -32,8 +32,8 @@ export function terminalRunEvent(r: TRun): ChatEvent | null {
     ...(r.errorKind !== null && { failureKind: wireFailureKind(r.errorKind) }),
   };
 }
-const writeChatEvent = (s: SSEStreamingApi, e: ChatEvent, id?: string) =>
-  s.writeSSE({ data: JSON.stringify(e), ...(id ? { id } : {}) });
+const writeChatEvent = (s: SSEStreamingApi, e: ChatEvent, id?: string, rawJson?: string) =>
+  s.writeSSE({ data: rawJson ?? JSON.stringify(e), ...(id ? { id } : {}) });
 
 export interface RelayRunEventsOptions<TR extends TRun> {
   stream: SSEStreamingApi;
@@ -107,10 +107,10 @@ async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<TR>): Pr
   const { stream, signal, runId, initialRun, domain: d, log, lastEventId, heartbeatMs } = o;
   const s = await openSse(stream, signal, heartbeatMs);
   let finishing = false;
-  const writeSafe = async (...events: Array<ChatEvent | [ChatEvent, string | undefined]>) => {
+  const writeSafe = async (...events: Array<ChatEvent | [ChatEvent, string | undefined, string | undefined]>) => {
     try {
       for (const item of events)
-        await (Array.isArray(item) ? writeChatEvent(stream, item[0], item[1]) : writeChatEvent(stream, item));
+        await (Array.isArray(item) ? writeChatEvent(stream, item[0], item[1], item[2]) : writeChatEvent(stream, item));
       return true;
     } catch (err) {
       log.error({ err, runId }, `${d.prefix} write failed`);
@@ -126,8 +126,10 @@ async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<TR>): Pr
     writeChatEvent(stream, { type: 'run_unavailable', message: d.unavailableMsg(r) }).catch((err) =>
       log.warn({ err, runId }, `${d.prefix} unavailable write failed`),
     );
-  const emitTerm = (ev: ChatEvent) =>
-    stopWith(() => writeSafe({ type: 'replay_truncated', reason: 'terminal_missing' }, ev));
+  const emitTerm = (ev: ChatEvent) => {
+    void expireRunStream(runId);
+    return stopWith(() => writeSafe({ type: 'replay_truncated', reason: 'terminal_missing' }, ev));
+  };
   const sched = () => {
     if (!s.closed && !finishing) s.timer = setTimeout(() => void recheck(), RECHECK_MS);
   };
@@ -141,7 +143,7 @@ async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<TR>): Pr
     return missed ? emitTerm(missed) : sched();
   };
   const errEv: ChatEvent = { type: 'error', message: STREAM_INTERRUPTED_MESSAGE };
-  const onEvent = async (ev: ChatEvent, streamId?: string) => {
+  const onEvent = async (ev: ChatEvent, streamId?: string, rawJson?: string) => {
     if (s.closed || finishing) return;
     if (d.guard) {
       const v = await d.guard().catch(() => 'error' as const);
@@ -151,8 +153,11 @@ async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<TR>): Pr
       if (v === 'forbidden') return stopWith(() => unavail('forbidden'));
     }
     const term = ev.type === 'run_finished' || ev.type === 'error' || ev.type === 'run_unavailable';
-    if (term) finishing = true;
-    if (!(await writeSafe([ev, streamId])) || term) s.finish();
+    if (term) {
+      finishing = true;
+      if (ev.type === 'run_finished') void expireRunStream(runId);
+    }
+    if (!(await writeSafe([ev, streamId, rawJson])) || term) s.finish();
   };
   try {
     s.sub = await subscribeRun(runId, onEvent, s.subAbort.signal, lastEventId);

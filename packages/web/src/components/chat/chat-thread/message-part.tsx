@@ -150,8 +150,10 @@ function TextPart(p: {
   const source = msgOpenUi && !streaming && resolvedUiProgram ? resolvedUiProgram : item.text;
   const segments = useMemo(
     () =>
-      msgOpenUi && !unavailablePersisted ? cachedSegmentOpenUi(source) : [{ kind: 'markdown' as const, text: source }],
-    [msgOpenUi, unavailablePersisted, source],
+      msgOpenUi && !unavailablePersisted
+        ? cachedSegmentOpenUi(source, !streaming)
+        : [{ kind: 'markdown' as const, text: source }],
+    [msgOpenUi, unavailablePersisted, source, streaming],
   );
   const stateBlocks = useMemo(() => parseOpenUiStateBlocks(resolvedUiState) ?? EMPTY_STATE_BLOCKS, [resolvedUiState]);
   const prevPrograms = useMemo(

@@ -18,6 +18,8 @@ import {
   problemSchema,
   runDetailSchema,
   runListItemSchema,
+  stagedAttachmentResponseSchema,
+  userRealtimeEventSchema,
   WEBHOOK_SIGNATURE_HEADER,
   webhookEventEnvelopeSchema,
   webhookEventTypeSchema,
@@ -40,6 +42,7 @@ export const nativeOpenAPISchemas: Record<string, OpenAPI.SchemaObject> = {
   ChatEvent: oas(chatEventSchema),
   ChannelEvent: oas(channelEventSchema),
   LiveWebhookEvent: oas(liveWebhookEventSchema),
+  UserRealtimeEvent: oas(userRealtimeEventSchema),
 };
 const ref = (name: string, s: z.ZodType): OpenAPI.ReferenceObject => {
   nativeOpenAPISchemas[name] = oas(s);
@@ -112,6 +115,8 @@ const RES: Record<string, OpenAPI.ResponseObject> = {
   sseChat: sse('ChatEvent'),
   sseChan: sse('ChannelEvent'),
   sseLive: sse('LiveWebhookEvent'),
+  sseUser: sse('UserRealtimeEvent'),
+  attStage: jResp('StagedAttachment', stagedAttachmentResponseSchema, false),
   accWh: resp(
     'Accepted',
     { 'application/json': { schema: ref('ExternalRunAccepted', externalRunAcceptedSchema) } },
@@ -239,6 +244,18 @@ const EXTRA: Record<string, Extra> = {
   importKnowledgePackage: zipEx,
   exportKnowledgeFaqs: { params: [qp('format', 'json'), qp('version', 'published')], ex: errs([409, 413]) },
   conversationOutputContent: { ex: errs([413, 415]) },
+  uploadChatAttachment: {
+    body: {
+      required: true,
+      content: {
+        'multipart/form-data': {
+          schema: { type: 'object', required: ['file'], properties: { file: bin } },
+        },
+      },
+    },
+    code: 201,
+    ex: errs([413, 415]),
+  },
   chatRunEvents: sseHdr,
   downloadPublicOutputShare: { sec: [{ shareToken: [] }], ec: [404, 429, 500] },
   exportEvalCases: c409,
@@ -289,7 +306,9 @@ const SPECS = [
   'get|/knowledge/bases/{id}/faqs/export|exportKnowledgeFaqs|faq||knowledge.export',
   'get|/conversations/{id}/outputs/{runId}/content|conversationOutputContent|out|out|conversations.read',
   'get|/conversations/{id}/outputs/{runId}/download|downloadConversationOutput|dl|out|conversations.read',
+  'post|/chat/attachments|uploadChatAttachment|attStage||conversations.create',
   'get|/chat/{runId}/events|chatRunEvents|sseChat||runs.read',
+  'get|/events/stream|streamUserEvents|sseUser||authenticated (SSE)',
   'get|/conversations/{id}/attachments/{attachmentId}/download|downloadConversationAttachment|dl||conversations.read',
   'get|/public/output-shares/{id}/download|downloadPublicOutputShare|dl||shareToken',
   'get|/eval/cases/export|exportEvalCases|evalDs|eval|eval.read',

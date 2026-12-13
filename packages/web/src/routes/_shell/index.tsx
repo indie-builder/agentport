@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { createFileRoute, useNavigate } from '@tanstack/react-router';
+import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router';
 import { useEffect } from 'react';
 
 import { Page, PageHeader, PageTopbar } from '../../components/page.js';
@@ -26,5 +26,13 @@ function HomeRedirect() {
 }
 
 export const Route = createFileRoute('/_shell/')({
+  beforeLoad: async ({ context }) => {
+    const me = await context.queryClient.ensureQueryData(meQuery).catch(() => undefined);
+    if (!me) return;
+    if (!me.authenticated) {
+      redirect({ to: '/login', search: { returnTo: '/' }, replace: true, throw: true });
+    }
+    redirect({ href: homePath(me) ?? '/personal/profile', replace: true, throw: true });
+  },
   component: HomeRedirect,
 });

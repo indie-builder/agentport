@@ -3,24 +3,70 @@ import { fail, sha256Hex } from '@agentport/core';
 import { repo } from '@agentport/db';
 import type { Hono } from 'hono';
 
+import { requireUser } from '../../http/access.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
 import type { HttpEnv, RequestContext as Ctx } from '../../http/context.js';
-import { ACCOUNT_DISABLED_MESSAGE, SERVICE_UNAVAILABLE_MESSAGE } from '../../http/errors.js';
+import { ACCOUNT_DISABLED_MESSAGE, NOT_LOGGED_IN_MESSAGE, SERVICE_UNAVAILABLE_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
 import { requireTrustedOrigin } from '../../http/origin.js';
 import { invalidateSessionCache } from './better-auth.js';
-import { forwardSetCookie, normalizeAuthUser, normalizeSession } from './session.js';
+import { forwardSetCookie, normalizeAuthUser, normalizeSession, principalOf, readSession } from './session.js';
 
 type AuthAud = { actor: string; actorKind?: 'anonymous' | 'user'; status: 'ok' | 'denied'; input?: unknown };
 const audAuth = (c: Ctx, action: string, o: AuthAud) =>
   repo.audit.writeAudit(c.db, c.log, { ...o, action, requestId: c.requestId });
 
 export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<void>): void {
-  const [loginA, logoutA] = [
+  const [loginA, logoutA, bootstrapA] = [
     authNativeContract.login['~orpc'].meta.access,
     authNativeContract.logout['~orpc'].meta.access,
+    authNativeContract.bootstrap['~orpc'].meta.access,
   ];
-  if (!loginA || !logoutA) throw new Error('native auth contract is missing access metadata');
+  if (!loginA || !logoutA || !bootstrapA) throw new Error('native auth contract is missing access metadata');
+
+  app.get('/api/bootstrap', async (c) => {
+    const ctx = c.get('context');
+    ctx.responseHeaders.set('cache-control', 'private, no-store');
+    let principal: ReturnType<typeof requireUser>;
+    let unreadNotificationCount: number;
+    try {
+      if (ctx.principal !== null) {
+        principal = requireUser(ctx);
+        unreadNotificationCount = await repo.notifications.unreadCount(ctx.db, principal.businessId);
+      } else {
+        const sess = (await readSession(ctx)) ?? fail('UNAUTHORIZED', NOT_LOGGED_IN_MESSAGE);
+        if (sess.user.disabled) {
+          await repo.access.revokeAuthUserSessions(ctx.db, sess.user.id);
+          invalidateSessionCache({ userId: sess.user.id, businessId: sess.user.businessId });
+          fail('UNAUTHORIZED', ACCOUNT_DISABLED_MESSAGE);
+        }
+        [principal, unreadNotificationCount] = await Promise.all([
+          principalOf(ctx, sess.user),
+          repo.notifications.unreadCount(ctx.db, sess.user.businessId),
+        ]);
+        ctx.principal = principal;
+      }
+    } catch (error) {
+      await ctx.limitGlobal();
+      throw error;
+    }
+    await ctx.limitGlobal();
+    return c.json(
+      {
+        user: {
+          businessId: principal.businessId,
+          username: principal.username,
+          name: principal.name,
+        },
+        roles: principal.roles,
+        grants: principal.grants,
+        permissions: [...new Set(principal.grants.map((g) => g.permissionId))],
+        unreadNotificationCount,
+      },
+      200,
+      { 'cache-control': 'private, no-store' },
+    );
+  });
 
   app.post(
     '/api/auth/login',

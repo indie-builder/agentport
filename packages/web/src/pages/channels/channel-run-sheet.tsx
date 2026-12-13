@@ -34,6 +34,11 @@ import { toastError, toastSuccess } from '../../lib/toast.js';
 
 const DL_CLS = buttonVariants({ variant: 'outline', size: 'sm' });
 const MONO_XS = 'shrink-0 font-mono text-2xs tabular-nums text-muted-foreground';
+const MAX_INLINE_OUTPUT_PILLS = 4;
+const PILL_PREVIEW_CLS =
+  'inline-flex min-w-0 items-center gap-1.5 rounded-full py-1 pl-2.5 pr-1.5 text-xs text-fg outline-none transition-colors duration-150 ease-out-soft hover:bg-hover focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring focus-visible:outline-offset-2';
+const PILL_DL_CLS =
+  'inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors duration-150 ease-out-soft hover:bg-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring focus-visible:outline-offset-2';
 const Q_NOTE = '由运行发起者或频道管理员回答。';
 const fmtArg = (v: unknown) =>
   typeof v === 'string' ? (v === '' ? '""' : v) : v === null || typeof v !== 'object' ? String(v) : JSON.stringify(v);
@@ -150,6 +155,57 @@ function ActiveRunQuestions(p: { cid: string; rid: string; canAnswer: boolean })
   );
 }
 
+function ChannelRunOutputPills(p: {
+  cid: string;
+  rid: string;
+  onOpen: (rid: string, trigger: HTMLElement, outputPath?: string) => void;
+}) {
+  const outs = Q.useChannelRunOutputs(p.cid, p.rid, 30_000);
+  const files = outs.data?.items ?? [];
+  if (outs.isPending || outs.isError || files.length === 0) return null;
+  const visible = files.slice(0, MAX_INLINE_OUTPUT_PILLS);
+  const overflow = files.length - visible.length;
+  return (
+    <div aria-label="本轮成果文件" className="flex min-w-0 flex-wrap items-center gap-1.5">
+      {visible.map((f) => {
+        const name = f.path.split('/').at(-1) ?? f.path;
+        return (
+          <span
+            key={f.path}
+            className="inline-flex min-w-0 max-w-64 items-center rounded-full border border-line bg-surface pr-0.5"
+          >
+            <button
+              type="button"
+              title={`预览 ${f.path}`}
+              aria-label={`预览成果 ${f.path}`}
+              className={PILL_PREVIEW_CLS}
+              onClick={(e) => p.onOpen(p.rid, e.currentTarget, f.path)}
+            >
+              <FileText className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="min-w-0 truncate font-medium">{name}</span>
+              <span className={MONO_XS}>{F.formatBytes(f.size)}</span>
+            </button>
+            <a
+              href={api.channelRunOutputDownloadUrl(p.cid, p.rid, f.path)}
+              download={name}
+              title={`下载 ${f.path}`}
+              aria-label={`下载 ${f.path}`}
+              className={PILL_DL_CLS}
+            >
+              <Download className="size-3" aria-hidden="true" />
+            </a>
+          </span>
+        );
+      })}
+      {overflow > 0 && (
+        <Button variant="outline" size="sm" onClick={(e) => p.onOpen(p.rid, e.currentTarget)}>
+          +{overflow} 个成果
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function ChannelRunControls(p: {
   cid: string;
   rid: string;
@@ -157,7 +213,7 @@ export function ChannelRunControls(p: {
   canAnswer: boolean;
   canHandoff: boolean;
   approvals: readonly ChannelApproval[];
-  onOpen: (rid: string, trigger: HTMLElement) => void;
+  onOpen: (rid: string, trigger: HTMLElement, outputPath?: string) => void;
   onHandoff: () => void;
 }) {
   const runApprovals = p.approvals.filter((a) => a.runId === p.rid);
@@ -187,6 +243,7 @@ export function ChannelRunControls(p: {
           />
         )}
       </div>
+      {!p.active && <ChannelRunOutputPills cid={p.cid} rid={p.rid} onOpen={p.onOpen} />}
       {p.active && <ActiveRunQuestions cid={p.cid} rid={p.rid} canAnswer={p.canAnswer} />}
     </div>
   );
@@ -195,6 +252,7 @@ export function ChannelRunControls(p: {
 export function ChannelRunSheet(p: {
   channelId: string;
   runId: string | null;
+  initialOutputPath?: string | null;
   canAnswer: boolean;
   canWrite: boolean;
   triggerRef?: RefObject<HTMLElement | null>;
@@ -210,13 +268,26 @@ export function ChannelRunSheet(p: {
       description={(id) => <span className="font-mono">运行 {F.shortId(id)}</span>}
     >
       {(id) => (
-        <RunSheetBody key={id} channelId={p.channelId} runId={id} canAnswer={p.canAnswer} canWrite={p.canWrite} />
+        <RunSheetBody
+          key={id}
+          channelId={p.channelId}
+          runId={id}
+          initialOutputPath={p.initialOutputPath ?? null}
+          canAnswer={p.canAnswer}
+          canWrite={p.canWrite}
+        />
       )}
     </DetailInspector>
   );
 }
 
-function RunSheetBody(p: { channelId: string; runId: string; canAnswer: boolean; canWrite: boolean }) {
+function RunSheetBody(p: {
+  channelId: string;
+  runId: string;
+  initialOutputPath: string | null;
+  canAnswer: boolean;
+  canWrite: boolean;
+}) {
   const { channelId: cid, runId: rid } = p;
   const detail = Q.useChannelRunDetail(cid, rid);
   const me = useQuery(Q.meQuery);
@@ -226,7 +297,7 @@ function RunSheetBody(p: { channelId: string; runId: string; canAnswer: boolean;
   const outs = Q.useChannelRunOutputs(cid, rid);
   const respond = Q.useRespondToChannelQuestion(cid);
   const client = useQueryClient();
-  const [sel, setSel] = useState<string | null>(null);
+  const [sel, setSel] = useState<string | null>(p.initialOutputPath);
   const prev = useRef(active);
   useEffect(() => {
     if (prev.current && !active) void client.invalidateQueries({ queryKey: Q.channelKeys.runOutputs(cid, rid) });

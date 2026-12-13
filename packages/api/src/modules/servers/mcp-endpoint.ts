@@ -3,17 +3,55 @@ import { newId, repo, schema } from '@agentport/db';
 import { buildWebhookEventEnvelope, isActiveRunStatus } from '@agentport/shared';
 import { createMcpHandler, type McpHttpHandler } from '@modelcontextprotocol/server';
 import { eq } from 'drizzle-orm';
+import { LRUCache } from 'lru-cache';
 
 import { bearerToken, tokenMatches } from '../../http/bearer.js';
 import type { AppContext, RequestContext } from '../../http/context.js';
 import { INVALID_BEARER_TOKEN_MESSAGE } from '../../http/errors.js';
-import { isRunCancelRequested, openRunCancelWake, publishChannelEventSafely } from '../../queue/producer.js';
+import {
+  isRunCancelRequested,
+  openRunCancelWake,
+  publishChannelEventSafely,
+  publishUserEvent,
+} from '../../queue/producer.js';
 import { buildDataDomainServer } from '../data-domains/mcp.js';
 import { buildKnowledgeServer } from '../knowledge/mcp.js';
 import { toApiTool } from '../mcp-kit.js';
 import * as AP from '../runs/approval-policy.js';
 import { checkOutboundToolArgs } from '../security/outbound-policy.js';
-import { buildGeneratedServer } from './generated.js';
+import { buildGeneratedServer, type CompiledGeneratedTool, compileGeneratedTools } from './generated.js';
+
+const GENERATED_TOOL_CACHE_MAX = 64;
+const GENERATED_TOOL_CACHE_TTL_MS = 60_000;
+const compiledToolsCache = new LRUCache<string, readonly CompiledGeneratedTool[]>({
+  max: GENERATED_TOOL_CACHE_MAX,
+  ttl: GENERATED_TOOL_CACHE_TTL_MS,
+});
+
+export function invalidateGeneratedToolsCache(serverId?: string): void {
+  if (serverId === undefined) {
+    compiledToolsCache.clear();
+    return;
+  }
+  const prefix = `${serverId}:`;
+  for (const key of compiledToolsCache.keys()) {
+    if (key.startsWith(prefix)) compiledToolsCache.delete(key);
+  }
+}
+
+async function getCompiledGeneratedTools(
+  db: AppContext['db'],
+  serverId: string,
+  cacheKey: string,
+  snapshotTools?: Parameters<typeof compileGeneratedTools>[0],
+): Promise<readonly CompiledGeneratedTool[]> {
+  const hit = compiledToolsCache.get(cacheKey);
+  if (hit !== undefined) return hit;
+  const tools = snapshotTools ?? (await repo.servers.listApiTools(db, serverId)).map(toApiTool);
+  const compiled = compileGeneratedTools(tools);
+  compiledToolsCache.set(cacheKey, compiled);
+  return compiled;
+}
 
 export async function requestToolApproval(
   app: AppContext,
@@ -99,6 +137,10 @@ export async function requestToolApproval(
       }),
     ),
   );
+  for (const businessId of recipients) {
+    void publishUserEvent(businessId, { type: 'approval_pending', runId });
+    void publishUserEvent(businessId, { type: 'notification_unread' });
+  }
   if (chId !== null) {
     const evt = {
       type: 'approval.requested' as const,
@@ -134,29 +176,31 @@ export async function validRunToken(
     tokenMatches(rt.hash, token, hashMcpToken)
   );
 }
-function handlerFor(app: AppContext, serverId: string, runId: string | null): McpHttpHandler {
+function handlerFor(app: AppContext, row: repo.servers.ServerRow, runId: string | null): McpHttpHandler {
   const { db, config } = app;
+  const serverId = row.id;
   return createMcpHandler(
     async () => {
-      const row = await repo.servers.getServer(db, serverId);
-      if (!row) throw new Error('连接器已不存在');
       const snap = runId === null ? null : await repo.runs.getRunServerSnapshot(db, runId, serverId);
       const src = snap ?? row;
       if (src.kind !== 'generated') throw new Error('连接器不是生成式 MCP');
       const cfg = src.config;
       const baseUrl =
         snap === null && typeof cfg.url === 'string' ? cfg.url : typeof cfg.baseUrl === 'string' ? cfg.baseUrl : '';
-      const headers = src.secretsEncrypted ? await decryptSecrets(src.secretsEncrypted, config.APP_SECRET_KEY) : {};
-      const [tools, agentId] = await Promise.all([
-        snap?.tools ?? repo.servers.listApiTools(db, serverId).then((rs) => rs.map(toApiTool)),
-        runId === null ? null : repo.runs.getRunAgentId(db, runId),
+      const cacheKey =
+        snap !== null && runId !== null ? `${serverId}:run:${runId}` : `${serverId}:${row.updatedAt.toISOString()}`;
+      const [headers, compiledTools, agentId] = await Promise.all([
+        src.secretsEncrypted ? decryptSecrets(src.secretsEncrypted, config.APP_SECRET_KEY) : Promise.resolve({}),
+        getCompiledGeneratedTools(db, serverId, cacheKey, snap?.tools),
+        runId === null ? Promise.resolve(null) : repo.runs.getRunAgentId(db, runId),
       ]);
       const base = {
         serverId,
         name: src.name,
         baseUrl,
         headers,
-        tools,
+        tools: compiledTools.map((c) => c.tool),
+        compiledTools,
         nodeEnv: config.NODE_ENV,
         privateHostAllowlist: config.GENERATED_PRIVATE_HOST_ALLOWLIST,
       };
@@ -208,5 +252,5 @@ export async function serverMcpResponse(request: Request, c: RequestContext, ser
   if (row?.kind !== 'generated') fail('NOT_FOUND', 'generated server not found');
   const hasRunToken = await validRunToken(c, runId, serverId, token);
   if (!hasRunToken && !tokenMatches(row.config.mcpToken, token)) reject();
-  return handlerFor(c, serverId, hasRunToken ? runId : null).fetch(request);
+  return handlerFor(c, row, hasRunToken ? runId : null).fetch(request);
 }

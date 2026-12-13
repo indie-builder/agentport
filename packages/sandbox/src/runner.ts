@@ -8,8 +8,7 @@ import { capMarked, capUtf8, RUNNER_OUTPUT_MAX_BYTES, serializeChatEventLines } 
 import { buildSandboxHooks } from './hooks.js';
 import { isEntry, pumpNdjson, writeJson } from './ndjson.js';
 
-const log = (msg: string) => void process.stderr.write(`[runner] ${msg}\n`);
-const logTruncated = (bytes: number, max: number) => log(`truncated a ${bytes} byte field to ${max} bytes`);
+const defaultLog = (msg: string) => void process.stderr.write(`[runner] ${msg}\n`);
 const scope = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, '_');
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const inTokens = (u: {
@@ -43,15 +42,45 @@ const toolResultText = (c: unknown): string =>
 
 type ResolvedSession = { error: string } | { resume?: string; fork?: { sessionId: string }; baseline?: CostBaseline };
 
-async function resolveSession(task: S.SandboxTask): Promise<ResolvedSession> {
+export type RunnerSdkAdapter = {
+  query: typeof SDK.query;
+  forkSession: typeof SDK.forkSession;
+};
+
+export interface RunnerSessionOptions {
+  task: S.SandboxTask;
+  env?: Record<string, string>;
+  onEvent: (event: S.ChatEvent) => void;
+  onTurnIdle: (sessionId?: string) => void;
+  onLog?: (msg: string) => void;
+  signal?: AbortSignal;
+  sdk?: RunnerSdkAdapter;
+}
+
+export interface RunnerSessionHandle {
+  sendCommand(cmd: S.RunnerCommand): void;
+  closeInput(): void;
+  abort(): void;
+  readonly done: Promise<void>;
+}
+
+async function resolveSession(
+  task: S.SandboxTask,
+  env: Record<string, string> | undefined,
+  log: (msg: string) => void,
+  forkSessionFn: typeof SDK.forkSession,
+): Promise<ResolvedSession> {
   const sid = task.resumeSessionId;
   if (!sid) return {};
-  const projectsDir = join(process.env.CLAUDE_CONFIG_DIR ?? S.CONFIG_CONTAINER_DIR, 'projects');
+  const projectsDir = join(
+    env?.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? S.CONFIG_CONTAINER_DIR,
+    'projects',
+  );
   const transcriptPath = await findTranscript(projectsDir, sid);
   if (!transcriptPath) return { error: `SDK session ${sid} is missing from the mounted transcript directory` };
   if (!task.forkFromMessageUuid) return { resume: sid, baseline: await readCostBaseline(transcriptPath, sid) };
   try {
-    const f = await SDK.forkSession(sid, { upToMessageId: task.forkFromMessageUuid, dir: S.WORKSPACE_CONTAINER_DIR });
+    const f = await forkSessionFn(sid, { upToMessageId: task.forkFromMessageUuid, dir: S.WORKSPACE_CONTAINER_DIR });
     log(`forked ${sid} -> ${f.sessionId}`);
     const forkedPath = await findTranscript(projectsDir, f.sessionId);
     const baseline = forkedPath ? await readCostBaseline(forkedPath, f.sessionId) : ZERO_BASELINE;
@@ -107,37 +136,18 @@ function buildSdkToolConfig(task: S.SandboxTask) {
   };
 }
 
-export async function runRunner(): Promise<void> {
-  process.stdin.unref?.();
-  let onCmd: ((line: string) => void) | undefined;
-  let gotFirst = false;
-  const early: string[] = [];
-  const firstP = Promise.withResolvers<string | null>();
-  const stdin = pumpNdjson(Bun.stdin.stream(), {
-    onLine: (line) => {
-      if (!gotFirst) {
-        gotFirst = true;
-        firstP.resolve(line);
-      } else if (onCmd) {
-        onCmd(line);
-      } else {
-        early.push(line);
-      }
-    },
-    onError: (err) => log(`stdin stream error: ${S.errorText(err)}`),
-  });
-  void stdin.done.then(() => firstP.resolve(null));
-  const first = await firstP.promise;
-  if (first === null) throw new Error('stdin closed before task JSON arrived');
-  const task = S.sandboxTaskSchema.parse(JSON.parse(first));
-
+export function startRunnerSession(opts: RunnerSessionOptions): RunnerSessionHandle {
+  const { task, env } = opts;
+  const log = opts.onLog ?? defaultLog;
+  const logTruncated = (bytes: number, max: number) => log(`truncated a ${bytes} byte field to ${max} bytes`);
   const channelRun = task.tokenAccounting === 'channel';
   const maxBytes = Math.min(task.maxFieldBytes ?? S.DEFAULT_SANDBOX_MAX_FIELD_BYTES, RUNNER_OUTPUT_MAX_BYTES);
   const toolConfig = buildSdkToolConfig(task);
 
   const ac = new AbortController();
-  const onSigterm = () => ac.abort();
-  process.once('SIGTERM', onSigterm);
+  const onExternalAbort = () => ac.abort();
+  if (opts.signal?.aborted) ac.abort();
+  else opts.signal?.addEventListener('abort', onExternalAbort, { once: true });
   const persistent = task.persistentKey !== undefined;
   const expectDynamicMcp = task.dynamicMcpServers !== undefined && Object.keys(task.dynamicMcpServers).length > 0;
   let currentDynamicMcpServers: S.DynamicMcpServers | undefined = task.dynamicMcpServers;
@@ -174,9 +184,7 @@ export async function runRunner(): Promise<void> {
 
   const emit = (event: S.ChatEvent) => {
     if (event.type === 'run_finished') emittedTerminal = true;
-    for (const line of serializeChatEventLines(event, RUNNER_OUTPUT_MAX_BYTES, log)) {
-      process.stdout.write(`${line}\n`);
-    }
+    opts.onEvent(event);
   };
   const warn = (logMsg: string, message: string) => {
     log(logMsg);
@@ -383,9 +391,8 @@ export async function runRunner(): Promise<void> {
     })();
   };
 
-  const handleInputLine = (line: string) => {
-    const cmd = S.parseJsonAs(line, S.runnerCommandSchema);
-    if (!cmd) return log('ignored a malformed stdin command');
+  const handleCommand = (cmd: S.RunnerCommand) => {
+    if (stopped) return;
     if (cmd.type === 'next_turn') return handleNextTurn(cmd);
     if (cmd.type === 'user_message') {
       if (qClosed || idleWaiting) return log('dropped an instruction: input stream is closed');
@@ -406,12 +413,6 @@ export async function runRunner(): Promise<void> {
     const updatedInput = { questions: entry.raw, answers: cmd.response.answers };
     settleQ(cmd.requestId, { behavior: 'allow', updatedInput }, false);
   };
-  onCmd = (line) => !stopped && handleInputLine(line);
-  for (const line of early.splice(0)) onCmd(line);
-  void stdin.done.then(() => {
-    closeQueue();
-    closeQ();
-  });
 
   const denyP = (msg: string) => Promise.resolve(denyRes(msg));
   const canUseTool: SDK.CanUseTool = (toolName, toolInput, opts) => {
@@ -579,13 +580,7 @@ export async function runRunner(): Promise<void> {
       currentDynamicMcpServers = undefined;
       finalResult = undefined;
       idleWaiting = true;
-      const idleLine = JSON.stringify({ type: 'turn_idle', sessionId: msg.session_id });
-      if (Buffer.byteLength(idleLine, 'utf8') <= RUNNER_OUTPUT_MAX_BYTES) {
-        process.stdout.write(`${idleLine}\n`);
-      } else {
-        log(`turn_idle payload exceeded ${RUNNER_OUTPUT_MAX_BYTES} bytes; omitting sessionId`);
-        writeJson({ type: 'turn_idle' });
-      }
+      opts.onTurnIdle(msg.session_id);
       return;
     }
     finalResult = msg;
@@ -603,100 +598,172 @@ export async function runRunner(): Promise<void> {
     return true;
   };
 
-  try {
-    const session = await resolveSession(task);
-    if ('error' in session) return failRun('infra', session.error);
-    if (session.baseline) {
-      processStartCostUsd = prevTotalCostUsd = session.baseline.costUsd;
-      prevModelInputTokens = session.baseline.inputTokens;
-      prevModelOutputTokens = session.baseline.outputTokens;
-      prevModelCacheReadTokens = session.baseline.cacheReadTokens;
-      prevModelCacheCreationTokens = session.baseline.cacheCreationTokens;
-    }
-    if (session.fork) emit({ type: 'session_forked', sessionId: session.fork.sessionId });
-    log(`starting query (model=${task.model})`);
-    async function* userPrompt(): AsyncGenerator<SDK.SDKUserMessage> {
-      while (queue.length || !qClosed) {
-        if (!queue.length) {
-          await new Promise<void>((r) => {
-            qWake = r;
-          });
-        }
-        const next = queue.shift();
-        if (next) yield next;
+  const queryFn = opts.sdk?.query ?? SDK.query;
+  const forkSessionFn = opts.sdk?.forkSession ?? SDK.forkSession;
+  const done = (async () => {
+    try {
+      const session = await resolveSession(task, env, log, forkSessionFn);
+      if ('error' in session) return failRun('infra', session.error);
+      if (session.baseline) {
+        processStartCostUsd = prevTotalCostUsd = session.baseline.costUsd;
+        prevModelInputTokens = session.baseline.inputTokens;
+        prevModelOutputTokens = session.baseline.outputTokens;
+        prevModelCacheReadTokens = session.baseline.cacheReadTokens;
+        prevModelCacheCreationTokens = session.baseline.cacheCreationTokens;
       }
-    }
-    const pluginsOpt = task.plugins.length
-      ? {
-          plugins: task.plugins.map((p) => ({ type: 'local' as const, path: p.path })),
-          pluginDelivery: 'initialize' as const,
+      if (session.fork) emit({ type: 'session_forked', sessionId: session.fork.sessionId });
+      log(`starting query (model=${task.model})`);
+      async function* userPrompt(): AsyncGenerator<SDK.SDKUserMessage> {
+        while (queue.length || !qClosed) {
+          if (!queue.length) {
+            await new Promise<void>((r) => {
+              qWake = r;
+            });
+          }
+          const next = queue.shift();
+          if (next) yield next;
         }
-      : {};
-    const dynamicMcpOpt =
-      expectDynamicMcp && task.dynamicMcpServers
+      }
+      const pluginsOpt = task.plugins.length
         ? {
-            mcpServers: task.dynamicMcpServers,
-            mcpServersDelivery: 'initialize' as const,
+            plugins: task.plugins.map((p) => ({ type: 'local' as const, path: p.path })),
+            pluginDelivery: 'initialize' as const,
           }
         : {};
-    activeQuery = SDK.query({
-      prompt: userPrompt(),
-      options: {
-        cwd: S.WORKSPACE_CONTAINER_DIR,
-        settingSources: ['project'],
-        settings: {
-          enableAllProjectMcpServers: !expectDynamicMcp,
-          autoMemoryEnabled: toolConfig.memWrite,
-          ...(toolConfig.memWrite ? { autoMemoryDirectory: S.MEMORY_CONTAINER_DIR } : {}),
+      const dynamicMcpOpt =
+        expectDynamicMcp && task.dynamicMcpServers
+          ? {
+              mcpServers: task.dynamicMcpServers,
+              mcpServersDelivery: 'initialize' as const,
+            }
+          : {};
+      activeQuery = queryFn({
+        prompt: userPrompt(),
+        options: {
+          cwd: S.WORKSPACE_CONTAINER_DIR,
+          settingSources: ['project'],
+          settings: {
+            enableAllProjectMcpServers: !expectDynamicMcp,
+            autoMemoryEnabled: toolConfig.memWrite,
+            ...(toolConfig.memWrite ? { autoMemoryDirectory: S.MEMORY_CONTAINER_DIR } : {}),
+          },
+          settingsDelivery: 'initialize',
+          env: { ...process.env, ...env, ...S.SANDBOX_RUNTIME_ENV },
+          forwardSubagentText: true,
+          permissionMode: toolConfig.permissionMode,
+          ...(toolConfig.permissionMode === 'dontAsk' ? {} : { canUseTool }),
+          tools: toolConfig.tools,
+          allowedTools: toolConfig.allowedTools,
+          ...(toolConfig.disallowedTools.length ? { disallowedTools: toolConfig.disallowedTools } : {}),
+          hooks: buildSandboxHooks(
+            task,
+            toolConfig.pluginServers,
+            toolConfig.pluginSkills,
+            toolConfig.memWrite,
+            ac.signal,
+            log,
+            () => currentDynamicMcpServers,
+          ),
+          skills: [...task.skills, ...toolConfig.pluginSkills],
+          ...pluginsOpt,
+          ...dynamicMcpOpt,
+          includePartialMessages: true,
+          maxTurns: task.maxTurns,
+          maxBudgetUsd: task.maxBudgetUsd,
+          ...(task.effort ? { effort: task.effort } : {}),
+          abortController: ac,
+          model: task.model,
+          ...(session.resume ? { resume: session.resume } : {}),
         },
-        settingsDelivery: 'initialize',
-        env: { ...process.env, ...S.SANDBOX_RUNTIME_ENV },
-        forwardSubagentText: true,
-        permissionMode: toolConfig.permissionMode,
-        ...(toolConfig.permissionMode === 'dontAsk' ? {} : { canUseTool }),
-        tools: toolConfig.tools,
-        allowedTools: toolConfig.allowedTools,
-        ...(toolConfig.disallowedTools.length ? { disallowedTools: toolConfig.disallowedTools } : {}),
-        hooks: buildSandboxHooks(
-          task,
-          toolConfig.pluginServers,
-          toolConfig.pluginSkills,
-          toolConfig.memWrite,
-          ac.signal,
-          log,
-          () => currentDynamicMcpServers,
-        ),
-        skills: [...task.skills, ...toolConfig.pluginSkills],
-        ...pluginsOpt,
-        ...dynamicMcpOpt,
-        includePartialMessages: true,
-        maxTurns: task.maxTurns,
-        maxBudgetUsd: task.maxBudgetUsd,
-        ...(task.effort ? { effort: task.effort } : {}),
-        abortController: ac,
-        model: task.model,
-        ...(session.resume ? { resume: session.resume } : {}),
-      },
-    });
-    for await (const msg of activeQuery) if (!handleMsg(msg)) break;
+      });
+      for await (const msg of activeQuery) if (!handleMsg(msg)) break;
 
-    if (finalResult && !emittedTerminal) emitTurnFinished(finalResult, finalCancelled);
-    else if (!emittedTerminal) {
-      if (ac.signal.aborted) failRun('cancelled', '运行已取消');
-      else if (hasNextTurn) failRun('infra', '常驻查询在返回本轮结果前已结束');
+      if (finalResult && !emittedTerminal) emitTurnFinished(finalResult, finalCancelled);
+      else if (!emittedTerminal) {
+        if (ac.signal.aborted) failRun('cancelled', '运行已取消');
+        else if (hasNextTurn) failRun('infra', '常驻查询在返回本轮结果前已结束');
+      }
+    } catch (err) {
+      const message = S.errorText(err);
+      log(`query failed: ${message}`);
+      failRun(ac.signal.aborted ? 'cancelled' : 'agent', message);
+    } finally {
+      closeQueue();
+      closeQ();
+      activeQuery?.close();
+      opts.signal?.removeEventListener('abort', onExternalAbort);
     }
-  } catch (err) {
-    const message = S.errorText(err);
-    log(`query failed: ${message}`);
-    failRun(ac.signal.aborted ? 'cancelled' : 'agent', message);
+    log('query finished');
+  })();
+  return {
+    sendCommand: handleCommand,
+    closeInput: () => {
+      closeQueue();
+      closeQ();
+    },
+    abort: () => ac.abort(),
+    done,
+  };
+}
+
+export async function runRunner(): Promise<void> {
+  process.stdin.unref?.();
+  let onCmd: ((line: string) => void) | undefined;
+  let gotFirst = false;
+  const early: string[] = [];
+  const firstP = Promise.withResolvers<string | null>();
+  const stdin = pumpNdjson(Bun.stdin.stream(), {
+    onLine: (line) => {
+      if (!gotFirst) {
+        gotFirst = true;
+        firstP.resolve(line);
+      } else if (onCmd) {
+        onCmd(line);
+      } else {
+        early.push(line);
+      }
+    },
+    onError: (err) => defaultLog(`stdin stream error: ${S.errorText(err)}`),
+  });
+  void stdin.done.then(() => firstP.resolve(null));
+  const first = await firstP.promise;
+  if (first === null) throw new Error('stdin closed before task JSON arrived');
+  const task = S.sandboxTaskSchema.parse(JSON.parse(first));
+  const ac = new AbortController();
+  const onSigterm = () => ac.abort();
+  process.once('SIGTERM', onSigterm);
+  const session = startRunnerSession({
+    task,
+    signal: ac.signal,
+    onLog: defaultLog,
+    onEvent: (event) => {
+      for (const line of serializeChatEventLines(event, RUNNER_OUTPUT_MAX_BYTES, defaultLog)) {
+        process.stdout.write(`${line}\n`);
+      }
+    },
+    onTurnIdle: (sessionId) => {
+      const idleLine = JSON.stringify(sessionId ? { type: 'turn_idle', sessionId } : { type: 'turn_idle' });
+      if (Buffer.byteLength(idleLine, 'utf8') <= RUNNER_OUTPUT_MAX_BYTES) {
+        process.stdout.write(`${idleLine}\n`);
+      } else {
+        defaultLog(`turn_idle payload exceeded ${RUNNER_OUTPUT_MAX_BYTES} bytes; omitting sessionId`);
+        writeJson({ type: 'turn_idle' });
+      }
+    },
+  });
+  onCmd = (line) => {
+    const cmd = S.parseJsonAs(line, S.runnerCommandSchema);
+    if (!cmd) return defaultLog('ignored a malformed stdin command');
+    session.sendCommand(cmd);
+  };
+  for (const line of early.splice(0)) onCmd(line);
+  void stdin.done.then(() => session.closeInput());
+  try {
+    await session.done;
   } finally {
-    closeQueue();
-    closeQ();
     stdin.stop();
-    activeQuery?.close();
     process.off('SIGTERM', onSigterm);
   }
-  log('query finished');
 }
 
 if (isEntry(import.meta.url)) await runRunner();

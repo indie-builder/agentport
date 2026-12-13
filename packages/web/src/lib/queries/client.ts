@@ -70,7 +70,9 @@ function shouldRetryQuery(failureCount: number, error: unknown): boolean {
 }
 
 export const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: shouldRetryQuery, refetchOnWindowFocus: false, staleTime: 5_000 } },
+  defaultOptions: {
+    queries: { retry: shouldRetryQuery, refetchOnWindowFocus: false, staleTime: 5_000, gcTime: 90_000 },
+  },
 });
 
 export function useDrainPages(

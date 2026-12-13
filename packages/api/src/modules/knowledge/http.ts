@@ -1,12 +1,14 @@
+import { lstat } from 'node:fs/promises';
+
 import {
   fail,
   KNOWLEDGE_DOCUMENT_MISSING_MESSAGE,
   knowledgeBlobPath,
   knowledgeVersionImagePath,
+  knowledgeVersionMarkdownPath,
 } from '@agentport/core';
 import { repo } from '@agentport/db';
 import type { PermissionId } from '@agentport/shared';
-import { zipSync } from 'fflate';
 import type { Hono } from 'hono';
 import { z } from 'zod';
 
@@ -16,7 +18,7 @@ import { requestBodyLimit } from '../../http/body-limit.js';
 import { actorOf, type HttpEnv, requestContext } from '../../http/context.js';
 import { PAYLOAD_TOO_LARGE_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
-import { isSafeSingleSegment } from '../../lib/package-zip.js';
+import { isSafeSingleSegment, zipEntriesAsync } from '../../lib/package-zip.js';
 import * as M from './common.js';
 import { KNOWLEDGE_UPLOAD_BODY_LIMIT } from './documents.js';
 import { FAQ_MAX_BYTES } from './faq-io.js';
@@ -56,6 +58,11 @@ const readBlob = async (dir: string, sha: string) =>
     .bytes()
     .catch(() => null)) ?? M.notFound('原件');
 
+async function openRegularFile(fullPath: string) {
+  const info = await lstat(fullPath).catch(() => null);
+  return info && !info.isSymbolicLink() && info.isFile() ? Bun.file(fullPath) : null;
+}
+
 export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
   app.on('PUT', '/api/knowledge/bases/:id/documents/upload', requestBodyLimit(KNOWLEDGE_UPLOAD_BODY_LIMIT));
   app.on('POST', '/api/knowledge/bases/:id/faqs/import', requestBodyLimit(FAQ_MAX_BYTES * 8 + 1024));
@@ -68,12 +75,11 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
     const name = c.req.param('name');
     if (!isSafeSingleSegment(name)) M.bad('图片名不合法');
     const img = v.images.find((e) => e.name === name) ?? fail('NOT_FOUND', '图片不存在或不属于该版本');
-    const data =
-      (await Bun.file(knowledgeVersionImagePath(ctx.config.KNOWLEDGE_DIR, v.documentId, v.id, img.name))
-        .bytes()
-        .catch(() => null)) ?? fail('NOT_FOUND', '图片文件缺失，请重新解析该版本');
+    const file =
+      (await openRegularFile(knowledgeVersionImagePath(ctx.config.KNOWLEDGE_DIR, v.documentId, v.id, img.name))) ??
+      fail('NOT_FOUND', '图片文件缺失，请重新解析该版本');
     const mime = /^image\/[a-z0-9][a-z0-9.+-]*$/i.test(img.mimeType) ? img.mimeType : 'application/octet-stream';
-    const res = attachmentResponse(data, name, mime);
+    const res = attachmentResponse(file, name, mime);
     res.headers.set('cache-control', 'private');
     return res;
   });
@@ -81,14 +87,18 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
   app.get('/api/knowledge/versions/:versionId/content', perm('knowledge.read'), async (c) => {
     const ctx = requestContext(c);
     const { version: v } = await M.authVer(ctx, c.req.param('versionId'));
-    return attachmentResponse(await readBlob(ctx.config.KNOWLEDGE_DIR, v.blobSha256), v.originalFilename, v.mimeType);
+    const file =
+      (await openRegularFile(knowledgeBlobPath(ctx.config.KNOWLEDGE_DIR, v.blobSha256))) ?? M.notFound('原件');
+    return attachmentResponse(file, v.originalFilename, v.mimeType);
   });
 
   app.get('/api/knowledge/versions/:versionId/markdown', perm('knowledge.read'), async (c) => {
     const ctx = requestContext(c);
     const { version: v, document: doc } = await M.authVer(ctx, c.req.param('versionId'));
-    const md = (await M.readVersionMarkdown(ctx.config.KNOWLEDGE_DIR, v.documentId, v.id)) ?? M.notFound('解析正文');
-    return new Response(md, {
+    const file =
+      (await openRegularFile(knowledgeVersionMarkdownPath(ctx.config.KNOWLEDGE_DIR, v.documentId, v.id))) ??
+      M.notFound('解析正文');
+    return new Response(file, {
       headers: { 'content-type': 'text/markdown; charset=utf-8', 'x-knowledge-document-status': doc.status },
     });
   });
@@ -132,7 +142,7 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
       if ((total += data.length) > BATCH_MAX) fail('PAYLOAD_TOO_LARGE', '所选文档原件合计超过 64MiB 上限');
       entries[uniqueZipName(item.originalFilename, usedLower)] = data;
     }
-    return attachmentResponse(zipSync(entries, { level: 6 }), `${base.slug}-documents.zip`, 'application/zip');
+    return attachmentResponse(await zipEntriesAsync(entries), `${base.slug}-documents.zip`, 'application/zip');
   });
 
   app.post('/api/knowledge/bases/import', perm('knowledge.import'), async (c) => {

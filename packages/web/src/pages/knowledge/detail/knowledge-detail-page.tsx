@@ -249,7 +249,15 @@ export function KnowledgeDetailPage() {
                 />
               </TabsContent>
               <TabsContent value="search">
-                <SearchTab baseId={baseId} canExecute={caps.execute} state={search} onChange={(p, r) => go(p, r)} />
+                <SearchTab
+                  baseId={baseId}
+                  base={base.data}
+                  canExecute={caps.execute}
+                  canUpdate={caps.update}
+                  state={search}
+                  onChange={(p, r) => go(p, r)}
+                  onOpenEvaluations={() => void go({ panel: 'evaluations', q: undefined }, true)}
+                />
               </TabsContent>
               <TabsContent value="evaluations">
                 <KnowledgeEvaluations baseId={baseId} canExecute={caps.execute} />

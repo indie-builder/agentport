@@ -169,6 +169,66 @@ export const opsRouter = os.router({
       await aud(c, 'schedule.retried', s.id, meta);
       return (await ops.getScheduleRun(db, s.id, runId)) ?? fail('NOT_FOUND', SCH_RUN_NF);
     }),
+    runNow: os.schedules.runNow.handler(async ({ input: { params: p }, context: c }) => {
+      const s = await reqSch(c, p.id, true);
+      if (!s.enabled) fail('CONFLICT', '定时任务已停用，无法立即执行');
+      const { db, log, requestId } = c;
+      const payload = ([text]: [string, ...string[]]) => ({
+        data: text,
+        binding: { scheduleId: s.id, mode: 'run_now', prompt: text },
+      });
+      const p1 = { db, log, requestId, actor: actorOf(c), agentId: s.agentId, origin: 'schedule' as const };
+      const p2 = { sourceKind: 'run_prompt' as const, anthropicBaseUrl: c.config.ANTHROPIC_BASE_URL };
+      const pol = await enforceContentPolicy({
+        ...p1,
+        ...p2,
+        sourceId: `schedule:${s.id}`,
+        texts: [s.prompt],
+        payload,
+      });
+      const [runId, conversationId] = [newId('run'), newId('conversation')];
+      const now = Date.now();
+      const triggerAt = Math.max(now, (s.lastRunAt?.getTime() ?? 0) + 1);
+      const claimed = await ops.claimScheduleTrigger(db, {
+        scheduleId: s.id,
+        runId,
+        conversationId,
+        messageId: newId('message'),
+        prompt: pol.payload,
+        triggerAt,
+        recordedAt: now,
+      });
+      if (claimed === 'agent_disabled') fail('AGENT_DISABLED', '关联专家已停用或已归档，无法立即执行');
+      if (claimed === 'budget_exceeded') fail('BUDGET_EXCEEDED', '智能体本月预算已用尽，无法立即执行');
+      if (claimed === 'duplicate') fail('CONFLICT', SCH_DUP);
+      if (pol.approvalId !== null) {
+        const approvalId = pol.approvalId;
+        await db.transaction(async (tx) => {
+          if ((await repo.security.consumePolicyApproval(tx, approvalId)) === null) {
+            fail('CONTENT_APPROVAL_REQUIRED', '内容审批已失效，请重新发起');
+          }
+          await repo.security.linkPolicyApprovalToRun(tx, approvalId, runId);
+        });
+      }
+      const meta = { runId, conversationId, agentId: s.agentId, manual: true };
+      const onRolledBack = async () => {
+        const n1 = { businessId: s.executeAsBusinessId, scheduleId: s.id, runId, title: '定时任务立即执行失败' };
+        const onE = (err: unknown) => log.warn({ err, scheduleId: s.id, runId }, 'schedule notification failed');
+        const body = `定时任务「${s.name}」立即执行入队失败，请稍后重试`;
+        await repo.notifications.createScheduleFailedNotification(db, { ...n1, body }).catch(onE);
+        await aud(c, 'schedule.run_now_failed', s.id, meta, true);
+      };
+      const enq = { runId, agentId: s.agentId, conversationId, prompt: pol.payload };
+      const onEnqueueError = (err: unknown) =>
+        log.warn({ err, runId, scheduleId: s.id }, 'schedule run_now enqueue failed');
+      await enqueueRunOrRollback(c, enq, {
+        errorMessage: '立即执行入队失败，请稍后重试',
+        onEnqueueError,
+        onRolledBack,
+      });
+      await aud(c, 'schedule.triggered_manually', s.id, meta);
+      return { runId, conversationId };
+    }),
     remove: os.schedules.remove.handler(async ({ input: i, context: c }) => {
       await reqSch(c, i.params.id, true);
       if (!(await ops.deleteSchedule(c.db, i.params.id))) fail('NOT_FOUND', SCH_NF);

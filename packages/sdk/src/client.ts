@@ -33,9 +33,21 @@ export type DownloadedOutputStream = {
 };
 export type RunWaitOptions = RequestOptions & {
   expand?: readonly ('messages' | 'outputs')[] | undefined;
+  lastEventId?: string | undefined;
   timeoutMs?: number | undefined;
   pollIntervalMs?: number | undefined;
   onEvent?: ((item: { id?: string | undefined; event: ChatEvent }) => void) | undefined;
+};
+export type RunCreateAndWaitOptions = RunWaitOptions & {
+  idempotencyKey?: string | undefined;
+  onAccepted?:
+    | ((accepted: {
+        data: ExternalRunAccepted;
+        requestId: string | null;
+        idempotencyKey: string;
+        replayed: boolean;
+      }) => void)
+    | undefined;
 };
 export type AgentportErrorOptions = Omit<Problem, 'code' | 'requestId'> & {
   code: ErrorCode | (string & {});
@@ -177,6 +189,19 @@ export class AgentportClient {
       this.json<ExternalRunCancelResult>('POST', runPath(id, '/cancel'), opts),
     addInstruction: (id: string, content: string, opts?: RequestOptions & { idempotencyKey?: string | undefined }) =>
       this.idempotent<ExternalRunInstructionResult>('POST', runPath(id, '/instructions'), { content }, opts),
+    steer: (id: string, content: string, opts?: RequestOptions & { idempotencyKey?: string | undefined }) =>
+      this.runs.addInstruction(id, content, opts),
+    listOutputs: async (id: string, opts?: RequestOptions) =>
+      (await this.runs.get(id, { expand: ['outputs'], signal: opts?.signal })).outputs ?? [],
+    createAndWait: async (input: ExternalRunInput, opts?: RunCreateAndWaitOptions) => {
+      const created = await this.runs.create(input, {
+        idempotencyKey: opts?.idempotencyKey,
+        signal: opts?.signal,
+      });
+      opts?.onAccepted?.(created);
+      const run = await this.runs.wait(created.data.runId, opts);
+      return { ...created, run };
+    },
     streamEvents: (id: string, opts?: SseStreamOptions) => {
       let lastEventId = opts?.lastEventId;
       return this.streamSse(runPath(id, '/events'), chatEventSchema, {
@@ -235,7 +260,7 @@ export class AgentportClient {
       if (isTerminalRunStatus(run.status)) return run;
       let callbackErr: { value: unknown } | undefined;
       try {
-        for await (const item of this.runs.streamEvents(id, { signal })) {
+        for await (const item of this.runs.streamEvents(id, { lastEventId: opts?.lastEventId, signal })) {
           try {
             opts?.onEvent?.(item);
           } catch (err) {

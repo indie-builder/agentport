@@ -1,15 +1,17 @@
 import type { OutputFile, OutputRef } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { Download, FileArchive, History, Pencil } from 'lucide-react';
+import { Download, FileArchive, History, Link2, LoaderCircle, Pencil } from 'lucide-react';
 import { useMemo } from 'react';
 
 import { can } from '../../lib/access.js';
 import { api } from '../../lib/api.js';
+import { copyTextToClipboard } from '../../lib/chat-steering.js';
 import { cn } from '../../lib/cn.js';
 import * as F from '../../lib/format.js';
 import { outputPreviewKind, outputSelectionMode } from '../../lib/output-preview.js';
 import * as Q from '../../lib/queries.js';
+import { toastError, toastSuccess } from '../../lib/toast.js';
 import { CodeBlock } from '../code-block.js';
 import { LazyMarkdown as Markdown } from '../lazy-markdown.js';
 import { BlobImage } from '../media/blob-image.js';
@@ -105,18 +107,21 @@ export function OutputPreviewBody(p: {
 export function ConversationOutputs({
   inline = false,
   conversationId: cid,
+  dataDomainRestricted = false,
   selection: sel,
   onSelect,
   onFeedback,
 }: {
   inline?: boolean;
   conversationId: string | null;
+  dataDomainRestricted?: boolean;
   selection: OutputSelection | null;
   onSelect: (selection: OutputSelection) => void;
   onFeedback: (ref: OutputRef) => void;
 }) {
   const me = useQuery(Q.meQuery);
   const outputs = Q.useConversationOutputs(cid);
+  const quickShare = Q.useCreateOutputShare();
   const items = outputs.data?.items ?? null;
   const files = useMemo(() => {
     const latest = new Map<string, OutputFile>();
@@ -246,12 +251,44 @@ export function ConversationOutputs({
                         <span className="text-xs text-muted-foreground">{F.formatDateTime(shown?.createdAt)}</span>
                       )}
                       {can(me.data, 'conversations.share') && (
-                        <ShareDialog
-                          conversationId={cid}
-                          runId={sel.runId}
-                          path={sel.path}
-                          createdAt={shown?.createdAt ?? null}
-                        />
+                        <>
+                          {!dataDomainRestricted && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={quickShare.isPending}
+                              aria-busy={quickShare.isPending}
+                              title="一键创建并复制公开分享链接"
+                              onClick={() =>
+                                quickShare.mutate(
+                                  { conversationId: cid, runId: sel.runId, path: sel.path },
+                                  {
+                                    onSuccess: async (share) => {
+                                      const url = `${window.location.origin}${share.urlPath}`;
+                                      const copied = await copyTextToClipboard(url);
+                                      toastSuccess(copied ? '分享链接已创建并复制' : '分享链接已创建，请手动复制');
+                                    },
+                                    onError: toastError,
+                                  },
+                                )
+                              }
+                            >
+                              {quickShare.isPending ? (
+                                <LoaderCircle data-icon="inline-start" className="animate-spin" />
+                              ) : (
+                                <Link2 data-icon="inline-start" aria-hidden="true" />
+                              )}
+                              复制分享链接
+                            </Button>
+                          )}
+                          <ShareDialog
+                            conversationId={cid}
+                            runId={sel.runId}
+                            path={sel.path}
+                            createdAt={shown?.createdAt ?? null}
+                            restricted={dataDomainRestricted}
+                          />
+                        </>
                       )}
                       <Button
                         variant="outline"

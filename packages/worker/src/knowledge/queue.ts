@@ -8,11 +8,11 @@ import {
   type KnowledgeJobQueuePayload,
 } from '@agentport/shared';
 import { DelayedError, type Job } from 'bullmq';
-import { RedisClient } from 'bun';
 
 import { type BackgroundProviderConfig, resolveBackgroundProviderEnv } from '../background-provider.js';
 import type { Config } from '../config.js';
 import { LONG_JOB_LOCK_OPTIONS, openQueue, startRedisWorker } from '../queue-worker.js';
+import { getSharedPublisher, subscribeSharedChannel } from '../redis-pubsub.js';
 import { KnowledgeCancelled, netOpts } from './connector-kit.js';
 import { describeKnowledgeError, isRetryableKnowledgeError, type KnowledgeDeps } from './ingestion.js';
 import { runKnowledgeSummary, runKnowledgeTagging, runWikiGenerate } from './sdk-jobs.js';
@@ -75,72 +75,60 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
     ANTHROPIC_BASE_URL: config.anthropicBaseUrl,
     provider: config.provider,
   };
-  const scanner = new RedisClient(redisUrl);
-  scanner.onclose = (err) => logger.warn({ err }, 'knowledge cancel redis error');
-  const cancelSub = new RedisClient(redisUrl);
-  cancelSub.onclose = (err) => logger.warn({ err }, 'knowledge cancel sub error');
-  const cancelHandlers = new Map<string, Set<(msg: string, ch: string) => void>>();
   const active = new Set<AbortController>();
   const activeJobs = new Set<Promise<unknown>>();
   const pendingCancelOps = new Set<Promise<unknown>>();
+  const openCancels = new Set<() => void>();
   const delayedLong = new Set<string>();
   const deferCounts = new Map<string, number>();
-  let [activeLong, closing, cancelSubConnected] = [0, false, false];
+  let [activeLong, closing] = [0, false];
   const trackCancelOp = <T>(p: Promise<T>): Promise<T> => {
     pendingCancelOps.add(p);
     void p.finally(() => pendingCancelOps.delete(p));
     return p;
   };
-  cancelSub.onconnect = () => {
-    if (!cancelSubConnected) return void (cancelSubConnected = true);
-    const onErr = (err: unknown) => logger.warn({ err }, 'knowledge cancel resubscribe failed');
-    for (const [ch, set] of cancelHandlers) {
-      for (const fn of set) {
-        void trackCancelOp(
-          cancelSub
-            .subscribe(ch, fn)
-            .then(async () => {
-              if (!closing && (await scanner.exists(ch))) fn('1', ch);
-            })
-            .catch(onErr),
-        );
-      }
-    }
-  };
+  const scanner = () => getSharedPublisher(logger, redisUrl);
   const openKnowledgeCancel = (jobId: string, onCancel: () => void) => {
     const ch = knowledgeCancelKey(jobId);
     let closed = false;
     const trigger = () => {
       if (!closed) onCancel();
     };
-    const subFn = (_m: string, got: string) => {
-      if (got === ch) trigger();
-    };
-    cancelHandlers.set(ch, (cancelHandlers.get(ch) ?? new Set()).add(subFn));
+    const sub = subscribeSharedChannel(
+      ch,
+      (_m, got) => {
+        if (got === ch) trigger();
+      },
+      {
+        logger,
+        redisUrl,
+        onReconnect: () => {
+          void trackCancelOp(
+            scanner()
+              .exists(ch)
+              .then((yes) => {
+                if (!closed && !closing && yes) trigger();
+              })
+              .catch((err) => logger.warn({ err, jobId }, 'knowledge cancel reconnect check failed')),
+          );
+        },
+      },
+    );
     const ready = trackCancelOp(
       (async () => {
-        await cancelSub.subscribe(ch, subFn);
-        if (!closed && !closing && (await scanner.exists(ch))) trigger();
+        await sub.ready;
+        if (!closed && !closing && (await scanner().exists(ch))) trigger();
       })(),
     );
     ready.catch((err) => logger.warn({ err, jobId }, 'knowledge cancel subscribe failed'));
-    return {
-      ready,
-      close() {
-        if (closed) return;
-        closed = true;
-        const set = cancelHandlers.get(ch);
-        set?.delete(subFn);
-        if (set?.size === 0) cancelHandlers.delete(ch);
-        if (!closing) {
-          void trackCancelOp(
-            Promise.resolve()
-              .then(() => cancelSub.unsubscribe(ch, subFn))
-              .catch((err) => logger.warn({ err, jobId }, 'knowledge cancel unsubscribe failed')),
-          );
-        }
-      },
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      openCancels.delete(close);
+      void trackCancelOp(sub.close());
     };
+    openCancels.add(close);
+    return { ready, close };
   };
   const finish = async (id: string, inp: repo.knowledge.FinishJobInput) => (await kr.finishJob(db, id, inp)) !== null;
   const deferLong = async (job: Job<KnowledgeJobQueuePayload>, token?: string): Promise<never> => {
@@ -196,12 +184,12 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
         const cancelWatch = openKnowledgeCancel(row.id, () => ac.abort());
         try {
           await cancelWatch.ready.catch(() => undefined);
-          if (closing || (await scanner.exists(cancelKey)) || ac.signal.aborted) throw new KnowledgeCancelled();
+          if (closing || (await scanner().exists(cancelKey)) || ac.signal.aborted) throw new KnowledgeCancelled();
           const sdk = row.type in sdkHandlers ? sdkHandlers[row.type as keyof typeof sdkHandlers] : undefined;
           const result = sdk
             ? await sdk(row, { db, config: sdkCfg, signal: ac.signal }).then(() => undefined)
             : await runKnowledgeJob(deps, row, ac.signal);
-          if ((await scanner.exists(cancelKey)) || ac.signal.aborted) throw new KnowledgeCancelled();
+          if ((await scanner().exists(cancelKey)) || ac.signal.aborted) throw new KnowledgeCancelled();
           terminal = await finish(row.id, { status: 'succeeded', ...result });
         } catch (err) {
           if (closing) {
@@ -237,7 +225,10 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
           active.delete(ac);
           clearTimeout(timer);
           cancelWatch.close();
-          if (terminal) await scanner.del(cancelKey).catch(() => undefined);
+          if (terminal)
+            await scanner()
+              .del(cancelKey)
+              .catch(() => undefined);
         }
       })();
       activeJobs.add(task);
@@ -247,15 +238,11 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
     },
   });
   const closeResources = async () => {
-    cancelHandlers.clear();
+    for (const fn of Array.from(openCancels)) fn();
     await worker.close().catch(() => undefined);
     await Promise.allSettled([...activeJobs, ...pendingCancelOps]);
     deferCounts.clear();
     await qh.close();
-    cancelSub.onclose = () => undefined;
-    cancelSub.close();
-    scanner.onclose = () => undefined;
-    scanner.close();
   };
   try {
     await Promise.all([followups.waitUntilReady(), worker.waitUntilReady()]);

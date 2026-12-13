@@ -1,9 +1,20 @@
+import { elementScroll, observeElementOffset, observeElementRect } from '@tanstack/react-virtual';
 import { ArrowDown } from 'lucide-react';
-import { type ReactNode, useEffect, useMemo, useRef } from 'react';
+import {
+  type CSSProperties,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import type { ApprovalRequest } from '../../../lib/api.js';
 import type { ChatItem } from '../../../lib/chat-state.js';
 import { useReducedMotion } from '../../../lib/use-reduced-motion.js';
+import { useRowVirtualizer } from '../../data-table-virtual.js';
 import { ErrorState, LoadingState } from '../../states.js';
 import { Button } from '../../ui/button.js';
 import * as MS from '../../ui/message-scroller.js';
@@ -41,6 +52,11 @@ type MessagePaneProps = {
   tail?: ReactNode;
   hasTail?: boolean;
 };
+
+const MESSAGE_VIRTUALIZE_THRESHOLD = 24;
+const VIRTUAL_TAIL_PIN = 2;
+const TURN_ESTIMATE_PX = 140;
+const TURN_GAP_PX = 16;
 
 const EMPTY_APPROVALS: ApprovalRequest[] = [];
 const EMPTY_APPROVAL_STATE = { hosts: new Map<string, ApprovalRequest>(), placed: new Set<string>() };
@@ -171,6 +187,9 @@ export function MessagePane(p: MessagePaneProps) {
     onSelectOutput,
     onBranchMessage,
     branchingMessageId,
+    onCreateSkillDraft,
+    creatingSkillDraftRunId,
+    onCreateEvalCase,
     openUi,
     onAction,
     openUiSnapshot,
@@ -225,6 +244,9 @@ export function MessagePane(p: MessagePaneProps) {
             onSelectOutput,
             onBranchMessage,
             branchingMessageId,
+            onCreateSkillDraft,
+            creatingSkillDraftRunId,
+            onCreateEvalCase,
             openUi,
             onAction,
             openUiSnapshot,
@@ -237,6 +259,9 @@ export function MessagePane(p: MessagePaneProps) {
       onSelectOutput,
       onBranchMessage,
       branchingMessageId,
+      onCreateSkillDraft,
+      creatingSkillDraftRunId,
+      onCreateEvalCase,
       openUi,
       onAction,
       openUiSnapshot,
@@ -301,6 +326,71 @@ export function MessagePane(p: MessagePaneProps) {
   );
   const tail = p.items.at(-1);
   const hasContent = p.items.length > 0 || hasTail;
+  const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+  const pinnedCount = hasTail ? 0 : Math.min(VIRTUAL_TAIL_PIN, turns.length);
+  const virtualCount = Math.max(0, turns.length - pinnedCount);
+  const virtualized = !p.loading && turns.length > MESSAGE_VIRTUALIZE_THRESHOLD && virtualCount > 0;
+
+  useLayoutEffect(() => {
+    if (!virtualized || !viewportEl || !contentRef.current) return;
+    const nextMargin = Math.max(
+      0,
+      Math.round(
+        contentRef.current.getBoundingClientRect().top - viewportEl.getBoundingClientRect().top + viewportEl.scrollTop,
+      ),
+    );
+    setScrollMargin((prev) => (prev === nextMargin ? prev : nextMargin));
+  }, [virtualized, viewportEl, p.hasOlder, p.loadingOlder, turns.length]);
+
+  const getScrollElement = useCallback(() => viewportEl, [viewportEl]);
+  const estimateSize = useCallback(() => TURN_ESTIMATE_PX, []);
+  const getItemKey = useCallback((index: number) => (turns[index] as Turn).id, [turns]);
+  const measureElement = useCallback((el: Element) => el.getBoundingClientRect().height, []);
+  const historyVirtualizer = useRowVirtualizer({
+    count: virtualized ? virtualCount : 0,
+    getScrollElement,
+    estimateSize,
+    getItemKey,
+    measureElement,
+    scrollMargin,
+    gap: TURN_GAP_PX,
+    overscan: 6,
+    enabled: virtualized && viewportEl !== null,
+    observeElementRect,
+    observeElementOffset,
+    scrollToFn: elementScroll,
+  });
+
+  const virtualItems = historyVirtualizer.virtualItems;
+  const firstVirtual = virtualItems[0];
+  const lastVirtual = virtualItems.at(-1);
+  const topPad =
+    virtualized && firstVirtual
+      ? Math.max(0, firstVirtual.start - historyVirtualizer.scrollMargin - TURN_GAP_PX)
+      : virtualized && historyVirtualizer.totalSize > 0
+        ? historyVirtualizer.totalSize
+        : 0;
+  const bottomPad =
+    virtualized && lastVirtual
+      ? Math.max(0, historyVirtualizer.totalSize - (lastVirtual.end - historyVirtualizer.scrollMargin) - TURN_GAP_PX)
+      : 0;
+
+  const renderTurn = (turn: Turn, i: number) => {
+    const isLatest = i === turns.length - 1 && !hasTail;
+    return (
+      <TurnView
+        key={turn.id}
+        ctx={isLatest ? latestTurnCtx : historyTurnCtx}
+        turn={turn}
+        index={i}
+        latest={isLatest}
+        nextIsUser={turns[i + 1]?.user === true}
+        latestCtx={isLatest ? latestCtx : undefined}
+      />
+    );
+  };
 
   return (
     <MS.MessageScrollerProvider
@@ -311,7 +401,7 @@ export function MessagePane(p: MessagePaneProps) {
     >
       {p.onVisibleMessageIdsChange && <VisibleTracker onChange={p.onVisibleMessageIdsChange} />}
       <MS.MessageScroller className="h-auto flex-1">
-        <MS.MessageScrollerViewport aria-label="对话消息">
+        <MS.MessageScrollerViewport ref={setViewportEl} aria-label="对话消息">
           {p.onLoadOlder && (p.hasOlder || p.loadingOlder) && (
             <div className="mx-auto flex w-full max-w-220 justify-center px-6 pt-4">
               <Button
@@ -325,7 +415,12 @@ export function MessagePane(p: MessagePaneProps) {
               </Button>
             </div>
           )}
-          <MS.MessageScrollerContent gap="sm" padding={p.welcome ? 'x' : 'xy'} className="mx-auto w-full max-w-220">
+          <MS.MessageScrollerContent
+            ref={contentRef}
+            gap="sm"
+            padding={p.welcome ? 'x' : 'xy'}
+            className="mx-auto w-full max-w-220"
+          >
             {p.loading && (
               <MS.MessageScrollerItem messageId="loading">
                 <LoadingState rows={4} />
@@ -343,20 +438,40 @@ export function MessagePane(p: MessagePaneProps) {
             )}
             {!p.loading &&
               p.items.length > 0 &&
-              turns.map((turn, i) => {
-                const isLatest = i === turns.length - 1 && !hasTail;
-                return (
-                  <TurnView
-                    key={turn.id}
-                    ctx={isLatest ? latestTurnCtx : historyTurnCtx}
-                    turn={turn}
-                    index={i}
-                    latest={isLatest}
-                    nextIsUser={turns[i + 1]?.user === true}
-                    latestCtx={isLatest ? latestCtx : undefined}
-                  />
-                );
-              })}
+              (virtualized ? (
+                <>
+                  {topPad > 0 && (
+                    <div
+                      aria-hidden="true"
+                      className="h-(--vt-h) shrink-0"
+                      style={{ '--vt-h': `${topPad}px` } as CSSProperties}
+                    />
+                  )}
+                  {virtualItems.map((vItem) => {
+                    const turn = turns[vItem.index] as Turn;
+                    return (
+                      <div
+                        key={turn.id}
+                        data-index={vItem.index}
+                        ref={historyVirtualizer.measureElement}
+                        className="min-w-0 shrink-0"
+                      >
+                        {renderTurn(turn, vItem.index)}
+                      </div>
+                    );
+                  })}
+                  {bottomPad > 0 && (
+                    <div
+                      aria-hidden="true"
+                      className="h-(--vt-h) shrink-0"
+                      style={{ '--vt-h': `${bottomPad}px` } as CSSProperties}
+                    />
+                  )}
+                  {turns.slice(virtualCount).map((turn, offset) => renderTurn(turn, virtualCount + offset))}
+                </>
+              ) : (
+                turns.map((turn, i) => renderTurn(turn, i))
+              ))}
             {!p.loading && p.tail}
           </MS.MessageScrollerContent>
         </MS.MessageScrollerViewport>

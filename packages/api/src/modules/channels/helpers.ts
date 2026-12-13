@@ -8,7 +8,7 @@ import { authorize, requireUser } from '../../http/access.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import * as E from '../../http/errors.js';
 import { publishChannelEventSafely } from '../../queue/producer.js';
-import { readConvOutput } from '../chat/access.js';
+import { readConvOutput, statConvOutput } from '../chat/access.js';
 
 const channelAccessEpochs = new LRUCache<string, number>({ max: 10_000, ttl: 60_000 });
 let nextChannelEpoch = 1;
@@ -45,6 +45,10 @@ export const memberRun = async (c: Ctx, p: RunRef) =>
   fail('NOT_FOUND', E.RUN_NOT_IN_CHANNEL_MESSAGE);
 export const runConv = async (c: Ctx, runId: string) =>
   (await repo.runs.getRunDetail(c.db, runId)) ?? fail('NOT_FOUND', E.RUN_NOT_FOUND_MESSAGE);
+export async function statChOutput(c: Ctx, p: RunRef, path: string) {
+  await memberRun(c, p);
+  return statConvOutput(c, (await runConv(c, p.runId)).conversation, p.runId, path, 'channel');
+}
 export async function readChOutput(c: Ctx, p: RunRef, path: string) {
   await memberRun(c, p);
   return readConvOutput(c, (await runConv(c, p.runId)).conversation, p.runId, path, 'channel');

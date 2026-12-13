@@ -3,11 +3,14 @@ import { isRecord } from '@agentport/core/record';
 import { errorText } from '@agentport/shared';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 
+import type { OnDemandContainerController } from '../infra/on-demand-containers.js';
 import * as K from './connector-kit.js';
 
 const DOCLING_TIMEOUT_MS = 10 * 60 * 1000;
 const DATA_URI = /^data:([a-z0-9.+/-]+);base64,([a-z0-9+/=\s]+)$/i;
 const MD_DATA_IMG = /!\[[^\]]*\]\(data:[^,)]*,([a-z0-9+/=\s]+)\)/gi;
+const MD_PLACEHOLDER_IMG = /<!--\s*image\s*-->/gi;
+const EMPTY_INT32 = new Int32Array(0);
 const STATUS_ERR = {
   partial_success: ['partial_success', 'Docling 部分成功'],
   skipped: ['unsupported', 'Docling 跳过了该文件'],
@@ -21,6 +24,65 @@ const pErr = (code: ConstructorParameters<typeof core.KnowledgeParseError>[0], m
   new core.KnowledgeParseError(code, msg);
 const refList = (raw: unknown) =>
   Array.isArray(raw) ? raw.map((c) => (isRecord(c) && typeof c.$ref === 'string' ? c.$ref : '')).filter(Boolean) : [];
+
+type ContainerLease = Pick<OnDemandContainerController, 'withContainer'>;
+
+let doclingLimit = 1;
+let doclingActive = 0;
+let doclingContainer: ContainerLease | undefined;
+const doclingWaiters: Array<() => void> = [];
+
+export function configureDoclingContainer(controller: ContainerLease | undefined): void {
+  doclingContainer = controller;
+}
+
+function drainDoclingWaiters(): void {
+  while (doclingActive < doclingLimit && doclingWaiters.length > 0) {
+    const next = doclingWaiters.shift();
+    if (!next) break;
+    doclingActive += 1;
+    next();
+  }
+}
+
+export function configureDoclingConcurrency(limit: number): void {
+  doclingLimit = Math.max(1, Math.floor(limit));
+  drainDoclingWaiters();
+}
+
+async function acquireDoclingSlot(signal?: AbortSignal): Promise<(() => void) | null> {
+  if (signal?.aborted) return null;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    doclingActive = Math.max(0, doclingActive - 1);
+    drainDoclingWaiters();
+  };
+  if (doclingActive < doclingLimit) {
+    doclingActive += 1;
+    return release;
+  }
+  const acquired = await new Promise<boolean>((resolve) => {
+    const onGrant = () => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    };
+    const onAbort = () => {
+      const idx = doclingWaiters.indexOf(onGrant);
+      if (idx !== -1) doclingWaiters.splice(idx, 1);
+      resolve(false);
+    };
+    doclingWaiters.push(onGrant);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+  if (!acquired) return null;
+  if (signal?.aborted) {
+    release();
+    return null;
+  }
+  return release;
+}
 
 function itemLoc(it: Record<string, unknown>) {
   const first = recArr(it.prov)[0];
@@ -56,6 +118,34 @@ function orderedRefs(raw: Record<string, unknown>, includeUnref = true): string[
   ] as const)
     for (let i = 0; i < len; i += 1) if (!seen.has(`#/${k}/${i}`)) refs.push(`#/${k}/${i}`);
   return refs;
+}
+
+function renderDoclingTable(tbl: Record<string, unknown> | undefined): string {
+  const data = K.rec(tbl?.data);
+  const cells = recArr(data?.table_cells).flatMap((c) =>
+    typeof c.text === 'string' && num(c.start_row_offset_idx) && num(c.start_col_offset_idx)
+      ? [{ text: c.text, row: c.start_row_offset_idx, col: c.start_col_offset_idx }]
+      : [],
+  );
+  if (!tbl || !cells.length) return '';
+  const rows = K.optNum(data?.num_rows) ?? Math.max(...cells.map((c) => c.row)) + 1;
+  const cols = K.optNum(data?.num_cols) ?? Math.max(...cells.map((c) => c.col)) + 1;
+  const grid = Array.from({ length: rows }, () => Array.from({ length: cols }, () => ''));
+  for (const c of cells) if (grid[c.row]) (grid[c.row] as string[])[c.col] = c.text;
+  return K.renderMarkdownTable(grid);
+}
+
+function formatTextBlock(it: Record<string, unknown>, lbl: string, val: string): string {
+  if (lbl === 'code') {
+    const cl = K.optStr(it.code_language);
+    return `\`\`\`${cl && cl !== 'unknown' ? cl : ''}\n${val}\n\`\`\``;
+  }
+  if (lbl === 'list_item') {
+    const marker = K.optStr(it.marker)?.trim();
+    if (marker && !val.startsWith(marker)) return `${marker} ${val}`;
+    if (!/^(?:[-*+]|\d+[.)])\s/.test(val)) return `- ${val}`;
+  }
+  return val;
 }
 
 function doclingBlocks(raw: Record<string, unknown>): core.ParsedBlock[] {
@@ -95,19 +185,8 @@ function doclingBlocks(raw: Record<string, unknown>): core.ParsedBlock[] {
     }
     const tblm = /^#\/tables\/(\d+)$/.exec(ref);
     const tbl = tblm ? tables[Number(tblm[1])] : undefined;
-    const data = K.rec(tbl?.data);
-    const cells = recArr(data?.table_cells).flatMap((c) =>
-      typeof c.text === 'string' && num(c.start_row_offset_idx) && num(c.start_col_offset_idx)
-        ? [{ text: c.text, row: c.start_row_offset_idx, col: c.start_col_offset_idx }]
-        : [],
-    );
-    if (!tbl || !cells.length) continue;
-    const rows = K.optNum(data?.num_rows) ?? Math.max(...cells.map((c) => c.row)) + 1;
-    const cols = K.optNum(data?.num_cols) ?? Math.max(...cells.map((c) => c.col)) + 1;
-    const grid = Array.from({ length: rows }, () => Array.from({ length: cols }, () => ''));
-    for (const c of cells) if (grid[c.row]) (grid[c.row] as string[])[c.col] = c.text;
-    const content = K.renderMarkdownTable(grid);
-    if (!content) continue;
+    const content = renderDoclingTable(tbl);
+    if (!tbl || !content) continue;
     pending = [];
     blocks.push({ content, heading: core.emptyHeading(headings), locator: itemLoc(tbl) });
   }
@@ -115,73 +194,233 @@ function doclingBlocks(raw: Record<string, unknown>): core.ParsedBlock[] {
   return blocks;
 }
 
-type Range = { start: number; end: number };
-type DispRange = { start: number | null; end: number | null };
+function renderDoclingJson(
+  raw: Record<string, unknown>,
+  picByIndex: ReadonlyMap<number, core.ParsedImage>,
+): { markdown: string; blocks: core.ParsedBlock[]; pageMap: core.PageRange[] } {
+  const texts = recArr(raw.texts);
+  const tables = recArr(raw.tables);
+  const mdParts: string[] = [];
+  const blocks: core.ParsedBlock[] = [];
+  const pageMap: core.PageRange[] = [];
+  const headings: string[] = [];
+  const placedPics = new Set<number>();
+  let pending: Array<{ level: number; block: core.ParsedBlock }> = [];
+  let curOffset = 0;
 
-function markdownDisplaySource(content: string, srcStart = 0) {
-  const tree = fromMarkdown(content);
-  let text = '';
-  const ranges: DispRange[] = [];
-  const append = (val: string, rs: DispRange[]) => {
-    for (let i = 0; i < val.length; i += 1) {
-      const ch = /\s/.test(val[i] ?? '') ? ' ' : (val[i] ?? '');
-      const r = rs[i] ?? { start: null, end: null };
-      if (ch === ' ' && text.endsWith(' ')) {
-        const prev = ranges.at(-1);
-        if (prev) prev.end = r.end;
+  const pushMd = (segment: string) => {
+    if (mdParts.length > 0) curOffset += 2;
+    const start = curOffset;
+    curOffset += segment.length;
+    mdParts.push(segment);
+    return { start, end: curOffset };
+  };
+
+  const emitBlock = (block: core.ParsedBlock) => {
+    blocks.push(block);
+    const { page, startOffset, endOffset } = block.locator;
+    if (num(page) && num(startOffset) && num(endOffset)) pageMap.push({ page, startOffset, endOffset });
+  };
+
+  const flush = (lv: number) => {
+    if (!pending.some((e) => e.level >= lv)) return;
+    for (const e of pending) emitBlock(e.block);
+    pending = [];
+  };
+
+  for (const ref of orderedRefs(raw)) {
+    const tm = /^#\/texts\/(\d+)$/.exec(ref);
+    if (tm) {
+      const it = texts[Number(tm[1])];
+      const lbl = K.str(it?.label);
+      const val = K.str(it?.text).trim();
+      if (!it || lbl === 'page_header' || lbl === 'page_footer' || !val) continue;
+      if (lbl === 'section_header' || lbl === 'title') {
+        const lv = lbl === 'title' ? 1 : Math.max(1, Math.min(6, K.optNum(it.level) ?? 1));
+        flush(lv);
+        headings.length = Math.min(headings.length, lv - 1);
+        headings[lv - 1] = val;
+        const prefix = `${'#'.repeat(lv)} `;
+        const span = pushMd(`${prefix}${val}`);
+        pending.push({
+          level: lv,
+          block: {
+            content: val,
+            heading: core.emptyHeading(headings),
+            locator: { ...itemLoc(it), startOffset: span.start + prefix.length, endOffset: span.end },
+          },
+        });
         continue;
       }
-      text += ch;
-      ranges.push(r);
+      pending = [];
+      const content = formatTextBlock(it, lbl, val);
+      const span = pushMd(content);
+      emitBlock({
+        content,
+        heading: core.emptyHeading(headings),
+        locator: { ...itemLoc(it), startOffset: span.start, endOffset: span.end },
+        ...(lbl === 'code' ? { kind: 'code' as const } : {}),
+      });
+      continue;
     }
+    const tblm = /^#\/tables\/(\d+)$/.exec(ref);
+    if (tblm) {
+      const tbl = tables[Number(tblm[1])];
+      const content = renderDoclingTable(tbl);
+      if (!tbl || !content) continue;
+      pending = [];
+      const span = pushMd(content);
+      emitBlock({
+        content,
+        heading: core.emptyHeading(headings),
+        locator: { ...itemLoc(tbl), startOffset: span.start, endOffset: span.end },
+        kind: 'table',
+      });
+      continue;
+    }
+    const pm = /^#\/pictures\/(\d+)$/.exec(ref);
+    if (pm) {
+      const idx = Number(pm[1]);
+      const pic = picByIndex.get(idx);
+      if (pic && !placedPics.has(idx)) {
+        placedPics.add(idx);
+        pushMd(`![${pic.name}](images/${pic.name})`);
+      }
+    }
+  }
+  flush(1);
+  for (const [idx, pic] of picByIndex) {
+    if (!placedPics.has(idx)) pushMd(`![${pic.name}](images/${pic.name})`);
+  }
+
+  const markdown = mdParts.join('\n\n');
+  const lineStarts = core.splitLines(markdown).offsets;
+  const located = blocks.map((b) => {
+    const startOffset = num(b.locator.startOffset) ? b.locator.startOffset : 0;
+    return { ...b, locator: { ...b.locator, line: core.lineAtOffset(lineStarts, startOffset) } };
+  });
+  return { markdown, blocks: located, pageMap };
+}
+
+type Range = { start: number; end: number };
+
+export interface DisplaySource {
+  text: string;
+  starts: Int32Array;
+  ends: Int32Array;
+}
+
+function decodeUtf16Slice(codes: Uint16Array, start: number, end: number): string {
+  const len = end - start;
+  if (len <= 0) return '';
+  const CHUNK = 16_384;
+  if (len <= CHUNK) return String.fromCharCode(...codes.subarray(start, end));
+  const parts: string[] = [];
+  for (let i = start; i < end; i += CHUNK) {
+    parts.push(String.fromCharCode(...codes.subarray(i, Math.min(i + CHUNK, end))));
+  }
+  return parts.join('');
+}
+
+export function markdownDisplaySource(content: string, srcStart = 0): DisplaySource {
+  const tree = fromMarkdown(content);
+  let cap = Math.max(16, content.length);
+  let chars = new Uint16Array(cap);
+  let starts = new Int32Array(cap);
+  let ends = new Int32Array(cap);
+  let len = 0;
+  let lastWasSpace = false;
+
+  const ensureCap = (needed: number) => {
+    if (needed <= cap) return;
+    while (cap < needed) cap *= 2;
+    const nextChars = new Uint16Array(cap);
+    const nextStarts = new Int32Array(cap);
+    const nextEnds = new Int32Array(cap);
+    nextChars.set(chars.subarray(0, len));
+    nextStarts.set(starts.subarray(0, len));
+    nextEnds.set(ends.subarray(0, len));
+    chars = nextChars;
+    starts = nextStarts;
+    ends = nextEnds;
   };
+
+  const appendChar = (rawCh: string, sOff: number, eOff: number) => {
+    if (!rawCh) return;
+    const isSpace = /\s/.test(rawCh);
+    if (isSpace && lastWasSpace) {
+      if (len > 0) ends[len - 1] = eOff;
+      return;
+    }
+    ensureCap(len + 1);
+    chars[len] = isSpace ? 0x20 : rawCh.charCodeAt(0);
+    starts[len] = sOff;
+    ends[len] = eOff;
+    len += 1;
+    lastWasSpace = isSpace;
+  };
+
+  const appendNull = (val: string) => {
+    for (let i = 0; i < val.length; i += 1) appendChar(val[i] ?? '', -1, -1);
+  };
+
   const visit = (node: (typeof tree.children)[number]) => {
     if (node.type === 'image' || node.type === 'imageReference') return;
-    const [s, e, before] = [node.position?.start.offset, node.position?.end.offset, text.length];
+    const [s, e, before] = [node.position?.start.offset, node.position?.end.offset, len];
     if ('children' in node) for (const c of node.children) visit(c);
     else if ('value' in node) {
       const val = node.value.replace(/\r\n?/g, '\n');
-      let at = s ?? 0;
-      const rs: DispRange[] = [];
-      for (let i = 0; i < val.length;) {
-        const from = at;
-        let dec = content[at] ?? '';
-        if (content[at] === '\r') {
-          dec = '\n';
-          at += content[at + 1] === '\n' ? 2 : 1;
-        } else if (content[at] === '\\' && /[!-/:-@[-`{-~]/.test(content[at + 1] ?? '')) {
-          dec = content[at + 1] ?? '';
-          at += 2;
-        } else {
-          const ent = content[at] === '&' ? /^&(?:#\d+|#x[\da-f]+|[a-z]+);/i.exec(content.slice(at)) : null;
-          const p = ent ? fromMarkdown(ent[0]).children[0] : undefined;
-          const t = p?.type === 'paragraph' ? p.children[0] : undefined;
-          if (ent && t?.type === 'text') [dec, at] = [t.value, at + ent[0].length];
-          else at += 1;
+      if (node.type === 'inlineCode') {
+        appendNull(val);
+      } else {
+        let at = s ?? 0;
+        for (let i = 0; i < val.length;) {
+          const from = at;
+          let dec = content[at] ?? '';
+          if (content[at] === '\r') {
+            dec = '\n';
+            at += content[at + 1] === '\n' ? 2 : 1;
+          } else if (content[at] === '\\' && /[!-/:-@[-`{-~]/.test(content[at + 1] ?? '')) {
+            dec = content[at + 1] ?? '';
+            at += 2;
+          } else {
+            const ent = content[at] === '&' ? /^&(?:#\d+|#x[\da-f]+|[a-z]+);/i.exec(content.slice(at)) : null;
+            const p = ent ? fromMarkdown(ent[0]).children[0] : undefined;
+            const t = p?.type === 'paragraph' ? p.children[0] : undefined;
+            if (ent && t?.type === 'text') [dec, at] = [t.value, at + ent[0].length];
+            else at += 1;
+          }
+          if (s === undefined || e === undefined || at > e || !val.startsWith(dec, i) || !dec) {
+            for (let r = i; r < val.length; r += 1) appendChar(val[r] ?? '', -1, -1);
+            break;
+          }
+          for (let p = 0; p < dec.length; p += 1) {
+            appendChar(val[i + p] ?? '', p === 0 ? srcStart + from : -1, p === dec.length - 1 ? srcStart + at : -1);
+          }
+          i += dec.length;
         }
-        if (s === undefined || e === undefined || at > e || !val.startsWith(dec, i) || !dec) {
-          for (let r = i; r < val.length; r += 1) rs.push({ start: null, end: null });
-          break;
-        }
-        for (let p = 0; p < dec.length; p += 1)
-          rs.push({ start: p === 0 ? srcStart + from : null, end: p === dec.length - 1 ? srcStart + at : null });
-        i += dec.length;
       }
-      append(val, node.type === 'inlineCode' ? [] : rs);
-    } else if (node.type === 'break')
-      append('\n', [{ start: s === undefined ? null : srcStart + s, end: e === undefined ? null : srcStart + e }]);
-    if (text.length > before && s !== undefined && e !== undefined) {
-      if (ranges[before]) ranges[before].start = srcStart + s;
-      const last = ranges.at(-1);
-      if (last) last.end = srcStart + e;
+    } else if (node.type === 'break') {
+      appendChar('\n', s === undefined ? -1 : srcStart + s, e === undefined ? -1 : srcStart + e);
+    }
+    if (len > before && s !== undefined && e !== undefined) {
+      starts[before] = srcStart + s;
+      ends[len - 1] = srcStart + e;
     }
   };
   for (const [i, n] of tree.children.entries()) {
-    if (i > 0) append('\n', []);
+    if (i > 0) appendNull('\n');
     visit(n);
   }
-  const [lead, trail] = [text.length - text.trimStart().length, text.trimEnd().length];
-  return { text: text.slice(lead, trail), ranges: ranges.slice(lead, trail) };
+  let lead = 0;
+  while (lead < len && chars[lead] === 0x20) lead += 1;
+  let trail = len;
+  while (trail > lead && chars[trail - 1] === 0x20) trail -= 1;
+  return {
+    text: decodeUtf16Slice(chars, lead, trail),
+    starts: starts.slice(lead, trail),
+    ends: ends.slice(lead, trail),
+  };
 }
 
 const PLAIN_CELL_RE = /^[^*`[\]\\&<~\r\n]+$/;
@@ -238,7 +477,10 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
     .map((b) => {
       const { start, end } = b.locator as Range;
       const kind = bKind(b);
-      const display = kind === 'text' ? markdownDisplaySource(md.slice(start, end), start) : { text: '', ranges: [] };
+      const display: DisplaySource =
+        kind === 'text'
+          ? markdownDisplaySource(md.slice(start, end), start)
+          : { text: '', starts: EMPTY_INT32, ends: EMPTY_INT32 };
       return {
         content: b.content,
         heading: b.heading,
@@ -284,13 +526,13 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
     let hit = false;
     for (const r of textRegions) {
       let range: Range | null = null;
-      const { text, ranges } = r.display;
+      const { text, starts, ends } = r.display;
       for (let at = needle ? text.indexOf(needle) : -1; at !== -1; at = text.indexOf(needle, at + 1)) {
         const end = at + needle.length;
-        const [f, l] = [ranges[at], ranges[end - 1]];
-        if (f?.start == null || l?.end == null) continue;
+        const [fStart, lEnd] = [starts[at] ?? -1, ends[end - 1] ?? -1];
+        if (fStart < 0 || lEnd < 0) continue;
         if ((isWord(needle[0]) && isWord(text[at - 1])) || (isWord(needle.at(-1)) && isWord(text[end]))) continue;
-        const cand = { start: f.start, end: l.end };
+        const cand = { start: fStart, end: lEnd };
         if (!r.claims.some((c) => cand.start < c.end && c.start < cand.end)) {
           range = cand;
           break;
@@ -366,6 +608,35 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
   return { blocks: [...placed, ...trailing], pageMap };
 }
 
+function rewriteMarkdownImages(
+  rawMd: string,
+  json: Record<string, unknown>,
+  picByIndex: ReadonlyMap<number, core.ParsedImage>,
+  images: readonly core.ParsedImage[],
+): string {
+  let bySha: Map<string, string> | null = null;
+  const getBySha = () => {
+    if (!bySha) bySha = new Map(images.map((image) => [core.sha256Hex(image.data), image.name]));
+    return bySha;
+  };
+  let md = rawMd.replace(MD_DATA_IMG, (_, p: string) => {
+    const name = getBySha().get(core.sha256Hex(Buffer.from(p, 'base64')));
+    return name ? `![${name}](images/${name})` : '<!-- image -->';
+  });
+  if (picByIndex.size > 0 && md.includes('<!--')) {
+    const orderedPicIndices = orderedRefs(json, false).flatMap((ref) => {
+      const m = /^#\/pictures\/(\d+)$/.exec(ref);
+      return m?.[1] ? [Number(m[1])] : [];
+    });
+    let cursor = 0;
+    md = md.replace(MD_PLACEHOLDER_IMG, () => {
+      const pic = orderedPicIndices.length > 0 ? picByIndex.get(orderedPicIndices[cursor++] ?? -1) : images[cursor++];
+      return pic ? `![${pic.name}](images/${pic.name})` : '<!-- image -->';
+    });
+  }
+  return md;
+}
+
 export async function parseWithDocling({
   bytes,
   filename,
@@ -381,90 +652,98 @@ export async function parseWithDocling({
   parserKey?: string;
   signal?: AbortSignal;
 }): Promise<core.ParsedDocument> {
-  const endpoint = `${K.trimSlash(parserUrl)}/v1/convert/file`;
-  const form = new FormData();
-  form.append('files', new Blob([bytes], { type: mimeType }), filename);
-  const fields =
-    'to_formats=md,to_formats=json,do_ocr=true,do_table_structure=true,target_type=inbody,image_export_mode=embedded,include_images=true';
-  for (const p of fields.split(',')) form.append(...(p.split('=') as [string, string]));
-  const timeout = AbortSignal.timeout(DOCLING_TIMEOUT_MS);
-  let res: Response;
+  const release = await acquireDoclingSlot(signal);
+  if (!release) throw pErr('aborted', 'Docling 解析已取消');
   try {
-    res = await fetch(endpoint, {
-      method: 'POST',
-      body: form,
-      redirect: 'manual',
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      ...(parserKey ? { headers: { 'X-Api-Key': parserKey } } : {}),
-    });
-  } catch (err) {
-    if (signal?.aborted) throw pErr('aborted', 'Docling 解析已取消');
-    if (timeout.aborted) throw pErr('upstream_http', `Docling 超过 ${DOCLING_TIMEOUT_MS}ms 未响应`);
-    throw pErr('upstream_http', `请求 Docling 失败: ${errorText(err)}`);
-  }
-  if ([301, 302, 303, 307, 308].includes(res.status)) {
-    await res.body?.cancel();
-    throw pErr('redirect', `Docling 返回重定向 ${res.status}，需要把 ${endpoint} 指向最终地址`);
-  }
-  if (!res.ok) throw pErr('upstream_http', `Docling 返回 HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  let raw: unknown;
-  try {
-    raw = JSON.parse(await res.text());
-  } catch {
-    throw pErr('invalid_response', 'Docling 返回的不是合法 JSON');
-  }
-  if (!isRecord(raw) || typeof raw.status !== 'string')
-    throw pErr('invalid_response', 'Docling 响应不符合约定: 缺少 status');
-  const detail = recArr(raw.errors)
-    .map((e) => K.str(e.error_message))
-    .filter(Boolean)
-    .join('; ');
-  if (raw.status in STATUS_ERR) {
-    const [code, msg] = STATUS_ERR[raw.status as keyof typeof STATUS_ERR];
-    throw pErr(code, `${msg}${detail ? `: ${detail}` : ''}`);
-  }
-  if (raw.status !== 'success') throw pErr('invalid_response', `Docling 响应状态未知: ${raw.status}`);
+    const endpoint = `${K.trimSlash(parserUrl)}/v1/convert/file`;
+    const form = new FormData();
+    form.append('files', new Blob([bytes], { type: mimeType }), filename);
+    // 仅请求 json 格式，避免 md + json 双份 embedded base64 图片同时驻留内存
+    const fields =
+      'to_formats=json,do_ocr=true,do_table_structure=true,target_type=inbody,image_export_mode=embedded,include_images=true';
+    for (const p of fields.split(',')) form.append(...(p.split('=') as [string, string]));
+    const timeout = AbortSignal.timeout(DOCLING_TIMEOUT_MS);
+    const reqSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const fetchRaw = async (): Promise<unknown> => {
+      let res: Response;
+      try {
+        res = await fetch(endpoint, {
+          method: 'POST',
+          body: form,
+          redirect: 'manual',
+          signal: reqSignal,
+          ...(parserKey ? { headers: { 'X-Api-Key': parserKey } } : {}),
+        });
+      } catch (err) {
+        if (signal?.aborted) throw pErr('aborted', 'Docling 解析已取消');
+        if (timeout.aborted) throw pErr('upstream_http', `Docling 超过 ${DOCLING_TIMEOUT_MS}ms 未响应`);
+        throw pErr('upstream_http', `请求 Docling 失败: ${errorText(err)}`);
+      }
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        await res.body?.cancel();
+        throw pErr('redirect', `Docling 返回重定向 ${res.status}，需要把 ${endpoint} 指向最终地址`);
+      }
+      if (!res.ok) throw pErr('upstream_http', `Docling 返回 HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      try {
+        return await res.json();
+      } catch {
+        throw pErr('invalid_response', 'Docling 返回的不是合法 JSON');
+      }
+    };
+    let raw: unknown;
+    try {
+      raw = doclingContainer ? await doclingContainer.withContainer(fetchRaw, reqSignal) : await fetchRaw();
+    } catch (err) {
+      if (err instanceof core.KnowledgeParseError) throw err;
+      if (signal?.aborted) throw pErr('aborted', 'Docling 解析已取消');
+      if (timeout.aborted) throw pErr('upstream_http', `Docling 超过 ${DOCLING_TIMEOUT_MS}ms 未响应`);
+      throw pErr('upstream_http', `启动或请求 Docling 失败: ${errorText(err)}`);
+    }
+    if (!isRecord(raw) || typeof raw.status !== 'string')
+      throw pErr('invalid_response', 'Docling 响应不符合约定: 缺少 status');
+    const detail = recArr(raw.errors)
+      .map((e) => K.str(e.error_message))
+      .filter(Boolean)
+      .join('; ');
+    if (raw.status in STATUS_ERR) {
+      const [code, msg] = STATUS_ERR[raw.status as keyof typeof STATUS_ERR];
+      throw pErr(code, `${msg}${detail ? `: ${detail}` : ''}`);
+    }
+    if (raw.status !== 'success') throw pErr('invalid_response', `Docling 响应状态未知: ${raw.status}`);
 
-  const doc = K.rec(raw.document);
-  if (!doc?.json_content) throw pErr('invalid_response', 'Docling 成功响应缺少 document.json_content');
-  if (!isRecord(doc.json_content)) throw pErr('invalid_response', 'Docling json_content 无效');
-  const json = doc.json_content;
-  const embedded: Array<{ image: core.ParsedImage; payload: string }> = [];
-  for (const [i, pic] of recArr(json.pictures).entries()) {
-    const img = K.rec(pic.image);
-    const m = DATA_URI.exec(K.str(img?.uri));
-    const page = K.optNum(recArr(pic.prov)[0]?.page_no);
-    if (!m || !num(page)) continue;
-    const payload = m[2] ?? '';
-    const imgBytes = Buffer.from(payload, 'base64');
-    if (!imgBytes.length) continue;
-    const imgMime = m[1] ?? K.optStr(img?.mimetype) ?? 'application/octet-stream';
-    const ext = imgMime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'bin';
-    embedded.push({
-      image: { name: `image-${i + 1}.${ext}`, data: imgBytes, mimeType: imgMime, page },
-      payload: payload.replace(/\s+/g, ''),
-    });
+    const doc = K.rec(raw.document);
+    if (!doc?.json_content) throw pErr('invalid_response', 'Docling 成功响应缺少 document.json_content');
+    if (!isRecord(doc.json_content)) throw pErr('invalid_response', 'Docling json_content 无效');
+    const json = doc.json_content;
+    const images: core.ParsedImage[] = [];
+    const picByIndex = new Map<number, core.ParsedImage>();
+    for (const [i, pic] of recArr(json.pictures).entries()) {
+      const img = K.rec(pic.image);
+      const m = DATA_URI.exec(K.str(img?.uri));
+      const page = K.optNum(recArr(pic.prov)[0]?.page_no);
+      if (!m || !num(page)) continue;
+      const payload = m[2] ?? '';
+      const imgBytes = Buffer.from(payload, 'base64');
+      if (!imgBytes.length) continue;
+      const imgMime = m[1] ?? K.optStr(img?.mimetype) ?? 'application/octet-stream';
+      const ext = imgMime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'bin';
+      const parsedImg: core.ParsedImage = { name: `image-${i + 1}.${ext}`, data: imgBytes, mimeType: imgMime, page };
+      images.push(parsedImg);
+      picByIndex.set(i, parsedImg);
+    }
+
+    const rawMd = K.optStr(doc.md_content);
+    if (!rawMd) {
+      const rendered = renderDoclingJson(json, picByIndex);
+      if (!rendered.blocks.length && !rendered.markdown.trim())
+        throw pErr('invalid_response', 'Docling 响应没有任何可索引内容');
+      return { ...rendered, images };
+    }
+    const markdown = rewriteMarkdownImages(rawMd, json, picByIndex, images);
+    const blocks = doclingBlocks(json);
+    if (!blocks.length && !markdown.trim()) throw pErr('invalid_response', 'Docling 响应没有任何可索引内容');
+    return { markdown, images, ...anchorParsedBlocks(blocks, markdown, orderedRefs(json, false)) };
+  } finally {
+    release();
   }
-  const byPayload = new Map(embedded.map(({ image, payload }) => [payload, image.name]));
-  const markdown = (K.optStr(doc.md_content) ?? '').replace(MD_DATA_IMG, (_, p: string) => {
-    const name = byPayload.get(p.replace(/\s+/g, ''));
-    return name ? `![${name}](images/${name})` : '<!-- image -->';
-  });
-  const blocks = doclingBlocks(json);
-  if (!blocks.length && !markdown.trim()) throw pErr('invalid_response', 'Docling 响应没有任何可索引内容');
-  const images = embedded.map((e) => e.image);
-  if (!markdown) {
-    const finalMd = blocks.map((b) => b.content).join('\n\n');
-    const lineStarts = core.splitLines(finalMd).offsets;
-    const pageMap: core.PageRange[] = [];
-    let cur = 0;
-    const located = blocks.map((b) => {
-      const [s, e] = [cur, cur + b.content.length];
-      cur = e + 2;
-      if (num(b.locator.page)) pageMap.push({ page: b.locator.page, startOffset: s, endOffset: e });
-      return { ...b, locator: { ...b.locator, startOffset: s, endOffset: e, line: core.lineAtOffset(lineStarts, s) } };
-    });
-    return { markdown: finalMd, blocks: located, images, pageMap };
-  }
-  return { markdown, images, ...anchorParsedBlocks(blocks, markdown, orderedRefs(json, false)) };
 }

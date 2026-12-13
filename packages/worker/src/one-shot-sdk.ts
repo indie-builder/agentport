@@ -42,6 +42,58 @@ export type OneShotSdkOutcome =
 
 export const ONE_SHOT_NO_RESULT_MESSAGE = 'SDK 没有返回结果';
 
+let oneShotLimit = 1;
+let oneShotActive = 0;
+const oneShotWaiters: Array<() => void> = [];
+
+function drainOneShotWaiters(): void {
+  while (oneShotActive < oneShotLimit && oneShotWaiters.length > 0) {
+    const next = oneShotWaiters.shift();
+    if (!next) break;
+    oneShotActive += 1;
+    next();
+  }
+}
+
+export function configureOneShotConcurrency(limit: number): void {
+  oneShotLimit = Math.max(1, Math.floor(limit));
+  drainOneShotWaiters();
+}
+
+async function acquireOneShotSlot(signal: AbortSignal): Promise<(() => void) | null> {
+  if (signal.aborted) return null;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    oneShotActive = Math.max(0, oneShotActive - 1);
+    drainOneShotWaiters();
+  };
+  if (oneShotActive < oneShotLimit) {
+    oneShotActive += 1;
+    return release;
+  }
+  const acquired = await new Promise<boolean>((resolve) => {
+    const onGrant = () => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    };
+    const onAbort = () => {
+      const idx = oneShotWaiters.indexOf(onGrant);
+      if (idx !== -1) oneShotWaiters.splice(idx, 1);
+      resolve(false);
+    };
+    oneShotWaiters.push(onGrant);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  if (!acquired) return null;
+  if (signal.aborted) {
+    release();
+    return null;
+  }
+  return release;
+}
+
 export function requireOneShotSuccess(
   outcome: OneShotSdkOutcome,
   onAborted: () => Error = () => new Error('aborted'),
@@ -58,6 +110,11 @@ export async function runOneShotSdkQuery(o: {
   onResultFrame?: (message: SDKResultMessage) => void;
   onSuccessFrame?: (message: SDKResultSuccess) => void;
 }): Promise<OneShotSdkOutcome> {
+  const release = await acquireOneShotSlot(o.signal);
+  if (!release) {
+    await rm(o.cwd, { recursive: true, force: true }).catch(() => undefined);
+    return { status: 'aborted' };
+  }
   const ctrl = new AbortController();
   const onAbort = () => ctrl.abort();
   o.signal.addEventListener('abort', onAbort, { once: true });
@@ -85,6 +142,7 @@ export async function runOneShotSdkQuery(o: {
     // 先停 CLI 再删目录；Query.return() 才会 await cleanup，避免删目录后重建 projects/*.jsonl。
     ctrl.abort();
     await messages?.return(undefined).catch(() => undefined);
+    release();
     await rm(o.cwd, { recursive: true, force: true }).catch(() => undefined);
   }
 }

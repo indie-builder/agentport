@@ -114,6 +114,12 @@ export async function bulkPublishFaqDocsTx(
           status = v.status, disabled_reason = v.disabled_reason, updated_at = ${now}
       from (values ${vals}) as v(id, version_id, content_hash, status, disabled_reason)
       where d.id = v.id returning d.id`);
+    await tx.execute(sql`
+      update knowledge_chunks as c
+      set is_current_version = (c.version_id = v.version_id)
+      from (values ${vals}) as v(id, version_id, content_hash, status, disabled_reason)
+      where c.document_id = v.id
+        and c.is_current_version is distinct from (c.version_id = v.version_id)`);
     updatedCount += res.length;
   }
   if (updatedCount !== updates.length) fail('NOT_FOUND', 'FAQ 不存在，可能已被删除');

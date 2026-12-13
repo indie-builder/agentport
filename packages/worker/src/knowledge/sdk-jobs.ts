@@ -9,6 +9,9 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import sharp from 'sharp';
 import { z } from 'zod';
 
+sharp.cache(false);
+sharp.concurrency(1);
+
 import { type BackgroundProviderConfig, resolveBackgroundProviderEnv } from '../background-provider.js';
 import { sdkEnv } from '../config.js';
 import {
@@ -64,7 +67,7 @@ export async function assertUsableImage({ mimeType, data }: { mimeType: string; 
   const px = (meta.width ?? 0) * (meta.pageHeight ?? meta.height ?? 0) * (meta.pages ?? 1);
   if (px === 0 || px > S.KNOWLEDGE_IMAGE_MAX_PIXELS)
     core.fail('INVALID_INPUT', '图片像素超过上限，不能供视觉模型直接读取');
-  await decode(() => sharp(data, { limitInputPixels: S.KNOWLEDGE_IMAGE_MAX_PIXELS }).raw().toBuffer());
+  await decode(() => sharp(data, { limitInputPixels: S.KNOWLEDGE_IMAGE_MAX_PIXELS }).stats());
   if (mimeType === 'image/png' && Buffer.from(data.subarray(-8)).toString('latin1') !== 'IEND\xaeB\x60\x82')
     throw new Error('图片无法解码：PNG 数据被截断');
 }

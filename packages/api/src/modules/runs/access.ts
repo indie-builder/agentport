@@ -1,6 +1,7 @@
-import { fail, notFound } from '@agentport/core';
+import { envProviderDestination, fail, notFound, providerRouteDestination } from '@agentport/core';
 import { repo } from '@agentport/db';
 import {
+  isActiveRunStatus,
   type PermissionId,
   type PolicySourceKind,
   publicRunQuestion,
@@ -11,8 +12,9 @@ import {
 import { accessFilter, authorizeObject, requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
+import { requireFound } from '../../http/orpc.js';
 import { cursorOption } from '../../http/pagination.js';
-import { isRunCancelRequested, publishRunWake } from '../../queue/producer.js';
+import { isRunCancelRequested, publishRunWake, publishUserEvent } from '../../queue/producer.js';
 import { enforceContentPolicy } from '../security/policy-gate.js';
 
 export const RUN_MISSING = '运行记录不存在，可能已被清理；请刷新运行列表';
@@ -95,6 +97,48 @@ export async function answerRunQuestion(
   await publishRunWake(runId);
   const warn = (err: unknown) => c.log.warn({ err, runId, requestId: reqId }, 'question notification mark-read failed');
   await repo.notifications.markBySource(c.db, 'question', sourceId).catch(warn);
+  void publishUserEvent(actorOf(c), { type: 'notification_unread' });
   await auditQ(c, 'responded', runId, { requestId: reqId, status: q.status });
   return publicRunQuestion(q);
+}
+
+export interface AppendRunInstructionDeps {
+  checkPromptPolicy?: typeof checkPromptPolicy;
+  createInstruction?: typeof repo.runs.createExternalRunInstruction;
+  publishWake?: typeof publishRunWake;
+}
+
+export async function appendRunInstruction(
+  c: Pick<Ctx, 'db' | 'log' | 'config' | 'requestId'>,
+  i: {
+    run: Pick<repo.chat.AgentRun, 'id' | 'agentId' | 'conversationId' | 'status'>;
+    actor: string;
+    content: string;
+    origin: 'chat' | 'external';
+    audit: (instructionId: string) => Promise<void>;
+  },
+  deps?: AppendRunInstructionDeps,
+) {
+  const { run, actor, content, origin, audit } = i;
+  if (!isActiveRunStatus(run.status)) fail('CONFLICT', '运行已结束，不能追加指令');
+  const runPolicy = deps?.checkPromptPolicy ?? checkPromptPolicy;
+  const createInstruction = deps?.createInstruction ?? repo.runs.createExternalRunInstruction;
+  const wake = deps?.publishWake ?? publishRunWake;
+  const policy = await runPolicy(c, {
+    actor,
+    agentId: run.agentId,
+    runId: run.id,
+    conversationId: run.conversationId,
+    origin,
+    sourceId: `instruction:${run.id}:${c.requestId}`,
+    texts: [content],
+    payload: ([text]) => ({ data: text, binding: { runId: run.id, content: text } }),
+  });
+  const fallbackDestination = providerRouteDestination(envProviderDestination(c.config.ANTHROPIC_BASE_URL));
+  const ins = { runId: run.id, body: policy.payload, createdBy: actor, fallbackDestination };
+  const apr = policy.approvalId !== null ? { consumePolicyApprovalId: policy.approvalId } : {};
+  const created = requireFound(await createInstruction(c.db, { ...ins, ...apr }), 'run');
+  await wake(run.id);
+  await audit(created.id);
+  return { id: created.id, runId: created.runId, createdAt: created.createdAt.toISOString() };
 }

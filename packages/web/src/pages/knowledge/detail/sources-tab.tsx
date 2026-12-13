@@ -1,7 +1,7 @@
 import type { KnowledgeJob } from '@agentport/shared';
 import { useQueries, useQueryClient } from '@tanstack/react-query';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { Clock, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Clock, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
@@ -82,6 +82,8 @@ export function SourcesTab({
   const [deleting, setDeleting] = useState<KnowledgeSource | null>(null);
   const [deleteDocs, setDeleteDocs] = useState(false);
   const [syncJobs, setSyncJobs] = useState<Array<{ id: string; sourceId: string }>>([]);
+  const [syncingIds, setSyncingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [syncingAll, setSyncingAll] = useState(false);
   const [probeJobs, setProbeJobs] = useState<Record<string, string>>({});
   const settledRef = useRef(new Set<string>());
 
@@ -114,6 +116,7 @@ export function SourcesTab({
   }, [baseId, client, jobs.data, missingSync, syncDetails, syncJobs]);
 
   const list = sources.data ?? [];
+  const activeSources = list.filter((s) => s.status === 'active');
   const runTest = (id: string) =>
     test.mutate(id, {
       onSuccess: (r) => {
@@ -122,15 +125,61 @@ export function SourcesTab({
       },
       onError: toastError,
     });
-  const runSync = (id: string) =>
-    sync.mutate(id, {
-      onSuccess: (r) => {
-        selectSource(id);
-        setSyncJobs((prev) => [...prev.filter((x) => !settledRef.current.has(x.id)), { id: r.jobId, sourceId: id }]);
-        toastSuccess('已提交同步任务');
-      },
-      onError: toastError,
+  const setSourceSyncing = (id: string, active: boolean) =>
+    setSyncingIds((prev) => {
+      const next = new Set(prev);
+      if (active) next.add(id);
+      else next.delete(id);
+      return next;
     });
+  const runSync = async (id: string) => {
+    if (syncingIds.has(id)) return;
+    setSourceSyncing(id, true);
+    try {
+      const r = await sync.mutateAsync(id);
+      selectSource(id);
+      setSyncJobs((prev) => [...prev.filter((x) => !settledRef.current.has(x.id)), { id: r.jobId, sourceId: id }]);
+      toastSuccess('已提交同步任务');
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setSourceSyncing(id, false);
+    }
+  };
+  const runSyncAll = async () => {
+    const targets = activeSources.filter((s) => !syncingIds.has(s.id));
+    if (!targets.length || syncingAll) return;
+    setSyncingAll(true);
+    setSyncingIds((prev) => new Set([...prev, ...targets.map((s) => s.id)]));
+    try {
+      const settled = await Promise.allSettled(
+        targets.map(async (s) => ({ sourceId: s.id, jobId: (await sync.mutateAsync(s.id)).jobId })),
+      );
+      const started: Array<{ id: string; sourceId: string }> = [];
+      let failedCount = 0;
+      for (const r of settled) {
+        if (r.status === 'fulfilled') started.push({ id: r.value.jobId, sourceId: r.value.sourceId });
+        else failedCount += 1;
+      }
+      if (started.length) {
+        setSyncJobs((prev) => [...prev.filter((x) => !settledRef.current.has(x.id)), ...started]);
+        toastSuccess(
+          failedCount > 0
+            ? `已提交 ${started.length} 个来源同步任务（${failedCount} 个失败）`
+            : `已一键提交全部 ${started.length} 个活跃来源同步任务`,
+        );
+      } else if (failedCount > 0) {
+        toastError(new Error('全部来源同步提交失败，请检查权限或来源配置后重试'));
+      }
+    } finally {
+      setSyncingIds((prev) => {
+        const next = new Set(prev);
+        for (const t of targets) next.delete(t.id);
+        return next;
+      });
+      setSyncingAll(false);
+    }
+  };
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -138,11 +187,19 @@ export function SourcesTab({
         <span role="status" className="text-xs text-muted-foreground">
           {sources.isPending ? '加载中…' : sources.isError ? '数量不可用' : `${list.length} 个来源`}
         </span>
-        {caps.sources && (
-          <Button className="ml-auto" onClick={() => setDialog('new')}>
-            <Plus data-icon="inline-start" aria-hidden="true" /> 新建来源
-          </Button>
-        )}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {caps.execute && activeSources.length > 0 && (
+            <Button variant="outline" disabled={syncingAll} aria-busy={syncingAll} onClick={() => void runSyncAll()}>
+              <RefreshCw data-icon="inline-start" aria-hidden="true" />
+              {syncingAll ? '同步提交中…' : `一键同步全部 (${activeSources.length})`}
+            </Button>
+          )}
+          {caps.sources && (
+            <Button onClick={() => setDialog('new')}>
+              <Plus data-icon="inline-start" aria-hidden="true" /> 新建来源
+            </Button>
+          )}
+        </div>
       </PageToolbar>
       {sources.isPending ? (
         <LoadingState />
@@ -172,12 +229,9 @@ export function SourcesTab({
               ? (jobStatusLabel[s.lastSyncStatus as keyof typeof jobStatusLabel] ?? s.lastSyncStatus)
               : null;
             const probeId = probeJobs[s.id];
+            const rowSyncing = syncingIds.has(s.id);
             const syncTitle =
-              s.status !== 'active'
-                ? '来源未启用，无法同步'
-                : sync.isPending
-                  ? '正在提交同步任务'
-                  : '立即提交一次同步任务';
+              s.status !== 'active' ? '来源未启用，无法同步' : rowSyncing ? '正在提交同步任务' : '立即提交一次同步任务';
             return (
               <li key={s.id} className="border-b py-3 last:border-b-0">
                 <MotionCollapsible open={selected === s.id} className="flex min-w-0 flex-col gap-2">
@@ -215,11 +269,12 @@ export function SourcesTab({
                         <Button
                           variant="outline"
                           size="sm"
-                          disabled={sync.isPending || s.status !== 'active'}
+                          disabled={rowSyncing || s.status !== 'active'}
+                          aria-busy={rowSyncing}
                           title={syncTitle}
-                          onClick={() => runSync(s.id)}
+                          onClick={() => void runSync(s.id)}
                         >
-                          立即同步
+                          {rowSyncing ? '同步中…' : '立即同步'}
                         </Button>
                       )}
                       {caps.sources && (

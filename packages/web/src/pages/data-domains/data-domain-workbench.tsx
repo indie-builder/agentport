@@ -6,6 +6,7 @@ import { CodeBlock } from '../../components/code-block.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { FilterSelect } from '../../components/filter-select.js';
 import { PageSection } from '../../components/page.js';
+import { SourceEditor } from '../../components/source-editor.js';
 import { EmptyState } from '../../components/states.js';
 import { BuildStatusLabel, StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
@@ -14,7 +15,6 @@ import * as Fd from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
 import * as NI from '../../components/ui/number-input.js';
 import { Skeleton } from '../../components/ui/skeleton.js';
-import { Textarea } from '../../components/ui/textarea.js';
 import { errorMessage } from '../../lib/api.js';
 import { downloadBlob, downloadJson } from '../../lib/browser-files.js';
 import { useFormBlocker } from '../../lib/form.js';
@@ -22,6 +22,7 @@ import { formatBytes, shortId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { AsyncGate, byteLen, OptionSelect, SmBtn, versionOptions } from './data-domain-shared.js';
+import { sourceLanguageForPath } from './data-domain-tabs.js';
 
 const DataDomainResultView = lazy(() =>
   import('../../components/chat/chat-thread/data-domain-result.js').then((m) => ({ default: m.DataDomainResultView })),
@@ -353,18 +354,14 @@ export function SemanticFilesWorkbench(p: {
                             </SmBtn>
                           )}
                         </div>
-                        <Textarea
+                        <SourceEditor
                           aria-label={`编辑文件 ${activePath}`}
                           value={files[activePath] ?? ''}
                           readOnly={!p.canBuild}
                           disabled={createVersion.isPending}
-                          spellCheck={false}
-                          rows={18}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            updateFiles((cur) => ({ ...cur, [activePath]: val }));
-                          }}
-                          className="min-h-80 font-mono text-xs leading-5"
+                          language={sourceLanguageForPath(activePath)}
+                          onChange={(val) => updateFiles((cur) => ({ ...cur, [activePath]: val }))}
+                          className="min-h-80 text-xs leading-5"
                         />
                       </>
                     ) : (
@@ -515,16 +512,20 @@ export function SqlPlaygroundCard(p: {
             </div>
 
             <Fd.Field>
-              <Fd.FieldLabel htmlFor={`${p.domainId}-pg-sql`}>SQL 语句</Fd.FieldLabel>
-              <Textarea
+              <Fd.FieldLabel htmlFor={`${p.domainId}-pg-sql`}>SQL 语句（⌘↵ 运行）</Fd.FieldLabel>
+              <SourceEditor
                 id={`${p.domainId}-pg-sql`}
+                aria-label="SQL 语句"
                 value={sql}
-                onChange={(e) => setSql(e.target.value)}
-                rows={5}
-                spellCheck={false}
+                onChange={setSql}
                 disabled={running}
-                placeholder="SELECT * FROM orders LIMIT 20"
-                className="min-h-28 font-mono text-xs leading-5"
+                language="text"
+                onModEnter={() => {
+                  if (running || !trimmedSql) return;
+                  if (p.canBuild) void runPreview();
+                  else void runDryPlan();
+                }}
+                className="min-h-32 text-xs leading-5"
               />
             </Fd.Field>
 
@@ -537,7 +538,7 @@ export function SqlPlaygroundCard(p: {
                 onClick={() => void runDryPlan()}
               >
                 <L.CheckCircle2 data-icon="inline-start" aria-hidden="true" />
-                {dryPlan.isPending ? '校验中…' : 'Dry-Plan 校验'}
+                {dryPlan.isPending ? '校验中…' : p.canBuild ? 'Dry-Plan 校验' : 'Dry-Plan 校验 (⌘↵)'}
               </Button>
               {p.canBuild && (
                 <Button
@@ -547,7 +548,7 @@ export function SqlPlaygroundCard(p: {
                   onClick={() => void runPreview()}
                 >
                   <L.Play data-icon="inline-start" aria-hidden="true" />
-                  {previewQuery.isPending ? '查询中…' : '预览查询'}
+                  {previewQuery.isPending ? '查询中…' : '预览查询 (⌘↵)'}
                 </Button>
               )}
             </div>

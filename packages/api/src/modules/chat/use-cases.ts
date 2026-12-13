@@ -10,7 +10,8 @@ import type { SQL } from 'bun';
 
 import { authorize, authorizeObject } from '../../http/access.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
-import { readWorkspaceOutput } from '../../lib/outputs.js';
+import { statWorkspaceOutput } from '../../lib/outputs.js';
+import { publishUserEvent } from '../../queue/producer.js';
 import { closeSessionSandboxes } from '../../queue/session-cleanup.js';
 import { checkPromptPolicy } from '../runs/access.js';
 import { requireRunQueueCapacity } from '../runs/capacity.js';
@@ -90,7 +91,7 @@ async function checkOutSel(c: Pick<Ctx, 'db' | 'config'>, cid: string | undefine
   const slug = conv ? await repo.agents.findAgentSlug(c.db, conv.agentId) : null;
   if (!conv || slug === null) notFound('conversation', CONVERSATION_MISSING);
   try {
-    await readWorkspaceOutput(c, { slug, conversationId: conv.id, runId: out.runId, path: out.path });
+    await statWorkspaceOutput(c, { slug, conversationId: conv.id, runId: out.runId, path: out.path });
   } catch (err) {
     const p = outputSelectionProblem(err);
     if (p) fail(p.code, p.message);
@@ -160,9 +161,14 @@ type StartOpts = {
 };
 export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: StartOpts) {
   if (opts?.recovery) return recoverAdmittedRun(u, c, opts.recovery);
-  const { openuiAction: act, attachments: atts, output: out, conversationId: cid } = body;
+  const { openuiAction: act, attachments: atts, attachmentIds: attIds, output: out, conversationId: cid } = body;
+  const uniqueAttIds = attIds ? [...new Set(attIds)] : [];
+  const totalAttachmentCount = (atts?.length ?? 0) + uniqueAttIds.length;
   const msg = body.message ?? '';
-  if (atts !== undefined && act !== undefined) fail('INVALID_INPUT', '附件与生成式 UI 动作不能同时发送，请只保留一种');
+  if (totalAttachmentCount > 0 && act !== undefined)
+    fail('INVALID_INPUT', '附件与生成式 UI 动作不能同时发送，请只保留一种');
+  if (totalAttachmentCount > S.ATTACHMENT_LIMITS.count)
+    C.assertAttachmentSetLimits(Array.from({ length: totalAttachmentCount }, () => ({ size: 0 })));
   const pairing = act ? UI.sourcePairingProblem(act) : null;
   if (pairing !== null) fail('INVALID_INPUT', pairing);
   if (act?.type === 'open_url') return null;
@@ -203,10 +209,22 @@ export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: Star
   if (srcErr !== null) fail('INVALID_INPUT', srcErr);
   if (out !== undefined) await checkOutSel(c, cid, out);
   await requireRunQueueCapacity();
-  const uploads = (atts ?? []).map(C.decodeAttachmentInput).map((a) => ({
-    a,
-    text: S.isTextAttachment(a.mimeType) ? a.data.toString('utf8') : '',
-  }));
+  const stagedAtts = await Promise.all(
+    uniqueAttIds.map((attachmentId) =>
+      C.readStagedAttachment({ root: c.config.WORKSPACES_DIR, businessId: uid, attachmentId }),
+    ),
+  );
+  const uploads: Array<{ a: C.CommitAttachmentItem; text: string }> = [
+    ...(atts ?? []).map(C.decodeAttachmentInput).map((a) => ({
+      a,
+      text: S.isTextAttachment(a.mimeType) ? a.data.toString('utf8') : '',
+    })),
+    ...stagedAtts.map((a) => ({
+      a,
+      text: S.isTextAttachment(a.mimeType) ? a.data.toString('utf8') : '',
+    })),
+  ];
+  C.assertAttachmentSetLimits(uploads.map((x) => x.a));
   const actPol = origParts ? UI.openUiActionPolicyInputs(origParts[1]) : undefined;
   const valN = actPol?.values.length ?? 0;
   const origin = (extReq !== undefined || opts?.trigger === 'event' ? 'external' : 'chat') as 'external' | 'chat';
@@ -221,13 +239,13 @@ export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: Star
   const payload = ([text, actText, ...rest]: [string, ...string[]]) => {
     const openuiAction = redactParts(origParts, actPol, actText ?? origParts?.[0].text ?? '', rest.slice(0, valN));
     const attTexts = rest.slice(valN);
-    const attachments = uploads.map(({ a, text: orig }, idx) => {
+    const attachments: C.CommitAttachmentItem[] = uploads.map(({ a, text: orig }, idx) => {
       const red = attTexts[idx];
       if (red === undefined || red === orig) return a;
       const data = Buffer.from(red, 'utf8');
       if (data.length > S.attachmentByteLimit(a.mimeType))
         fail('PAYLOAD_TOO_LARGE', '脱敏后的附件超过文件大小上限，请缩小附件后重试');
-      return { ...a, data, size: data.length, sha256: C.sha256Hex(data) };
+      return { ...a, data, size: data.length, sha256: C.sha256Hex(data), modified: true };
     });
     const attMeta = attachments.map(({ filename, sha256 }, idx) => ({
       filename,
@@ -254,17 +272,19 @@ export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: Star
   const rollback = async () => {
     if (createdId) await deleteCreatedConversation(c, createdId, uid).catch(() => {});
   };
-  if (atts !== undefined) {
+  if (finalAtts.length > 0) {
     if (reqCid === undefined) {
       createdId = reqCid = newId('conversation');
-      await chat.createConversation(c.db, { id: createdId, agentId, title: attTitle(message, atts), subject });
+      await chat.createConversation(c.db, { id: createdId, agentId, title: attTitle(message, finalAtts), subject });
     } else await reqAgentConv(reqCid);
     try {
-      written = await C.writeConversationAttachments({ root, slug, conversationId: reqCid, attachments: finalAtts });
+      written = await C.commitConversationAttachments({ root, slug, conversationId: reqCid, attachments: finalAtts });
     } catch (err) {
       await rollback();
       throw err;
     }
+    if (uniqueAttIds.length > 0)
+      void C.cleanupExpiredStagedAttachments({ root, businessId: uid }).catch(() => undefined);
   }
   const tContent = {
     type: 'text',
@@ -315,6 +335,7 @@ export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: Star
     auditInput: audIn,
   });
   await enqueueRunJob(c, { runId: run.id, agentId, conversationId, prompt: message }, { fresh: true });
+  void publishUserEvent(uid, { type: 'run_status', conversationId, runId: run.id, status: 'queued' });
   logEvent(c.log, 'run enqueued', { runId: run.id, queue: S.RUNS_QUEUE });
   await auditReq(c, uid, run.id, audIn, `aud_chatreq_${idSuffix(run.id)}`);
   return { runId: run.id, conversationId, ...(written?.length && { attachments: written }) };
@@ -378,6 +399,7 @@ export async function regenerateLastRun(u: User, conversationId: string, c: Ctx)
     ...(forkFromMessageUuid && { forkFromMessageUuid }),
   };
   await enqueueRunOrRollback(c, job, { cleanupMessage: 'regenerate enqueue failure cleanup failed' });
+  void publishUserEvent(uid, { type: 'run_status', conversationId, runId: run.id, status: 'queued' });
   c.log.info({ runId: run.id, replacesRunId }, 'regenerate run enqueued');
   await auditReq(c, uid, run.id, { agentId, regenerateOf: replacesRunId });
   return { runId: run.id, conversationId };

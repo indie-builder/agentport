@@ -3,6 +3,7 @@ import { FileDiff } from 'lucide-react';
 import type { RefObject } from 'react';
 
 import { DetailInspector } from '../../components/detail-inspector.js';
+import { LineDiff } from '../../components/line-diff.js';
 import { EmptyState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Badge } from '../../components/ui/badge.js';
@@ -12,16 +13,9 @@ import { can } from '../../lib/access.js';
 import { shortId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
-import { AsyncGate, PRE_CLS } from './data-domain-shared.js';
+import { AsyncGate } from './data-domain-shared.js';
 
 const CHANGE_META = { added: ['新增', 'success'], modified: ['修改', 'default'], removed: ['删除', 'danger'] } as const;
-
-const CodePane = ({ label, code, bold }: { label?: string; code: string; bold?: boolean }) => (
-  <div className="min-w-0">
-    {label && <p className={`mb-1 text-xs ${bold ? 'font-medium text-fg' : 'text-muted-foreground'}`}>{label}</p>}
-    <pre className={PRE_CLS}>{code}</pre>
-  </div>
-);
 
 function FileDiffBody(p: {
   status: 'added' | 'modified' | 'removed';
@@ -30,27 +24,22 @@ function FileDiffBody(p: {
   srcPending: boolean;
   srcError: boolean;
 }) {
-  if (p.status === 'added') return p.after !== undefined ? <CodePane code={p.after} /> : null;
+  if (p.status === 'added') return p.after !== undefined ? <LineDiff before="" after={p.after} /> : null;
   if (p.srcPending) return <Skeleton className={p.status === 'removed' ? 'h-16 w-full' : 'h-24 w-full'} />;
   if (p.status === 'removed')
     return p.srcError ? (
       <p className="text-xs text-muted-foreground">源版本加载失败，无法显示删除前内容。</p>
     ) : (
-      <CodePane label="变更前（已删除）" code={p.before ?? '（空）'} />
+      <LineDiff before={p.before ?? ''} after="" />
     );
   if (p.srcError || p.before === undefined)
     return (
       <div className="flex flex-col gap-1">
         {p.srcError && <p className="text-xs text-muted-foreground">源版本加载失败，仅显示变更后内容。</p>}
-        {p.after !== undefined && <CodePane code={p.after} />}
+        {p.after !== undefined && <LineDiff before="" after={p.after} />}
       </div>
     );
-  return (
-    <div className="grid min-w-0 gap-3 lg:grid-cols-2">
-      <CodePane label="变更前" code={p.before} />
-      <CodePane label="变更后" code={p.after ?? ''} bold />
-    </div>
-  );
+  return <LineDiff before={p.before} after={p.after ?? ''} />;
 }
 
 export function ProposalDiffInspector(p: {

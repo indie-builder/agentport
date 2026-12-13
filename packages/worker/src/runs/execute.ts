@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises';
+import { lstat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import * as core from '@agentport/core';
@@ -42,6 +42,7 @@ type FinFields = Partial<
 };
 const { agentRuns: AR, agents: AG, memoryReviews: MR, messages: MSG } = schema;
 const { runs: R, chat: C } = repo;
+const personalSyncCache = new core.LRUCache<string, number>({ max: 512 });
 
 export interface RunAgentJobDeps {
   db: Db;
@@ -125,6 +126,9 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
     await db.update(AR).set({ status: 'queued', startedAt: null }).where(runningW).catch(onErr);
     throw err;
   }
+  if (run.initiatedBy) {
+    RC.publishUserEvent(run.initiatedBy, { type: 'run_status', conversationId, runId, status: 'running' }, runLog);
+  }
   void Fin.writeWorkerAudit(db, runLog, runId, {
     action: 'agent.run.started',
     status: 'ok',
@@ -174,10 +178,19 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         : undefined;
     const syncPersonal = async () => {
       if (!personalBizId) return;
+      const cacheKey = `${workspacesDir}\0${personalBizId}`;
+      const pref = await repo.access.getUserPreference(db, personalBizId);
+      const rev = pref?.revision ?? -1;
+      if (personalSyncCache.get(cacheKey) === rev) {
+        const file = join(core.personalMemoryDir(workspacesDir, personalBizId), S.PERSONAL_MEMORY_FILENAME);
+        const st = await lstat(file).catch(() => null);
+        if (st && !st.isSymbolicLink() && st.isFile() && st.nlink === 1) return;
+      }
       const key = repo.locks.memoryTargetLockKey({ kind: 'personal' }, personalBizId);
       await repo.locks.withAdvisoryLock(client, key, async () => {
-        const pref = await repo.access.getUserPreference(db, personalBizId);
-        await core.writePersonalMemoryProjection(workspacesDir, personalBizId, pref?.content ?? '');
+        const latest = await repo.access.getUserPreference(db, personalBizId);
+        await core.writePersonalMemoryProjection(workspacesDir, personalBizId, latest?.content ?? '');
+        personalSyncCache.set(cacheKey, latest?.revision ?? -1);
       });
     };
     const [children] = await Promise.all([H.loadChildren(db, agentId, def), syncPersonal()]);
@@ -420,9 +433,15 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       outcome.status === 'succeeded' ||
       (outcome.inputTokens ?? 0) > 0 ||
       (outcome.outputTokens ?? 0) > 0 ||
+      outcome.hasToolActivity === true ||
       outcome.events.some((e) => e.type === 'tool_start' || e.type === 'tool_result');
     const sdkSessionId = willRetry || (channelId !== null && !modelExecuted) ? undefined : outcome.sessionId;
-    const forked = outcome.events.find((e) => e.type === 'session_forked');
+    const forkedSessionId =
+      outcome.forkedSessionId ??
+      (() => {
+        const ev = outcome.events.find((e) => e.type === 'session_forked');
+        return ev?.type === 'session_forked' ? ev.sessionId : undefined;
+      })();
     let persisted: Awaited<ReturnType<typeof persistRunMessages>> | undefined;
     let msgSaveErr: string | undefined;
     const skipPersist = willRetry || (replacesRunId !== undefined && outcome.status !== 'succeeded');
@@ -430,15 +449,12 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
     if (!skipPersist) {
       try {
         const canFork =
-          !willRetry &&
-          (channelId === null || modelExecuted) &&
-          forked?.type === 'session_forked' &&
-          sessionsDir !== null;
+          !willRetry && (channelId === null || modelExecuted) && forkedSessionId !== undefined && sessionsDir !== null;
         const uuidMap =
           canFork && sessionsDir
             ? await Out.readForkUuidMap(
                 sessionsDir,
-                forked.sessionId,
+                forkedSessionId,
                 new Set(await C.listConversationMessageUuids(db, conversationId)),
               )
             : undefined;
@@ -448,7 +464,7 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
           replacesRunId,
           modelExecuted: channelId && modelExecuted ? true : undefined,
         });
-        const [events, projectChannelReply] = [outcome.events, !willRetry];
+        const [events, projectChannelReply] = [RC.takeOutcomeEvents(outcome), !willRetry];
         const base = {
           agentId,
           conversationId,
@@ -464,7 +480,11 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       } catch (err) {
         msgSaveErr = S.errorText(err);
         runLog.error({ err }, 'failed to persist run messages');
+      } finally {
+        RC.releaseOutcomeEvents(outcome);
       }
+    } else {
+      RC.releaseOutcomeEvents(outcome);
     }
 
     const { written: msgsWritten = false, messages: persistedMsgs = [], channelMessage: chMsg } = persisted ?? {};
@@ -602,6 +622,9 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         errorKind: cur.errorKind,
       });
       await Fin.publishRunFinished({ db, logger: runLog, runId, event: curEv, audit: auditFor(cur.status) });
+      if (run.initiatedBy) {
+        RC.publishUserEvent(run.initiatedBy, { type: 'run_status', conversationId, runId, status: cur.status }, runLog);
+      }
     }
     runLog.info(
       {

@@ -1,4 +1,4 @@
-import { fail, readChannelAttachment } from '@agentport/core';
+import { fail, statChannelAttachment } from '@agentport/core';
 import { repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { Hono } from 'hono';
@@ -14,7 +14,7 @@ import { beginSse } from '../../http/sse.js';
 import { subscribeChannel } from '../../queue/producer.js';
 import { ATTACHMENT_MISSING_MESSAGE, sendAttachmentFile, sendOutputDownload } from '../chat/access.js';
 import { openSse, sseUnavail, streamRunSse } from '../runs/stream.js';
-import { auditChRead, channelAccessEpoch, readChOutput, sub } from './helpers.js';
+import { auditChRead, channelAccessEpoch, statChOutput, sub } from './helpers.js';
 
 const ch = repo.channels;
 const [BATCH, POLL_MS, FALLBACK_MS, GUARD_CACHE_TTL_MS] = [200, 3000, 30_000, 3000];
@@ -195,7 +195,7 @@ export function registerChannelsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDep
   });
   app.get('/api/channels/:id/runs/:runId/outputs/download', authOnly, async (c) => {
     const { params: p, query: q } = H.parseRequest(c, outputReq);
-    return sendOutputDownload(await readChOutput(H.requestContext(c), p, q.path));
+    return sendOutputDownload(await statChOutput(H.requestContext(c), p, q.path));
   });
   app.get('/api/channels/:id/messages/:messageId/attachments/:attachmentId/download', authOnly, async (c) => {
     const ctx = H.requestContext(c);
@@ -204,6 +204,6 @@ export function registerChannelsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDep
     const attachment = msg?.attachments?.find((a) => a.id === attachmentId);
     if (!attachment) fail('NOT_FOUND', ATTACHMENT_MISSING_MESSAGE);
     const opt = { root: ctx.config.WORKSPACES_DIR, channelId, messageId, attachment };
-    return sendAttachmentFile(() => readChannelAttachment(opt));
+    return sendAttachmentFile(() => statChannelAttachment(opt));
   });
 }

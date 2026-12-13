@@ -68,7 +68,7 @@ function withIsoDateParams<T extends SQL>(client: T): T {
 }
 
 export function createDb(connectionString: string, options?: CreateDbOptions) {
-  const max = options?.max ?? 30;
+  const max = options?.max ?? 10;
   const prepare = options?.prepare ?? true;
   const statementTimeout = options?.statementTimeout ?? DEFAULT_STATEMENT_TIMEOUT;
   const poolWaitTimeoutMs = options?.poolWaitTimeoutMs ?? POOL_WAIT_TIMEOUT_MS;

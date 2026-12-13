@@ -1,7 +1,7 @@
 import { KNOWLEDGE_DOCUMENT_MAX_BYTES, type KnowledgeDocument } from '@agentport/shared';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import * as L from 'lucide-react';
-import { useEffect, useEffectEvent, useState } from 'react';
+import { type CSSProperties, type DragEvent, useEffect, useEffectEvent, useRef, useState } from 'react';
 
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
 import * as CC from '../../../components/crud-collection.js';
@@ -19,7 +19,6 @@ import { createFileInputController, FileInput, relativePath } from '../../../com
 import * as T from '../../../components/ui/table.js';
 import { downloadBlob, readFileBase64 } from '../../../lib/browser-files.js';
 import { useTriggerFocus } from '../../../lib/dialog-guard.js';
-import { useFormBlocker } from '../../../lib/form.js';
 import { formatDateTime, formatRelative } from '../../../lib/format.js';
 import * as Q from '../../../lib/queries.js';
 import { toastError, toastSuccess } from '../../../lib/toast.js';
@@ -46,6 +45,7 @@ const SORT_OPTS = [
   { value: 'title', label: '名称' },
 ] as const;
 const STATUS_OPTS = CC.toOpts(Kc.documentStatusLabel, '全部状态');
+const UPLOAD_CONCURRENCY = 4;
 
 export function DocumentsTab(p: {
   baseId: string;
@@ -105,12 +105,18 @@ export function DocumentsTab(p: {
   const known = listed ?? (viewSnap?.id === p.documentId ? viewSnap : undefined);
   const selectedDoc = Q.useKnowledgeDocument(p.documentId ?? null, known === undefined);
 
-  const [uploading, setUploading] = useState<{ done: number; total: number } | null>(null);
-  const [leaveCancelled, setLeaveCancelled] = useState(false);
-  const uploadBlocker = useFormBlocker(false, uploading !== null);
+  const [uploading, setUploading] = useState<{ done: number; total: number; failed: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const mountedRef = useRef(true);
+  const dragDepthRef = useRef(0);
+  const uploadQueueRef = useRef<Array<{ file: File; folderId: string | null }>>([]);
+  const uploadBatchRef = useRef({ total: 0, done: 0, failed: [] as string[], active: 0 });
   useEffect(() => {
-    if (!uploading && uploadBlocker.status === 'blocked' && !leaveCancelled) uploadBlocker.proceed();
-  }, [uploading, uploadBlocker, leaveCancelled]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const cand = known ?? selectedDoc.data;
   const viewingDoc = p.documentId && cand?.baseId === p.baseId ? cand : null;
@@ -125,38 +131,97 @@ export function DocumentsTab(p: {
     );
   };
 
-  const onFiles = async (files: File[]) => {
-    if (!files.length) return;
-    const failed: string[] = [];
-    setUploading({ done: 0, total: files.length });
-    for (const [i, file] of files.entries()) {
-      setUploading({ done: i, total: files.length });
-      const over =
-        Kc.isAudioUpload(file) && file.size > Kc.AUDIO_MAX_BYTES
-          ? '音频超过 25 MB'
-          : file.size > KNOWLEDGE_DOCUMENT_MAX_BYTES
-            ? '超过 32 MB'
-            : null;
-      if (over) {
-        failed.push(`${file.name}（${over}）`);
-        continue;
+  const syncUploadState = () => {
+    if (!mountedRef.current) return;
+    const b = uploadBatchRef.current;
+    setUploading(
+      b.active > 0 || uploadQueueRef.current.length > 0
+        ? { done: b.done, total: b.total, failed: b.failed.length }
+        : null,
+    );
+  };
+
+  const pumpUploadQueue = () => {
+    const batch = uploadBatchRef.current;
+    const runNext = async () => {
+      while (uploadQueueRef.current.length > 0) {
+        const entry = uploadQueueRef.current.shift();
+        if (!entry) break;
+        const { file, folderId } = entry;
+        const over =
+          Kc.isAudioUpload(file) && file.size > Kc.AUDIO_MAX_BYTES
+            ? '音频超过 25 MB'
+            : file.size > KNOWLEDGE_DOCUMENT_MAX_BYTES
+              ? '超过 32 MB'
+              : null;
+        if (over) {
+          batch.failed.push(`${file.name}（${over}）`);
+        } else {
+          try {
+            const path = relativePath(file);
+            await upload.mutateAsync({
+              filename: path,
+              mimeType: file.type || 'application/octet-stream',
+              dataBase64: await readFileBase64(file),
+              folderId,
+              ...(path !== file.name ? { relativePath: path } : {}),
+            });
+          } catch {
+            batch.failed.push(file.name);
+          }
+        }
+        batch.done += 1;
+        syncUploadState();
       }
-      try {
-        const path = relativePath(file);
-        await upload.mutateAsync({
-          filename: path,
-          mimeType: file.type || 'application/octet-stream',
-          dataBase64: await readFileBase64(file),
-          folderId: targetFolderId,
-          ...(path !== file.name ? { relativePath: path } : {}),
-        });
-      } catch {
-        failed.push(file.name);
+      batch.active -= 1;
+      if (batch.active === 0 && uploadQueueRef.current.length === 0) {
+        const { total, failed } = batch;
+        batch.total = 0;
+        batch.done = 0;
+        batch.failed = [];
+        if (mountedRef.current) setUploading(null);
+        if (total > failed.length) toastSuccess(`已上传 ${total - failed.length} 个文件，正在解析`);
+        if (failed.length) toastError(new Error(`${failed.length} 个文件未上传：${failed.join('、')}`));
       }
+    };
+    while (batch.active < UPLOAD_CONCURRENCY && uploadQueueRef.current.length > 0) {
+      batch.active += 1;
+      void runNext();
     }
-    setUploading(null);
-    if (files.length > failed.length) toastSuccess(`已上传 ${files.length - failed.length} 个文件，正在解析`);
-    if (failed.length) toastError(new Error(`${failed.length} 个文件未上传：${failed.join('、')}`));
+    syncUploadState();
+  };
+
+  const onFiles = (files: File[]) => {
+    if (!files.length) return;
+    for (const file of files) uploadQueueRef.current.push({ file, folderId: targetFolderId });
+    uploadBatchRef.current.total += files.length;
+    pumpUploadQueue();
+  };
+
+  const hasDraggedFiles = (e: DragEvent<HTMLDivElement>) => Array.from(e.dataTransfer.types).includes('Files');
+  const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    if (!p.caps.content || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setDragging(true);
+  };
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!p.caps.content || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!p.caps.content || !hasDraggedFiles(e)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragging(false);
+  };
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!p.caps.content || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setDragging(false);
+    const dropped = Array.from(e.dataTransfer.files);
+    if (dropped.length) onFiles(dropped);
   };
 
   const folderLabel =
@@ -200,7 +265,21 @@ export function DocumentsTab(p: {
         onFolderChange={p.onFolderChange}
         canManage={p.caps.content}
       />
-      <div className="flex min-w-0 flex-col gap-4">
+      <div
+        className="relative flex min-w-0 flex-col gap-4"
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        {dragging && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-card border-2 border-dashed border-line-strong bg-surface/90 text-sm font-medium text-fg"
+          >
+            松开鼠标上传文件到当前文件夹
+          </div>
+        )}
         <PageToolbar>
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             <FilterSelect
@@ -260,7 +339,7 @@ export function DocumentsTab(p: {
                 <DM.DropdownMenu>
                   <DM.DropdownMenuTrigger
                     render={
-                      <Button variant="outline" disabled={uploading !== null}>
+                      <Button variant="outline">
                         导入 <L.ChevronDown data-icon="inline-end" aria-hidden="true" />
                       </Button>
                     }
@@ -279,7 +358,7 @@ export function DocumentsTab(p: {
                     ))}
                   </DM.DropdownMenuContent>
                 </DM.DropdownMenu>
-                <Button disabled={uploading !== null} aria-busy={uploading !== null} onClick={() => uploadCtrl.open()}>
+                <Button aria-busy={uploading !== null} onClick={() => uploadCtrl.open()}>
                   <L.Upload data-icon="inline-start" aria-hidden="true" />
                   {uploading ? `上传中 ${uploading.done}/${uploading.total}` : '上传文件'}
                 </Button>
@@ -294,9 +373,8 @@ export function DocumentsTab(p: {
                     controller={ctrl}
                     aria-label={label}
                     {...extra}
-                    disabled={uploading !== null}
                     className="contents"
-                    onValueChange={(f, d) => (d.cancel(), void onFiles([...f]))}
+                    onValueChange={(f, d) => (d.cancel(), onFiles([...f]))}
                   />
                 ))}
               </>
@@ -304,9 +382,37 @@ export function DocumentsTab(p: {
           </div>
         </PageToolbar>
 
+        {uploading && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex flex-col gap-1.5 rounded-card border border-line bg-surface px-3 py-2 text-xs text-fg"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium">
+                正在上传 {uploading.done}/{uploading.total} 个文件
+                {uploading.failed > 0 ? `（失败 ${uploading.failed}）` : ''}
+              </span>
+              <span className="font-mono tabular-nums text-muted-foreground">
+                {Math.round((uploading.done / Math.max(1, uploading.total)) * 100)}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-sunken">
+              <div
+                className="h-full w-(--upload-pct) rounded-full bg-primary transition-[width] duration-150 ease-out-soft"
+                style={
+                  {
+                    '--upload-pct': `${Math.round((uploading.done / Math.max(1, uploading.total)) * 100)}%`,
+                  } as CSSProperties
+                }
+              />
+            </div>
+          </div>
+        )}
+
         {p.caps.content && (
           <p className="text-sm text-muted-foreground">
-            音频支持 mp3、wav、m4a、flac、ogg，单个不超过 25 MB。
+            支持拖拽文件到此区域；音频支持 mp3、wav、m4a、flac、ogg，单个不超过 25 MB。
             {p.asrEnabled
               ? '上传后会调用已配置的转录模型，可能计费；失败重试可能再次计费。'
               : '先在知识库设置里绑定音频转录模型。'}
@@ -534,16 +640,6 @@ export function DocumentsTab(p: {
         {modal?.kind === 'tags' && <TagDialog baseId={p.baseId} onClose={closeModal} />}
         {modal?.kind === 'manual' && <Dlg.ManualDocumentDialog {...sharedAddProps} />}
         {modal?.kind === 'url' && <Dlg.UrlImportDialog {...sharedAddProps} />}
-        <ConfirmDialog
-          open={uploadBlocker.status === 'blocked'}
-          title="上传尚未完成"
-          description="文件正在上传；批次结束前不能切换页签或离开知识库。"
-          confirmLabel="继续离开"
-          confirmDisabled={uploading !== null}
-          onCancel={() => setLeaveCancelled(true)}
-          onClose={() => (setLeaveCancelled(false), uploadBlocker.reset?.())}
-          onConfirm={async () => uploadBlocker.proceed()}
-        />
         <CC.RowActionsMenu
           menu={docMenu}
           items={(doc) => [

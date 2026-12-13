@@ -13,6 +13,7 @@ import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 import { toApiServer, toApiTool } from '../mcp-kit.js';
 import { checkOutboundToolArgs } from '../security/outbound-policy.js';
 import { invokeGeneratedInMemory } from './generated.js';
+import { invalidateGeneratedToolsCache } from './mcp-endpoint.js';
 import { testConnection, testStdioInSandbox } from './test-connection.js';
 
 const sr = dbRepo.servers;
@@ -318,6 +319,7 @@ export const serversRouter = os.router({
     mut(c, 'deleted', i.params.id, async () => {
       assertNotManaged((await authSrv(c, i.params.id, 'servers.delete', 'manage')).kind);
       if (!(await sr.deleteServer(c.db, i.params.id))) return notFound('server');
+      invalidateGeneratedToolsCache(i.params.id);
     }),
   ),
   impact: os.impact.handler(async ({ input: i, context: c }) => {
@@ -390,6 +392,7 @@ export const serversRouter = os.router({
             serverId: i.params.id,
             outputSchema: i.body.outputSchema ?? null,
           });
+          invalidateGeneratedToolsCache(i.params.id);
           return toApiTool(row);
         },
         { input: { name: i.body.name, method: i.body.method }, conflict: NAME_CONFLICT },
@@ -420,7 +423,9 @@ export const serversRouter = os.router({
               );
             inputs.push(p.data);
           }
-          return { created: (await sr.createApiTools(c.db, i.params.id, inputs)).map(toApiTool), warnings };
+          const created = (await sr.createApiTools(c.db, i.params.id, inputs)).map(toApiTool);
+          invalidateGeneratedToolsCache(i.params.id);
+          return { created, warnings };
         },
         {
           input: (r: { created: unknown[] }) => ({ count: r.created.length }),
@@ -430,7 +435,7 @@ export const serversRouter = os.router({
     ),
     batchSetEnabled: os.tools.batchSetEnabled.handler(async ({ input: i, context: c }) => {
       await authGen(c, i.params.id, 'servers.tools.manage', 'mg');
-      return c.db.transaction(async (tx) => {
+      const result = await c.db.transaction(async (tx) => {
         let updated = 0;
         for (const tid of i.body.toolIds)
           if (await sr.updateApiTool(tx, i.params.id, tid, { enabled: i.body.enabled })) updated += 1;
@@ -444,6 +449,8 @@ export const serversRouter = os.router({
         });
         return { updated };
       });
+      invalidateGeneratedToolsCache(i.params.id);
+      return result;
     }),
     testInvoke: os.tools.testInvoke.handler(({ input: i, context: c }) =>
       runToolTestInvoke(c, i.params.id, i.params.toolId, i.body.args),
@@ -484,6 +491,7 @@ export const serversRouter = os.router({
         }
         return tool;
       });
+      if (updated) invalidateGeneratedToolsCache(id);
       return updated ?? notFound('tool');
     }),
     delete: os.tools.delete.handler(async ({ input: i, context: c }) => {
@@ -521,6 +529,7 @@ export const serversRouter = os.router({
         return tool;
       });
       if (!deleted) return notFound('tool');
+      invalidateGeneratedToolsCache(id);
     }),
   },
 });

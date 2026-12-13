@@ -1,7 +1,7 @@
 import { mkdir, stat } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
-import { AgentportError, type ChatEvent, type ExternalRunStatus } from '@agentport/sdk';
+import { type AgentportClient, AgentportError, type ChatEvent, type ExternalRunStatus } from '@agentport/sdk';
 
 export const isJson = (flag: boolean) => flag || !process.stdout.isTTY;
 export const out = (t: string) => void process.stdout.write(t.endsWith('\n') ? t : `${t}\n`);
@@ -122,6 +122,49 @@ export async function readMessageInput(
   return [first, inline];
 }
 
+export async function readFlexibleTextInput(opts: {
+  args: readonly string[];
+  flagValue?: string | undefined;
+  flagName: string;
+  fileOpt?: string | undefined;
+  fileFlagName?: string | undefined;
+  usage: string;
+  allowStdinPipe?: boolean | undefined;
+}): Promise<[string, string]> {
+  const [first, ...rest] = opts.args;
+  if (!first) throw new Error(`用法: ${opts.usage}`);
+  const inline = rest.join(' ');
+  const fileFlag = opts.fileFlagName ?? '--message-file';
+  const provided = [
+    opts.flagValue !== undefined ? opts.flagName : null,
+    opts.fileOpt !== undefined ? fileFlag : null,
+    inline ? '位置参数' : null,
+  ].filter((x): x is string => x !== null);
+  if (provided.length > 1) throw new Error(`不能同时提供 ${provided.join(' 与 ')}`);
+
+  let content: string | undefined;
+  if (opts.flagValue !== undefined) {
+    content = opts.flagValue === '-' ? await Bun.stdin.text() : opts.flagValue;
+  } else if (opts.fileOpt !== undefined) {
+    if (opts.fileOpt === '-') {
+      content = await Bun.stdin.text();
+    } else {
+      const file = Bun.file(opts.fileOpt);
+      if (!(await file.exists())) throw new Error(`消息文件不存在: ${opts.fileOpt}`);
+      content = await file.text();
+    }
+  } else if (inline) {
+    content = inline;
+  } else if (opts.allowStdinPipe && !process.stdin.isTTY) {
+    content = await Bun.stdin.text();
+    if (!content.trim()) throw new Error(`用法: ${opts.usage}`);
+  } else {
+    throw new Error(`用法: ${opts.usage}`);
+  }
+  if (!content.trim()) throw new Error('消息内容不能为空');
+  return [first, content];
+}
+
 export async function resolveDownloadTarget(
   outOpt: string | undefined,
   filename: string | null,
@@ -135,6 +178,49 @@ export async function resolveDownloadTarget(
     // destination does not exist yet
   }
   return outOpt;
+}
+
+function resolveOutputPathInDir(dir: string, remotePath: string): string {
+  const root = resolve(dir);
+  const rawSegments = remotePath.replaceAll('\\', '/').replace(/^\/+/, '').split('/');
+  const safeSegments: string[] = [];
+  for (const seg of rawSegments) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') throw new Error(`非法的产出文件路径: ${remotePath}`);
+    safeSegments.push(seg);
+  }
+  const relPath = safeSegments.length ? join(...safeSegments) : 'output.bin';
+  const target = resolve(root, relPath);
+  const rel = relative(root, target);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw new Error(`非法的产出文件路径: ${remotePath}`);
+  return target;
+}
+
+type DownloadedOutputEntry = {
+  path: string;
+  outPath: string;
+  bytes: number;
+  contentType: string;
+  filename: string | null;
+};
+
+export async function downloadRunOutputs(
+  client: AgentportClient,
+  runId: string,
+  outputs: NonNullable<ExternalRunStatus['outputs']>,
+  outDir: string,
+  json: boolean,
+  signal?: AbortSignal,
+): Promise<DownloadedOutputEntry[]> {
+  const downloaded: DownloadedOutputEntry[] = [];
+  for (const item of outputs) {
+    const outPath = resolveOutputPathInDir(outDir, item.path);
+    const res = await client.runs.downloadOutputStream(runId, item.path, { signal });
+    const bytes = await writeStreamToFile(res.stream, outPath);
+    downloaded.push({ path: item.path, outPath, bytes, contentType: res.contentType, filename: res.filename });
+    if (!json) errOut(`[output] 已保存 ${outPath} (${bytes} bytes, ${res.contentType})`);
+  }
+  return downloaded;
 }
 
 export async function writeStreamToStdout(stream: ReadableStream<Uint8Array>): Promise<void> {
@@ -162,44 +248,53 @@ export async function writeStreamToFile(stream: ReadableStream<Uint8Array>, outP
   return bytes;
 }
 
-export async function streamRunToOutput(
-  stream: AsyncGenerator<{ id?: string | undefined; event: ChatEvent }>,
-  json: boolean,
-): Promise<number> {
+export function createRunEventRenderer(json: boolean) {
   let delta = false;
   let code = 0;
-  const endDelta = () => {
+  let sawText = false;
+  let sawFinished = false;
+  const finish = () => {
     if (!delta) return;
     process.stdout.write('\n');
     delta = false;
   };
-  for await (const item of stream) {
+  const onEvent = (item: { id?: string | undefined; event: ChatEvent }) => {
     const ev = item.event;
     if (json) {
       printNdjson(item);
+      if (ev.type === 'run_finished') sawFinished = true;
       if (
         ev.type === 'error' ||
         ev.type === 'run_unavailable' ||
         (ev.type === 'run_finished' && ev.status !== 'succeeded')
       )
         code = 1;
-      continue;
+      return;
     }
-    if (ev.type === 'text_delta') {
+    if (ev.type === 'run_started') {
+      errOut(`[start] run=${ev.runId} conversation=${ev.conversationId}`);
+    } else if (ev.type === 'text_delta') {
       process.stdout.write(ev.text);
       delta = true;
+      sawText = true;
     } else if (ev.type === 'assistant_text') {
-      if (delta) endDelta();
+      sawText = true;
+      if (delta) finish();
       else out(ev.text);
     } else if (ev.type === 'tool_start') {
-      endDelta();
+      finish();
       errOut(`[tool:start] ${ev.name} (${ev.toolUseId})`);
-    } else if (ev.type === 'tool_result') errOut(`[tool:result] ${ev.toolUseId}`);
-    else if (ev.type === 'question_requested')
+    } else if (ev.type === 'tool_result') {
+      const doneCount = ev.todos?.filter((t) => t.status === 'completed').length ?? 0;
+      const todoInfo = ev.todos?.length ? ` (todos ${doneCount}/${ev.todos.length})` : '';
+      errOut(`[tool:result] ${ev.toolUseId}${todoInfo}`);
+    } else if (ev.type === 'question_requested') {
       errOut(`[question] requestId=${ev.requestId} (${ev.questions.length} questions)`);
-    else if (ev.type === 'run_warning') errOut(`[warning] ${ev.message}`);
-    else if (ev.type === 'run_finished') {
-      endDelta();
+    } else if (ev.type === 'run_warning') {
+      errOut(`[warning] ${ev.message}`);
+    } else if (ev.type === 'run_finished') {
+      finish();
+      sawFinished = true;
       const parts = [
         `status=${ev.status}`,
         ev.turns !== undefined ? `turns=${ev.turns}` : '',
@@ -209,10 +304,72 @@ export async function streamRunToOutput(
       errOut(`[done] ${parts.join(' ')}`);
       if (ev.status !== 'succeeded') code = 1;
     } else if (ev.type === 'error' || ev.type === 'run_unavailable') {
-      endDelta();
+      finish();
       errOut(`[${ev.type}] ${ev.message}`);
       code = 1;
     }
+  };
+  return {
+    onEvent,
+    finish,
+    get sawText() {
+      return sawText;
+    },
+    get sawFinished() {
+      return sawFinished;
+    },
+    get exitCode() {
+      return code;
+    },
+  };
+}
+
+export async function streamRunToOutput(
+  stream: AsyncGenerator<{ id?: string | undefined; event: ChatEvent }>,
+  json: boolean,
+): Promise<number> {
+  const renderer = createRunEventRenderer(json);
+  for await (const item of stream) renderer.onEvent(item);
+  renderer.finish();
+  return renderer.exitCode;
+}
+
+export function finalizeRunWatchOutput(
+  run: ExternalRunStatus,
+  downloaded: readonly DownloadedOutputEntry[],
+  renderer: ReturnType<typeof createRunEventRenderer>,
+  json: boolean,
+): number {
+  renderer.finish();
+  const outputs = run.outputs ?? [];
+  if (json) {
+    printNdjson({ type: 'summary', run, outputs, downloaded });
+    return run.status === 'succeeded' ? 0 : 1;
   }
-  return code;
+  if (!renderer.sawText && run.outputText) out(run.outputText);
+  if (!renderer.sawFinished) {
+    const parts = [
+      `status=${run.status}`,
+      run.turns !== null ? `turns=${run.turns}` : '',
+      run.costUsd !== null ? `costUsd=${fmtCost(run.costUsd)}` : '',
+      run.error !== null ? `error=${run.error}` : '',
+    ].filter(Boolean);
+    errOut(`[done] ${parts.join(' ')}`);
+  }
+  if (outputs.length) {
+    out('\n--- outputs ---');
+    const savedByPath = new Map(downloaded.map((d) => [d.path, d.outPath]));
+    if (savedByPath.size > 0) {
+      printTable(
+        'PATH MEDIA_TYPE SIZE SAVED_TO',
+        outputs.map((o) => [o.path, o.mediaType, String(o.size), savedByPath.get(o.path) ?? '-']),
+      );
+    } else {
+      printTable(
+        'PATH MEDIA_TYPE SIZE SHA256',
+        outputs.map((o) => [o.path, o.mediaType, String(o.size), o.sha256]),
+      );
+    }
+  }
+  return run.status === 'succeeded' ? 0 : 1;
 }

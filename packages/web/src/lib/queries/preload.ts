@@ -63,7 +63,9 @@ export const conversationInfiniteQuery = (id: string | null) =>
       rpc.chat.conversation({ params: { id: id ?? '' }, query: F.pg(50, pageParam ?? undefined) }, F.sig(signal)),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last?.nextCursor ?? undefined,
-    staleTime: 0,
+    staleTime: 15_000,
+    gcTime: 60_000,
+    maxPages: 6,
   });
 
 // --- Runs ---
@@ -178,10 +180,27 @@ export const serversInfiniteQuery = F.pageInfO(F.SERVERS_QUERY_KEY, rpc.servers.
 export const skillsInfiniteQuery = (status?: S.Skill['status']) =>
   F.pageInfO([...F.SKILLS_QUERY_KEY, status ?? 'all'], rpc.skills.list, 0, status ? { status } : {});
 export const dataDomainsInfiniteQuery = F.pageInfO(['data-domains', 'list'] as const, rpc.dataDomains.list);
+export const dataDomainQuery = F.qOpt(F.k('data-domains'), rpc.dataDomains.detail);
+export const dataDomainVersionsQuery = F.qOpt(
+  (id: string) => ['data-domains', id, 'versions'] as const,
+  rpc.dataDomains.versions,
+);
 export const runtimeEnvironmentsInfiniteQuery = F.pageInfO(
   ['runtime-environments'] as const,
   rpc.runtimeEnvironments.list,
 );
+export const runtimeEnvironmentQuery = F.qOpt(F.k('runtime-environments'), rpc.runtimeEnvironments.detail);
+export const runtimeEnvironmentVersionsQuery = F.qOpt(
+  (id: string) => ['runtime-environments', id, 'versions'] as const,
+  rpc.runtimeEnvironments.versions,
+);
+export const searchQuery = (q: string, limit: number) => {
+  const n = q.trim().slice(0, 128);
+  return F.qO(['search', n, limit], ({ signal }) => rpc.search.search({ query: { q: n, limit } }, F.sig(signal)), {
+    enabled: n.length > 0,
+    ...S15,
+  });
+};
 export const evalCasesInfiniteQuery = (agentId: string | null) =>
   F.pageInfO(['eval-cases', agentId, 50], rpc.eval.cases.list, 50, agentId ? { agentId } : {}, F.ST0);
 export const evalRunsInfiniteQuery = (agentId: string | null) =>

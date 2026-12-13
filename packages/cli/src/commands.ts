@@ -14,7 +14,10 @@ import {
   writeCliConfig,
 } from './config.js';
 import {
+  createRunEventRenderer,
+  downloadRunOutputs,
   errOut,
+  finalizeRunWatchOutput,
   fmtCost,
   fmtNum,
   isJson,
@@ -26,6 +29,7 @@ import {
   printNdjson,
   printRunDetail,
   printTable,
+  readFlexibleTextInput,
   readMessageInput,
   resolveDownloadTarget,
   streamRunToOutput,
@@ -35,6 +39,7 @@ import {
 
 type OptionDefs = NonNullable<ParseArgsConfig['options']>;
 interface Ctx {
+  args: readonly string[];
   s: (key: string) => string | undefined;
   b: (key: string) => boolean;
   arr: (key: string) => string[];
@@ -242,6 +247,59 @@ const COMMANDS: readonly CommandSpec[] = [
     'limit,cursor,all?',
   ),
   apiCmd(
+    'agents trial',
+    '<agentId> --prompt <text> [--prompt-file <path|->] [--conversation <id>] [--metadata k=v] [--output-dir <dir>] [--idempotency-key <k>] [--poll-interval <ms>]',
+    '一步试跑专家并流式输出文本、工具进度与产出文件列表（支持 --output-dir 自动下载）',
+    async ({ args, s, arr, json, c }) => {
+      const [agentId, message] = await readFlexibleTextInput({
+        args,
+        flagValue: s('prompt'),
+        flagName: '--prompt',
+        fileOpt: s('prompt-file'),
+        fileFlagName: '--prompt-file',
+        usage: 'agentport agents trial <agentId> --prompt "<text>" [--output-dir <dir>] [options]',
+        allowStdinPipe: true,
+      });
+      const timeoutMs = parseIntOpt(s('timeout'), '--timeout', 1);
+      const pollIntervalMs = parseIntOpt(s('poll-interval'), '--poll-interval', 1);
+      const metadata = parseMetadata(arr('metadata'));
+      const conversationId = s('conversation');
+      const outputDir = s('output-dir');
+      const renderer = createRunEventRenderer(json);
+      return withSignal(async (signal) => {
+        const { run } = await c.runs.createAndWait(
+          {
+            agentId,
+            message,
+            ...(conversationId !== undefined ? { conversationId } : {}),
+            ...(metadata !== undefined ? { metadata } : {}),
+          },
+          {
+            idempotencyKey: s('idempotency-key'),
+            expand: ['outputs'],
+            timeoutMs,
+            pollIntervalMs,
+            signal,
+            onAccepted: ({ data, requestId, idempotencyKey, replayed }) => {
+              if (json) printNdjson({ type: 'accepted', ...data, requestId, idempotencyKey, replayed });
+              else
+                errOut(
+                  `Trial run ${data.runId} (${data.status}) [agent=${agentId}, conversation=${data.conversationId}]`,
+                );
+            },
+            onEvent: renderer.onEvent,
+          },
+        );
+        const downloaded =
+          outputDir && run.outputs?.length
+            ? await downloadRunOutputs(c, run.id, run.outputs, outputDir, json, signal)
+            : [];
+        return finalizeRunWatchOutput(run, downloaded, renderer, json);
+      });
+    },
+    'prompt,prompt-file,conversation,metadata*,output-dir,idempotency-key,poll-interval',
+  ),
+  apiCmd(
     'runs create',
     '<agentId> [<message>] [--message-file <path|->] [--conversation <id>] [--metadata k=v] [--idempotency-key <k>] [--stream | --wait] [--expand messages,outputs] [--poll-interval <ms>]',
     '发起一次专家运行（自动携带 Idempotency-Key）',
@@ -415,6 +473,61 @@ const COMMANDS: readonly CommandSpec[] = [
         streamRunToOutput(c.runs.streamEvents(arg(), { lastEventId: s('last-event-id'), signal }), json),
       ),
     'last-event-id',
+  ),
+  apiCmd(
+    'runs watch',
+    '<runId> [--last-event-id <id>] [--save-outputs <dir>] [--timeout <ms>] [--poll-interval <ms>]',
+    '实时订阅并人性化渲染运行进度，结束后可选自动下载全部产出文件',
+    async ({ s, arg, json, c }) => {
+      const runId = arg();
+      const saveDir = s('save-outputs');
+      const timeoutMs = parseIntOpt(s('timeout'), '--timeout', 1);
+      const pollIntervalMs = parseIntOpt(s('poll-interval'), '--poll-interval', 1);
+      const renderer = createRunEventRenderer(json);
+      return withSignal(async (signal) => {
+        const run = await c.runs.wait(runId, {
+          expand: ['outputs'],
+          lastEventId: s('last-event-id'),
+          timeoutMs,
+          pollIntervalMs,
+          signal,
+          onEvent: renderer.onEvent,
+        });
+        const downloaded =
+          saveDir && run.outputs?.length ? await downloadRunOutputs(c, run.id, run.outputs, saveDir, json, signal) : [];
+        return finalizeRunWatchOutput(run, downloaded, renderer, json);
+      });
+    },
+    'last-event-id,save-outputs,poll-interval',
+  ),
+  apiCmd(
+    'runs steer',
+    '<runId> [--message <text> | <message> | --message-file <path|->] [--idempotency-key <k>]',
+    '向进行中的运行发送引导指令（支持 --message 与 stdin 管道输入）',
+    async ({ args, s, json, c }) => {
+      const [runId, msg] = await readFlexibleTextInput({
+        args,
+        flagValue: s('message'),
+        flagName: '--message',
+        fileOpt: s('message-file'),
+        fileFlagName: '--message-file',
+        usage: 'agentport runs steer <runId> --message "<text>" [--idempotency-key <k>]',
+        allowStdinPipe: true,
+      });
+      const { data, requestId, idempotencyKey, replayed } = await c.runs.steer(runId, msg, {
+        idempotencyKey: s('idempotency-key'),
+      });
+      const summary = { ...data, requestId, idempotencyKey, replayed };
+      outKv(summary, json, {
+        id: data.id,
+        runId: data.runId,
+        createdAt: data.createdAt,
+        idempotencyKey,
+        replayed: String(replayed),
+        requestId: requestId ?? '-',
+      });
+    },
+    'message,message-file,idempotency-key',
   ),
   apiCmd(
     'listen',
@@ -614,6 +727,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const s = (k: string) => (typeof values[k] === 'string' ? values[k] : undefined);
     return (
       (await command.run({
+        args,
         s,
         b: (k) => values[k] === true,
         arr: (k) => {
