@@ -214,12 +214,38 @@ const USER_EVENT_NAMES: readonly UserEventName[] = [
   'notification_unread',
 ];
 
+function createBrowserEventSource(targetUrl: string): EventSourceLike {
+  const es = new EventSource(targetUrl, { withCredentials: true });
+  let onopenHandler: ((ev: Event) => unknown) | null = null;
+  let onerrorHandler: ((ev: Event) => unknown) | null = null;
+  return {
+    addEventListener: (type, listener) => {
+      es.addEventListener(type, (ev) => {
+        if (ev instanceof MessageEvent) listener(ev);
+      });
+    },
+    close: () => es.close(),
+    get onopen() {
+      return onopenHandler;
+    },
+    set onopen(fn) {
+      onopenHandler = fn;
+      es.onopen = fn ? (ev) => fn(ev) : null;
+    },
+    get onerror() {
+      return onerrorHandler;
+    },
+    set onerror(fn) {
+      onerrorHandler = fn;
+      es.onerror = fn ? (ev) => fn(ev) : null;
+    },
+  };
+}
+
 export function connectUserEventsStream(opts: UserEventsConnectionOptions = {}): { close: () => void } {
   const url = opts.url ?? USER_EVENTS_URL;
   const queryClient = opts.queryClient;
-  const createEventSource =
-    opts.createEventSource ??
-    ((targetUrl: string) => new EventSource(targetUrl, { withCredentials: true }) as unknown as EventSourceLike);
+  const createEventSource = opts.createEventSource ?? createBrowserEventSource;
   const visibilityTarget = opts.visibilityTarget ?? (typeof document !== 'undefined' ? document : undefined);
   const baseReconnectMs = opts.baseReconnectMs ?? DEFAULT_RECONNECT_BASE_MS;
   const maxReconnectMs = opts.maxReconnectMs ?? DEFAULT_RECONNECT_MAX_MS;
