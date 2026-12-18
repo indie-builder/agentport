@@ -53,7 +53,7 @@ Need to fetch data for a route?
   Is it client-side only or client+server?
     → router-core/data-loading
   Using TanStack Query as external cache?
-    → router-query (separate skill)
+    → compositions/router-query (separate skill)
 
 Need to protect routes behind auth?
   → router-core/auth-and-guards

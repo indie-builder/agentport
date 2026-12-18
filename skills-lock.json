@@ -1,135 +1,155 @@
 {
   "skills": {
     "api-and-interface-design": {
-      "computedHash": "e0b01afd4e2e445ec31d1b083bd0b81a9d1665d5a7f961a1bf57e521625fef27",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "computedHash": "f8cb4ee59fe787bf94bfe40086ca4652d3cb738e16805d10acca2da3b80a001e",
       "skillPath": "skills/api-and-interface-design/SKILL.md",
       "source": "addyosmani/agent-skills",
       "sourceType": "github"
     },
     "api-integration-surface-strategy": {
+      "commit": "0c4e206b1b5967619f9dfe47ca1a6b5e3182d0f9",
       "computedHash": "70c0a616a966242063656f2ff4949df31b40017cfe2e2dda06f7cbfbef41da46",
       "skillPath": "skills/api-integration-surface-strategy/SKILL.md",
       "source": "samber/developer-platform-skills",
       "sourceType": "github"
     },
     "apple-design": {
-      "computedHash": "",
+      "commit": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "computedHash": "51f46a0bb090131ec3eaff35e66e931564d9064aaf053a0498e4667471627fee",
       "skillPath": "skills/apple-design/SKILL.md",
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
     "be-delusional": {
-      "commit": "ab09f6af925c2105bfbe54fe652f61a933e316e8",
-      "computedHash": "ccfea61d1dd3efccfb55de97993e54080808f7c71c81a76b02013986f0ecd277",
+      "commit": "fac62ca8bd8048ad6e39e4e8aecdf9bf90363836",
+      "computedHash": "f5bfc72a6ed43c4fc1fc97126c2428e72e3633fbe1556838dcc642707b26576c",
       "skillPath": "be-delusional/SKILL.md",
       "source": "DannyMac180/skills",
       "sourceType": "github"
     },
     "better-auth-best-practices": {
-      "computedHash": "",
+      "commit": "20c9e88a5c007461a703f1c213572b073196113e",
+      "computedHash": "2773c3687f2cf96d659049ebf2d8c86058a33541b09360712df0dc6b1404c403",
       "skillPath": "better-auth/best-practices/SKILL.md",
       "source": "better-auth/skills",
       "sourceType": "github"
     },
     "break-ui": {
-      "computedHash": "",
+      "commit": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "computedHash": "90992bd71726c52f6c5e06291c8784c13e52f048519b82666fe1350b6b233767",
       "skillPath": "skills/break-ui/SKILL.md",
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
     "docker-build-strategies": {
-      "computedHash": "",
+      "commit": "8dda0341f9789928a2bc94d76b5fa822500ad830",
+      "computedHash": "0b6b2ea39f0899c4f45aaf79f2e37c33fd54ae57d0529f2b0c1a7bf0ae799ccb",
       "skillPath": "skills/docker-build-strategies/SKILL.md",
       "source": "docker/skills",
       "sourceType": "github"
     },
     "docker-compose-patterns": {
-      "computedHash": "",
+      "commit": "8dda0341f9789928a2bc94d76b5fa822500ad830",
+      "computedHash": "9cf1a77802ad89ca8f63c644663dd9fd14746ddec24d3c95bd289649dda2bf96",
       "skillPath": "skills/docker-compose-patterns/SKILL.md",
       "source": "docker/skills",
       "sourceType": "github"
     },
     "drizzle-orm-patterns": {
-      "computedHash": "",
+      "commit": "fe73fb33a09ee6562eeec7415a3f9a3bcf795177",
+      "computedHash": "a5eaf7e1ff588b6f03c7fc71fb2850c0bf36fb66949ad41fd012ae1bc70e6c84",
       "skillPath": "plugins/developer-kit-typescript/skills/drizzle-orm-patterns/SKILL.md",
       "source": "giuseppe-trisciuoglio/developer-kit",
       "sourceType": "github"
     },
     "emil-design-eng": {
-      "computedHash": "",
+      "commit": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "computedHash": "04a0079d8c7ffa2223872da7ec4422608ceefa5e07b714355ed9b7000c028b3d",
       "skillPath": "skills/emil-design-eng/SKILL.md",
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
     "frontend-design": {
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
       "computedHash": "83485963700bcf11d5bf78118facb301676b69d918fee2e45a95e7f1a2840f6c",
       "skillPath": "skills/frontend-design/SKILL.md",
       "source": "anthropics/skills",
       "sourceType": "github"
     },
     "mcp-builder": {
-      "computedHash": "",
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "computedHash": "5a699fa929d99d7e6b1ebe10f13bf960d9ad452b70bd0733efd5d1de9524e285",
       "skillPath": "skills/mcp-builder/SKILL.md",
       "source": "anthropics/skills",
       "sourceType": "github"
     },
     "openui": {
-      "commit": "794707b31cd349084bf887cc6f25be7f05fbdbbc",
-      "computedHash": "81e1e5e3675587415f3a147d5ab0c9d602e7b1bfcfdd7ac77dd08aad0232cc2c",
+      "commit": "090336112220df457df3d1b5fa4d702a366dcdc2",
+      "computedHash": "9e85ccb01037441765230c117fb3a718e07982b1873c9f4bc98e08efa4f1dee3",
       "skillPath": "skills/openui/SKILL.md",
       "source": "thesysdev/skills",
       "sourceType": "github"
     },
     "public-api-design-review": {
+      "commit": "0c4e206b1b5967619f9dfe47ca1a6b5e3182d0f9",
       "computedHash": "56264d480b2ca881694e60606032f46d3244dc3dfe33b8fee9530543a46e570e",
       "skillPath": "skills/public-api-design-review/SKILL.md",
       "source": "samber/developer-platform-skills",
       "sourceType": "github"
     },
     "react-hook-form": {
-      "computedHash": "",
+      "commit": "cf93c57cac89d6fc3e4194686000411567f5caf3",
+      "computedHash": "1bf04dd22b6b89e075c1418fe864698ae9973fdd6a0a93d76c69bdd7edcacb27",
       "skillPath": "skills/.curated/react-hook-form/SKILL.md",
       "source": "pproenca/dot-skills",
       "sourceType": "github"
     },
     "react-router": {
-      "computedHash": "",
+      "commit": "37b89af730bbed296c5251076f5765d2e0b6ab66",
+      "computedHash": "f4db2ec87b86dd83ea5c8922d5d1b566f5d68627b49e7dec77d2d5d5f822cb24",
       "skillPath": "packages/react-router/skills/react-router/SKILL.md",
       "source": "tanstack/router",
       "sourceType": "github"
     },
     "router-core": {
-      "computedHash": "",
+      "commit": "37b89af730bbed296c5251076f5765d2e0b6ab66",
+      "computedHash": "a9a78c45ef9496170e11141897cf06fa3932d68a49ce1da9abf750a22066758c",
       "skillPath": "packages/router-core/skills/router-core/SKILL.md",
       "source": "tanstack/router",
       "sourceType": "github"
     },
     "router-query": {
-      "computedHash": "",
+      "commit": "37b89af730bbed296c5251076f5765d2e0b6ab66",
+      "computedHash": "b02168c6d8af487b6e0965401514de4c09ee08e829b5329fb998d3538f374cf6",
       "skillPath": "packages/react-router/skills/compositions/router-query/SKILL.md",
       "source": "tanstack/router",
       "sourceType": "github"
     },
     "shadcn": {
-      "computedHash": "",
+      "commit": "b19754fa65a9b47d361d1c4c3d4167505fdaf41c",
+      "computedHash": "837ecde5b9364a0fd9b8c422c00476e7b3e962d94d6380d6a203d5b6913463ed",
       "skillPath": "skills/shadcn/SKILL.md",
       "source": "shadcn-ui/ui",
       "sourceType": "github"
     },
     "supabase-postgres-best-practices": {
+      "commit": "c9be0e931b7930f7d02126d04774d904c381e7d7",
       "computedHash": "3eb972c2d7c818e544e35cc33ea8d7147d4d78ae08142ef40037b0fbac7a2505",
       "skillPath": "skills/supabase-postgres-best-practices/SKILL.md",
       "source": "supabase/agent-skills",
       "sourceType": "github"
     },
     "tailwind-design-system": {
+      "commit": "ec7a90c03fcb6a453bf79e14de611b23d04c1c53",
       "computedHash": "c807f0c9619e8c389879f55846c2e395956f1073ab6d01a93fbb30b340015ab1",
       "skillPath": "plugins/frontend-mobile-development/skills/tailwind-design-system/SKILL.md",
       "source": "wshobson/agents",
       "sourceType": "github"
     },
     "tanstack-query-best-practices": {
-      "computedHash": "",
+      "commit": "b2fc14c974b2ca09b38de09c28237f240175205b",
+      "computedHash": "7e22c25af6f7dd31ab76fb5b1415afe9f49caf613581c04ed04e0e8591ea704a",
       "skillPath": "skills/tanstack-query/SKILL.md",
       "source": "deckardger/tanstack-agent-skills",
       "sourceType": "github"
@@ -142,26 +162,29 @@
       "sourceType": "github"
     },
     "unslop": {
-      "computedHash": "",
+      "commit": "7b01aa91a3f0074dadc00d6d4b3d098ab12dcbfd",
+      "computedHash": "b18de44e5c6f82ec0d31d47a0845ef84b900cff8a23517bdab1dec629a937a5e",
       "skillPath": "skills/unslop/SKILL.md",
       "source": "heydamir/unslop",
       "sourceType": "github"
     },
     "vercel-composition-patterns": {
-      "computedHash": "",
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "computedHash": "b65525acaa709f7565aefd21d5def822cb4169cb1e78cd0e4fef630f084ff088",
       "skillPath": "skills/composition-patterns/SKILL.md",
       "source": "vercel-labs/agent-skills",
       "sourceType": "github"
     },
     "vite": {
-      "computedHash": "0817ddc0c50988b36d34c258f62e74b89d8117a02b61978a0ddc5782155b01e0",
+      "commit": "33347c73b1227a4e15ee653fc4d617ac2e820b86",
+      "computedHash": "db9eea82d8bf6ce0f60a4a1d94a626c718df7d97160b5f1d5b150647e0c401b3",
       "skillPath": "skills/vite/SKILL.md",
       "source": "antfu/skills",
       "sourceType": "github"
     },
     "zustand-5": {
-      "computedHash": "",
-      "ref": "67aa9410127c7228fed304f3333b271808ba0c8d",
+      "commit": "ca143bbf3a6f01f0298d15d56c83663df9fee176",
+      "computedHash": "bbd079f0ebaaad7bca38e10f5481ac1cf01409f062127087102eea9699a9a4f6",
       "skillPath": "skills/zustand-5/SKILL.md",
       "source": "prowler-cloud/prowler",
       "sourceType": "github"
