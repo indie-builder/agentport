@@ -68,7 +68,7 @@
 
 | 规则 / 错误类别 | 层级 | 唯一执行入口 |
 |---|---|---|
-| 8 包单向 DAG、零文件/模块/子域循环 | 架构 + CI | `scripts/check-project-contract.mjs`（`bun run lint:contract`） |
+| 10 包单向 DAG、零文件/模块/子域循环 | 架构 + CI | `scripts/check-project-contract.mjs`（`bun run lint:contract`） |
 | Bun 原生 API 优先（`bun-native-apis`，禁 `node:child_process`/`node:http`/`node:https`/`createHash`）、`core` 禁读 `process.env`（`core-no-process-env`）、`core` 仅 `safe-fs`/`outputs`/`attachments` 调 `node:fs`（`core-fs-boundary`）、浏览器安全含传递导入（`core-browser-node`）、`sandbox` 禁 `Bun.serve`（`sandbox-no-bun-serve`）且 SDK 仅在 `runner.ts`（`sandbox-sdk-only-in-runner`） | 架构 + Lint + CI | `scripts/contract/rules-boundaries.ts`（`bun run lint:contract`） |
 | API 内部单向分层、禁散落 `process.env` / 裸 `bodyLimit`、`Bun.serve` `idleTimeout: 0`、契约路径禁 `/api` 前缀、禁 `safeParse`、禁直接抛 `ORPCError`/`ZodError`、禁直写 Drizzle DML / `sql`、不引 SDK/不消费队列（`api-no-sdk-or-worker-queue`）、禁 `X-Idempotency-Key`（`api-no-x-idempotency-key`）、队列名取自 `@agentport/shared`（`queue-name-from-shared`）、日志走 `@agentport/core/logger` | 架构 + Lint + CI | `scripts/contract/rules-api.ts`（`bun run lint:contract`） |
 | Worker 禁散落 `process.env`（`worker-no-process-env`）、单组合根、仅 `model-proxy` 调 `Bun.serve`（`worker-bun-serve-only-model-proxy`）、禁 `setInterval`/手写 single-flight、日志走 `@agentport/core/logger` | 架构 + Lint + CI | `scripts/contract/rules-worker.ts`（`bun run lint:contract`） |

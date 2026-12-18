@@ -22,8 +22,8 @@
 
 ### D-88 ⏳ 工具审批可配置策略与可读审计（Stage 4 可选项）
 
-- **现状**：Stage 2（`audit_log.detail` 含 `{toolId, toolName, from, to}` 及 v2 canonicalJson 哈希链/导出）、Stage 3a-2（generated MCP 策略表 + 发起者上下文 + `PreToolUse` / 服务端双重门禁，`deny > ask > allow`）及 Stage 3a 残留 ①–⑥ 已全部落地（参见 [`hooks.ts`](../packages/sandbox/src/hooks.ts)、[`generated.ts`](../packages/api/src/modules/servers/generated.ts)、[`openui.ts`](../packages/api/src/modules/chat/openui.ts)、[`approval-policy.ts`](../packages/api/src/modules/runs/approval-policy.ts)、[`governance.ts`](../packages/db/src/schema/governance.ts)、[`ops.ts`](../packages/db/src/repo/ops.ts)）。
-- **待确认**：是否将审计明细写入与配置变更同事务（失败即回滚），以及 Stage 4 是否扩展 `.claude/settings.json` 静态 `permissions` 投影。
+- **现状**：Stage 2（`audit_log.detail` 含 `{toolId, toolName, from, to}` 及 v2 canonicalJson 哈希链/导出）、Stage 3a-2（generated MCP 策略表 + 发起者上下文 + `PreToolUse` / 服务端双重门禁，`deny > ask > allow`）及 Stage 3a 残留 ①–⑥ 已全部落地；同事务审计 `writeAuditInTx` 已覆盖安全策略/审批与工具审批策略变更（`security.policies.*`、`approvals.decide`、`security.tool_policy.*`）、连接器工具关键变更（`tools.batchSetEnabled`/`update`/`delete`）及知识库变更（见 D-92）（参见 [`hooks.ts`](../packages/sandbox/src/hooks.ts)、[`generated.ts`](../packages/api/src/modules/servers/generated.ts)、[`openui.ts`](../packages/api/src/modules/chat/openui.ts)、[`approval-policy.ts`](../packages/api/src/modules/runs/approval-policy.ts)、[`security/router.ts`](../packages/api/src/modules/security/router.ts)、[`servers/router.ts`](../packages/api/src/modules/servers/router.ts)、[`governance.ts`](../packages/db/src/schema/governance.ts)、[`ops.ts`](../packages/db/src/repo/ops.ts)）。
+- **待确认**：其余配置类变更（如 `servers`、`tools.create`/`importOpenApi`、`security.violations.update` 及 `agents`/`skills`/`workflows`/`governance` 等仍走 `auditedMutation` / `domainAudit` 非事务 `writeAudit` 的路由）是否统一收敛为同事务审计，以及 Stage 4 是否扩展 `.claude/settings.json` 静态 `permissions` 投影。
 
 ---
 

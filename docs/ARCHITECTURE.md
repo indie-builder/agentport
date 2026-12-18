@@ -4,7 +4,7 @@
 
 ## 1. 分层
 
-10 包严格单向 DAG（边界与无环约束由 `scripts/contract/rules-boundaries.ts` 强检，各包细节见对应 `packages/*/AGENTS.md`），进程间仅通过 PostgreSQL、Redis、HTTP 通信：
+10 包严格单向 DAG（边界与无环约束由 `scripts/contract/rules-boundaries.ts` 强检，各包细节见对应 `packages/*/AGENTS.md`），分离部署时进程间仅通过 PostgreSQL、Redis、HTTP 通信（同进程统一模式见 §2）：
 
 | 包 | 职责 |
 |---|---|
@@ -39,7 +39,8 @@
 
 ## 2. 运行时拓扑与命名运行环境
 
-- **镜像**：根 `Dockerfile` 的 `runtime` target 供 `api`（默认）与 `worker`（覆盖 `command`）共用；`sandbox` target 产出沙盒基座镜像。
+- **镜像**：根 `Dockerfile` 提供 `runtime-api`（含前端静态产物，默认运行 `packages/api/dist/index.js`）与 `runtime-worker`（含 `docker-cli` / `docker-cli-buildx`，默认运行 `packages/worker/dist/index.js`）两个服务 target，以及 `sandbox` 沙盒基座镜像 target。
+- **单进程统一模式（可选）**：`scripts/unified-server.ts`（`bun run start:unified`）按 `AGENTPORT_ROLE=all|api|worker`（默认 `all`）启动；`all` 模式下 `api` 与 `worker` 同进程运行、共享单个 DB 连接池（`DB_POOL_MAX`，默认 10），并以 `@agentport/core` 的进程内 Zero-Hop `localBus` 承载会话预热与用户实时事件广播。
 - **Redis 四大用途**：BullMQ 队列与运行事件流（队列常量与流保留契约见 `packages/shared/src/run-stream.ts`）、取消通知、IP 限流。队列连接用官方 `createBunRedisClient`，业务 Redis 用 Bun `RedisClient`。
 - **会话容器复用**：每会话至多一个常驻 supervisor 容器，空闲 `SANDBOX_IDLE_TIMEOUT_MS`（默认 5m）或达 `SANDBOX_MAX_ACTIVE`（默认 6）时回收；仅正常完成或取消且确认停稳（`settled`）时保留。
 - **命名运行环境**：`runtime_environments` + 不可变 `runtime_environment_versions`（`packages/db/src/schema/platform.ts`）。`runtime-environment-builds` 队列并发 1、无自动重试，构建上下文仅含冻结 Dockerfile，校验拒绝 `VOLUME` 并实测 runner/supervisor/probe/native-plugins/SDK CLI/Bash/uid 1000/只读根；发布与回退只移动 `online_version_id` 指针，已发布专家固定版本 ID。

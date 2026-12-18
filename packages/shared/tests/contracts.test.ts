@@ -1,0 +1,332 @@
+/// <reference types="bun" />
+import { describe, expect, test } from 'bun:test';
+
+import {
+  accountUpdateSchema,
+  agentMemberInputSchema,
+  agentPermissionAllows,
+  agentScopeAllows,
+  businessIdSchema,
+  DEFAULT_ROLES,
+  grantDependencies,
+  isValidBusinessId,
+  type PermissionGrant,
+  roleMatrixInputSchema,
+  updatePersonalProfileInputSchema,
+  validateGrants,
+} from '../src/access.js';
+import { type EntityIdKind, ID_PREFIXES, isTypeId, typeIdSchema } from '../src/id.js';
+import {
+  approvalWakeKey,
+  DEFAULT_JOB_RETENTION,
+  isActiveJobState,
+  isRedisStreamId,
+  RUN_PERSISTED_MAX_EVENTS,
+  RUN_STREAM_MAXLEN,
+  RUN_TRANSIENT_MAX_EVENTS,
+  runCancelKey,
+  runEnqueueOptions,
+  runEventsConnectionName,
+  runStreamKey,
+  runWakeKey,
+  userEventsChannel,
+  webhookLiveConnectionName,
+  webhookLiveStreamKey,
+} from '../src/run-stream.js';
+import * as Z from '../src/z.js';
+
+const VALID_SUFFIX = '01hzy9k3m2p4q5r6s7t8v9wxyz';
+
+describe('run-stream contracts', () => {
+  test('isActiveJobState classifies active vs terminal BullMQ states', () => {
+    for (const state of ['waiting', 'active', 'delayed', 'prioritized', 'waiting-children']) {
+      expect(isActiveJobState(state)).toBe(true);
+    }
+    for (const state of ['completed', 'failed', 'unknown', '']) {
+      expect(isActiveJobState(state)).toBe(false);
+    }
+  });
+
+  test('isRedisStreamId validates <ms>-<seq> cursor tokens strictly', () => {
+    expect(isRedisStreamId('0-0')).toBe(true);
+    expect(isRedisStreamId('1734567890123-42')).toBe(true);
+    for (const bad of ['', '0', '123-', '-123', '1-2-3', 'abc-0', '1-0 ', ' 1-0']) {
+      expect(isRedisStreamId(bad)).toBe(false);
+    }
+  });
+
+  test('stream maxlen, key builders, and enqueue options preserve contract invariants', () => {
+    expect(RUN_STREAM_MAXLEN).toBe(RUN_TRANSIENT_MAX_EVENTS + RUN_PERSISTED_MAX_EVENTS);
+
+    const keys = new Set([
+      runStreamKey('run_1'),
+      runEventsConnectionName('run_1'),
+      runCancelKey('run_1'),
+      runWakeKey('run_1'),
+      approvalWakeKey('apr_1'),
+      webhookLiveStreamKey('biz_1'),
+      webhookLiveConnectionName('biz_1'),
+      userEventsChannel('biz_1'),
+    ]);
+    expect(keys.size).toBe(8);
+    expect(runStreamKey('run_1')).toContain('run_1');
+    expect(userEventsChannel('biz_1')).toContain('biz_1');
+
+    expect(runEnqueueOptions('job_123')).toEqual({
+      jobId: 'job_123',
+      attempts: 2,
+      backoff: { type: 'exponential', delay: 5_000 },
+      ...DEFAULT_JOB_RETENTION,
+    });
+  });
+});
+
+describe('TypeID prefix and format validation', () => {
+  test('every entity maps to a unique lowercase prefix', () => {
+    const entries = Object.entries(ID_PREFIXES) as [EntityIdKind, string][];
+    const prefixes = entries.map(([, prefix]) => prefix);
+    expect(entries.length).toBeGreaterThan(0);
+    for (const prefix of prefixes) expect(prefix).toMatch(/^[a-z]+$/);
+    expect(new Set(prefixes).size).toBe(prefixes.length);
+  });
+
+  test('isTypeId and typeIdSchema accept Crockford base32 lowercase IDs and reject malformed variants', () => {
+    const agentId = `${ID_PREFIXES.agent}_${VALID_SUFFIX}`;
+    const msgId = `${ID_PREFIXES.message}_${VALID_SUFFIX}`;
+    const schema = typeIdSchema('agent');
+
+    expect(isTypeId('agent', agentId)).toBe(true);
+    expect(schema.safeParse(agentId).success).toBe(true);
+
+    // Wrong entity prefix
+    expect(isTypeId('agent', msgId)).toBe(false);
+    expect(schema.safeParse(msgId).success).toBe(false);
+
+    // Excluded Crockford chars (i, l, o, u), uppercase, wrong length, missing separator
+    const invalidSuffixes = [
+      '01hzy9k3m2p4q5r6s7t8v9wxyi',
+      '01hzy9k3m2p4q5r6s7t8v9wxyl',
+      '01hzy9k3m2p4q5r6s7t8v9wxyo',
+      '01hzy9k3m2p4q5r6s7t8v9wxyu',
+      '01HZY9K3M2P4Q5R6S7T8V9WXYZ',
+      VALID_SUFFIX.slice(0, 25),
+      `${VALID_SUFFIX}0`,
+    ];
+    for (const suffix of invalidSuffixes) {
+      const candidate = `${ID_PREFIXES.agent}_${suffix}`;
+      expect(isTypeId('agent', candidate)).toBe(false);
+      expect(schema.safeParse(candidate).success).toBe(false);
+    }
+    expect(isTypeId('agent', `${ID_PREFIXES.agent}${VALID_SUFFIX}`)).toBe(false);
+
+    const failed = schema.safeParse('bad');
+    expect(failed.success).toBe(false);
+    if (!failed.success) {
+      expect(failed.error.issues[0]?.message).toContain(`${ID_PREFIXES.agent}_`);
+    }
+  });
+});
+
+describe('z.ts schema DSL and boundary helpers', () => {
+  test('T and TS enforce defaults, trimming, coercion bounds, strictness, and unknown tokens', () => {
+    const schema = Z.T('name:tne:10,flag:b0,enabled:b1,tags:sa0,meta:r0,page:ci:1..50=10,mode:e=fast:fast|safe');
+    expect(schema.parse({ name: '  alice  ' })).toEqual({
+      name: 'alice',
+      flag: false,
+      enabled: true,
+      tags: [],
+      meta: {},
+      page: 10,
+      mode: 'fast',
+    });
+
+    expect(schema.parse({ name: 'ok', page: '25', extraField: 'ignored' })).toMatchObject({ page: 25 });
+    expect(schema.safeParse({ name: '   ' }).success).toBe(false);
+    expect(schema.safeParse({ name: 'a'.repeat(11) }).success).toBe(false);
+    expect(schema.safeParse({ name: 'ok', page: 0 }).success).toBe(false);
+    expect(schema.safeParse({ name: 'ok', page: 51 }).success).toBe(false);
+
+    const strictSchema = Z.TS('kind:l:ping,code:ln:200,ok:lb:true');
+    expect(strictSchema.safeParse({ kind: 'ping', code: 200, ok: true }).success).toBe(true);
+    expect(strictSchema.safeParse({ kind: 'ping', code: 200, ok: true, extra: 1 }).success).toBe(false);
+
+    expect(() => Z.T('bad:unknownToken')).toThrow();
+  });
+
+  test('patchOf makes fields optional and unwraps defaults so omitted keys stay undefined', () => {
+    const createSchema = Z.T('title:tne,limit:ci:1..100=20,active:b1');
+    const patchSchema = Z.patchOf(createSchema);
+    expect(patchSchema.parse({})).toEqual({});
+    expect(patchSchema.parse({ title: '  updated  ' })).toEqual({ title: 'updated' });
+    expect(patchSchema.safeParse({ limit: 0 }).success).toBe(false);
+  });
+
+  test('cursorQuerySchema, parseUrl, hasEmbeddedCredentials, utf8Bytes, and ERROR_META enforce boundaries', () => {
+    const querySchema = Z.cursorQuerySchema({ max: 25, default: 10 });
+    expect(querySchema.parse({})).toEqual({ limit: 10 });
+    expect(querySchema.parse({ limit: '25', cursor: 'abc' })).toEqual({ limit: 25, cursor: 'abc' });
+    expect(querySchema.safeParse({ limit: 26 }).success).toBe(false);
+    expect(querySchema.safeParse({ limit: 0 }).success).toBe(false);
+    expect(querySchema.safeParse({ cursor: '' }).success).toBe(false);
+
+    const credUrl = Z.parseUrl('https://user:pass@example.com/hook');
+    const userOnlyUrl = Z.parseUrl('https://token@example.com/hook');
+    const cleanUrl = Z.parseUrl('https://example.com/hook');
+    expect(credUrl).not.toBeNull();
+    expect(userOnlyUrl).not.toBeNull();
+    expect(cleanUrl).not.toBeNull();
+    if (credUrl && userOnlyUrl && cleanUrl) {
+      expect(Z.hasEmbeddedCredentials(credUrl)).toBe(true);
+      expect(Z.hasEmbeddedCredentials(userOnlyUrl)).toBe(true);
+      expect(Z.hasEmbeddedCredentials(cleanUrl)).toBe(false);
+    }
+    expect(Z.parseUrl('not a url')).toBeNull();
+
+    expect(Z.utf8Bytes('abc')).toBe(3);
+    expect(Z.utf8Bytes('é')).toBe(2);
+    expect(Z.utf8Bytes('中文')).toBe(6);
+    expect(Z.utf8Bytes('🚀')).toBe(4);
+
+    for (const code of Z.errorCodeSchema.options) {
+      const meta = Z.ERROR_META[code];
+      expect(meta.status).toBeGreaterThanOrEqual(400);
+      expect(meta.status).toBeLessThan(600);
+      expect(typeof meta.retryable).toBe('boolean');
+      expect(meta.hint.length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('access contracts & scope invariants', () => {
+  test('businessIdSchema enforces 1..160 Unicode code points without whitespace or control chars', () => {
+    expect(isValidBusinessId('u_01')).toBe(true);
+    expect(isValidBusinessId('🚀'.repeat(160))).toBe(true);
+    expect(isValidBusinessId('🚀'.repeat(161))).toBe(false);
+    expect(isValidBusinessId('')).toBe(false);
+    expect(isValidBusinessId('user 1')).toBe(false);
+    expect(isValidBusinessId('user\u00A01')).toBe(false);
+    expect(isValidBusinessId('user\x001')).toBe(false);
+    expect(businessIdSchema.safeParse('valid-id').success).toBe(true);
+    expect(businessIdSchema.safeParse('bad id').success).toBe(false);
+  });
+
+  test('agentScopeAllows and agentPermissionAllows handle existence, default agents, inactive agents, and scopes', () => {
+    const missing = { exists: false, isDefault: true, ownerBusinessId: 'u1', canUse: true, canMaintain: true };
+    expect(agentScopeAllows('platform', missing, 'u1')).toBe(false);
+    expect(
+      agentPermissionAllows([{ permissionId: 'agents.read', scope: 'platform' }], 'agents.read', missing, 'u1'),
+    ).toBe(false);
+
+    const defaultAgent = {
+      exists: true,
+      isDefault: true,
+      ownerBusinessId: 'other',
+      canUse: false,
+      canMaintain: false,
+    };
+    expect(agentPermissionAllows([], 'agents.read', defaultAgent, 'u1')).toBe(true);
+    expect(agentPermissionAllows([], 'agents.use', defaultAgent, 'u1')).toBe(true);
+    expect(agentPermissionAllows([], 'agents.config.read', defaultAgent, 'u1')).toBe(false);
+
+    const inactiveOwned = {
+      exists: true,
+      isDefault: false,
+      ownerBusinessId: 'u1',
+      canUse: true,
+      canMaintain: true,
+      organizationVisible: true,
+      inactive: true,
+    };
+    expect(agentScopeAllows('authorized_agents', inactiveOwned, 'u1')).toBe(false);
+    expect(agentScopeAllows('maintained_agents', inactiveOwned, 'u1')).toBe(true);
+    expect(
+      agentPermissionAllows([{ permissionId: 'agents.use', scope: 'platform' }], 'agents.use', inactiveOwned, 'u1'),
+    ).toBe(false);
+    expect(
+      agentPermissionAllows(
+        [{ permissionId: 'agents.read', scope: 'maintained_agents' }],
+        'agents.read',
+        inactiveOwned,
+        'u1',
+      ),
+    ).toBe(true);
+
+    const orgVisible = {
+      exists: true,
+      isDefault: false,
+      ownerBusinessId: null,
+      canUse: false,
+      canMaintain: false,
+      organizationVisible: true,
+    };
+    expect(agentScopeAllows('authorized_agents', orgVisible, 'u1')).toBe(true);
+    expect(agentScopeAllows('owned_agents', orgVisible, 'u1')).toBe(false);
+  });
+
+  test('validateGrants enforces scope support, uniqueness, read dependencies, and scope coverage', () => {
+    for (const role of DEFAULT_ROLES) {
+      expect(validateGrants(role.grants)).toBeNull();
+    }
+
+    // Unsupported scope
+    expect(validateGrants([{ permissionId: 'governance.read', scope: 'own_data' }])).not.toBeNull();
+
+    // Duplicate (permissionId, scope)
+    expect(
+      validateGrants([
+        { permissionId: 'overview.read', scope: 'own_data' },
+        { permissionId: 'overview.read', scope: 'own_data' },
+      ]),
+    ).not.toBeNull();
+
+    // Missing read dependency
+    expect(validateGrants([{ permissionId: 'agents.config.update', scope: 'owned_agents' }])).not.toBeNull();
+    expect(grantDependencies('agents.export').length).toBeGreaterThan(1);
+    expect(
+      validateGrants([
+        { permissionId: 'agents.export', scope: 'owned_agents' },
+        { permissionId: 'agents.config.read', scope: 'owned_agents' },
+      ]),
+    ).not.toBeNull();
+
+    // Insufficient dependency scope coverage vs sufficient broader scope
+    const narrowerDep: PermissionGrant[] = [
+      { permissionId: 'agents.config.read', scope: 'owned_agents' },
+      { permissionId: 'agents.config.update', scope: 'maintained_agents' },
+    ];
+    expect(validateGrants(narrowerDep)).not.toBeNull();
+
+    const broaderDep: PermissionGrant[] = [
+      { permissionId: 'agents.config.read', scope: 'maintained_agents' },
+      { permissionId: 'agents.config.update', scope: 'owned_agents' },
+    ];
+    expect(validateGrants(broaderDep)).toBeNull();
+  });
+
+  test('roleMatrixInputSchema and member/account update schemas enforce cross-field invariants', () => {
+    const baseRole = {
+      id: 'role_1',
+      name: 'Auditor',
+      grants: [{ permissionId: 'audit.read' as const, scope: 'platform' as const }],
+    };
+    expect(roleMatrixInputSchema.safeParse({ expectedRevision: 1, roles: [baseRole] }).success).toBe(true);
+    expect(
+      roleMatrixInputSchema.safeParse({
+        expectedRevision: 1,
+        roles: [baseRole, { ...baseRole, name: 'Auditor 2' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      roleMatrixInputSchema.safeParse({
+        expectedRevision: 1,
+        roles: [baseRole, { ...baseRole, id: 'role_2' }],
+      }).success,
+    ).toBe(false);
+
+    expect(accountUpdateSchema.safeParse({}).success).toBe(false);
+    expect(accountUpdateSchema.safeParse({ name: 'Alice' }).success).toBe(true);
+    expect(agentMemberInputSchema.safeParse({ canUse: false, canMaintain: false }).success).toBe(false);
+    expect(agentMemberInputSchema.safeParse({ canUse: true, canMaintain: false }).success).toBe(true);
+    expect(updatePersonalProfileInputSchema.safeParse({ name: '   ' }).success).toBe(false);
+  });
+});
