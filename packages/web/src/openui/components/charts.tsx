@@ -92,7 +92,7 @@ function useChartMedia(count: number, kind: 'line' | 'fill') {
   }, [count, kind, uid]);
 }
 
-type SeriesEntry = { key: string; label: string; sortKey: string; values: (number | null)[] };
+type SeriesEntry = { key: string; label: string; sortKey: string; category: string; values: (number | null)[] };
 type ChartRow = { category: string; [key: string]: string | number | null };
 type XYProps = {
   labels: string[];
@@ -101,6 +101,7 @@ type XYProps = {
   xLabel?: string;
   yLabel?: string;
   height?: number;
+  stackGroups?: Record<string, string>;
 };
 type SliceProps = {
   labels: string[];
@@ -139,6 +140,7 @@ function normalizeXY(rawLabels: unknown, rawSeries: unknown): { labels: string[]
       key,
       label,
       sortKey,
+      category: item.category,
       values: item.values,
     })),
   };
@@ -345,8 +347,17 @@ const xy = (kind: 'bar' | 'hbar' | 'line' | 'area' | 'radar'): AnyRenderer =>
       strokeWidth: 2,
       isAnimationActive: false as const,
     });
-    const barRadius = (i: number): [number, number, number, number] | 0 =>
-      stacked && i !== series.length - 1 ? 0 : isH ? [0, 4, 4, 0] : [4, 4, 0, 0];
+    const stackIds = series.map((s) => {
+      if (stacked) return 'stack';
+      if (kind !== 'bar' || !props.stackGroups || !Object.hasOwn(props.stackGroups, s.category)) return undefined;
+      const g = props.stackGroups[s.category];
+      return typeof g === 'string' ? `g:${g}` : undefined;
+    });
+    const barRadius = (i: number): [number, number, number, number] | 0 => {
+      const sid = stackIds[i];
+      if (sid !== undefined && stackIds.slice(i + 1).includes(sid)) return 0;
+      return isH ? [0, 4, 4, 0] : [4, 4, 0, 0];
+    };
     return (
       <ChartFrame
         empty={empty}
@@ -370,7 +381,7 @@ const xy = (kind: 'bar' | 'hbar' | 'line' | 'area' | 'radar'): AnyRenderer =>
                 fill={media.fill(i)}
                 maxBarSize={24}
                 radius={barRadius(i)}
-                {...(stacked ? { stackId: 'stack' } : {})}
+                {...(stackIds[i] !== undefined ? { stackId: stackIds[i] } : {})}
                 isAnimationActive={false}
               />
             ))}
