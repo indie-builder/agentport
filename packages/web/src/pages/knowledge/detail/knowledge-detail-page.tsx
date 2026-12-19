@@ -9,11 +9,9 @@ import {
   Download,
   EllipsisVertical,
   FileText,
-  FlaskConical,
   Image,
   Info,
   Loader2,
-  Search,
   Settings,
   Trash2,
   Users,
@@ -26,7 +24,7 @@ import { type KnowledgeCaps, toastMut } from '../../../components/knowledge/know
 import { FaqTab } from '../../../components/knowledge/knowledge-faq.js';
 import { KnowledgeMembersDialog } from '../../../components/knowledge/knowledge-members-dialog.js';
 import { ImagesTab } from '../../../components/knowledge/knowledge-overview.js';
-import { KnowledgeEvaluations, SearchTab } from '../../../components/knowledge/knowledge-search.js';
+import { SearchTab } from '../../../components/knowledge/knowledge-search.js';
 import {
   DuplicateBaseDialog,
   KnowledgeSettingsDialog,
@@ -72,11 +70,6 @@ type Overlay =
 const DOC_SUBVIEWS = [
   { value: 'documents', label: '文档', icon: FileText },
   { value: 'images', label: '图片', icon: Image },
-] as const;
-
-const SEARCH_SUBVIEWS = [
-  { value: 'search', label: '检索测试', icon: Search },
-  { value: 'evaluations', label: '离线评估', icon: FlaskConical },
 ] as const;
 
 export function KnowledgeDetailPage() {
@@ -369,14 +362,6 @@ export function KnowledgeDetailPage() {
                   }
                 />
               )}
-              {activeTab === 'search' && (
-                <SegmentedToggle
-                  label="切换检索与评估视图"
-                  value={search.panel === 'evaluations' ? 'evaluations' : 'search'}
-                  options={SEARCH_SUBVIEWS}
-                  onChange={(v) => void go({ panel: v, q: undefined }, true)}
-                />
-              )}
             </div>
           )}
         </PageTopbar>
@@ -427,20 +412,16 @@ export function KnowledgeDetailPage() {
                 <WikiTab baseId={baseId} caps={caps} pageId={search.page} onSelect={(page) => go({ page })} />
               </TabsContent>
               <TabsContent value="search">
-                {search.panel === 'evaluations' ? (
-                  <KnowledgeEvaluations baseId={baseId} canExecute={caps.execute} />
-                ) : (
-                  <SearchTab
-                    baseId={baseId}
-                    base={b}
-                    canExecute={caps.execute}
-                    canUpdate={caps.update}
-                    state={search}
-                    onChange={(p, r) => go(p, r)}
-                    onOpenDocument={openDoc}
-                    onOpenEvaluations={() => void go({ panel: 'evaluations', q: undefined }, true)}
-                  />
-                )}
+                <SearchTab
+                  baseId={baseId}
+                  base={b}
+                  canExecute={caps.execute}
+                  canUpdate={caps.update}
+                  state={search}
+                  onChange={(p, r) => go(p, r)}
+                  onOpenDocument={openDoc}
+                  onOpenEvaluations={() => void go({ panel: 'evaluations', q: undefined }, true)}
+                />
               </TabsContent>
             </>
           ) : null}
