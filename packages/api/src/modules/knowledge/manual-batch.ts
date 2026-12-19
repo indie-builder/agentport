@@ -199,7 +199,24 @@ export const baseManualBatchHandlers = {
   }),
   search: H.bases.search.handler(async ({ input: { params, query }, context: c }) => {
     await M.authBase(c, params.id, 'knowledge.execute');
-    return searchKnowledge(c.db, params.id, query, { secretKey: c.config.APP_SECRET_KEY });
+    const sp = new URL(c.request.url).searchParams;
+    const fromHttp = sp.has('q');
+    const searchInput = fromHttp
+      ? {
+          q: query.q,
+          folders: query.folders,
+          tags: query.tags,
+          diagnostics: query.diagnostics,
+          ...(sp.has('kinds') && { kinds: query.kinds }),
+          ...(sp.has('limit') && { limit: query.limit }),
+          ...(sp.has('rerank') && { rerank: query.rerank }),
+          ...(sp.has('minVectorScore') && { minVectorScore: query.minVectorScore }),
+          ...(sp.has('onlyRecommended') && { onlyRecommended: query.onlyRecommended }),
+          ...(sp.has('faqPriority') && { faqPriority: query.faqPriority }),
+          ...(sp.has('faqDirectAnswerThreshold') && { faqDirectAnswerThreshold: query.faqDirectAnswerThreshold }),
+        }
+      : query;
+    return searchKnowledge(c.db, params.id, searchInput, { secretKey: c.config.APP_SECRET_KEY });
   }),
   rebuild: H.bases.rebuild.handler(async ({ input: { params, body: b }, context: c }) => {
     const base = await M.authBase(c, params.id, 'knowledge.execute');

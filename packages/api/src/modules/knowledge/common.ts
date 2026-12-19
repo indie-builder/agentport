@@ -6,6 +6,7 @@ import * as C from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
 import { type Database, repo, schema, type Transaction } from '@agentport/db';
 import {
+  KNOWLEDGE_EMBEDDING_DIMENSIONS,
   knowledgeEnqueueOptions,
   type KnowledgeJobPayload,
   type PermissionId,
@@ -300,4 +301,39 @@ export async function requireBase(db: Database, id: string, inactiveMsg?: string
   const base = (await K.getBase(db, id)) ?? notFound('知识库');
   if (inactiveMsg && base.status !== 'active') conf(inactiveMsg);
   return base;
+}
+
+export async function reembedChunksBestEffort(
+  c: Ctx,
+  base: Pick<BaseRow, 'id' | 'embeddingProfileId'>,
+  items: ReadonlyArray<{ id: string; text: string }>,
+): Promise<boolean> {
+  if (!items.length) return true;
+  const prof = await K.getModelProfileWithSecret(c.db, base.embeddingProfileId);
+  if (!prof || prof.kind !== 'embedding' || !prof.enabled) {
+    c.log.warn({ baseId: base.id, profileId: base.embeddingProfileId }, 'skip chunk re-embedding: profile unavailable');
+    return false;
+  }
+  const apiKey = prof.secretsEncrypted
+    ? (await C.decryptSecrets(prof.secretsEncrypted, c.config.APP_SECRET_KEY)).apiKey
+    : undefined;
+  const nonEmpty = items.filter((it) => it.text.trim().length > 0);
+  const emptyIds = items.filter((it) => it.text.trim().length === 0).map((it) => it.id);
+  try {
+    const updates: Array<{ id: string; embedding: number[] | null }> = emptyIds.map((id) => ({ id, embedding: null }));
+    if (nonEmpty.length) {
+      const vecs = await C.embedTexts(
+        { ...prof, dimensions: KNOWLEDGE_EMBEDDING_DIMENSIONS, ...(apiKey && { apiKey }) },
+        nonEmpty.map((it) => it.text),
+        undefined,
+        'search_document',
+      );
+      for (const [i, it] of nonEmpty.entries()) updates.push({ id: it.id, embedding: vecs[i] ?? null });
+    }
+    if (updates.length) await K.patchChunkEmbeddings(c.db, updates);
+    return true;
+  } catch (err) {
+    c.log.warn({ err, baseId: base.id, chunkIds: items.map((it) => it.id) }, 'chunk re-embedding failed');
+    return false;
+  }
 }

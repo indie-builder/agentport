@@ -14,7 +14,7 @@ import {
 } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { createSdkMcpServer, query, type SDKUserMessage, tool } from '@anthropic-ai/claude-agent-sdk';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { type BackgroundProviderConfig, resolveBackgroundProviderEnv } from '../background-provider.js';
@@ -42,6 +42,8 @@ type SdkDeps = {
     ANTHROPIC_BASE_URL: string | undefined;
     provider?: BackgroundProviderConfig | undefined;
   };
+  decrypt?: ((payload: string) => Record<string, string> | Promise<Record<string, string>>) | undefined;
+  logger?: { warn: (o: Record<string, unknown>, m: string) => void } | undefined;
   signal: AbortSignal;
 };
 
@@ -50,6 +52,17 @@ const IMG_CANCEL = '图片描述已取消';
 const IMG_SCHEMA = z.object({ text: z.string() });
 const SUMMARY_SCHEMA = z.object({ summary: z.string() });
 const TAGS_SCHEMA = z.object({ tags: z.array(z.string()) });
+const QUESTIONS_SCHEMA = z.object({
+  items: z.array(z.object({ chunkId: z.string(), questions: z.array(z.string()) })),
+});
+const PROFILE_SCHEMA = z.object({
+  gist: z.string(),
+  topics: z.array(z.string()),
+  sampleQuestions: z.array(z.string()),
+});
+const QUESTION_BATCH_CHUNKS = 8;
+const QUESTION_BATCH_MAX_CHARS = 10_000;
+const QUESTION_CHUNK_EXCERPT_CHARS = 1_500;
 
 function hasJpegEoi(data: Uint8Array): boolean {
   let end = data.length;
@@ -305,7 +318,8 @@ export async function runKnowledgeSummary(job: JobRow, deps: SdkDeps): Promise<v
   try {
     if (!(await kr.isDocumentReadable(db, doc.id))) throw new Error(S.DOCUMENT_UNREADABLE_MESSAGE);
     if (doc.currentVersionId !== vid) throw new Error('文档版本已变化，请重新生成');
-    const model = config.KNOWLEDGE_SUMMARY_MODEL;
+    const base = await kr.getBase(db, p.baseId);
+    const model = base?.settings.summaryModel ?? config.KNOWLEDGE_SUMMARY_MODEL;
     if (!model) throw new Error('摘要模型未配置(KNOWLEDGE_SUMMARY_MODEL)');
     const content = await kr.readVersionText(db, vid, 12_000);
     if (!content) throw new Error(S.DOCUMENT_NO_CONTENT_MESSAGE);
@@ -330,7 +344,8 @@ export async function runKnowledgeTagging(job: JobRow, deps: SdkDeps): Promise<v
   const vid = p.versionId ?? (doc.currentVersionId as string);
   if (p.versionId !== undefined && doc.currentVersionId !== p.versionId) throw new Error('文档版本已变化，标签未更新');
   if (!(await kr.isDocumentReadable(db, doc.id))) throw new Error(S.DOCUMENT_UNREADABLE_MESSAGE);
-  const model = config.KNOWLEDGE_SUMMARY_MODEL;
+  const base = await kr.getBase(db, p.baseId);
+  const model = base?.settings.summaryModel ?? config.KNOWLEDGE_SUMMARY_MODEL;
   if (!model) throw new Error('标签模型未配置(KNOWLEDGE_SUMMARY_MODEL)');
 
   const content =
@@ -345,6 +360,171 @@ export async function runKnowledgeTagging(job: JobRow, deps: SdkDeps): Promise<v
   if ((await kr.getDocument(db, doc.id))?.currentVersionId !== vid) throw new Error('文档版本已变化，标签未更新');
   const ids = (await kr.upsertTags(db, doc.baseId, names)).map((r) => r.id);
   await kr.replaceAutoTags(db, doc.id, ids);
+}
+
+export async function runKnowledgeQuestionGeneration(job: JobRow, deps: SdkDeps): Promise<void> {
+  const { db, config, signal } = deps;
+  const p = parseJob(job, signal, 'question_generate', '只有 question_generate 任务可以生成分块问题');
+  const doc = await loadDoc(db, p.baseId, p.documentId, '文档已停用，不能生成问题', '文档还没有可用版本，不能生成问题');
+  const base = await kr.getBase(db, p.baseId);
+  if (!base) throw new Error(core.KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
+  const vid = p.versionId ?? (doc.currentVersionId as string);
+  if (p.versionId !== undefined && doc.currentVersionId !== p.versionId) throw new Error('文档版本已变化，问题未更新');
+  if (!(await kr.isDocumentReadable(db, doc.id))) throw new Error(S.DOCUMENT_UNREADABLE_MESSAGE);
+  const model = base.settings.summaryModel ?? config.KNOWLEDGE_SUMMARY_MODEL;
+  if (!model) throw new Error('问题生成模型未配置(KNOWLEDGE_SUMMARY_MODEL)');
+
+  const rows = await db
+    .select({ id: tChunks.id, content: tChunks.content })
+    .from(tChunks)
+    .where(
+      and(
+        eq(tChunks.versionId, vid),
+        eq(tChunks.enabled, true),
+        eq(tChunks.indexRole, 'leaf'),
+        eq(tChunks.kind, 'text'),
+      ),
+    )
+    .orderBy(asc(tChunks.ordinal), asc(tChunks.id));
+  const chunks = rows.filter((c) => c.content.trim().length > 0);
+  if (!chunks.length) return;
+
+  const questionCount = base.settings.questionCount ?? 3;
+  const batches: Array<typeof chunks> = [];
+  let cur: typeof chunks = [];
+  let curChars = 0;
+  for (const ch of chunks) {
+    const len = Math.min(ch.content.length, QUESTION_CHUNK_EXCERPT_CHARS);
+    if (cur.length && (cur.length >= QUESTION_BATCH_CHUNKS || curChars + len > QUESTION_BATCH_MAX_CHARS)) {
+      batches.push(cur);
+      [cur, curChars] = [[], 0];
+    }
+    cur.push(ch);
+    curChars += len;
+  }
+  if (cur.length) batches.push(cur);
+
+  const generated = new Map<string, string[]>();
+  for (const batch of batches) {
+    if (signal.aborted) throw new KnowledgeCancelled();
+    const validIds = new Set(batch.map((c) => c.id));
+    const blocks = batch
+      .map((c) => `[chunkId: ${c.id}]\n${c.content.slice(0, QUESTION_CHUNK_EXCERPT_CHARS)}`)
+      .join('\n\n---\n\n');
+    const prompt = [
+      `你是知识库检索增强助手。请为文档《${doc.title}》的每个分块生成最多 ${questionCount} 个用户可能会提问的简洁中文问题。`,
+      '问题必须严格基于对应分块内容，不编造事实；输出 JSON 的 items 数组，每项包含 chunkId 与 questions 字符串数组。',
+      '',
+      blocks,
+    ].join('\n');
+    const res = await askJson(deps, 'pace-knowledge-questions-', model, QUESTIONS_SCHEMA, 0.25, prompt);
+    for (const item of res.items) {
+      if (!validIds.has(item.chunkId)) continue;
+      const qs = [...new Set(item.questions.map((q) => q.trim().slice(0, 500)).filter(Boolean))].slice(
+        0,
+        questionCount,
+      );
+      if (qs.length) generated.set(item.chunkId, qs);
+    }
+  }
+  if (!generated.size) return;
+  if ((await kr.getDocument(db, doc.id))?.currentVersionId !== vid) throw new Error('文档版本已变化，问题未更新');
+
+  const updated: Array<{ id: string; text: string }> = [];
+  const now = new Date();
+  for (const ch of chunks) {
+    const qs = generated.get(ch.id);
+    if (!qs) continue;
+    const indexText = core.composeChunkIndexText(ch.content, qs);
+    await db
+      .update(tChunks)
+      .set({ generatedQuestions: qs, searchText: core.segmentForSearch(indexText), updatedAt: now })
+      .where(eq(tChunks.id, ch.id));
+    updated.push({ id: ch.id, text: indexText });
+  }
+
+  const prof = await kr.getModelProfileWithSecret(db, base.embeddingProfileId);
+  if (!prof || prof.kind !== 'embedding' || !prof.enabled) return;
+  const decrypt = deps.decrypt;
+  if (prof.secretsEncrypted && !decrypt) return;
+  const apiKey = prof.secretsEncrypted && decrypt ? (await decrypt(prof.secretsEncrypted)).apiKey : undefined;
+  const embProfile = { ...prof, dimensions: S.KNOWLEDGE_EMBEDDING_DIMENSIONS, ...(apiKey && { apiKey }) };
+  try {
+    for (let off = 0; off < updated.length; off += 32) {
+      if (signal.aborted) throw new KnowledgeCancelled();
+      const slice = updated.slice(off, off + 32);
+      const vecs = await core.embedTexts(
+        embProfile,
+        slice.map((u) => u.text),
+        signal,
+        'search_document',
+      );
+      await kr.patchChunkEmbeddings(
+        db,
+        slice.map((u, i) => ({ id: u.id, embedding: vecs[i] ?? null })),
+      );
+    }
+  } catch (err) {
+    if (signal.aborted || err instanceof KnowledgeCancelled) throw new KnowledgeCancelled();
+    deps.logger?.warn({ err, baseId: base.id, documentId: doc.id }, 'question generation re-embed failed');
+  }
+}
+
+export async function runKnowledgeBaseProfile(job: JobRow, deps: SdkDeps): Promise<void> {
+  const { db, config, signal } = deps;
+  const p = parseJob(job, signal, 'profile_generate', '只有 profile_generate 任务可以生成知识库画像');
+  const base = await kr.getBase(db, p.baseId);
+  if (!base) throw new Error(core.KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
+  const model = base.settings.summaryModel ?? config.KNOWLEDGE_SUMMARY_MODEL;
+  if (!model) throw new Error('画像生成模型未配置(KNOWLEDGE_SUMMARY_MODEL)');
+
+  const docs = await db
+    .select()
+    .from(tDocs)
+    .where(
+      and(
+        eq(tDocs.baseId, base.id),
+        sql`${tDocs.contentKind} <> 'wiki'`,
+        kr.readableDocumentSql('knowledge_documents'),
+      ),
+    )
+    .orderBy(desc(tDocs.updatedAt), desc(tDocs.id))
+    .limit(25);
+  const tagsByDoc = await kr.getDocumentTagNames(
+    db,
+    docs.map((d) => d.id),
+  );
+  const samples: string[] = [];
+  let snippetCount = 0;
+  for (const d of docs) {
+    const tags = tagsByDoc.get(d.id) ?? [];
+    let body = d.summary && d.summaryVersionId === d.currentVersionId ? d.summary : '';
+    if (!body && d.currentVersionId && snippetCount < 10) {
+      snippetCount += 1;
+      body = await kr.readVersionText(db, d.currentVersionId, 400);
+    }
+    const tagStr = tags.length ? ` [标签: ${tags.join('、')}]` : '';
+    samples.push(`- 《${d.title}》${tagStr}${body ? `\n  ${body.replace(/\s+/g, ' ').slice(0, 400)}` : ''}`);
+  }
+
+  const prompt = [
+    `请为知识库《${base.name}》生成结构化画像 JSON（字段：gist、topics、sampleQuestions）。`,
+    '要求：gist 用 2-4 句中文概括知识库定位与覆盖内容；topics 列出 3-10 个核心主题词；sampleQuestions 列出 3-6 个适合用户向该知识库提问的典型问题。',
+    ...(base.description.trim() ? [`知识库简介：${base.description.trim()}`] : []),
+    samples.length
+      ? `代表文档采样：\n${samples.join('\n')}`
+      : '当前知识库尚无已就绪文档，请结合名称与简介给出简明画像。',
+  ].join('\n\n');
+  const raw = await askJson(deps, 'pace-knowledge-profile-', model, PROFILE_SCHEMA, 0.2, prompt);
+  const profile = S.knowledgeBaseProfileSchema.parse({
+    gist: raw.gist.trim().slice(0, 2000),
+    topics: [...new Set(raw.topics.map((t) => t.trim().slice(0, 100)).filter(Boolean))].slice(0, 20),
+    sampleQuestions: [...new Set(raw.sampleQuestions.map((q) => q.trim().slice(0, 300)).filter(Boolean))].slice(0, 20),
+    updatedAt: new Date().toISOString(),
+    origin: 'auto',
+  });
+  const latest = (await kr.getBase(db, base.id)) ?? base;
+  await kr.updateBase(db, base.id, { settings: { ...latest.settings, profile } });
 }
 
 const okTool = (v: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(v) }] });
@@ -576,9 +756,16 @@ export async function triggerPostIngestSdkJobs(
   }
 
   const vid = published.currentVersionId;
-  if (!deps.summaryModel || !vid) return;
-  for (const kind of ['summary', 'tag_generate'] as const) {
-    if ((kind === 'summary' ? base.settings.autoSummary : base.settings.autoTag) !== true) continue;
+  const effectiveModel = base.settings.summaryModel ?? deps.summaryModel;
+  if (!effectiveModel || !vid) return;
+  for (const kind of ['summary', 'tag_generate', 'question_generate'] as const) {
+    const enabled =
+      kind === 'summary'
+        ? base.settings.autoSummary
+        : kind === 'tag_generate'
+          ? base.settings.autoTag
+          : base.settings.autoQuestions;
+    if (enabled !== true) continue;
     const pend = await pending(and(eq(tJobs.documentId, published.id), eq(tJobs.type, kind), active));
     if (pend.some((p) => p.type === kind && p.versionId === vid)) continue;
     const payload = { type: kind, baseId: base.id, documentId: published.id, versionId: vid } as const;
@@ -598,7 +785,7 @@ export async function triggerPostIngestSdkJobs(
         if (cur?.summaryStatus === 'pending' && cur.summaryVersionId === vid)
           await setSummary(db, published.id, vid, 'none').catch(() => undefined);
       }
-      warnEnq(err, [job.id], kind === 'summary' ? 'summary' : 'tag');
+      warnEnq(err, [job.id], kind === 'summary' ? 'summary' : kind === 'tag_generate' ? 'tag' : 'question');
     }
   }
 }

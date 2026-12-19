@@ -1,4 +1,10 @@
-import { DOCUMENT_VERSION_STALE_MESSAGE, fail, KNOWLEDGE_DOCUMENT_NOT_FOUND_MESSAGE } from '@agentport/core';
+import {
+  composeChunkIndexText,
+  DOCUMENT_VERSION_STALE_MESSAGE,
+  fail,
+  KNOWLEDGE_DOCUMENT_NOT_FOUND_MESSAGE,
+  segmentForSearch,
+} from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import { KNOWLEDGE_EMBEDDING_DIMENSIONS } from '@agentport/shared';
 import { and, asc, eq, getTableColumns, type SQL, sql } from 'drizzle-orm';
@@ -412,12 +418,23 @@ export const editDocumentChunks = (
     return { document, chunk };
   });
 
-export const updateChunkQuestions = (db: DbHandle, chunkId: string, questions: string[]) =>
-  chunks.update(db, chunkId, { generatedQuestions: questions, updatedAt: new Date() });
+export const updateChunkQuestions = (
+  db: DbHandle,
+  chunkId: string,
+  questions: string[],
+  opts?: { searchText?: string | undefined; audit?: AuditEntry | undefined },
+) =>
+  KB.auditedRow(db, opts?.audit, (h) =>
+    chunks.update(h, chunkId, {
+      generatedQuestions: questions,
+      ...(opts?.searchText !== undefined && { searchText: opts.searchText }),
+      updatedAt: new Date(),
+    }),
+  );
 
 export const updateImageChunkEvidence = (
   db: Database,
-  i: { baseId: string; assetKey: string; documentId?: string; ocrText?: string; caption?: string },
+  i: { baseId: string; assetKey: string; documentId?: string; ocrText?: string; caption?: string; audit?: AuditEntry },
 ) =>
   db.transaction(async (tx) => {
     const existing = await tx
@@ -453,7 +470,7 @@ export const updateImageChunkEvidence = (
             .update(kc)
             .set({
               content: text,
-              searchText: text,
+              searchText: segmentForSearch(composeChunkIndexText(text, c.generatedQuestions)),
               editedByUser: true,
               embedding: null,
               tokenCount: Math.ceil(text.length / 2),
@@ -480,7 +497,7 @@ export const updateImageChunkEvidence = (
           kind: 'image',
           heading: template.heading,
           content: text,
-          searchText: text,
+          searchText: segmentForSearch(text),
           embedding: null,
           enabled: true,
           isCurrentVersion: true,
@@ -496,5 +513,10 @@ export const updateImageChunkEvidence = (
         updatedChunkIds.push(newChunkId);
       }
     }
+    await KB.auditInTx(tx, i.audit, template.documentId, {
+      baseId: i.baseId,
+      assetKey: i.assetKey,
+      updatedChunkIds,
+    });
     return { updatedChunkIds, documentId: template.documentId, versionId: template.versionId };
   });

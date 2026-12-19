@@ -1,9 +1,9 @@
 import { randomInt } from 'node:crypto';
 
 import * as C from '@agentport/core';
-import { type Database, repo } from '@agentport/db';
+import { type Database, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
-import { type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, type SQL, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import type { RequestContext as Ctx } from '../../http/context.js';
@@ -12,11 +12,67 @@ import { normalizeFaqQuestion } from './faq-io.js';
 
 export const QUOTE_LIMIT = 1200;
 const ALL_KINDS = ['document', 'faq', 'wiki'] as const;
+const DEFAULT_RRF_K = 60;
+const MULTI_BASE_MAX_BASES = 20;
+const MULTI_BASE_CONCURRENCY = 6;
 const K = repo.knowledge;
 
-type SearchQuery = Pick<S.KnowledgeSearchQuery, 'q' | 'folders' | 'tags' | 'limit' | 'rerank'> &
-  Partial<Omit<S.KnowledgeSearchQuery, 'kinds'>> & { kinds?: readonly (typeof ALL_KINDS)[number][] };
-type Scope = { baseId: string; query: SearchQuery; imgOn: boolean; profileId: string };
+export type SearchQueryInput = {
+  q: string;
+  kinds?: readonly (typeof ALL_KINDS)[number][] | undefined;
+  folders?: string[] | undefined;
+  tags?: string[] | undefined;
+  limit?: number | undefined;
+  rerank?: boolean | undefined;
+  rrfK?: number | undefined;
+  minVectorScore?: number | undefined;
+  diagnostics?: boolean | undefined;
+  onlyRecommended?: boolean | undefined;
+  faqPriority?: boolean | undefined;
+  faqDirectAnswerThreshold?: number | undefined;
+  imageVectorMinScore?: number | undefined;
+};
+
+export type ResolvedSearchQuery = {
+  q: string;
+  kinds: readonly (typeof ALL_KINDS)[number][];
+  folders: string[];
+  tags: string[];
+  limit: number;
+  rerank: boolean;
+  rrfK: number;
+  minVectorScore: number;
+  diagnostics: boolean;
+  onlyRecommended: boolean;
+  faqPriority: boolean;
+  faqDirectAnswerThreshold: number;
+  imageVectorMinScore: number;
+};
+
+export function resolveRetrievalQuery(
+  query: SearchQueryInput,
+  settings: Pick<S.KnowledgeBaseSettings, 'retrievalDefaults' | 'imageProcessing'>,
+): ResolvedSearchQuery {
+  const d = settings.retrievalDefaults;
+  return {
+    q: query.q,
+    kinds: query.kinds ?? d?.kinds ?? ALL_KINDS,
+    folders: query.folders ?? [],
+    tags: query.tags ?? [],
+    limit: query.limit ?? d?.topK ?? 10,
+    rerank: query.rerank ?? d?.rerank ?? true,
+    rrfK: query.rrfK ?? d?.rrfK ?? DEFAULT_RRF_K,
+    minVectorScore: query.minVectorScore ?? d?.minVectorScore ?? 0.3,
+    diagnostics: query.diagnostics ?? false,
+    onlyRecommended: query.onlyRecommended ?? d?.onlyRecommended ?? false,
+    faqPriority: query.faqPriority ?? d?.faqPriority ?? false,
+    faqDirectAnswerThreshold: query.faqDirectAnswerThreshold ?? d?.faqDirectAnswerThreshold ?? 0.9,
+    imageVectorMinScore:
+      query.imageVectorMinScore ?? d?.imageVectorMinScore ?? settings.imageProcessing?.imageVectorMinScore ?? 0.3,
+  };
+}
+
+type Scope = { baseId: string; query: ResolvedSearchQuery; imgOn: boolean; profileId: string };
 
 const [str, num] = [z.string(), z.number()];
 const [strN, numN] = [str.nullable(), num.nullable()];
@@ -47,7 +103,7 @@ const pgArr = (vs: readonly (string | number | null)[], type: 'text' | 'int') =>
     sql`, `,
   )}]::${sql.raw(type)}[]`;
 
-function folderTagSql(alias: string, q: SearchQuery): SQL {
+function folderTagSql(alias: string, q: ResolvedSearchQuery): SQL {
   const a = sql.raw(alias);
   const f = q.folders.length ? sql`and ${a}.folder_id = any(${pgArr(q.folders, 'text')})` : sql``;
   const t = q.tags.length
@@ -130,7 +186,7 @@ async function countPendingWikiPages(db: Database, baseId: string): Promise<numb
 export async function searchKnowledge(
   db: Database,
   baseId: string,
-  query: SearchQuery,
+  rawQuery: SearchQueryInput,
   opts: { secretKey: string; signal?: AbortSignal },
   pre?: SearchPreloaded,
 ): Promise<S.KnowledgeSearchResult> {
@@ -138,6 +194,7 @@ export async function searchKnowledge(
   const base = pre?.base ?? (await K.getBase(db, baseId)) ?? C.fail('NOT_FOUND', C.KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
   if (base.status !== 'active') C.fail('CONFLICT', C.KNOWLEDGE_BASE_DISABLED_MESSAGE);
 
+  const query = resolveRetrievalQuery(rawQuery, base.settings);
   const imgP = base.settings.imageProcessing;
   const scope: Scope = { baseId, query, imgOn: imgP?.enabled === true, profileId: base.embeddingProfileId };
   const [warnings, seg] = [[] as S.KnowledgeSearchWarning[], pre?.seg ?? C.segmentForSearch(query.q)];
@@ -181,15 +238,9 @@ export async function searchKnowledge(
             supportsImageInput: prof.imageInputEnabled,
           });
         [vector, imageVector] = await Promise.all([
-          vecRows(
-            db,
-            scope,
-            vec,
-            query.minVectorScore ?? 0.3,
-            sql`coalesce(c.metadata ->> 'imageRole', '') <> 'vector'`,
-          ),
+          vecRows(db, scope, vec, query.minVectorScore, sql`coalesce(c.metadata ->> 'imageRole', '') <> 'vector'`),
           imgVecOn
-            ? vecRows(db, scope, vec, imgP.imageVectorMinScore, sql`c.metadata ->> 'imageRole' = 'vector'`).catch(
+            ? vecRows(db, scope, vec, query.imageVectorMinScore, sql`c.metadata ->> 'imageRole' = 'vector'`).catch(
                 () => [] as Row[],
               )
             : Promise.resolve([] as Row[]),
@@ -206,7 +257,7 @@ export async function searchKnowledge(
   [keyword, vector, imageVector].forEach((rows, pIdx) =>
     rows.forEach((row, idx) => {
       const cur = merged.get(row.chunk_id) ?? { row, rrf: 0, keyword: null, vector: null };
-      cur.rrf += 1 / (61 + idx);
+      cur.rrf += 1 / (query.rrfK + 1 + idx);
       if (pIdx === 0) cur.keyword = Number(row.rank);
       else cur.vector = Math.max(cur.vector ?? Number.NEGATIVE_INFINITY, Number(row.rank));
       merged.set(row.chunk_id, cur);
@@ -557,4 +608,127 @@ export async function evaluateBase(
     mrr: mean(results.map((r) => r.reciprocalRank)),
     chunkRecallAtK: chunkVals.length ? mean(chunkVals) : null,
   };
+}
+
+export function aggregateMultiBaseResults(
+  perBase: ReadonlyArray<{ base: Pick<BaseRow, 'id' | 'name' | 'settings'>; result: S.KnowledgeSearchResult }>,
+  topK: number,
+): S.MultiBaseSearchResult {
+  const warningsByCode = new Map<S.KnowledgeSearchWarning['code'], S.KnowledgeSearchWarning>();
+  let degraded = false;
+  const ranked: Array<{ hit: S.MultiBaseSearchHit; rawScore: number }> = [];
+
+  for (const { base, result } of perBase) {
+    if (result.degraded) degraded = true;
+    for (const w of result.warnings) if (!warningsByCode.has(w.code)) warningsByCode.set(w.code, w);
+    const rrfK = base.settings.retrievalDefaults?.rrfK ?? DEFAULT_RRF_K;
+    const needsSigmoid = result.hits.some((h) => h.scoreKind === 'rerank' && (h.score < 0 || h.score > 1));
+    for (const h of result.hits) {
+      const score =
+        h.scoreKind === 'rerank'
+          ? needsSigmoid
+            ? 1 / (1 + Math.exp(-h.score))
+            : h.score
+          : Math.min(1, (h.scores.rrf * (rrfK + 1)) / 2);
+      ranked.push({
+        rawScore: h.score,
+        hit: {
+          baseId: base.id,
+          baseName: base.name,
+          documentId: h.documentId,
+          documentTitle: h.title,
+          chunkId: h.chunkId,
+          content: h.quote,
+          score,
+          locator: h.locator,
+          kind: h.target.kind,
+        },
+      });
+    }
+  }
+
+  ranked.sort(
+    (a, b) =>
+      b.hit.score - a.hit.score ||
+      b.rawScore - a.rawScore ||
+      a.hit.baseId.localeCompare(b.hit.baseId) ||
+      a.hit.chunkId.localeCompare(b.hit.chunkId),
+  );
+  const seen = new Set<string>();
+  const hits: S.MultiBaseSearchHit[] = [];
+  for (const { hit } of ranked) {
+    if (seen.has(hit.chunkId)) continue;
+    seen.add(hit.chunkId);
+    hits.push(hit);
+    if (hits.length >= topK) break;
+  }
+  return { degraded, hits, warnings: [...warningsByCode.values()] };
+}
+
+export async function searchMultiBase(
+  db: Database,
+  input: S.MultiBaseSearchInput,
+  opts: {
+    secretKey: string;
+    access?: S.ResourceAccessFilter | undefined;
+    bases?: readonly BaseRow[] | undefined;
+    signal?: AbortSignal | undefined;
+  },
+): Promise<S.MultiBaseSearchResult> {
+  let targets: BaseRow[];
+  if (opts.bases) {
+    targets = opts.bases.filter((b) => b.status === 'active');
+  } else {
+    const B = schema.knowledgeBases;
+    const scope = opts.access ? repo.access.resourceScopeWhere(opts.access, B.id, B.ownerBusinessId) : undefined;
+    if (input.baseIds?.length) {
+      const uniqueIds = [...new Set(input.baseIds)];
+      const rows = await db
+        .select()
+        .from(B)
+        .where(and(inArray(B.id, uniqueIds), scope));
+      if (rows.length !== uniqueIds.length) C.fail('NOT_FOUND', C.KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      targets = uniqueIds.flatMap((id) => {
+        const b = byId.get(id);
+        return b && b.status === 'active' ? [b] : [];
+      });
+    } else {
+      targets = await db
+        .select()
+        .from(B)
+        .where(and(eq(B.status, 'active'), scope))
+        .orderBy(desc(B.updatedAt), desc(B.id))
+        .limit(MULTI_BASE_MAX_BASES);
+    }
+  }
+  if (!targets.length) return { degraded: false, hits: [], warnings: [] };
+
+  const seg = C.segmentForSearch(input.query);
+  const limitRun = C.createConcurrencyLimit(MULTI_BASE_CONCURRENCY);
+  const perBase = await Promise.all(
+    targets.map((base) =>
+      limitRun(async () => ({
+        base,
+        result: await searchKnowledge(
+          db,
+          base.id,
+          {
+            q: input.query,
+            folders: [],
+            tags: [],
+            limit: input.topK,
+            rerank: input.rerank,
+            minVectorScore: input.minVectorScore,
+            kinds: input.kinds,
+            onlyRecommended: input.onlyRecommended,
+            diagnostics: false,
+          },
+          { secretKey: opts.secretKey, ...(opts.signal && { signal: opts.signal }) },
+          { base, seg },
+        ),
+      })),
+    ),
+  );
+  return aggregateMultiBaseResults(perBase, input.topK);
 }

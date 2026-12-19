@@ -10,6 +10,7 @@ import { probeIma, readIma } from './source-ima.js';
 import { probeNextcloud, readNextcloud } from './source-nextcloud.js';
 import { probeNotion, readNotion } from './source-notion.js';
 import { probeSeafile, readSeafile } from './source-seafile.js';
+import { probeWecomDrive, readWecomDrive } from './source-wecom-drive.js';
 import { probeYuque, readYuque } from './source-yuque.js';
 
 const td = K.createTurndown(['script', 'style', 'noscript', 'iframe', 'form']);
@@ -316,6 +317,7 @@ const HANDLERS: Record<K.SourceType, Handler> = {
   ima: { read: readIma, probe: probeIma },
   seafile: { read: readSeafile, probe: probeSeafile },
   nextcloud: { read: readNextcloud, probe: probeNextcloud },
+  wecom_drive: { read: readWecomDrive, probe: probeWecomDrive },
 };
 
 type RangeIn = { id?: string; kind: string; externalId: string; ref: string | null; paths: string[] };
@@ -373,6 +375,12 @@ function toSourceConfig(
   if (type === 'ima') return mk('ima', 'https://ima.qq.com', { clientId: cfg.clientId, knowledgeBaseId: eid });
   if (type === 'seafile') return mk('seafile', base, { repoId: eid, paths });
   if (type === 'nextcloud') return mk('nextcloud', base, { username: cfg.username, path: eid });
+  if (type === 'wecom_drive')
+    return mk('wecom_drive', base || 'https://qyapi.weixin.qq.com', {
+      corpId: cfg.corpId,
+      rangeKind: kind,
+      resourceId: eid,
+    });
   throw new Error(`不支持的来源类型 ${type}`);
 }
 

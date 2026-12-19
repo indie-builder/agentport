@@ -15,7 +15,13 @@ import { LONG_JOB_LOCK_OPTIONS, openQueue, startRedisWorker } from '../queue-wor
 import { getSharedPublisher, subscribeSharedChannel } from '../redis-pubsub.js';
 import { KnowledgeCancelled, netOpts } from './connector-kit.js';
 import { describeKnowledgeError, isRetryableKnowledgeError, type KnowledgeDeps } from './ingestion.js';
-import { runKnowledgeSummary, runKnowledgeTagging, runWikiGenerate } from './sdk-jobs.js';
+import {
+  runKnowledgeBaseProfile,
+  runKnowledgeQuestionGeneration,
+  runKnowledgeSummary,
+  runKnowledgeTagging,
+  runWikiGenerate,
+} from './sdk-jobs.js';
 import { runKnowledgeJob } from './sync-jobs.js';
 
 interface KnowledgeWorkerConfig {
@@ -38,6 +44,8 @@ const sdkHandlers = {
   wiki_generate: runWikiGenerate,
   summary: runKnowledgeSummary,
   tag_generate: runKnowledgeTagging,
+  question_generate: runKnowledgeQuestionGeneration,
+  profile_generate: runKnowledgeBaseProfile,
 } as const;
 const LONG_JOB_TYPES = new Set(['reindex', 'sync']);
 
@@ -187,7 +195,9 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
           if (closing || (await scanner().exists(cancelKey)) || ac.signal.aborted) throw new KnowledgeCancelled();
           const sdk = row.type in sdkHandlers ? sdkHandlers[row.type as keyof typeof sdkHandlers] : undefined;
           const result = sdk
-            ? await sdk(row, { db, config: sdkCfg, signal: ac.signal }).then(() => undefined)
+            ? await sdk(row, { db, config: sdkCfg, decrypt: config.decrypt, logger, signal: ac.signal }).then(
+                () => undefined,
+              )
             : await runKnowledgeJob(deps, row, ac.signal);
           if ((await scanner().exists(cancelKey)) || ac.signal.aborted) throw new KnowledgeCancelled();
           terminal = await finish(row.id, { status: 'succeeded', ...result });

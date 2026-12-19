@@ -56,7 +56,7 @@ async function reembedMissing(deps: ing.KnowledgeDeps, doc: ing.DocRow, signal: 
   if (textLike.length) {
     const vecs = await ing.embedAll(
       client,
-      textLike.map((c) => c.content),
+      textLike.map((c) => core.composeChunkIndexText(c.content, c.generatedQuestions)),
       signal,
     );
     ing.checkAborted(signal);

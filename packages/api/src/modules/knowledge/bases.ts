@@ -23,6 +23,8 @@ const toProfile = <T extends { secretsEncrypted: string | null }>({ secretsEncry
 });
 const toJob = (r: JobRow | JobListRow) => ({
   ...r,
+  baseId: r.baseId ?? null,
+  baseName: 'baseName' in r ? r.baseName : null,
   documentTitle: 'documentTitle' in r ? r.documentTitle : null,
   sourceName: 'sourceName' in r ? r.sourceName : null,
 });
@@ -233,6 +235,30 @@ export const baseHandlers = {
     const audit = M.auditEntry(c, 'knowledge.tag.created', undefined, { baseId: base.id });
     return (await K.findTagByName(c.db, base.id, body.name)) ?? K.upsertTag(c.db, base.id, body.name, audit);
   }),
+  generateProfile: H.bases.generateProfile.handler(async ({ input: { params }, context: c }) => {
+    const base = await M.authBase(c, params.baseId, 'knowledge.execute');
+    if (base.status !== 'active') M.conf(C.KNOWLEDGE_BASE_DISABLED_MESSAGE);
+    const job = await c.db.transaction(async (tx) => {
+      const created = await M.createJob(tx, { type: 'profile_generate', baseId: base.id }, base.id, null);
+      await M.writeAuditTx(tx, c, 'knowledge.base.profile_generate_requested', base.id, { jobId: created.id });
+      return created;
+    });
+    await M.enqueueAfterCommit(c.log, job);
+    return { jobId: job.id };
+  }),
+  updateProfile: H.bases.updateProfile.handler(async ({ input: { params, body }, context: c }) => {
+    const cur = await M.authBase(c, params.baseId, 'knowledge.update');
+    const profile = S.knowledgeBaseProfileSchema.parse({
+      gist: body.gist.trim(),
+      topics: [...new Set(body.topics.map((t) => t.trim()).filter(Boolean))].slice(0, 20),
+      sampleQuestions: [...new Set(body.sampleQuestions.map((q) => q.trim()).filter(Boolean))].slice(0, 20),
+      updatedAt: new Date().toISOString(),
+      origin: 'manual',
+    });
+    const settings = { ...cur.settings, profile };
+    const audit = M.auditEntry(c, 'knowledge.base.profile_updated', cur.id, { origin: 'manual' });
+    return (await K.updateBase(c.db, cur.id, { settings }, audit)) ?? M.notFound('知识库');
+  }),
 };
 
 export const folderHandlers = {
@@ -269,19 +295,19 @@ export const tagHandlers = {
 
 export const jobHandlers = {
   list: H.jobs.list.handler(async ({ input: { query }, context: c }) => {
-    const { baseId, documentId, status, ids, ...rest } = query;
+    const { baseId, documentId, status, kind, ids, ...rest } = query;
     if (baseId !== undefined) await M.authBase(c, baseId);
     const access =
       baseId === undefined ? await resourceAccessFilter(c, 'knowledge.read', 'knowledge_base', 'read') : undefined;
     return mapPage(
-      await K.listJobs(c.db, { ...pageOptions(rest), ...M.defined({ baseId, documentId, status, ids, access }) }),
+      await K.listJobs(c.db, { ...pageOptions(rest), ...M.defined({ baseId, documentId, status, kind, ids, access }) }),
       toJob,
     );
   }),
   get: H.jobs.get.handler(async ({ input: { params }, context: c }) => toJob(await M.authJob(c, params.jobId))),
   retry: H.jobs.retry.handler(async ({ input: { params }, context: c }) => {
     const row = await M.authJob(c, params.jobId, 'knowledge.execute');
-    if (row.type === 'summary' || row.type === 'tag_generate') {
+    if (row.type === 'summary' || row.type === 'tag_generate' || row.type === 'question_generate') {
       await requirePermission(c, 'knowledge.content.manage');
       if (row.documentId === null) M.conf('任务缺少目标文档，无法重试');
       await M.authDoc(c, row.documentId, 'knowledge.content.manage');
@@ -470,7 +496,6 @@ export const modelProfileHandlers = {
   ),
   test: H.modelProfiles.test.handler(async ({ input: { params }, context: c }) => {
     const row = (await K.getModelProfileWithSecret(c.db, params.profileId)) ?? M.notFound('模型 profile');
-    if (row.kind === 'asr') M.conf('ASR 请通过显式音频上传验证');
     await assertUrl(c, row.endpointUrl);
     const apiKey = row.secretsEncrypted
       ? (await C.decryptSecrets(row.secretsEncrypted, c.config.APP_SECRET_KEY)).apiKey
@@ -480,6 +505,11 @@ export const modelProfileHandlers = {
         const emb = { ...row, dimensions: S.KNOWLEDGE_EMBEDDING_DIMENSIONS, ...(apiKey && { apiKey }) };
         await C.embedTexts(emb, ['ping'], undefined, 'search_query');
         if (row.imageInputEnabled) await C.embedImages(emb, [{ mimeType: 'image/png', dataBase64: TINY_PNG }]);
+      } else if (row.kind === 'asr') {
+        await C.transcribeAudio(
+          { endpointUrl: row.endpointUrl, model: row.model, ...(apiKey && { apiKey }) },
+          { data: C.buildSilentWav(), filename: 'ping.wav', mimeType: 'audio/wav' },
+        );
       } else
         await C.rerankDocuments({ endpointUrl: row.endpointUrl, model: row.model, ...(apiKey && { apiKey }) }, 'ping', [
           'pong',

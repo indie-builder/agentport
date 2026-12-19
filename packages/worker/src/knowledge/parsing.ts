@@ -20,6 +20,7 @@ export interface ChunkDraft {
   indexRole?: 'leaf' | 'parent';
   locator?: KnowledgeLocator | null;
   metadata?: Record<string, unknown>;
+  generatedQuestions?: string[];
   searchText?: string;
   embedding?: number[] | null;
 }

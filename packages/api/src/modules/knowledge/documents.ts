@@ -3,7 +3,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import * as C from '@agentport/core';
 import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 
 import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
 import { isPgCode } from '../../http/errors.js';
@@ -271,6 +271,36 @@ export const baseDocHandlers = {
       await K.listImageAssets(c.db, params.id, { ...pageOptions(query), ...M.defined({ q: query.q }) }),
     );
   }),
+  updateImageEvidence: H.bases.updateImageEvidence.handler(async ({ input: { params, body }, context: c }) => {
+    const base = await M.authBase(c, params.baseId, 'knowledge.content.manage');
+    if (body.documentId !== undefined) {
+      const doc = await K.getDocument(c.db, body.documentId);
+      if (!doc || doc.baseId !== base.id) M.notFound('文档');
+    }
+    const updated = await K.updateImageChunkEvidence(c.db, {
+      baseId: base.id,
+      assetKey: params.assetKey,
+      ...M.defined({ documentId: body.documentId, ocrText: body.ocrText, caption: body.caption }),
+      audit: M.auditEntry(c, 'knowledge.image_evidence.updated', undefined, {
+        baseId: base.id,
+        assetKey: params.assetKey,
+      }),
+    });
+    if (!updated) M.notFound('图片');
+    const kc = schema.knowledgeChunks;
+    const rows = updated.updatedChunkIds.length
+      ? await c.db
+          .select({ id: kc.id, content: kc.content, generatedQuestions: kc.generatedQuestions })
+          .from(kc)
+          .where(inArray(kc.id, updated.updatedChunkIds))
+      : [];
+    const indexItems = rows.map((r) => ({
+      id: r.id,
+      text: C.composeChunkIndexText(r.content, r.generatedQuestions),
+    }));
+    await M.reembedChunksBestEffort(c, base, indexItems);
+    return updated;
+  }),
   upload: H.bases.upload.handler(async ({ input: { params, body: b }, context: c }) => {
     const base = await M.authBase(c, params.id, 'knowledge.content.manage');
     M.assertBodyBytes(b.dataBase64, KNOWLEDGE_UPLOAD_BODY_LIMIT);
@@ -365,6 +395,96 @@ export const documentHandlers = {
     });
     await M.enqueueAfterCommit(c.log, job);
     return { jobId: job.id };
+  }),
+  updateSummary: H.documents.updateSummary.handler(async ({ input: { params, body }, context: c }) => {
+    const doc = await M.authDoc(c, params.documentId, 'knowledge.content.manage');
+    const versionId = doc.currentVersionId ?? M.conf(S.SUMMARY_DOCUMENT_NO_VERSION_MESSAGE);
+    const trimmed = body.summary.trim();
+    const updated = await c.db.transaction(async (tx) => {
+      const row = await K.setDocumentSummary(
+        tx,
+        doc.id,
+        trimmed
+          ? {
+              summary: trimmed,
+              summaryStatus: 'ready',
+              summaryVersionId: versionId,
+              summaryGeneratedAt: new Date(),
+              summaryError: null,
+            }
+          : {
+              summary: null,
+              summaryStatus: 'none',
+              summaryVersionId: versionId,
+              summaryGeneratedAt: null,
+              summaryError: null,
+            },
+        versionId,
+      );
+      if (!row) M.conf('文档版本已变化，请刷新后重试');
+      await M.writeAuditTx(tx, c, 'knowledge.document.summary_updated', doc.id, {
+        baseId: doc.baseId,
+        versionId,
+        cleared: !trimmed,
+      });
+      return row;
+    });
+    return M.documentWithTags(c.db, updated);
+  }),
+  moveToBase: H.documents.moveToBase.handler(async ({ input: { body }, context: c }) => {
+    const [sourceBase, targetBase] = await Promise.all([
+      M.authBase(c, body.sourceBaseId, 'knowledge.content.manage'),
+      M.authBase(c, body.targetBaseId, 'knowledge.content.manage'),
+    ]);
+    if (targetBase.status !== 'active') M.conf('目标知识库已禁用，无法移入文档');
+    if (body.targetFolderId) await M.assertFolderInBase(c.db, targetBase.id, body.targetFolderId);
+    const existing = await K.getDocumentsByIds(c.db, body.documentIds);
+    const movable = body.documentIds.flatMap((id) => {
+      const d = existing.get(id);
+      return d && d.baseId === sourceBase.id ? [d] : [];
+    });
+    if (movable.some((d) => d.contentKind === 'wiki')) M.conf('Wiki 索引文档不能跨知识库移动');
+    if (movable.length) await repo.governance.assertKnowledgeDocumentQuota(c.db, targetBase.id, movable.length);
+    const verIds = movable.map((d) => d.currentVersionId).filter((v): v is string => v !== null);
+    const vers = verIds.length ? await K.getVersionsByIds(c.db, verIds) : new Map();
+    const needsReindex =
+      sourceBase.embeddingProfileId !== targetBase.embeddingProfileId ||
+      verIds.some((vid) => vers.get(vid)?.embeddingProfileId !== targetBase.embeddingProfileId);
+
+    const { movedDocumentIds } = await K.moveDocumentsToBase(c.db, {
+      sourceBaseId: sourceBase.id,
+      targetBaseId: targetBase.id,
+      documentIds: body.documentIds,
+      targetFolderId: body.targetFolderId ?? null,
+      audit: M.auditEntry(c, 'knowledge.documents.moved_to_base', targetBase.id, {
+        sourceBaseId: sourceBase.id,
+        targetBaseId: targetBase.id,
+        documentIds: body.documentIds,
+      }),
+    });
+    let reindexJobId: string | null = null;
+    if (movedDocumentIds.length && needsReindex) {
+      reindexJobId = (
+        await M.enqueue(
+          c,
+          {
+            type: 'reindex',
+            baseId: targetBase.id,
+            documentIds: movedDocumentIds,
+            chunksOnly: false,
+            confirmOverwriteManualChunks: true,
+          },
+          targetBase.id,
+          null,
+        )
+      ).id;
+    }
+    if (movedDocumentIds.length) {
+      await repo.governance
+        .notifyKnowledgeDocumentQuota(c.db, targetBase.id)
+        .catch((err: unknown) => c.log.warn({ err, targetBaseId: targetBase.id }, 'move quota notify failed'));
+    }
+    return { movedDocumentIds, reindexJobId };
   }),
   tagsGenerate: H.documents.tagsGenerate.handler(async ({ input: { params }, context: c }) => {
     const doc = await M.authDoc(c, params.documentId, 'knowledge.content.manage');
@@ -485,6 +605,24 @@ export const chunkHandlers = {
         };
       },
     });
+  }),
+  updateQuestions: H.chunks.updateQuestions.handler(async ({ input: { params, body }, context: c }) => {
+    const cur = await M.authChunk(c, params.chunkId, 'knowledge.content.manage');
+    const base = await M.requireBase(c.db, cur.baseId);
+    const questions = [...new Set(body.questions.map((q) => q.trim()).filter(Boolean))];
+    const indexText = C.composeChunkIndexText(cur.content, questions);
+    const searchText = C.segmentForSearch(indexText);
+    const audit = M.auditEntry(c, 'knowledge.chunk.questions_updated', cur.id, {
+      baseId: cur.baseId,
+      documentId: cur.documentId,
+      count: questions.length,
+    });
+    const updated =
+      (await K.updateChunkQuestions(c.db, cur.id, questions, { searchText, audit })) ?? M.notFound('分块');
+    const imgM = S.knowledgeImageChunkMetadataSchema.safeParse(cur.metadata);
+    if (cur.indexRole !== 'parent' && !(imgM.success && imgM.data.imageRole === 'vector'))
+      await M.reembedChunksBestEffort(c, base, [{ id: cur.id, text: indexText }]);
+    return updated;
   }),
   remove: H.chunks.remove.handler(async ({ input: { params, body }, context: c }) => {
     const chunk = await M.authChunk(c, params.chunkId, 'knowledge.content.manage');

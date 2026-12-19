@@ -180,21 +180,25 @@ export async function embedAll(client: EmbedClient, texts: string[], signal: Abo
 }
 
 const toNewChunks = (drafts: ChunkDraft[], vecs?: Array<number[] | null>): repo.knowledge.NewChunk[] =>
-  drafts.map((d, ordinal) => ({
-    ordinal,
-    parentOrdinal: d.parentOrdinal ?? null,
-    indexRole: d.indexRole ?? 'leaf',
-    kind: d.kind,
-    heading: d.heading,
-    content: d.content,
-    searchText: d.searchText ?? core.segmentForSearch(d.content),
-    embedding: vecs ? (vecs[ordinal] ?? null) : (d.embedding ?? null),
-    pageFrom: d.pageFrom,
-    pageTo: d.pageTo,
-    locator: d.locator ?? null,
-    tokenCount: Math.ceil(d.content.length / 2),
-    ...(d.metadata ? { metadata: d.metadata } : {}),
-  }));
+  drafts.map((d, ordinal) => {
+    const indexText = core.composeChunkIndexText(d.content, d.generatedQuestions);
+    return {
+      ordinal,
+      parentOrdinal: d.parentOrdinal ?? null,
+      indexRole: d.indexRole ?? 'leaf',
+      kind: d.kind,
+      heading: d.heading,
+      content: d.content,
+      searchText: d.searchText ?? core.segmentForSearch(indexText),
+      embedding: vecs ? (vecs[ordinal] ?? null) : (d.embedding ?? null),
+      pageFrom: d.pageFrom,
+      pageTo: d.pageTo,
+      locator: d.locator ?? null,
+      tokenCount: Math.ceil(d.content.length / 2),
+      ...(d.metadata ? { metadata: d.metadata } : {}),
+      ...(d.generatedQuestions?.length ? { generatedQuestions: d.generatedQuestions } : {}),
+    };
+  });
 
 async function imageDrafts(
   deps: KnowledgeDeps,
@@ -420,7 +424,7 @@ export async function ingestContent(
   const textual = allDrafts.map((d, index) => ({ d, index })).filter(({ d }) => d.indexRole !== 'parent' && !isVec(d));
   const vecs = await embedAll(
     client,
-    textual.map(({ d }) => d.content),
+    textual.map(({ d }) => core.composeChunkIndexText(d.content, d.generatedQuestions)),
     signal,
   );
   const embeddings = allDrafts.map((d) => d.embedding ?? null);

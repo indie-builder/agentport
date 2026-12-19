@@ -247,6 +247,36 @@ async function listReadable(db: Database, baseId: string, inp: S.KnowledgeListIn
   return { items, nextCursor };
 }
 
+const mcpSearchSchema = z.object({
+  q: S.knowledgeSearchQuerySchema.shape.q,
+  kinds: z
+    .array(S.knowledgeTargetKindSchema)
+    .min(1)
+    .optional()
+    .describe('Source kinds to search; omit to use the knowledge base default.'),
+  folders: z.array(z.string()).optional().describe('Restrict the search to these folders.'),
+  tags: z.array(z.string()).optional().describe('Return only entries carrying these tags.'),
+  limit: z.number().int().min(1).max(50).optional().describe('Maximum number of hits; omit to use base default.'),
+  rerank: z.boolean().optional().describe('Reorder hits with the rerank model; omit to use base default.'),
+  minVectorScore: z
+    .number()
+    .min(-1)
+    .max(1)
+    .optional()
+    .describe('Minimum similarity for text-vector recall; omit to use base default.'),
+  onlyRecommended: z.boolean().optional().describe('Keep only recommended FAQ entries; omit to use base default.'),
+  faqPriority: z
+    .boolean()
+    .optional()
+    .describe('Place FAQ hits before other results and enable directAnswer; omit to use base default.'),
+  faqDirectAnswerThreshold: z
+    .number()
+    .min(-1)
+    .max(1)
+    .optional()
+    .describe('Raw-question cosine threshold for directAnswer; omit to use base default.'),
+});
+
 export function buildKnowledgeServer(inp: ServerInput): McpHttpHandler {
   return M.mcpServerHandler(`kb-${inp.baseId}`, async (server) => {
     const base = await K.getBase(inp.db, inp.baseId);
@@ -268,7 +298,7 @@ export function buildKnowledgeServer(inp: ServerInput): McpHttpHandler {
     reg(
       'knowledge_search',
       'Search the knowledge base bound to this connection and return cited chunks. Use it for factual questions the bound documents, FAQs or wiki pages may answer; it cannot reach any other base. Results carry hits with citations, a degraded flag and warnings when retrieval fell back, and directAnswer when an FAQ answers directly.',
-      S.knowledgeSearchQuerySchema.omit({ diagnostics: true }),
+      mcpSearchSchema,
       async (q, sig) => {
         const r = await searchKnowledge(
           inp.db,
