@@ -82,10 +82,13 @@ export {
   loadLiveDefinition,
   markLatestPublishedTx,
   publishCurrent,
+  publishCurrentTx,
   publishDefinition,
+  publishDefinitionTx,
   recordDraftVersionTx,
   retryOnVersionConflict,
   setAgentEnabled,
+  setAgentEnabledTx,
 } from './agents-versions.js';
 
 const { agents: ag, agentFavorites: afav, agentRuns: ar, agentServers: asrv } = S;
@@ -290,8 +293,8 @@ export async function getAgentMemoryPolicy(db: DbHandle, id: string): Promise<SH
 export const updateAgentMemoryPolicy = (db: DbHandle, id: string, memoryPolicy: SH.MemoryPolicy) =>
   C.updateExists(db, ag, { memoryPolicy }, eq(ag.id, id));
 
-export async function createAgent(
-  db: DbHandle,
+export async function createAgentTx(
+  tx: Transaction,
   input: AgentWrite,
   serverIds: string[],
   skillIds: string[],
@@ -300,22 +303,21 @@ export async function createAgent(
 ): Promise<AgentRow> {
   assertNotReservedSlug(input.slug);
   const id = newId('agent');
-  const row = await retryOnVersionConflict(() =>
-    db.transaction(async (tx) => {
-      if (pluginBindings.length) await C.lockAgentBindings(tx);
-      if (subAgentIds.length) {
-        await lockSubAgentBindings(tx, id, subAgentIds);
-        await assertAgentsIdle(tx, subAgentIds);
-      }
-      await agCrud.insert(tx, { id, ...input });
-      await claimSubAgents(tx, id, subAgentIds, SH.SUB_AGENT_MISSING_MESSAGE);
-      await syncBindings(tx, id, { serverIds, skillIds, pluginBindings });
-      return snapshotAndPublish(tx, id, { validate: true });
-    }),
-  );
+  if (pluginBindings.length) await C.lockAgentBindings(tx);
+  if (subAgentIds.length) {
+    await lockSubAgentBindings(tx, id, subAgentIds);
+    await assertAgentsIdle(tx, subAgentIds);
+  }
+  await agCrud.insert(tx, { id, ...input });
+  await claimSubAgents(tx, id, subAgentIds, SH.SUB_AGENT_MISSING_MESSAGE);
+  await syncBindings(tx, id, { serverIds, skillIds, pluginBindings });
+  const row = await snapshotAndPublish(tx, id, { validate: true });
   if (!row) throw new Error('agent insert returned no row');
   return row;
 }
+
+export const createAgent = (db: DbHandle, ...args: RestArgs<typeof createAgentTx>) =>
+  retryOnVersionConflict(() => db.transaction((tx) => createAgentTx(tx, ...args)));
 
 export async function duplicateAgent(
   db: Database,

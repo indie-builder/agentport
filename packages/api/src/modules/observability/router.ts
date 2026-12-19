@@ -108,8 +108,8 @@ export const observabilityRouter = os.router({
   slo: {
     get: os.slo.get.handler(({ context: c }) => repo.governance.getSloSettings(c.db)),
     update: os.slo.update.handler(({ input: { body }, context: c }) =>
-      auditedMutation(c, { domain: 'observability', action: 'slo.updated', target: 'platform', input: body }, () =>
-        repo.governance.updateSloSettings(c.db, body, requireUser(c).businessId),
+      auditedMutation(c, { domain: 'observability', action: 'slo.updated', target: 'platform', input: body }, (tx) =>
+        repo.governance.updateSloSettings(tx, body, requireUser(c).businessId),
       ),
     ),
   },

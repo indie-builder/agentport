@@ -1,19 +1,19 @@
 import { agentsContract } from '@agentport/contract/agents';
 import { fail, notFound, parseAgentMd } from '@agentport/core';
-import { repo as allRepo, schema } from '@agentport/db';
+import { repo as allRepo, schema, type Transaction } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, eq } from 'drizzle-orm';
 
 import { accessFilter, agentAccess, authorize, authorizeObject, requireUser } from '../../http/access.js';
 import { auditedMutation } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
-import { OBJECT_MISSING_MESSAGE } from '../../http/errors.js';
+import { OBJECT_MISSING_MESSAGE, rethrowConflict } from '../../http/errors.js';
 import { withIdempotency } from '../../http/idempotency.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
 import { invalidCursor, requireCursorPage } from '../../http/pagination.js';
 import { readMemoryTarget, withMemoryTargetLock, writeMemoryTargetLocked } from '../memory/changes.js';
 import { listMemoryFiles, readMemoryFile } from '../memory/memory-files.js';
-import { authorizeAgent, authorizedAgent, draftTx } from './access.js';
+import { authorizeAgent, authorizedAgent, draftAuditedTx } from './access.js';
 import * as U from './use-cases.js';
 import { renderAgentWorkspace } from './workspace.js';
 import { toAgentPatch, unsupportedAllowedTool } from './write.js';
@@ -104,28 +104,43 @@ const detailOrSummary = async (c: Ctx, row: allRepo.agents.AgentRow, full: boole
     ? { kind: 'detail' as const, agent: await U.agentDetail(c.db, row) }
     : { kind: 'summary' as const, agent: toSummary(row) };
 const createFormatted = async (
-  c: Ctx,
+  tx: Transaction,
   uid: string,
   { serverIds, skillIds, subAgentIds, pluginBindings, ...r }: S.AgentInput,
 ) =>
   repo.toAgent(
-    await repo.createAgent(c.db, U.toWrite(r, uid), serverIds, skillIds, subAgentIds, pluginBindings),
+    await repo.createAgentTx(tx, U.toWrite(r, uid), serverIds, skillIds, subAgentIds, pluginBindings),
     serverIds,
     skillIds,
     subAgentIds,
     pluginBindings,
   );
-const mutConflict = <T>(c: Ctx, action: string, target: (r: T) => string, input: unknown, run: () => Promise<T>) =>
-  auditedMutation(c, { domain: 'agent', action, target, input, conflict: U.agentConflict }, run);
+const mutConflict = <T>(
+  c: Ctx,
+  action: string,
+  target: (r: T) => string,
+  input: unknown,
+  run: (tx: Transaction) => Promise<T>,
+  retry = false,
+) => {
+  const exec = () => auditedMutation(c, { domain: 'agent', action, target, input }, run);
+  return (retry ? repo.retryOnVersionConflict(exec) : exec()).catch((err) =>
+    rethrowConflict(err, U.agentConflict.unique, U.agentConflict.reference),
+  );
+};
 const toggleArchive = async (c: Ctx, id: string, action: 'archived' | 'restored', fn: typeof repo.archiveAgent) => {
-  const row = requireFound(await fn(c.db, (await authorizedAgent(c, id, 'agents.delete')).id), 'agent');
-  await U.auditAgent(c, action, row.id);
+  const rowId = (await authorizedAgent(c, id, 'agents.delete')).id;
+  const row = await auditedMutation(c, { domain: 'agent', action, target: (r: { id: string }) => r.id }, async (tx) =>
+    requireFound(await fn(tx, rowId), 'agent'),
+  );
   return toSummary(row);
 };
 const mutateStyle = async (c: Ctx, id: string, slug: string, action: string, fn: typeof repo.deleteOutputStyle) => {
   const a = await authorizedAgent(c, id, 'agents.styles.write');
-  if (!(await draftTx(c, a.id, (tx) => fn(tx, a.id, slug)))) return fail('NOT_FOUND', STYLE_MISSING);
-  await U.auditAgent(c, action, a.id, { slug });
+  await draftAuditedTx(c, a.id, { domain: 'agent', action, target: a.id, input: { slug } }, async (tx) => {
+    if (!(await fn(tx, a.id, slug))) return fail('NOT_FOUND', STYLE_MISSING);
+    return true;
+  });
 };
 const getRule = async (c: Ctx, agentId: string, slug: string) =>
   (
@@ -210,9 +225,10 @@ export const agentsRouter = os.router({
     return mutConflict(
       c,
       'created',
-      (r) => r.id,
+      (r: { id: string }) => r.id,
       b,
-      () => createFormatted(c, businessId, b),
+      (tx) => createFormatted(tx, businessId, b),
+      true,
     );
   }),
   duplicate: os.duplicate.handler(async ({ context: c, input: { params, body } }) => {
@@ -230,13 +246,13 @@ export const agentsRouter = os.router({
       pluginBindings: pBinds.get(src.id) ?? [],
       runtimeEnvironmentId: src.runtimeEnvironmentId,
     });
-    return mutConflict(
-      c,
-      'duplicated',
-      (r) => r.id,
-      { sourceId: src.id },
-      async () => requireFound(await repo.duplicateAgent(c.db, src.id, body, businessId), 'agent'),
-    );
+    const row = await repo
+      .duplicateAgent(c.db, src.id, body, businessId)
+      .then((r) => requireFound(r, 'agent'))
+      .catch((err) => rethrowConflict(err, U.agentConflict.unique, U.agentConflict.reference));
+    // duplicateAgent uses REPEATABLE READ; keep audit post-tx so MVCC snapshot never reads stale prevHash
+    await U.auditAgent(c, 'duplicated', row.id, { sourceId: src.id });
+    return row;
   }),
   importFile: os.importFile.handler(async ({ context: c, input: { body } }) => {
     const { businessId } = requireUser(c);
@@ -247,12 +263,13 @@ export const agentsRouter = os.router({
     return mutConflict(
       c,
       'imported',
-      (r) => r.agent.id,
+      (r: { agent: { id: string } }) => r.agent.id,
       (r: { agent: { slug: string } }) => ({ slug: r.agent.slug }),
-      async () => ({
-        agent: await createFormatted(c, businessId, imp),
+      async (tx) => ({
+        agent: await createFormatted(tx, businessId, imp),
         warnings,
       }),
+      true,
     );
   }),
   options: os.options.handler(({ context }) => U.loadAgentBindingOptions(context)),
@@ -300,14 +317,14 @@ export const agentsRouter = os.router({
     const row = await mutConflict(
       c,
       'updated',
-      (r) => r.id,
+      (r: { id: string }) => r.id,
       b,
-      async () =>
+      async (tx) =>
         requireFound(
           !upCfg && !upBind && b.enabled !== undefined
-            ? await repo.setAgentEnabled(c.db, cur.id, b.enabled)
-            : await repo.updateAgent(
-                c.db,
+            ? await repo.setAgentEnabledTx(tx, cur.id, b.enabled)
+            : await repo.updateAgentTx(
+                tx,
                 params.id,
                 patch,
                 b.serverIds,
@@ -319,6 +336,7 @@ export const agentsRouter = os.router({
               ),
           'agent',
         ),
+      upCfg || upBind || b.enabled === undefined,
     );
     return detailOrSummary(c, row, acc.permissionIds.includes('agents.config.read'));
   }),
@@ -326,15 +344,23 @@ export const agentsRouter = os.router({
     const cur = await authorizedAgent(c, params.id, 'agents.publish');
     await validateDef(c, cur, requireFound(await repo.loadLiveDefinition(c.db, cur.id), 'agent'));
     const [full, note] = [await canReadCfg(c, cur.id), body.note ?? null];
-    const row = requireFound(await repo.publishCurrent(c.db, cur.id, note), 'agent');
-    await U.auditAgent(c, 'published', row.id, { note });
+    const row = await repo.retryOnVersionConflict(() =>
+      auditedMutation(
+        c,
+        { domain: 'agent', action: 'published', target: (r: { id: string }) => r.id, input: { note } },
+        async (tx) => requireFound(await repo.publishCurrentTx(tx, cur.id, note), 'agent'),
+      ),
+    );
     return detailOrSummary(c, row, full);
   }),
   offline: os.offline.handler(async ({ context: c, input: { params } }) => {
     const cur = await authorizedAgent(c, params.id, 'agents.enable');
     const full = await canReadCfg(c, cur.id);
-    const row = requireFound(await repo.setAgentEnabled(c.db, cur.id, false), 'agent');
-    await U.auditAgent(c, 'offline', row.id);
+    const row = await auditedMutation(
+      c,
+      { domain: 'agent', action: 'offline', target: (r: { id: string }) => r.id },
+      async (tx) => requireFound(await repo.setAgentEnabledTx(tx, cur.id, false), 'agent'),
+    );
     return detailOrSummary(c, row, full);
   }),
   trial: os.trial.handler(async ({ context: c, input: { params, body } }) => {
@@ -352,8 +378,9 @@ export const agentsRouter = os.router({
   }),
   delete: os.delete.handler(async ({ context: c, input: { params } }) => {
     const cur = await authorizedAgent(c, params.id, 'agents.delete');
-    if (!(await repo.softDeleteAgent(c.db, cur.id))) return notFound('agent');
-    await U.auditAgent(c, 'deleted', cur.id);
+    await auditedMutation(c, { domain: 'agent', action: 'deleted', target: cur.id }, async (tx) => {
+      if (!(await repo.softDeleteAgent(tx, cur.id))) return notFound('agent');
+    });
   }),
   files: os.files.handler(async ({ context: c, input: { params } }) => {
     const cur = await authorizedAgent(c, params.id, 'agents.files.read');
@@ -491,9 +518,17 @@ export const agentsRouter = os.router({
   ),
   writeOutputStyle: os.writeOutputStyle.handler(async ({ context: c, input: { params, body } }) => {
     const a = await authorizedAgent(c, params.id, 'agents.styles.write');
-    const row = await draftTx(c, a.id, (tx) => repo.upsertOutputStyle(tx, a.id, { slug: params.slug, ...body }));
-    await U.auditAgent(c, 'output_style.written', a.id, { slug: row.slug });
-    return row;
+    return draftAuditedTx(
+      c,
+      a.id,
+      {
+        domain: 'agent',
+        action: 'output_style.written',
+        target: a.id,
+        input: (r: { slug: string }) => ({ slug: r.slug }),
+      },
+      (tx) => repo.upsertOutputStyle(tx, a.id, { slug: params.slug, ...body }),
+    );
   }),
   unselectOutputStyle: os.unselectOutputStyle.handler(({ context: c, input: { params } }) =>
     mutateStyle(c, params.id, params.slug, 'output_style.unselected', repo.unselectOutputStyle),
@@ -507,8 +542,15 @@ export const agentsRouter = os.router({
   }),
   writeHooksSettings: os.writeHooksSettings.handler(async ({ context: c, input: { params, body } }) => {
     const a = await authorizedAgent(c, params.id, 'agents.hooks.write');
-    if (!(await draftTx(c, a.id, (tx) => repo.updateHooksSettings(tx, a.id, body)))) return notFound('agent');
-    await U.auditAgent(c, 'hooks.settings.updated', a.id, { enabled: body.enabled });
+    await draftAuditedTx(
+      c,
+      a.id,
+      { domain: 'agent', action: 'hooks.settings.updated', target: a.id, input: { enabled: body.enabled } },
+      async (tx) => {
+        if (!(await repo.updateHooksSettings(tx, a.id, body))) return notFound('agent');
+        return true;
+      },
+    );
     return { ...body, files: await repo.listHookFiles(c.db, a.id) };
   }),
   writeHookFile: os.writeHookFile.handler(async ({ context: c, input: { params, body } }) => {
@@ -516,15 +558,30 @@ export const agentsRouter = os.router({
     const existing = await repo.listHookFiles(c.db, a.id);
     if (existing.length >= S.AGENT_HOOK_FILE_LIMIT && !existing.some((f) => f.path === body.path))
       fail('INVALID_INPUT', `hook 脚本最多 ${S.AGENT_HOOK_FILE_LIMIT} 个，请先删除不用的脚本`);
-    const row = await draftTx(c, a.id, (tx) => repo.upsertHookFile(tx, a.id, body));
-    await U.auditAgent(c, 'hook.file.updated', a.id, { path: row.path });
-    return row;
+    return draftAuditedTx(
+      c,
+      a.id,
+      {
+        domain: 'agent',
+        action: 'hook.file.updated',
+        target: a.id,
+        input: (r: { path: string }) => ({ path: r.path }),
+      },
+      (tx) => repo.upsertHookFile(tx, a.id, body),
+    );
   }),
   deleteHookFile: os.deleteHookFile.handler(async ({ context: c, input: { params, query } }) => {
     const a = await authorizedAgent(c, params.id, 'agents.hooks.write');
-    if (!(await draftTx(c, a.id, (tx) => repo.deleteHookFile(tx, a.id, query.path))))
-      fail('NOT_FOUND', 'hook 脚本不存在，可能已被删除；请刷新后重试');
-    await U.auditAgent(c, 'hook.file.deleted', a.id, { path: query.path });
+    await draftAuditedTx(
+      c,
+      a.id,
+      { domain: 'agent', action: 'hook.file.deleted', target: a.id, input: { path: query.path } },
+      async (tx) => {
+        if (!(await repo.deleteHookFile(tx, a.id, query.path)))
+          fail('NOT_FOUND', 'hook 脚本不存在，可能已被删除；请刷新后重试');
+        return true;
+      },
+    );
   }),
   members: os.members.handler(async ({ context: c, input: { params } }) => {
     const row = await authorizedAgent(c, params.id, 'agents.members.manage');
@@ -534,16 +591,23 @@ export const agentsRouter = os.router({
     const row = await authorizedAgent(c, params.id, 'agents.members.manage');
     if (!(await allRepo.access.hasBusinessHistory(c.db, params.businessId)))
       return invalid('该业务 ID 尚未登记为人员，无法授权；请先在账户中添加该人员');
-    const member = await allRepo.access.setAgentMember(c.db, row.id, { businessId: params.businessId, ...body });
-    await U.auditAgent(c, 'member.updated', row.id, params.businessId);
-    return member;
+    return auditedMutation(
+      c,
+      { domain: 'agent', action: 'member.updated', target: row.id, input: params.businessId },
+      (tx) => allRepo.access.setAgentMember(tx, row.id, { businessId: params.businessId, ...body }),
+    );
   }),
   deleteMember: os.deleteMember.handler(async ({ context: c, input: { params } }) => {
     const row = await authorizedAgent(c, params.id, 'agents.members.manage');
     if (params.businessId === row.ownerBusinessId) return invalid('负责人不是可删除的成员行；需要变更负责人请使用转交');
-    if (!(await allRepo.access.deleteAgentMember(c.db, row.id, params.businessId)))
-      return fail('NOT_FOUND', '该成员不存在，可能已被移除');
-    await U.auditAgent(c, 'member.deleted', row.id, params.businessId);
+    await auditedMutation(
+      c,
+      { domain: 'agent', action: 'member.deleted', target: row.id, input: params.businessId },
+      async (tx) => {
+        if (!(await allRepo.access.deleteAgentMember(tx, row.id, params.businessId)))
+          return fail('NOT_FOUND', '该成员不存在，可能已被移除');
+      },
+    );
   }),
   transfer: os.transfer.handler(async ({ context: c, input: { params, body } }) =>
     U.transferAgent(c, await authorizedAgent(c, params.id, 'agents.transfer'), body.ownerBusinessId),

@@ -1,7 +1,7 @@
 import * as SH from '@agentport/shared';
 import { and, count, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 
-import type { Database, DbHandle } from '../client.js';
+import type { DbHandle } from '../client.js';
 import * as S from '../schema.js';
 import * as C from './crud.js';
 
@@ -68,7 +68,7 @@ const toSlo = (r: PsRow): SH.SloSettings => {
     providerErrorRateTarget: r ? Number(r.sloProviderErrorRateTarget) : s.providerErrorRateTarget,
   };
 };
-const upsertPs = (db: Database, values: Partial<typeof ps.$inferInsert>, updatedBy?: string) => {
+const upsertPs = (db: DbHandle, values: Partial<typeof ps.$inferInsert>, updatedBy?: string) => {
   const row = { ...values, updatedAt: new Date(), ...(updatedBy !== undefined ? { updatedBy } : {}) };
   return C.upsertOne(db, ps, { id: 'singleton', ...row }, ps.id, row);
 };
@@ -81,7 +81,7 @@ export const countRecentFailedRuns = (db: DbHandle, since: Date) =>
   C.countWhere(db, ar, inArray(ar.status, [...SH.FAILED_RUN_STATUSES]), gte(ar.endedAt, since));
 
 export const updateAlertSettings = async (
-  db: Database,
+  db: DbHandle,
   { runFailures: rf, queueFailed: qf, queueWaiting: qw }: SH.AlertSettings,
   by?: string,
 ) =>
@@ -101,7 +101,7 @@ export const updateAlertSettings = async (
     ),
   );
 
-export const updateSloSettings = async (db: Database, i: SH.SloSettings, by?: string): Promise<SH.SloSettings> =>
+export const updateSloSettings = async (db: DbHandle, i: SH.SloSettings, by?: string): Promise<SH.SloSettings> =>
   toSlo(
     await upsertPs(
       db,

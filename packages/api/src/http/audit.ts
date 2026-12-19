@@ -1,4 +1,4 @@
-import { repo } from '@agentport/db';
+import { repo, type Transaction } from '@agentport/db';
 import type { PermissionId } from '@agentport/shared';
 
 import { actorOf, type RequestContext } from './context.js';
@@ -57,21 +57,23 @@ export interface AuditedMutationOptions<T> {
 export async function auditedMutation<T>(
   ctx: RequestContext,
   opts: AuditedMutationOptions<T>,
-  run: () => Promise<T>,
+  run: (tx: Transaction) => Promise<T>,
 ): Promise<T> {
   const { conflict } = opts;
-  const result = conflict
-    ? await run().catch((err) => rethrowConflict(err, conflict.unique, conflict.reference))
-    : await run();
-  const target = typeof opts.target === 'function' ? opts.target(result) : opts.target;
-  const input = typeof opts.input === 'function' ? (opts.input as (r: T) => unknown)(result) : opts.input;
-  await repo.audit.writeAudit(ctx.db, ctx.log, {
-    actor: actorOf(ctx),
-    action: `${opts.domain}.${opts.action}`,
-    target,
-    input,
-    status: 'ok',
-    requestId: ctx.requestId,
-  });
-  return result;
+  const runInTx = () =>
+    ctx.db.transaction(async (tx) => {
+      const result = await run(tx);
+      const target = typeof opts.target === 'function' ? opts.target(result) : opts.target;
+      const input = typeof opts.input === 'function' ? (opts.input as (r: T) => unknown)(result) : opts.input;
+      await repo.audit.writeAuditInTx(tx, {
+        actor: actorOf(ctx),
+        action: `${opts.domain}.${opts.action}`,
+        target,
+        input,
+        status: 'ok',
+        requestId: ctx.requestId,
+      });
+      return result;
+    });
+  return conflict ? runInTx().catch((err) => rethrowConflict(err, conflict.unique, conflict.reference)) : runInTx();
 }

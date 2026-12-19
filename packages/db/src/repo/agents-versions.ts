@@ -267,14 +267,13 @@ async function lockAgentForToggle(tx: Transaction, id: string, nextEnabled: bool
   if (agent && agent.enabled !== nextEnabled) await assertAgentWithParentIdle(tx, agent);
   return agent;
 }
+export async function publishCurrentTx(tx: Transaction, agentId: string, note: string | null = null) {
+  return (await lockAgentForToggle(tx, agentId, true))
+    ? snapshotAndPublish(tx, agentId, { note: note ?? '发布', enable: true, validate: true })
+    : null;
+}
 export const publishCurrent = (db: DbHandle, agentId: string, note: string | null = null) =>
-  retryOnVersionConflict(() =>
-    db.transaction(async (tx) =>
-      (await lockAgentForToggle(tx, agentId, true))
-        ? snapshotAndPublish(tx, agentId, { note: note ?? '发布', enable: true, validate: true })
-        : null,
-    ),
-  );
+  retryOnVersionConflict(() => db.transaction((tx) => publishCurrentTx(tx, agentId, note)));
 async function applyDefinition(tx: Transaction, cur: AgentRow, def: Def) {
   const { agent } = def;
   if (cur.parentId === null) {
@@ -299,19 +298,19 @@ async function applyDefinition(tx: Transaction, cur: AgentRow, def: Def) {
   await syncBindings(tx, cur.id, C.pickCols(agent, 'serverIds', 'skillIds', 'pluginBindings'), true);
   await replaceAgentFiles(tx, cur.id, def);
 }
+export async function publishDefinitionTx(tx: Transaction, id: string, def: Def, note: string) {
+  const agent = await lockAgentForToggle(tx, id, true);
+  if (!agent) return null;
+  await applyDefinition(tx, agent, def);
+  return snapshotAndPublish(tx, id, { note, enable: true, validate: true, resources: def.resources });
+}
 export const publishDefinition = (db: DbHandle, id: string, def: Def, note: string) =>
-  retryOnVersionConflict(() =>
-    db.transaction(async (tx) => {
-      const agent = await lockAgentForToggle(tx, id, true);
-      if (!agent) return null;
-      await applyDefinition(tx, agent, def);
-      return snapshotAndPublish(tx, id, { note, enable: true, validate: true, resources: def.resources });
-    }),
-  );
+  retryOnVersionConflict(() => db.transaction((tx) => publishDefinitionTx(tx, id, def, note)));
 export async function markLatestPublishedTx(tx: Transaction, id: string) {
   return (await agCrud.lock(tx, id)) ? markPublished(tx, id, await latestAgentVersion(tx, id), true) : null;
 }
+export async function setAgentEnabledTx(tx: Transaction, id: string, enabled: boolean) {
+  return (await lockAgentForToggle(tx, id, enabled)) ? agCrud.update(tx, id, { enabled, updatedAt: now() }) : null;
+}
 export const setAgentEnabled = (db: DbHandle, id: string, enabled: boolean) =>
-  db.transaction(async (tx) =>
-    (await lockAgentForToggle(tx, id, enabled)) ? agCrud.update(tx, id, { enabled, updatedAt: now() }) : null,
-  );
+  db.transaction((tx) => setAgentEnabledTx(tx, id, enabled));

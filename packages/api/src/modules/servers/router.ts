@@ -1,7 +1,7 @@
 import { serversContract } from '@agentport/contract/servers';
 import * as C from '@agentport/core';
 import { assertSafeUrl, assertServerEndpoint } from '@agentport/core/net-guard';
-import { repo as dbRepo } from '@agentport/db';
+import { repo as dbRepo, type Transaction } from '@agentport/db';
 import * as S from '@agentport/shared';
 
 import { requireResource, requireUser, resourceAccessFilter } from '../../http/access.js';
@@ -123,62 +123,56 @@ const mut = <T>(
   c: Ctx,
   action: string,
   target: string | ((r: T) => string),
-  run: () => Promise<T>,
+  run: (tx: Transaction) => Promise<T>,
   ex?: { input?: unknown; conflict?: string },
 ) => {
   const o = { domain: 'server', action, target, ...(ex?.input !== undefined && { input: ex.input }) };
   return auditedMutation(c, { ...o, ...(ex?.conflict && { conflict: { unique: ex.conflict } }) }, run);
 };
 
-async function updateServerRow(c: Ctx, id: string, b: UpdateBody) {
-  const authRow = await authSrv(c, id, 'servers.update', 'manage');
-  assertNotManaged(authRow.kind);
-  await assertEndpoint(c, authRow.kind, b.url, b.baseUrl);
+async function updateServerRow(tx: Transaction, c: Ctx, id: string, b: UpdateBody) {
   const [expAt, key] = [
     b.expectedUpdatedAt === undefined ? undefined : new Date(b.expectedUpdatedAt),
     c.config.APP_SECRET_KEY,
   ];
-  const updated = await c.db.transaction(async (tx) => {
-    const row = await sr.lockServer(tx, id);
-    if (!row) return null;
-    if (expAt && row.updatedAt.getTime() !== expAt.getTime())
-      throw new C.AppError('CONFLICT_STALE', C.CONFIG_STALE_MESSAGE);
-    const cur = await toApiServer(row, key);
-    if (b.kind !== undefined && b.kind !== cur.kind)
-      C.fail('INVALID_INPUT', 'Server 类型创建后不能修改；需要其他类型请新建一个 Server');
-    if (cur.kind === 'knowledge' || cur.kind === 'data_domain') C.fail('FORBIDDEN', '平台托管连接由所属设置管理');
-    const cm = { name: b.name ?? cur.name, description: b.description ?? cur.description };
-    const next: S.ServerInput =
-      cur.kind === 'stdio'
-        ? {
-            ...cm,
-            kind: 'stdio',
-            command: b.command ?? cur.command,
-            args: b.args ?? cur.args,
-            env: mergeSec(b.env, cur.env),
-          }
-        : cur.kind === 'http'
-          ? { ...cm, kind: 'http', url: b.url ?? cur.url, headers: mergeSec(b.headers, cur.headers) }
-          : { ...cm, kind: 'generated', baseUrl: b.baseUrl ?? cur.baseUrl, headers: mergeSec(b.headers, cur.headers) };
-    const tok = typeof row.config.mcpToken === 'string' ? row.config.mcpToken : undefined;
-    const split = await splitInput(next, key, tok);
-    const sameSec = Bun.deepEquals(
-      next.kind === 'stdio' ? next.env : next.headers,
-      cur.kind === 'stdio' ? cur.env : cur.headers,
-      true,
-    );
-    const cfg: Record<string, unknown> = { ...row.config, ...split.config };
-    if (cur.kind === 'http' && next.kind === 'http' && (next.url !== cur.url || !sameSec)) delete cfg.toolCatalog;
-    const secEnc = sameSec ? row.secretsEncrypted : split.secretsEncrypted;
-    const saved = await sr.updateServer(
-      tx,
-      id,
-      { name: next.name, description: next.description, config: cfg, secretsEncrypted: secEnc },
-      expAt,
-    );
-    return saved ? toMasked(c, saved) : null;
-  });
-  return updated ?? notFound('server');
+  const row = await sr.lockServer(tx, id);
+  if (!row) return notFound('server');
+  if (expAt && row.updatedAt.getTime() !== expAt.getTime())
+    throw new C.AppError('CONFLICT_STALE', C.CONFIG_STALE_MESSAGE);
+  const cur = await toApiServer(row, key);
+  if (b.kind !== undefined && b.kind !== cur.kind)
+    C.fail('INVALID_INPUT', 'Server 类型创建后不能修改；需要其他类型请新建一个 Server');
+  if (cur.kind === 'knowledge' || cur.kind === 'data_domain') C.fail('FORBIDDEN', '平台托管连接由所属设置管理');
+  const cm = { name: b.name ?? cur.name, description: b.description ?? cur.description };
+  const next: S.ServerInput =
+    cur.kind === 'stdio'
+      ? {
+          ...cm,
+          kind: 'stdio',
+          command: b.command ?? cur.command,
+          args: b.args ?? cur.args,
+          env: mergeSec(b.env, cur.env),
+        }
+      : cur.kind === 'http'
+        ? { ...cm, kind: 'http', url: b.url ?? cur.url, headers: mergeSec(b.headers, cur.headers) }
+        : { ...cm, kind: 'generated', baseUrl: b.baseUrl ?? cur.baseUrl, headers: mergeSec(b.headers, cur.headers) };
+  const tok = typeof row.config.mcpToken === 'string' ? row.config.mcpToken : undefined;
+  const split = await splitInput(next, key, tok);
+  const sameSec = Bun.deepEquals(
+    next.kind === 'stdio' ? next.env : next.headers,
+    cur.kind === 'stdio' ? cur.env : cur.headers,
+    true,
+  );
+  const cfg: Record<string, unknown> = { ...row.config, ...split.config };
+  if (cur.kind === 'http' && next.kind === 'http' && (next.url !== cur.url || !sameSec)) delete cfg.toolCatalog;
+  const secEnc = sameSec ? row.secretsEncrypted : split.secretsEncrypted;
+  const saved = await sr.updateServer(
+    tx,
+    id,
+    { name: next.name, description: next.description, config: cfg, secretsEncrypted: secEnc },
+    expAt,
+  );
+  return saved ?? notFound('server');
 }
 async function runToolTestInvoke(c: Ctx, id: string, toolId: string, args: Record<string, unknown>) {
   const srv = await toApiServer(await authGen(c, id, 'servers.tools.manage', 'test'), c.config.APP_SECRET_KEY);
@@ -227,26 +221,27 @@ export const serversRouter = os.router({
     return { items: await Promise.all(page.items.map((r) => toMasked(c, r))), nextCursor: page.nextCursor };
   }),
   catalog: os.catalog.handler(() => connectorCatalog),
-  create: os.create.handler(({ input: { body: b }, context: c }) =>
-    mut(
+  create: os.create.handler(async ({ input: { body: b }, context: c }) => {
+    await assertEndpoint(
+      c,
+      b.kind,
+      b.kind === 'http' ? b.url : undefined,
+      b.kind === 'generated' ? b.baseUrl : undefined,
+    );
+    const write = await toServerWrite(b, c.config.APP_SECRET_KEY);
+    const owner = requireUser(c).businessId;
+    const row = await mut(
       c,
       'created',
-      (s) => s.id,
-      async () => {
-        await assertEndpoint(
-          c,
-          b.kind,
-          b.kind === 'http' ? b.url : undefined,
-          b.kind === 'generated' ? b.baseUrl : undefined,
-        );
-        return toMasked(
-          c,
-          await sr.createServer(c.db, await toServerWrite(b, c.config.APP_SECRET_KEY), requireUser(c).businessId),
-        );
+      (s: { id: string }) => s.id,
+      (tx) => sr.createServer(tx, write, owner),
+      {
+        input: b,
+        conflict: NAME_CONFLICT,
       },
-      { input: b, conflict: NAME_CONFLICT },
-    ),
-  ),
+    );
+    return toMasked(c, row);
+  }),
   importFile: os.importFile.handler(async ({ input: i, context: c }) => {
     let inputs: ReturnType<typeof C.parseMcpJson>;
     try {
@@ -256,31 +251,41 @@ export const serversRouter = os.router({
       C.fail('INVALID_INPUT', err.message, { path: '/mcpJson' });
     }
     for (const x of inputs) if (x.kind === 'http') await assertSafeUrl(x.url, c.config.NODE_ENV);
+    const prep = await Promise.all(
+      inputs.map(async (x) => ({
+        write: await toServerWrite(x, c.config.APP_SECRET_KEY),
+        secretKeys: Object.keys(x.kind === 'stdio' ? x.env : x.headers),
+      })),
+    );
+    const byName = new Map(prep.map((e) => [e.write.name, e]));
+    const owner = requireUser(c).businessId;
     try {
-      const prep = await Promise.all(
-        inputs.map(async (x) => ({
-          write: await toServerWrite(x, c.config.APP_SECRET_KEY),
-          secretKeys: Object.keys(x.kind === 'stdio' ? x.env : x.headers),
-        })),
-      );
-      const byName = new Map(prep.map((e) => [e.write.name, e]));
-      const rows = prep.length
-        ? await sr.createServers(
-            c.db,
-            prep.map((e) => e.write),
-            requireUser(c).businessId,
-          )
-        : [];
-      const servers = rows.map((r) => {
-        const e = byName.get(r.name);
-        return {
-          id: r.id,
-          name: r.name,
-          kind: e?.write.kind ?? (r.kind as S.ServerInput['kind']),
-          secretKeys: e?.secretKeys ?? [],
-        };
+      const servers = await c.db.transaction(async (tx) => {
+        const rows = prep.length
+          ? await sr.createServers(
+              tx,
+              prep.map((e) => e.write),
+              owner,
+            )
+          : [];
+        const items = rows.map((r) => {
+          const e = byName.get(r.name);
+          return {
+            id: r.id,
+            name: r.name,
+            kind: e?.write.kind ?? (r.kind as S.ServerInput['kind']),
+            secretKeys: e?.secretKeys ?? [],
+          };
+        });
+        await dbRepo.audit.writeAuditInTx(tx, {
+          actor: actorOf(c),
+          action: 'server.imported',
+          input: { count: items.length, names: items.map((s) => s.name) },
+          status: 'ok',
+          requestId: c.requestId,
+        });
+        return items;
       });
-      await audit(c, 'server.imported', { input: { count: servers.length, names: servers.map((s) => s.name) } });
       return { servers, warnings: IMPORT_WARNINGS };
     } catch (err) {
       rethrowConflict(err, NAME_CONFLICT);
@@ -296,32 +301,38 @@ export const serversRouter = os.router({
   }),
   rotateToken: os.rotateToken.handler(async ({ input: i, context: c }) => {
     const r = await authGen(c, i.params.id, 'servers.tokens.rotate', 'rot');
-    return mut(c, 'token.rotated', r.id, async () => {
-      const token = await c.db.transaction(async (tx) => {
-        const locked = await sr.lockServer(tx, r.id);
-        if (locked?.kind !== 'generated') return null;
-        const next = randomToken();
-        return (await sr.updateServer(tx, r.id, { config: { ...locked.config, mcpToken: next } })) ? next : null;
-      });
-      return token ? { token, endpoint: `${c.config.SELF_URL}${S.mcpEndpointPath(r.id)}` } : notFound('server');
+    return mut(c, 'token.rotated', r.id, async (tx) => {
+      const locked = await sr.lockServer(tx, r.id);
+      if (locked?.kind !== 'generated') return notFound('server');
+      const next = randomToken();
+      if (!(await sr.updateServer(tx, r.id, { config: { ...locked.config, mcpToken: next } })))
+        return notFound('server');
+      return { token: next, endpoint: `${c.config.SELF_URL}${S.mcpEndpointPath(r.id)}` };
     });
   }),
-  update: os.update.handler(({ input: i, context: c }) =>
-    mut(
+  update: os.update.handler(async ({ input: i, context: c }) => {
+    const authRow = await authSrv(c, i.params.id, 'servers.update', 'manage');
+    assertNotManaged(authRow.kind);
+    await assertEndpoint(c, authRow.kind, i.body.url, i.body.baseUrl);
+    const saved = await mut(
       c,
       'updated',
-      (s) => s.id,
-      () => updateServerRow(c, i.params.id, i.body),
-      { input: i.body, conflict: NAME_CONFLICT },
-    ),
-  ),
-  delete: os.delete.handler(({ input: i, context: c }) =>
-    mut(c, 'deleted', i.params.id, async () => {
-      assertNotManaged((await authSrv(c, i.params.id, 'servers.delete', 'manage')).kind);
-      if (!(await sr.deleteServer(c.db, i.params.id))) return notFound('server');
-      invalidateGeneratedToolsCache(i.params.id);
-    }),
-  ),
+      (s: { id: string }) => s.id,
+      (tx) => updateServerRow(tx, c, i.params.id, i.body),
+      {
+        input: i.body,
+        conflict: NAME_CONFLICT,
+      },
+    );
+    return toMasked(c, saved);
+  }),
+  delete: os.delete.handler(async ({ input: i, context: c }) => {
+    assertNotManaged((await authSrv(c, i.params.id, 'servers.delete', 'manage')).kind);
+    await mut(c, 'deleted', i.params.id, async (tx) => {
+      if (!(await sr.deleteServer(tx, i.params.id))) return notFound('server');
+    });
+    invalidateGeneratedToolsCache(i.params.id);
+  }),
   impact: os.impact.handler(async ({ input: i, context: c }) => {
     const row = await authSrv(c, i.params.id, 'servers.delete', 'manage');
     const { businessId, grants } = requireUser(c);
@@ -380,59 +391,45 @@ export const serversRouter = os.router({
       await requireResource(c, row, 'servers.read', 'server', 'read', C.NOT_FOUND_MESSAGES.server);
       return (await sr.listApiTools(c.db, i.params.id)).map(toApiTool);
     }),
-    create: os.tools.create.handler(({ input: i, context: c }) =>
-      mut(
+    create: os.tools.create.handler(async ({ input: i, context: c }) => {
+      await authGen(c, i.params.id, 'servers.tools.manage', 'tool');
+      const row = await mut(
         c,
         'tool.created',
         i.params.id,
-        async () => {
-          await authGen(c, i.params.id, 'servers.tools.manage', 'tool');
-          const row = await sr.createApiTool(c.db, {
-            ...i.body,
-            serverId: i.params.id,
-            outputSchema: i.body.outputSchema ?? null,
-          });
-          invalidateGeneratedToolsCache(i.params.id);
-          return toApiTool(row);
-        },
+        (tx) => sr.createApiTool(tx, { ...i.body, serverId: i.params.id, outputSchema: i.body.outputSchema ?? null }),
         { input: { name: i.body.name, method: i.body.method }, conflict: NAME_CONFLICT },
-      ),
-    ),
+      );
+      invalidateGeneratedToolsCache(i.params.id);
+      return toApiTool(row);
+    }),
     previewOpenApi: os.tools.previewOpenApi.handler(async ({ input: i, context: c }) => {
       await authGen(c, i.params.id, 'servers.tools.manage', 'oa');
       const { tools, warnings } = C.parseOpenApiDocument(i.body.spec);
       return { tools, warnings, total: tools.length };
     }),
-    importOpenApi: os.tools.importOpenApi.handler(({ input: i, context: c }) =>
-      mut(
-        c,
-        'tools.imported',
-        i.params.id,
-        async () => {
-          await authGen(c, i.params.id, 'servers.tools.manage', 'oa');
-          const { tools, warnings } = C.parseOpenApiDocument(i.body.spec);
-          const sel = i.body.selectedNames ? new Set(i.body.selectedNames) : undefined;
-          const inputs: S.ApiToolInput[] = [];
-          for (const t of tools) {
-            if (sel && !sel.has(t.name)) continue;
-            const p = S.apiToolInputSchema.safeParse(t);
-            if (!p.success)
-              return C.fail(
-                'INVALID_INPUT',
-                `工具「${t.name}」的 OpenAPI 定义无效：${p.error.issues[0]?.message ?? '校验失败'}`,
-              );
-            inputs.push(p.data);
-          }
-          const created = (await sr.createApiTools(c.db, i.params.id, inputs)).map(toApiTool);
-          invalidateGeneratedToolsCache(i.params.id);
-          return { created, warnings };
-        },
-        {
-          input: (r: { created: unknown[] }) => ({ count: r.created.length }),
-          conflict: '工具名已被同一连接器占用，请先删除同名工具再导入',
-        },
-      ),
-    ),
+    importOpenApi: os.tools.importOpenApi.handler(async ({ input: i, context: c }) => {
+      await authGen(c, i.params.id, 'servers.tools.manage', 'oa');
+      const { tools, warnings } = C.parseOpenApiDocument(i.body.spec);
+      const sel = i.body.selectedNames ? new Set(i.body.selectedNames) : undefined;
+      const inputs: S.ApiToolInput[] = [];
+      for (const t of tools) {
+        if (sel && !sel.has(t.name)) continue;
+        const p = S.apiToolInputSchema.safeParse(t);
+        if (!p.success)
+          return C.fail(
+            'INVALID_INPUT',
+            `工具「${t.name}」的 OpenAPI 定义无效：${p.error.issues[0]?.message ?? '校验失败'}`,
+          );
+        inputs.push(p.data);
+      }
+      const rows = await mut(c, 'tools.imported', i.params.id, (tx) => sr.createApiTools(tx, i.params.id, inputs), {
+        input: (rs: unknown[]) => ({ count: rs.length }),
+        conflict: '工具名已被同一连接器占用，请先删除同名工具再导入',
+      });
+      invalidateGeneratedToolsCache(i.params.id);
+      return { created: rows.map(toApiTool), warnings };
+    }),
     batchSetEnabled: os.tools.batchSetEnabled.handler(async ({ input: i, context: c }) => {
       await authGen(c, i.params.id, 'servers.tools.manage', 'mg');
       const result = await c.db.transaction(async (tx) => {

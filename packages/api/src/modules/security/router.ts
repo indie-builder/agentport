@@ -3,13 +3,13 @@ import { fail } from '@agentport/core';
 import { repo, type Transaction } from '@agentport/db';
 
 import { requireUser } from '../../http/access.js';
-import { domainAudit } from '../../http/audit.js';
+import { auditedMutation } from '../../http/audit.js';
 import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 import { publishUserEvent } from '../../queue/producer.js';
 
-const [sec, os, audit] = [repo.security, routerFor(securityContract), domainAudit('security')];
+const [sec, os] = [repo.security, routerFor(securityContract)];
 const [POL_NF, TOOL_NF] = ['内容策略不存在', '审批策略不存在'];
 const T_KS = [
   'id',
@@ -134,11 +134,18 @@ export const securityRouter = os.router({
       const st = q.status !== undefined ? { status: q.status } : {};
       return requireCursorPage(await sec.listViolationCases(c.db, { ...pg(q), ...st }));
     }),
-    update: os.violations.update.handler(async ({ input: i, context: c }) => {
-      const r = must(await sec.updateViolationCase(c.db, i.params.id, i.body), '违规工单不存在');
-      await audit(c, 'violation.updated', r.id, { status: r.status });
-      return r;
-    }),
+    update: os.violations.update.handler(({ input: i, context: c }) =>
+      auditedMutation(
+        c,
+        {
+          domain: 'security',
+          action: 'violation.updated',
+          target: (r: { id: string }) => r.id,
+          input: (r: { status: string }) => ({ status: r.status }),
+        },
+        async (tx) => must(await sec.updateViolationCase(tx, i.params.id, i.body), '违规工单不存在'),
+      ),
+    ),
   },
   toolPolicies: {
     list: os.toolPolicies.list.handler(({ context: c }) => sec.listToolApprovalPolicies(c.db)),

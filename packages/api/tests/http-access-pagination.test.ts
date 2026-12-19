@@ -1,9 +1,9 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { tmpdir } from 'node:os';
 
 import { AppError, INVALID_CURSOR_MESSAGE } from '@agentport/core';
 import { createServiceLogger } from '@agentport/core/logger';
-import { type Database, schema } from '@agentport/db';
+import { type Database, repo, schema, type Transaction } from '@agentport/db';
 import { decodeCursor, encodeCursor, type PermissionGrant, type Principal } from '@agentport/shared';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -24,6 +24,7 @@ import {
   resourceAccessFilter,
 } from '../src/http/access.js';
 import { loadPrincipal } from '../src/http/api-token.js';
+import { auditedMutation } from '../src/http/audit.js';
 import type { AuthService } from '../src/http/auth.js';
 import type { RequestContext } from '../src/http/context.js';
 import {
@@ -920,5 +921,94 @@ describe('http access & auth boundary behavior', () => {
       roles: [{ id: 'r_1', name: 'User', systemKey: 'user' }],
       grants: [{ permissionId: 'skills.read', scope: 'own_data' }],
     });
+  });
+});
+
+describe('auditedMutation transactional atomicity', () => {
+  test('passes tx to run and writeAuditInTx on success and returns run result', async () => {
+    const fakeTx = { marker: 'tx-1' } as unknown as Transaction;
+    const db = {
+      transaction: async <T>(fn: (tx: Transaction) => Promise<T>): Promise<T> => fn(fakeTx),
+    } as unknown as Database;
+    const ctx = makeContext(db, makeUserPrincipal('biz_aud', []), { requestId: 'req_aud_ok' });
+    const spy = spyOn(repo.audit, 'writeAuditInTx').mockResolvedValue(undefined);
+    const seen: { tx: Transaction | null } = { tx: null };
+    try {
+      const result = await auditedMutation(
+        ctx,
+        {
+          domain: 'skill',
+          action: 'created',
+          target: (r: { id: string }) => r.id,
+          input: (r: { slug: string }) => ({ slug: r.slug }),
+        },
+        async (tx) => {
+          seen.tx = tx;
+          return { id: 'sk_1', slug: 'demo' };
+        },
+      );
+      expect(result).toEqual({ id: 'sk_1', slug: 'demo' });
+      expect(seen.tx).toBe(fakeTx);
+      expect(seen.tx).not.toBe(db as unknown as Transaction);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0]?.[0]).toBe(fakeTx);
+      expect(spy.mock.calls[0]?.[1]).toEqual({
+        actor: 'biz_aud',
+        action: 'skill.created',
+        target: 'sk_1',
+        input: { slug: 'demo' },
+        status: 'ok',
+        requestId: 'req_aud_ok',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('skips writeAuditInTx and propagates business error thrown by run', async () => {
+    const fakeTx = { marker: 'tx-2' } as unknown as Transaction;
+    const db = {
+      transaction: async <T>(fn: (tx: Transaction) => Promise<T>): Promise<T> => fn(fakeTx),
+    } as unknown as Database;
+    const ctx = makeContext(db, makeUserPrincipal('biz_aud', []), { requestId: 'req_aud_err' });
+    const spy = spyOn(repo.audit, 'writeAuditInTx').mockResolvedValue(undefined);
+    const bizErr = new AppError('NOT_FOUND', '技能不存在');
+    try {
+      const caught = await captureError(
+        auditedMutation(ctx, { domain: 'skill', action: 'deleted', target: 'sk_missing' }, async () => {
+          throw bizErr;
+        }),
+      );
+      expect(caught).toBe(bizErr);
+      expect(spy).toHaveBeenCalledTimes(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('skips writeAuditInTx and maps PG 23505 to AppError CONFLICT when conflict is configured', async () => {
+    const fakeTx = { marker: 'tx-3' } as unknown as Transaction;
+    const db = {
+      transaction: async <T>(fn: (tx: Transaction) => Promise<T>): Promise<T> => fn(fakeTx),
+    } as unknown as Database;
+    const ctx = makeContext(db, makeUserPrincipal('biz_aud', []), { requestId: 'req_aud_dup' });
+    const spy = spyOn(repo.audit, 'writeAuditInTx').mockResolvedValue(undefined);
+    const uniqueMsg = '该 slug 已被其他技能占用，请换一个';
+    try {
+      const caught = await captureError(
+        auditedMutation(
+          ctx,
+          { domain: 'skill', action: 'created', target: 'sk_dup', conflict: { unique: uniqueMsg } },
+          async () => {
+            throw Object.assign(new Error('duplicate key value violates unique constraint'), { errno: '23505' });
+          },
+        ),
+      );
+      expect(caught).toBeInstanceOf(AppError);
+      expect(caught).toMatchObject({ code: 'CONFLICT', status: 409, message: uniqueMsg });
+      expect(spy).toHaveBeenCalledTimes(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -1,10 +1,10 @@
 import { skillsContract } from '@agentport/contract/skills';
 import { fail, NOT_FOUND_MESSAGES, parseSkillMd } from '@agentport/core';
-import { repo } from '@agentport/db';
+import { repo, type Transaction } from '@agentport/db';
 import type { PermissionId, ResourceAccessLevel } from '@agentport/shared';
 
 import { requireResource, requireUser, resourceAccessFilter } from '../../http/access.js';
-import { auditedMutation, domainAudit } from '../../http/audit.js';
+import { auditedMutation } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, mapPage } from '../../http/pagination.js';
@@ -12,7 +12,6 @@ import { toApi } from './api.js';
 
 const os = routerFor(skillsContract);
 const db = repo.servers;
-const audit = domainAudit('skill');
 const MISSING = NOT_FOUND_MESSAGES.skill;
 const CONFLICT = { unique: '该 slug 已被其他技能占用，请换一个' };
 type SkillWrite = Parameters<typeof db.createSkill>[1];
@@ -24,18 +23,24 @@ async function reviewOp(
   c: RequestContext,
   id: string,
   perm: PermissionId,
-  op: () => ReturnType<typeof db.submitSkillForReview>,
+  op: (tx: Transaction) => ReturnType<typeof db.submitSkillForReview>,
   conflict: string,
   act: string,
   extra?: unknown,
 ) {
   await need(c, id, perm, 'manage');
-  const row = await op();
-  if (!row) {
-    const exists = await db.getSkill(c.db, id);
-    fail(exists ? 'CONFLICT' : 'NOT_FOUND', exists ? conflict : MISSING);
-  }
-  await audit(c, act, row.id, extra);
+  const row = await auditedMutation(
+    c,
+    { domain: 'skill', action: act, target: (r: { id: string }) => r.id, ...(extra !== undefined && { input: extra }) },
+    async (tx) => {
+      const row = await op(tx);
+      if (!row) {
+        const exists = await db.getSkill(tx, id);
+        fail(exists ? 'CONFLICT' : 'NOT_FOUND', exists ? conflict : MISSING);
+      }
+      return row;
+    },
+  );
   return toApi(row);
 }
 
@@ -55,7 +60,7 @@ export const skillsRouter = os.router({
       await auditedMutation(
         c,
         { domain: 'skill', action: 'created', target: (r) => r.id, input: body, conflict: CONFLICT },
-        () => db.createSkill(c.db, { ...body, ownerBusinessId: requireUser(c).businessId }),
+        (tx) => db.createSkill(tx, { ...body, ownerBusinessId: requireUser(c).businessId }),
       ),
     ),
   ),
@@ -66,11 +71,11 @@ export const skillsRouter = os.router({
       {
         domain: 'skill',
         action: 'imported',
-        target: (r) => r.id,
+        target: (r: { id: string }) => r.id,
         input: { slug: skill.slug },
         conflict: CONFLICT,
       },
-      () => db.createSkill(c.db, { ...skill, ownerBusinessId: requireUser(c).businessId }),
+      (tx) => db.createSkill(tx, { ...skill, ownerBusinessId: requireUser(c).businessId }),
     );
     return { skill: toApi(row), warnings };
   }),
@@ -91,9 +96,9 @@ export const skillsRouter = os.router({
       await auditedMutation(
         c,
         { domain: 'skill', action: 'updated', target: (r) => r.id, input: patch, conflict: CONFLICT },
-        async () =>
+        async (tx) =>
           (await db.updateSkill(
-            c.db,
+            tx,
             params.id,
             patch,
             b.expectedUpdatedAt ? new Date(b.expectedUpdatedAt) : undefined,
@@ -103,15 +108,16 @@ export const skillsRouter = os.router({
   }),
   delete: os.delete.handler(async ({ context: c, input: { params } }) => {
     await need(c, params.id, 'skills.delete', 'manage');
-    if (!(await db.deleteSkill(c.db, params.id))) fail('NOT_FOUND', MISSING);
-    await audit(c, 'deleted', params.id);
+    await auditedMutation(c, { domain: 'skill', action: 'deleted', target: params.id }, async (tx) => {
+      if (!(await db.deleteSkill(tx, params.id))) fail('NOT_FOUND', MISSING);
+    });
   }),
   submit: os.submit.handler(({ context: c, input: i }) =>
     reviewOp(
       c,
       i.params.id,
       'skills.update',
-      () => db.submitSkillForReview(c.db, i.params.id),
+      (tx) => db.submitSkillForReview(tx, i.params.id),
       '只有草稿或已驳回的技能可以提交审核',
       'submitted',
     ),
@@ -121,7 +127,7 @@ export const skillsRouter = os.router({
       c,
       i.params.id,
       'skills.review',
-      () => db.approveSkill(c.db, i.params.id, requireUser(c).businessId),
+      (tx) => db.approveSkill(tx, i.params.id, requireUser(c).businessId),
       '只有待审核的技能可以批准',
       'approved',
     ),
@@ -131,7 +137,7 @@ export const skillsRouter = os.router({
       c,
       i.params.id,
       'skills.review',
-      () => db.rejectSkill(c.db, i.params.id, requireUser(c).businessId, i.body.note),
+      (tx) => db.rejectSkill(tx, i.params.id, requireUser(c).businessId, i.body.note),
       '只有待审核的技能可以驳回',
       'rejected',
       { note: i.body.note },
@@ -142,13 +148,20 @@ export const skillsRouter = os.router({
   ),
   writeFile: os.writeFile.handler(async ({ context: c, input: { params, body } }) => {
     const s = await need(c, params.id, 'skills.files.write', 'manage');
-    const r = await db.upsertSkillFile(c.db, s.id, params.path, body.content);
-    await audit(c, 'file.written', s.id, { path: params.path });
-    return r;
+    return auditedMutation(
+      c,
+      { domain: 'skill', action: 'file.written', target: s.id, input: { path: params.path } },
+      (tx) => db.upsertSkillFile(tx, s.id, params.path, body.content),
+    );
   }),
   deleteFile: os.deleteFile.handler(async ({ context: c, input: { params } }) => {
     const s = await need(c, params.id, 'skills.files.write', 'manage');
-    if (!(await db.deleteSkillFile(c.db, s.id, params.path))) fail('NOT_FOUND', MISSING);
-    await audit(c, 'file.deleted', s.id, { path: params.path });
+    await auditedMutation(
+      c,
+      { domain: 'skill', action: 'file.deleted', target: s.id, input: { path: params.path } },
+      async (tx) => {
+        if (!(await db.deleteSkillFile(tx, s.id, params.path))) fail('NOT_FOUND', MISSING);
+      },
+    );
   }),
 });

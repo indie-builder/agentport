@@ -89,7 +89,7 @@ export const createServers = (db: DbHandle, inputs: ServerWrite[], ownerBusiness
   });
 };
 
-export const deleteServer = (db: Database, id: string) =>
+export const deleteServer = (db: DbHandle, id: string) =>
   db.transaction(async (tx) => {
     await tx.delete(apr).where(and(eq(apr.serverId, id), isNull(apr.runId)));
     return svCrud.del(tx, id);
@@ -156,7 +156,7 @@ export const listEnabledGeneratedToolNames = (db: Database, serverIds: string[])
     .innerJoin(sv, eq(sv.id, at.serverId))
     .where(and(inArray(at.serverId, serverIds), eq(sv.kind, 'generated'), eq(at.enabled, true)));
 
-export const createApiTools = (db: Database, serverId: string, inputs: SH.ApiToolInput[]) => {
+export const createApiTools = (db: DbHandle, serverId: string, inputs: SH.ApiToolInput[]) => {
   if (inputs.length === 0) return Promise.resolve<ApiToolRow[]>([]);
   const rows = inputs.map((i) => ({ id: newId('tool'), serverId, ...i }));
   return db.transaction((tx) => tx.insert(at).values(rows).returning());
@@ -227,12 +227,12 @@ export const getSkill = skCrud.get;
 export const getSkillBySourceId = (db: Database, sourceId: string) => C.getOne(db, sk, eq(sk.sourceId, sourceId));
 export const createSkill = (db: DbHandle, input: SkillWrite) =>
   skCrud.insert(db, { id: newId('skill'), ...input, sourceId: input.sourceId ?? null });
-export const updateSkill = (db: Database, id: string, patch: Partial<SkillWrite>, expectedUpdatedAt?: Date) =>
+export const updateSkill = (db: DbHandle, id: string, patch: Partial<SkillWrite>, expectedUpdatedAt?: Date) =>
   C.updateFresh(db, sk, id, patch, expectedUpdatedAt, '技能已被修改，请刷新后重试');
 export const deleteSkill = skCrud.del;
 export const listSkillFiles = sfCrud.listByParent;
 export const getSkillFilesBySkillIds = (db: DbHandle, skillIds: string[]) => sfCrud.group(db, skillIds, 'skillId');
-export const deleteSkillFile = (db: Database, skillId: string, path: string) =>
+export const deleteSkillFile = (db: DbHandle, skillId: string, path: string) =>
   C.deleteWhere(db, sf, eq(sf.skillId, skillId), eq(sf.path, path));
 
 function assertNoSkillPathConflict(paths: string[]) {
@@ -252,29 +252,29 @@ export function createSkillWithFiles(db: Database, input: SkillWrite, files: { p
   );
 }
 
-const transitionSkill = (db: Database, id: string, patch: Partial<typeof sk.$inferInsert>, where: D.SQL) =>
+const transitionSkill = (db: DbHandle, id: string, patch: Partial<typeof sk.$inferInsert>, where: D.SQL) =>
   skCrud.update(db, id, { ...patch, updatedAt: C.touchUpdatedAt(sk.updatedAt) }, where);
 const reviewSkill = (
-  db: Database,
+  db: DbHandle,
   id: string,
   status: 'published' | 'rejected',
   reviewedBy: string,
   reviewNote: string | null,
 ) => transitionSkill(db, id, { status, reviewedAt: new Date(), reviewedBy, reviewNote }, eq(sk.status, 'pending'));
 
-export const submitSkillForReview = (db: Database, id: string) =>
+export const submitSkillForReview = (db: DbHandle, id: string) =>
   transitionSkill(
     db,
     id,
     { status: 'pending', submittedAt: new Date(), reviewedAt: null, reviewedBy: null, reviewNote: null },
     inArray(sk.status, ['draft', 'rejected']),
   );
-export const approveSkill = (db: Database, id: string, reviewer: string) =>
+export const approveSkill = (db: DbHandle, id: string, reviewer: string) =>
   reviewSkill(db, id, 'published', reviewer, null);
-export const rejectSkill = (db: Database, id: string, reviewer: string, note: string) =>
+export const rejectSkill = (db: DbHandle, id: string, reviewer: string, note: string) =>
   reviewSkill(db, id, 'rejected', reviewer, note);
 
-export async function upsertSkillFile(db: Database, skillId: string, path: string, content: string) {
+export async function upsertSkillFile(db: DbHandle, skillId: string, path: string, content: string) {
   const existing = await C.pluck(db, sf, sf.path, { where: [eq(sf.skillId, skillId)] });
   assertNoSkillPathConflict([...existing.filter((p) => p !== path), path]);
   return C.upsertOne(db, sf, { id: newId('skillFile'), skillId, path, content }, [sf.skillId, sf.path], { content });
