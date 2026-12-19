@@ -5,8 +5,9 @@ import {
 } from '@agentport/shared';
 import { useMutation } from '@tanstack/react-query';
 import { ArrowUpRight, ImagePlus, Search, X } from 'lucide-react';
-import { type DragEvent, useEffect, useRef, useState } from 'react';
+import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
+import type { KnowledgeSearchDiagnostics, KnowledgeSearchHit } from '../../lib/api.js';
 import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
 import { formatBytes } from '../../lib/format.js';
 import { authenticatedFetch, responseApiError } from '../../lib/orpc.js';
@@ -19,7 +20,129 @@ import { Button } from '../ui/button.js';
 import { Card, CardContent } from '../ui/card.js';
 import { Dialog } from '../ui/dialog.js';
 import { createFileInputController, FileInput } from '../ui/file-input.js';
-import { locatorLabel } from './knowledge-common.js';
+import * as T from '../ui/table.js';
+import { Disclosure, keyedEntries, locatorLabel } from './knowledge-common.js';
+
+const DIAG_COLS = ['关键词', '向量', 'RRF', '重排'] as const;
+
+export function HighlightedText({ text, query }: { text: string; query?: string | undefined }): ReactNode {
+  const terms = useMemo(() => {
+    const t = query?.trim();
+    if (!t) return [];
+    const raw = t
+      .split(/[\s,，。；;、?!？！:：()（）[\]【】]+/)
+      .map((x) => x.trim())
+      .filter((x) => x.length >= 2 || /[\u4e00-\u9fff]/.test(x));
+    return [...new Set(raw.length ? raw : [t])].sort((a, b) => b.length - a.length).slice(0, 12);
+  }, [query]);
+  if (!terms.length || !text) return text;
+  const escaped = terms.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const parts = text.split(new RegExp(`(${escaped})`, 'gi'));
+  if (parts.length <= 1) return text;
+  return keyedEntries(parts, 'hl').map((e, i) =>
+    i % 2 === 1 ? (
+      <mark key={e.key} className="rounded-sm bg-warning-soft px-0.5 text-fg">
+        {e.line}
+      </mark>
+    ) : (
+      e.line
+    ),
+  );
+}
+
+export function ScoreDetails({ hit }: { hit: KnowledgeSearchHit }) {
+  const s = hit.scores;
+  if (!s) return null;
+  const rows: ReadonlyArray<[string, string]> = [
+    ['关键词', s.keyword?.toFixed(3) ?? '—'],
+    ['向量', s.vector?.toFixed(3) ?? '—'],
+    ['RRF', s.rrf.toFixed(4)],
+    ['重排', s.rerank?.toFixed(3) ?? '—'],
+  ];
+  return (
+    <dl className="mt-1.5 grid grid-cols-2 gap-x-4 gap-y-1 text-2xs text-muted-foreground sm:grid-cols-4">
+      {rows.map(([k, v]) => (
+        <div key={k} className="flex items-center justify-between gap-1.5 sm:justify-start">
+          <dt>{k}</dt>
+          <dd className="font-mono tabular-nums text-fg">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function SearchDiagnosticsDisclosure({ diagnostics: d }: { diagnostics: KnowledgeSearchDiagnostics }) {
+  const rerankLabel = d.rerank === 'applied' ? '已应用' : d.rerank === 'unavailable' ? '不可用' : '关闭';
+  return (
+    <Disclosure
+      label={`诊断 · ${d.elapsedMs} ms · 返回 ${d.returned} / 融合 ${d.fused}`}
+      className="rounded-item border border-line px-3 py-2"
+    >
+      <div className="mt-2 flex flex-col gap-2">
+        <dl className="flex flex-wrap gap-x-4 gap-y-1 text-2xs text-muted-foreground">
+          {(
+            [
+              ['关键词路径', d.paths.keyword, true],
+              ['向量路径', d.paths.vector, true],
+              ['图片向量路径', d.paths.imageVector, true],
+              ['重排', rerankLabel, false],
+            ] as const
+          ).map(([k, v, m]) => (
+            <div key={k} className="flex gap-1">
+              <dt>{k}</dt>
+              <dd className={m ? 'font-mono' : undefined}>{v}</dd>
+            </div>
+          ))}
+        </dl>
+        {d.candidates.length > 0 && (
+          <div className="max-h-64 overflow-y-auto">
+            <T.Table aria-label="检索诊断候选" size="xs">
+              <T.TableHeader>
+                <T.TableRow>
+                  <T.TableHead scope="col" className="h-auto px-0 py-1 pr-2 text-2xs font-normal">
+                    候选
+                  </T.TableHead>
+                  {DIAG_COLS.map((h, i) => (
+                    <T.TableHead
+                      key={h}
+                      scope="col"
+                      className={`h-auto px-0 py-1 ${i < 3 ? 'pr-2 ' : ''}text-right text-2xs font-normal`}
+                    >
+                      {h}
+                    </T.TableHead>
+                  ))}
+                </T.TableRow>
+              </T.TableHeader>
+              <T.TableBody>
+                {d.candidates.map((c) => {
+                  const vals = [
+                    c.scores.keyword?.toFixed(3) ?? '—',
+                    c.scores.vector?.toFixed(3) ?? '—',
+                    c.scores.rrf.toFixed(4),
+                    c.scores.rerank?.toFixed(3) ?? '—',
+                  ];
+                  return (
+                    <T.TableRow key={c.chunkId} hover="none">
+                      <T.TableCell className="max-w-0 truncate px-0 py-1 pr-2 font-mono">{c.chunkId}</T.TableCell>
+                      {DIAG_COLS.map((h, i) => (
+                        <T.TableCell
+                          key={h}
+                          className={`px-0 py-1 ${i < 3 ? 'pr-2 ' : ''}text-right font-mono tabular-nums`}
+                        >
+                          {vals[i]}
+                        </T.TableCell>
+                      ))}
+                    </T.TableRow>
+                  );
+                })}
+              </T.TableBody>
+            </T.Table>
+          </div>
+        )}
+      </div>
+    </Disclosure>
+  );
+}
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 

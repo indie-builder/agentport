@@ -2,30 +2,37 @@ import { slugSchema } from '@agentport/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { createRovingFocus, definePrimitive, selects, spatialMove } from '@ui-sdk/core';
 import { createParts } from '@ui-sdk/react/primitive';
-import { Network } from 'lucide-react';
+import { ChevronDown, GitCompare, History, Link2, Network, Sparkles } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { type Control, Controller, type FieldPath, type FieldValues } from 'react-hook-form';
 import { z } from 'zod';
 
-import { errorMessage, type KnowledgeWikiGraph as WikiGraph, type KnowledgeWikiPageDetail } from '../../lib/api.js';
+import type { KnowledgeWikiGraph as WikiGraph, KnowledgeWikiPageDetail, KnowledgeWikiVersion } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
 import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
+import { formatDateTime } from '../../lib/format.js';
 import {
   knowledgeKeys,
   useCreateKnowledgeWikiPage,
   useKnowledgeWikiDiff,
-  useSaveKnowledgeWikiPage,
+  useKnowledgeWikiLinks,
+  usePublishKnowledgeWikiVersion,
+  useRollbackKnowledgeWikiPage,
 } from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { ConfirmDialog } from '../confirm-dialog.js';
 import { DialogShell } from '../dialog-shell.js';
-import { FormDialog, FormField, SelectField, TextareaField } from '../form-dialog.js';
+import { FormDialog, FormField, SelectField } from '../form-dialog.js';
+import { Markdown } from '../markdown.js';
+import { PageSection } from '../page.js';
 import { SearchInput } from '../search-input.js';
-import { EmptyState, LoadingState, mkChip } from '../states.js';
+import { EmptyState, ErrorState, LoadingState, mkChip } from '../states.js';
+import { StatusBadge } from '../status-badge.js';
 import { Button } from '../ui/button.js';
 import { Dialog } from '../ui/dialog.js';
-import { FieldError, FieldGroup } from '../ui/field.js';
-import { LineDiffColumns, NumericStepField } from './knowledge-common.js';
+import { Field, FieldLabel } from '../ui/field.js';
+import * as Pop from '../ui/popover.js';
+import { Textarea } from '../ui/textarea.js';
+import { Disclosure, LineDiffColumns } from './knowledge-common.js';
 
 export type WikiPageSummary = Omit<KnowledgeWikiPageDetail, 'versions' | 'nextCursor'>;
 
@@ -54,104 +61,313 @@ export function wikiTreePages(pages: WikiPageSummary[]) {
   return rows;
 }
 
-const posSchema = z
-  .string()
-  .refine((v) => v.trim() !== '' && Number.isInteger(Number(v)) && Number(v) >= 0, '需为非负整数');
-const wikiOrganizeSchema = z.object({ parentId: z.string(), position: posSchema });
+export function isWikiDescendant(pages: readonly WikiPageSummary[], ancestorId: string, candidateId: string): boolean {
+  const parentOf = new Map(pages.map((p) => [p.id, p.parentId ?? null]));
+  let cur: string | null = candidateId;
+  const seen = new Set<string>();
+  while (cur) {
+    if (cur === ancestorId) return true;
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    cur = parentOf.get(cur) ?? null;
+  }
+  return false;
+}
+
+export function filterWikiTreeRows(rows: ReadonlyArray<{ page: WikiPageSummary; depth: number }>, query: string) {
+  const q = query.trim().toLowerCase();
+  if (!q) return rows;
+  const byId = new Map(rows.map((r) => [r.page.id, r.page]));
+  const keep = new Set<string>();
+  for (const { page } of rows) {
+    if (page.title.toLowerCase().includes(q) || page.slug.toLowerCase().includes(q)) {
+      let cur: WikiPageSummary | undefined = page;
+      while (cur && !keep.has(cur.id)) {
+        keep.add(cur.id);
+        cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+      }
+    }
+  }
+  return rows.filter((r) => keep.has(r.page.id));
+}
+
+function WikiPreviewDialog({ ver, onClose }: { ver: KnowledgeWikiVersion; onClose: () => void }) {
+  const dialog = useDialogClose(onClose);
+  return (
+    <Dialog
+      open={dialog.open}
+      onOpenChangeComplete={dialog.onOpenChangeComplete}
+      onOpenChange={guardedOpenChange(false, dialog.close)}
+    >
+      <DialogShell title={`预览 v${ver.version}`} className="max-w-215 sm:max-w-215">
+        <Markdown text={ver.markdown} />
+      </DialogShell>
+    </Dialog>
+  );
+}
+
+export function WikiGeneratePopover({
+  open,
+  onOpenChange,
+  instruction,
+  onInstructionChange,
+  hasCurrent,
+  disabled,
+  generating,
+  onGenerate,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  instruction: string;
+  onInstructionChange: (value: string) => void;
+  hasCurrent: boolean;
+  disabled: boolean;
+  generating: boolean;
+  onGenerate: () => void;
+}) {
+  return (
+    <Pop.Popover open={open} onOpenChange={onOpenChange}>
+      <Pop.PopoverTrigger
+        render={
+          <Button size="sm" disabled={disabled} aria-busy={generating}>
+            <Sparkles data-icon="inline-start" aria-hidden="true" />
+            AI 生成 / 更新
+            <ChevronDown data-icon="inline-end" aria-hidden="true" />
+          </Button>
+        }
+      />
+      <Pop.PopoverContent align="end" className="w-84">
+        <div className="flex flex-col gap-3">
+          <Field className="gap-1.5">
+            <FieldLabel htmlFor="wiki-instruction">生成指令（可选）</FieldLabel>
+            <Textarea
+              id="wiki-instruction"
+              value={instruction}
+              rows={3}
+              disabled={disabled}
+              onChange={(e) => onInstructionChange(e.target.value)}
+              placeholder="说明这次生成要重点补充、重写或引用的主题…"
+            />
+          </Field>
+          <div className="flex items-center justify-end gap-2">
+            <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => onOpenChange(false)}>
+              取消
+            </Button>
+            <Button type="button" size="sm" disabled={disabled} aria-busy={generating} onClick={onGenerate}>
+              <Sparkles data-icon="inline-start" aria-hidden="true" />
+              {generating ? '提交中…' : hasCurrent ? '重新生成' : '生成草稿'}
+            </Button>
+          </div>
+        </div>
+      </Pop.PopoverContent>
+    </Pop.Popover>
+  );
+}
+
+export function WikiVersionSection({
+  baseId,
+  pageId,
+  currentVersionId,
+  versions,
+  hasCurrent,
+  nextCursor,
+  loadingOlder,
+  canPublish,
+  disabled,
+  onLoadOlder,
+}: {
+  baseId: string;
+  pageId: string;
+  currentVersionId: string | null;
+  versions: readonly KnowledgeWikiVersion[];
+  hasCurrent: boolean;
+  nextCursor: string | null | undefined;
+  loadingOlder: boolean;
+  canPublish: boolean;
+  disabled: boolean;
+  onLoadOlder: (cursor: string) => void;
+}) {
+  const publish = usePublishKnowledgeWikiVersion(baseId);
+  const rollback = useRollbackKnowledgeWikiPage(baseId);
+  const client = useQueryClient();
+  const [sub, setSub] = useState<
+    | { kind: 'publish' | 'rollback' | 'preview'; ver: KnowledgeWikiVersion }
+    | { kind: 'diff'; from: string; to: string }
+    | null
+  >(null);
+  const busy = disabled || publish.isPending || rollback.isPending;
+  const confirmAct = sub?.kind === 'publish' || sub?.kind === 'rollback' ? sub : null;
+  const isPub = confirmAct?.kind === 'publish';
+
+  return (
+    <>
+      <PageSection title="版本" divided>
+        {!versions.length && !hasCurrent && (
+          <EmptyState variant="idle" scale="inline" icon={<History aria-hidden="true" />} title="还没有版本" />
+        )}
+        <ul className="flex flex-col">
+          {versions.map((v, i) => {
+            const prev = versions[i + 1];
+            const isCur = v.id === currentVersionId;
+            return (
+              <li key={v.id} className="flex flex-wrap items-center gap-2 border-b py-2 text-xs last:border-b-0">
+                <span className="font-mono text-fg">v{v.version}</span>
+                <span className="text-muted-foreground">{v.generatedBy === 'sdk' ? v.model : '人工编辑'}</span>
+                <span className="text-muted-foreground">{formatDateTime(v.createdAt)}</span>
+                <span className="text-2xs text-muted-foreground">{v.sourceChunkIds.length} 个来源</span>
+                <StatusBadge tone={isCur ? 'success' : 'outline'}>{isCur ? '当前发布' : '未设为当前版本'}</StatusBadge>
+                <div className="ml-auto flex flex-wrap items-center gap-1">
+                  <Button variant="ghost" size="sm" onClick={() => setSub({ kind: 'preview', ver: v })}>
+                    预览
+                  </Button>
+                  {!isCur && prev && (
+                    <Button variant="ghost" size="sm" onClick={() => setSub({ kind: 'diff', from: prev.id, to: v.id })}>
+                      <GitCompare data-icon="inline-start" aria-hidden="true" /> 对比上一版
+                    </Button>
+                  )}
+                  {!isCur && canPublish && (
+                    <>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => setSub({ kind: 'publish', ver: v })}
+                      >
+                        发布此版本
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => setSub({ kind: 'rollback', ver: v })}
+                      >
+                        回退到此版本
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+        {nextCursor && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="self-start"
+            disabled={loadingOlder}
+            aria-busy={loadingOlder}
+            onClick={() => onLoadOlder(nextCursor)}
+          >
+            {loadingOlder ? '加载中…' : '加载更早版本'}
+          </Button>
+        )}
+      </PageSection>
+
+      <ConfirmDialog
+        open={confirmAct !== null}
+        title={isPub ? '发布 Wiki 版本' : '回退 Wiki 版本'}
+        description={
+          confirmAct
+            ? isPub
+              ? `将 v${confirmAct.ver.version} 设为当前发布版本；当前版本与历史版本都保留。`
+              : `将把 v${confirmAct.ver.version} 的内容复制成新的当前版本；历史版本保留。来源失效时不会回退。`
+            : ''
+        }
+        confirmLabel={isPub ? '发布' : '回退'}
+        confirmDisabled={busy}
+        tone={isPub ? 'default' : 'danger'}
+        onClose={() => setSub(null)}
+        onConfirm={async () => {
+          if (!confirmAct) return;
+          await (isPub ? publish : rollback).mutateAsync({ pageId, versionId: confirmAct.ver.id });
+          void client.invalidateQueries({ queryKey: knowledgeKeys.wikiLinks(pageId) });
+          toastSuccess(isPub ? '已发布' : '已回退');
+        }}
+      />
+      {sub?.kind === 'preview' && <WikiPreviewDialog ver={sub.ver} onClose={() => setSub(null)} />}
+      {sub?.kind === 'diff' && (
+        <WikiDiffDialog pageId={pageId} fromVersionId={sub.from} toVersionId={sub.to} onClose={() => setSub(null)} />
+      )}
+    </>
+  );
+}
+
+export function WikiLinks({
+  pageId,
+  pages,
+  onSelect,
+}: {
+  pageId: string;
+  pages: WikiPageSummary[];
+  onSelect: (id: string) => void;
+}) {
+  const links = useKnowledgeWikiLinks(pageId);
+  const titleOf = (id: string) => pages.find((p) => p.id === id)?.title ?? id;
+  if (links.isPending) return null;
+  if (links.isError)
+    return <ErrorState title="链接没有加载出来" error={links.error} onRetry={() => void links.refetch()} />;
+  if (!links.data || (!links.data.outgoing.length && !links.data.incoming.length)) return null;
+  const groups = [
+    { label: '出链', items: links.data.outgoing.map((l) => ({ id: l.targetPageId, anchor: l.anchor })) },
+    { label: '入链', items: links.data.incoming.map((l) => ({ id: l.sourcePageId, anchor: l.anchor })) },
+  ];
+  return (
+    <Disclosure
+      label={
+        <>
+          <Link2 className="size-3.5" aria-hidden="true" /> 链接
+        </>
+      }
+      className="rounded-item border border-line px-3 py-2"
+      triggerClassName="text-sm"
+    >
+      <div className="mt-2 flex flex-col gap-2">
+        {groups.map((g) => (
+          <div key={g.label} className="flex flex-col gap-1">
+            <span className="text-xs text-muted-foreground">{g.label}</span>
+            {!g.items.length ? (
+              <span className="text-sm text-muted-foreground">无</span>
+            ) : (
+              g.items.map((l) =>
+                l.id === null ? (
+                  <span key={`m:${l.anchor ?? ''}`} className="text-sm text-muted-foreground">
+                    目标页不存在{l.anchor ? `#${l.anchor}` : ''}
+                  </span>
+                ) : (
+                  <Button
+                    key={`${l.id}:${l.anchor ?? ''}`}
+                    variant="ghost"
+                    size="sm"
+                    className="justify-start"
+                    onClick={() => l.id && onSelect(l.id)}
+                  >
+                    {titleOf(l.id)}
+                    {l.anchor && <span className="text-muted-foreground">#{l.anchor}</span>}
+                  </Button>
+                ),
+              )
+            )}
+          </div>
+        ))}
+      </div>
+    </Disclosure>
+  );
+}
+
 const wikiCreateSchema = z.object({
   title: z.string().trim().min(1, '请填写标题'),
   slug: slugSchema,
   parentId: z.string(),
-  position: posSchema,
 });
 
-const parentOpts = (pages: WikiPageSummary[], exclude?: Set<string>) => [
+const parentOpts = (pages: WikiPageSummary[]) => [
   { value: 'null', label: '顶层' },
-  ...wikiTreePages(exclude ? pages.filter((p) => !exclude.has(p.id)) : pages).map(({ page: p, depth }) => ({
+  ...wikiTreePages(pages).map(({ page: p, depth }) => ({
     value: p.id,
     label: `${'　'.repeat(depth)}${p.title}`,
   })),
 ];
-
-const PositionField = <T extends FieldValues>(p: {
-  control: Control<T>;
-  name: FieldPath<T>;
-  id: string;
-  disabled: boolean;
-}) => (
-  <Controller
-    control={p.control}
-    name={p.name}
-    render={({ field, fieldState }) => {
-      const s = String(field.value ?? '');
-      const n = s.trim() ? Number(s) : Number.NaN;
-      return (
-        <NumericStepField
-          id={p.id}
-          label="排序"
-          value={Number.isFinite(n) ? n : null}
-          disabled={p.disabled}
-          invalid={Boolean(fieldState.error)}
-          error={fieldState.error?.message}
-          inputRef={field.ref}
-          onBlur={field.onBlur}
-          inputMode="numeric"
-          onChange={(next) => field.onChange(next === null ? '' : String(next))}
-        />
-      );
-    }}
-  />
-);
-
-export function WikiOrganizeDialog({
-  baseId,
-  page,
-  pages,
-  onClose,
-}: {
-  baseId: string;
-  page: KnowledgeWikiPageDetail;
-  pages: WikiPageSummary[];
-  onClose: () => void;
-}) {
-  const save = useSaveKnowledgeWikiPage(baseId);
-  const [expectedVersion] = useState(() => page.versions[0]?.id ?? null);
-  const desc = new Set<string>();
-  const walk = (id: string) => {
-    desc.add(id);
-    for (const c of pages) if ((c.parentId ?? null) === id) walk(c.id);
-  };
-  walk(page.id);
-  return (
-    <FormDialog
-      title="组织 Wiki 页面"
-      onClose={onClose}
-      schema={wikiOrganizeSchema}
-      draft="目录设置会丢失。"
-      defaultValues={{ parentId: page.parentId ?? 'null', position: String(page.position ?? 0) }}
-      onSubmit={async (v) => {
-        await save.mutateAsync({
-          pageId: page.id,
-          patch: { parentId: v.parentId === 'null' ? null : v.parentId, position: Number(v.position), expectedVersion },
-        });
-        toastSuccess('Wiki 目录已更新');
-      }}
-    >
-      {(form, { pending }) => (
-        <FieldGroup className="grid gap-3 sm:grid-cols-2">
-          <SelectField
-            control={form.control}
-            name="parentId"
-            label="上级页面"
-            options={parentOpts(pages, desc)}
-            disabled={pending}
-          />
-          <PositionField control={form.control} name="position" id="wiki-position" disabled={pending} />
-        </FieldGroup>
-      )}
-    </FormDialog>
-  );
-}
 
 export function CreateWikiPageDialog({
   baseId,
@@ -173,13 +389,15 @@ export function CreateWikiPageDialog({
       draft="Wiki 页面草稿会丢失。"
       submitLabel="创建"
       pendingLabel="创建中…"
-      defaultValues={{ title: '', slug: '', parentId: 'null', position: '0' }}
+      defaultValues={{ title: '', slug: '', parentId: 'null' }}
       onSubmit={async (v) => {
+        const parentId = v.parentId === 'null' ? null : v.parentId;
+        const siblingCount = pages.filter((p) => (p.parentId ?? null) === parentId).length;
         const created = await create.mutateAsync({
           slug: v.slug,
           title: v.title,
-          parentId: v.parentId === 'null' ? null : v.parentId,
-          position: Number(v.position),
+          parentId,
+          position: siblingCount,
         });
         toastSuccess('Wiki 页面已创建');
         onCreated(created);
@@ -189,23 +407,20 @@ export function CreateWikiPageDialog({
         <>
           <FormField control={form.control} name="title" label="标题" required disabled={pending} />
           <FormField control={form.control} name="slug" label="Slug" required mono disabled={pending} />
-          <FieldGroup className="grid gap-3 sm:grid-cols-2">
-            <SelectField
-              control={form.control}
-              name="parentId"
-              label="上级页面"
-              options={parentOpts(pages)}
-              disabled={pending}
-            />
-            <PositionField control={form.control} name="position" id="wiki-create-position" disabled={pending} />
-          </FieldGroup>
+          <SelectField
+            control={form.control}
+            name="parentId"
+            label="上级页面"
+            options={parentOpts(pages)}
+            disabled={pending}
+          />
         </>
       )}
     </FormDialog>
   );
 }
 
-export function WikiDiffDialog({
+function WikiDiffDialog({
   pageId,
   fromVersionId,
   toVersionId,
@@ -251,106 +466,6 @@ export function WikiDiffDialog({
         )}
       </DialogShell>
     </Dialog>
-  );
-}
-
-const wikiMarkdownSchema = z.object({ markdown: z.string().trim().min(1) });
-
-export function WikiMarkdownDialog(p: {
-  baseId: string;
-  pageId: string;
-  expectedVersion: string | null;
-  markdown: string;
-  onClose: () => void;
-  onReload: () => Promise<void>;
-}) {
-  const save = useSaveKnowledgeWikiPage(p.baseId);
-  const client = useQueryClient();
-  const [hasErr, setHasErr] = useState(false);
-  const [confirmReload, setConfirmReload] = useState(false);
-  const [reloadErr, setReloadErr] = useState<string | null>(null);
-  const [reloading, setReloading] = useState(false);
-
-  return (
-    <>
-      <FormDialog
-        title="编辑 Wiki 正文"
-        onClose={p.onClose}
-        schema={wikiMarkdownSchema}
-        draft="Wiki 正文草稿会丢失。"
-        submitLabel="保存草稿"
-        pending={reloading}
-        defaultValues={{ markdown: p.markdown }}
-        onSubmit={async (v) => {
-          setHasErr(false);
-          try {
-            await save.mutateAsync({
-              pageId: p.pageId,
-              patch: { markdown: v.markdown, expectedVersion: p.expectedVersion },
-            });
-            void client.invalidateQueries({ queryKey: knowledgeKeys.wikiLinks(p.pageId) });
-            toastSuccess('Wiki 草稿已保存，发布后才会上线');
-          } catch (err) {
-            setHasErr(true);
-            throw err;
-          }
-        }}
-      >
-        {(form, { pending }) => (
-          <>
-            <TextareaField
-              control={form.control}
-              name="markdown"
-              label="Markdown"
-              rows={14}
-              mono
-              required
-              disabled={pending}
-            />
-            {hasErr && (
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={pending}
-                  onClick={() => {
-                    setConfirmReload(true);
-                    setReloadErr(null);
-                  }}
-                >
-                  重新加载
-                </Button>
-              </div>
-            )}
-          </>
-        )}
-      </FormDialog>
-      <ConfirmDialog
-        open={confirmReload}
-        title="重新加载 Wiki 正文"
-        description="当前草稿会被放弃，编辑器改为显示最新已发布版本。"
-        confirmLabel="重新加载"
-        confirmDisabled={reloading}
-        onClose={() => {
-          setConfirmReload(false);
-          setReloadErr(null);
-        }}
-        onConfirm={async () => {
-          setReloadErr(null);
-          setReloading(true);
-          try {
-            await p.onReload();
-            p.onClose();
-          } finally {
-            setReloading(false);
-          }
-        }}
-        onError={(err) => setReloadErr(errorMessage(err))}
-      >
-        {reloadErr && <FieldError>{reloadErr}</FieldError>}
-      </ConfirmDialog>
-    </>
   );
 }
 
