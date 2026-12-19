@@ -13,6 +13,7 @@ import { registerHealthHttp } from './http/health.js';
 import { createSecurity } from './http/security.js';
 import { createAuth } from './modules/auth/better-auth.js';
 import { ensureBootstrap, ensureDefaultAssistant } from './modules/auth/bootstrap.js';
+import { defaultPasswordCrypto, type PasswordCrypto } from './modules/auth/password.js';
 import { authenticate } from './modules/auth/session.js';
 import { closeJobWaiters } from './queue/job-wait.js';
 import { configureQueueProducer } from './queue/producer.js';
@@ -45,9 +46,11 @@ export async function buildApp(
     sessionCleanupTimeoutMs?: number | undefined;
     db?: Database | undefined;
     client?: DatabaseClient | undefined;
+    passwordCrypto?: PasswordCrypto | undefined;
   } = {},
 ): Promise<AppRuntime> {
   const sessionCleanupTimeoutMs = options.sessionCleanupTimeoutMs ?? SESSION_CLEANUP_TIMEOUT_MS;
+  const passwordCrypto = options.passwordCrypto ?? defaultPasswordCrypto;
   const log = createServiceLogger({
     service: 'api',
     env: config.NODE_ENV,
@@ -68,8 +71,9 @@ export async function buildApp(
     client,
     config,
     log,
-    auth: createAuth(config, db),
+    auth: createAuth(config, db, passwordCrypto),
     authenticate,
+    passwordCrypto,
   };
   const security = createSecurity(context);
   let closing: Promise<void> | undefined;
@@ -164,7 +168,7 @@ export async function buildApp(
   registerHealthHttp(app);
   let bootstrapRun: Promise<void> | undefined;
   const bootstrap = () => {
-    bootstrapRun ??= ensureBootstrap(db, config).catch((error) => {
+    bootstrapRun ??= ensureBootstrap(db, config, passwordCrypto).catch((error) => {
       bootstrapRun = undefined;
       throw error;
     });

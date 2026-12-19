@@ -12,7 +12,7 @@ import * as E from '../../http/errors.js';
 import { routerFor } from '../../http/orpc.js';
 import { invalidateChannelUserAccess } from '../channels/helpers.js';
 import { invalidateSessionCache } from './better-auth.js';
-import { createPasswordCrypto } from './password.js';
+import { defaultPasswordCrypto } from './password.js';
 import { forwardSetCookie, normalizeSession, principalOf, readSession } from './session.js';
 
 const [os, acc, audit] = [routerFor(authContract), repo.access, domainAudit('auth')];
@@ -40,7 +40,7 @@ const mustAcc = <T>(v: T | null | undefined): T => v ?? fail('NOT_FOUND', ACCOUN
 const ok404 = (ok: boolean) => (ok ? { ok: true as const } : fail('NOT_FOUND', ACCOUNT_NOT_FOUND_MESSAGE));
 const withCfl = <T>(fn: () => Promise<T>) =>
   fn().catch((e) => E.rethrowConflict(e, '业务 ID 或用户名已存在', ROLE_REF));
-const hashPw = (c: Ctx, pw: string) => createPasswordCrypto(c.config.FAST_TEST_PASSWORD_HASH).hash(pw);
+const hashPw = (c: Ctx, pw: string) => (c.passwordCrypto ?? defaultPasswordCrypto).hash(pw);
 
 export const authRouter = os.router({
   me: os.me.handler(async ({ context: c }) => {

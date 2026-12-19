@@ -1,9 +1,9 @@
 FROM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS bun
 FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS base
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
-WORKDIR /repo
 
-FROM base AS manifests
+FROM bun AS manifests
+WORKDIR /repo
 COPY package.json bun.lock .npmrc ./
 COPY packages/api/package.json packages/api/
 COPY packages/cli/package.json packages/cli/
@@ -34,7 +34,7 @@ COPY --from=build-backend /repo/packages/shared/dist packages/shared/dist
 COPY --from=build-backend /repo/packages/contract/dist packages/contract/dist
 COPY --from=build-backend /repo/packages/core/dist packages/core/dist
 COPY packages/web ./packages/web
-RUN bun run --filter @agentport/web build
+RUN bun --bun run --filter @agentport/web build
 
 FROM bun AS build-sandbox
 WORKDIR /repo
@@ -79,13 +79,12 @@ ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=production-sandbox --chown=node:node /repo ./
 RUN ln -s packages/sandbox/dist dist \
- && test -f dist/runner.js \
  && test -f dist/session-supervisor.js \
  && bun -e "const {createRequire}=require('node:module');const base=createRequire('/app/packages/sandbox/package.json');const sdk=createRequire(base.resolve('@anthropic-ai/claude-agent-sdk'));const cli=sdk.resolve('@anthropic-ai/claude-agent-sdk-linux-'+process.arch+'-musl/claude');if(!(require('node:fs').statSync(cli).mode&0o111))throw new Error('SDK native CLI is not executable: '+cli)"
 RUN mkdir -p /home/node/.claude && chown node:node /home/node/.claude
 ENV CLAUDE_CONFIG_DIR=/home/node/.claude
 USER node
-ENTRYPOINT ["bun", "dist/runner.js"]
+ENTRYPOINT ["bun", "dist/session-supervisor.js"]
 
 FROM bun AS runtime-api
 RUN rm -rf /usr/local/bun-node-fallback-bin \

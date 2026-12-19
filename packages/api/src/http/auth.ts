@@ -2,6 +2,11 @@ import type { generateCookie } from 'hono/cookie';
 
 export const AUTH_COOKIE = 'agentport_token';
 
+export type PasswordCrypto = {
+  readonly hash: (password: string) => Promise<string>;
+  readonly verify: (data: { hash: string; password: string }) => Promise<boolean>;
+};
+
 type CookieAttributes = Omit<NonNullable<Parameters<typeof generateCookie>[2]>, 'domain'> & {
   domain?: string | undefined;
 };

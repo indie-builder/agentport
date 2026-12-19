@@ -13,7 +13,7 @@ import { providerMonthlyCostUsd, providerUsageByPeriod, selectProviderForModel }
 export * from './data-domains.js';
 export { providerMonthlyCostUsd, providerUsageByPeriod, selectProviderForModel };
 
-const { agentRuns: ar, agents: ag, conversations: cv, messages: msg, modelProviders: mp, policyApprovals: pa } = S;
+const { agentRuns: ar, agents: ag, conversations: cv, modelProviders: mp, policyApprovals: pa } = S;
 const { providerRequestLogs: prl, runtimeEnvironments: rte, runtimeEnvironmentVersions: rtev } = S;
 const [mpC, rteC] = [C.entityCrud(mp), C.entityCrud(rte)];
 const rtevC = C.childCrud(rtev, rtev.environmentId, C.orderPair(rtev.createdAt, rtev.id));
@@ -45,20 +45,12 @@ export async function listModelProviders(db: DbHandle) {
 }
 
 export const listHistoricalProviderDestinations = (db: DbHandle, convId: string, runId: string) =>
-  db.execute<{ destination: string | null }>(sql`
-    with recursive history as (
-      select id, parent_id, branch_of_message_id, provider_destination, null::timestamptz as cutoff from ${cv} where id = ${convId}
-      union all
-      select p.id, p.parent_id, p.branch_of_message_id, p.provider_destination, least(h.cutoff, b.created_at)
-      from history h join ${cv} p on p.id = h.parent_id join ${msg} b on b.id = h.branch_of_message_id
-    )
-    select ${pa.destination} as destination from history h join ${ar} on ${ar.conversationId} = h.id join ${pa} on ${pa.runId} = ${ar.id}
-    where ${ar.id} <> ${runId} and ${pa.status} = 'approved' and ${pa.consumedAt} is not null and (h.cutoff is null or ${ar.createdAt} <= h.cutoff)
-    union
-    select null from history h where provider_destination is null and branch_of_message_id is not null and h.parent_id is not null
-      and not exists (select 1 from ${msg} b where b.id = h.branch_of_message_id and b.conversation_id = h.parent_id)
-    limit 2
-  `);
+  db
+    .selectDistinct({ destination: pa.destination })
+    .from(pa)
+    .innerJoin(ar, eq(ar.id, pa.runId))
+    .where(and(eq(ar.conversationId, convId), ne(ar.id, runId), eq(pa.status, 'approved'), isNotNull(pa.consumedAt)))
+    .limit(2);
 
 export const getModelProvider = mpC.get;
 export const listEnabledModelProviders = (db: DbHandle) =>

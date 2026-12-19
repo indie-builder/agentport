@@ -21,8 +21,6 @@ export function applyAgentDef(d: S.AgentDefinition): typeof schema.agents.$infer
   return {
     ...a,
     systemPromptMd,
-    visibility: a.visibility ?? 'private',
-    tags: a.tags ?? [],
     publishedVersion: a.publishedVersion ?? null,
     effort: a.effort ?? null,
     publishedAt: toDate(a.publishedAt),
@@ -54,9 +52,11 @@ export async function loadChildren(db: Database, agentId: string, def: S.AgentDe
   const active = refs.filter(({ id }) => liveById.get(id)?.enabled);
   return Promise.all(
     active.map(async ({ id, publishedVersion: pv }) => {
-      const ver = pv === null ? null : await A.getAgentVersion(db, id, pv);
-      if (pv !== null && !ver) throw new Error(`agent ${id} version ${pv} not found`);
-      if (ver?.definition) return { row: { ...applyAgentDef(ver.definition), enabled: true }, def: ver.definition };
+      if (pv !== null) {
+        const ver = await A.getAgentVersion(db, id, pv);
+        if (!ver) throw new Error(`agent ${id} version ${pv} not found`);
+        return { row: { ...applyAgentDef(ver.definition), enabled: true }, def: ver.definition };
+      }
       const row = liveById.get(id);
       if (!row) throw new Error(`agent ${id} not found`);
       return { row, def: null };
@@ -67,17 +67,11 @@ export async function loadChildren(db: Database, agentId: string, def: S.AgentDe
 export async function resolveAgentVersionSnapshot(
   db: Database,
   run: { agentId: string; agentVersion: number | null; definitionSnapshot: S.AgentDefinition | null },
-  opts: { requireVersion?: boolean; logger?: Logger } = {},
 ): Promise<S.AgentDefinition | null> {
   if (run.definitionSnapshot !== null) return run.definitionSnapshot;
   if (run.agentVersion === null) return null;
   const ver = await repo.agents.getAgentVersion(db, run.agentId, run.agentVersion);
-  if (!ver) {
-    if (opts.requireVersion) throw new Error(`agent ${run.agentId} version ${run.agentVersion} not found`);
-    return null;
-  }
-  if (ver.definition === null)
-    opts.logger?.warn({ agentVersion: run.agentVersion }, 'legacy agent version has no definition snapshot');
+  if (!ver) throw new Error(`agent ${run.agentId} version ${run.agentVersion} not found`);
   return ver.definition;
 }
 

@@ -415,30 +415,13 @@ export const agentsRouter = os.router({
     const cur = await authorizedAgent(c, params.id, ['agents.versions.restore', 'agents.publish']);
     const [full, target] = [await canReadCfg(c, cur.id), await repo.getAgentVersion(c.db, cur.id, body.version)];
     if (!target) return fail('NOT_FOUND', VERSION_MISSING);
-    if (target.definition) {
-      await U.authorizeBoundResources(c, U.defResources(target.definition));
-      await validateDef(c, cur, target.definition);
-      return detailOrSummary(
-        c,
-        await U.publishAgentDefinitionRollback(c, cur, { version: target.version, definition: target.definition }),
-        full,
-      );
-    }
-    const snap = target.snapshot;
-    await authBound(c, {
-      serverIds: snap.serverIds ?? [],
-      skillIds: snap.skillIds ?? [],
-      pluginBindings: snap.pluginBindings ?? [],
-      runtimeEnvironmentId: snap.runtimeEnvironmentId,
-    });
-    await validateAgentFields(c, {
-      selfId: cur.id,
-      parentId: cur.parentId,
-      allowedTools: snap.allowedTools,
-      subAgentIds: snap.subAgentIds as string[] | undefined,
-      runtimeEnvironmentId: snap.runtimeEnvironmentId ?? null,
-    });
-    return detailOrSummary(c, await U.restoreAgentVersion(c, cur, target), full);
+    await U.authorizeBoundResources(c, U.defResources(target.definition));
+    await validateDef(c, cur, target.definition);
+    return detailOrSummary(
+      c,
+      await U.publishAgentDefinitionRollback(c, cur, { version: target.version, definition: target.definition }),
+      full,
+    );
   }),
   memory: os.memory.handler(async ({ context: c, input: { params } }) =>
     listMemoryFiles(c.config.WORKSPACES_DIR, (await authorizedAgent(c, params.id, 'agents.memory.read')).slug),

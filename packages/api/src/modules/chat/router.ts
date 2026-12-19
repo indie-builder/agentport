@@ -74,15 +74,9 @@ async function copyBranchFiles(
 const chatMainRouter = {
   startRun: os.startRun.handler(async ({ input: { body }, context: c }) => {
     const user = requireUser(c);
-    const payload = body.attachments
-      ? {
-          ...body,
-          attachments: body.attachments.map((a) => ({ filename: a.filename, sha256: C.sha256Hex(a.dataBase64) })),
-        }
-      : body;
     const res = await withIdempotency<Awaited<ReturnType<typeof U.startRun>>, U.StartRunRecovery>(
       c,
-      { scope: 'chat.start', actor: user.businessId, payload },
+      { scope: 'chat.start', actor: user.businessId, payload: body },
       ({ recovery, checkpoint }) =>
         U.startRun(user, body, c, { ...(recovery && { recovery }), onAdmitted: checkpoint }),
     );

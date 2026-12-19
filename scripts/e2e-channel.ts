@@ -616,7 +616,7 @@ async function main() {
     });
   }
   if (MODE !== 'assert') {
-    const built = await run('bun', ['run', '--filter', '@agentport/web', 'build'], 600_000);
+    const built = await run(process.execPath, ['--bun', 'run', '--filter', '@agentport/web', 'build'], 600_000);
     if (built.code !== 0 || !existsSync(join(WEB_DIST, 'index.html')))
       fail(`构建 web 失败：${built.stderr.trim().slice(-2000)}`);
   }
@@ -691,9 +691,19 @@ async function main() {
   execAbort.signal.throwIfAborted();
   const cfg = EXEC ? 'e2e.execution.config.ts' : SUITE ? 'e2e.config.ts' : 'e2e.channels.config.ts';
   const execEnv = EXEC ? { ANTHROPIC_BASE_URL: fakeUrl, ANTHROPIC_AUTH_TOKEN: execToken, ANTHROPIC_API_KEY: '' } : {};
-  const e2eBin = join(stack.REPO, 'node_modules/e2e/dist/cli/bin.js');
   const bExtra = EXEC ? ['--output', execOutDir, '--no-cache'] : [];
-  const bArgs = ['node', e2eBin, 'run', '--config', cfg, '--reporter', 'list', ...bExtra, ...E2E_ARGS];
+  const bArgs = [
+    process.execPath,
+    '--bun',
+    'e2e',
+    'run',
+    '--config',
+    cfg,
+    '--reporter',
+    'list',
+    ...bExtra,
+    ...E2E_ARGS,
+  ];
   const bOpts = { cwd: stack.REPO, env: { ...process.env, ...env, ...execEnv }, detached: EXEC };
   const child = Bun.spawn(bArgs, { ...bOpts, stdio: ['inherit', 'inherit', 'inherit'] });
   if (EXEC) browserProc = child;

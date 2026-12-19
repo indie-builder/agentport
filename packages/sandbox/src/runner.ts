@@ -4,9 +4,8 @@ import * as S from '@agentport/shared';
 import * as SDK from '@anthropic-ai/claude-agent-sdk';
 
 import { type CostBaseline, findTranscript, readCostBaseline, tokenUsage, ZERO_BASELINE } from './cost-baseline.js';
-import { capMarked, capUtf8, RUNNER_OUTPUT_MAX_BYTES, serializeChatEventLines } from './framing.js';
+import { capMarked, capUtf8, RUNNER_OUTPUT_MAX_BYTES } from './framing.js';
 import { buildSandboxHooks } from './hooks.js';
-import { pumpNdjson, writeJson } from './ndjson.js';
 
 const defaultLog = (msg: string) => void process.stderr.write(`[runner] ${msg}\n`);
 const scope = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, '_');
@@ -42,11 +41,6 @@ const toolResultText = (c: unknown): string =>
 
 type ResolvedSession = { error: string } | { resume?: string; fork?: { sessionId: string }; baseline?: CostBaseline };
 
-export type RunnerSdkAdapter = {
-  query: typeof SDK.query;
-  forkSession: typeof SDK.forkSession;
-};
-
 export interface RunnerSessionOptions {
   task: S.SandboxTask;
   env?: Record<string, string>;
@@ -54,7 +48,10 @@ export interface RunnerSessionOptions {
   onTurnIdle: (sessionId?: string) => void;
   onLog?: (msg: string) => void;
   signal?: AbortSignal;
-  sdk?: RunnerSdkAdapter;
+  sdk?: {
+    query: typeof SDK.query;
+    forkSession: typeof SDK.forkSession;
+  };
 }
 
 export interface RunnerSessionHandle {
@@ -718,65 +715,3 @@ export function startRunnerSession(opts: RunnerSessionOptions): RunnerSessionHan
     done,
   };
 }
-
-export async function runRunner(): Promise<void> {
-  process.stdin.unref?.();
-  let onCmd: ((line: string) => void) | undefined;
-  let gotFirst = false;
-  const early: string[] = [];
-  const firstP = Promise.withResolvers<string | null>();
-  const stdin = pumpNdjson(Bun.stdin.stream(), {
-    onLine: (line) => {
-      if (!gotFirst) {
-        gotFirst = true;
-        firstP.resolve(line);
-      } else if (onCmd) {
-        onCmd(line);
-      } else {
-        early.push(line);
-      }
-    },
-    onError: (err) => defaultLog(`stdin stream error: ${S.errorText(err)}`),
-  });
-  void stdin.done.then(() => firstP.resolve(null));
-  const first = await firstP.promise;
-  if (first === null) throw new Error('stdin closed before task JSON arrived');
-  const task = S.sandboxTaskSchema.parse(JSON.parse(first));
-  const ac = new AbortController();
-  const onSigterm = () => ac.abort();
-  process.once('SIGTERM', onSigterm);
-  const session = startRunnerSession({
-    task,
-    signal: ac.signal,
-    onLog: defaultLog,
-    onEvent: (event) => {
-      for (const line of serializeChatEventLines(event, RUNNER_OUTPUT_MAX_BYTES, defaultLog)) {
-        process.stdout.write(`${line}\n`);
-      }
-    },
-    onTurnIdle: (sessionId) => {
-      const idleLine = JSON.stringify(sessionId ? { type: 'turn_idle', sessionId } : { type: 'turn_idle' });
-      if (Buffer.byteLength(idleLine, 'utf8') <= RUNNER_OUTPUT_MAX_BYTES) {
-        process.stdout.write(`${idleLine}\n`);
-      } else {
-        defaultLog(`turn_idle payload exceeded ${RUNNER_OUTPUT_MAX_BYTES} bytes; omitting sessionId`);
-        writeJson({ type: 'turn_idle' });
-      }
-    },
-  });
-  onCmd = (line) => {
-    const cmd = S.parseJsonAs(line, S.runnerCommandSchema);
-    if (!cmd) return defaultLog('ignored a malformed stdin command');
-    session.sendCommand(cmd);
-  };
-  for (const line of early.splice(0)) onCmd(line);
-  void stdin.done.then(() => session.closeInput());
-  try {
-    await session.done;
-  } finally {
-    stdin.stop();
-    process.off('SIGTERM', onSigterm);
-  }
-}
-
-if (import.meta.main) await runRunner();

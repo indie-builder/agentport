@@ -79,11 +79,8 @@ function definitionRows(def: AgentDefinition): Array<[string, string]> {
   ];
 }
 
-const DEF_NOTICE: Record<'legacy' | 'forbidden', string> = {
-  legacy:
-    '该版本记录于完整定义上线之前，回滚只能恢复基本字段与绑定；规则、输出风格、工作流、Hooks 与记忆策略不会随该版本恢复。',
-  forbidden: '没有查看该版本完整定义的权限，只能按字段差异查看；回滚仍会按该版本的完整定义恢复。',
-};
+const FORBIDDEN_DEF_NOTICE = '没有查看该版本完整定义的权限，只能按字段差异查看；回滚仍会按该版本的完整定义恢复。';
+const ROLLBACK_SCOPE = '回滚仍会按完整定义恢复规则、输出风格、工作流、Hooks、记忆策略与资源绑定';
 
 export function VersionHistory(p: {
   agentId: string;
@@ -103,10 +100,6 @@ export function VersionHistory(p: {
   const detail = useAgentVersion(p.agentId, pending?.version ?? 0, pending !== null);
   const disabled = p.saving || detail.isPending || detail.isError || !detail.data;
   const diff = pending && detail.data ? diffAgent(p.current, detail.data.snapshot) : null;
-  const scope =
-    detail.data?.definitionState === 'legacy'
-      ? '该版本没有完整定义，回滚只恢复基本字段与绑定'
-      : '回滚仍会按完整定义恢复规则、输出风格、工作流、Hooks、记忆策略与资源绑定';
 
   return (
     <div className="flex flex-col gap-3">
@@ -168,8 +161,8 @@ export function VersionHistory(p: {
             : diff === null
               ? '正在读取该版本的差异…'
               : diff.length === 0
-                ? `该版本与当前配置的基本字段一致；${scope}，并生成一个新版本设为线上。`
-                : `将把 ${diff.length} 个字段改为该版本的值：${diff.map((e) => e.label).join('、')}。当前配置会被覆盖；${scope}，并生成一个新版本设为线上。`)
+                ? `该版本与当前配置的基本字段一致；${ROLLBACK_SCOPE}，并生成一个新版本设为线上。`
+                : `将把 ${diff.length} 个字段改为该版本的值：${diff.map((e) => e.label).join('、')}。当前配置会被覆盖；${ROLLBACK_SCOPE}，并生成一个新版本设为线上。`)
         }
         confirmLabel="回滚"
         confirmDisabled={disabled}
@@ -220,10 +213,7 @@ function VersionRow(p: {
   const [open, setOpen] = useState(false);
   const detail = useAgentVersion(p.agentId, p.item.version, open);
   const diff = detail.data ? diffAgent(p.current, detail.data.snapshot) : null;
-  const notice =
-    detail.data?.definitionState === 'legacy' || detail.data?.definitionState === 'forbidden'
-      ? DEF_NOTICE[detail.data.definitionState]
-      : null;
+  const notice = detail.data?.definitionState === 'forbidden' ? FORBIDDEN_DEF_NOTICE : null;
 
   return (
     <li className="py-2.5">

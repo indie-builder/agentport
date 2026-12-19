@@ -150,12 +150,16 @@ export async function startRun(
       });
       if (cases.length === 0) core.fail('INVALID_INPUT', '该智能体还没有用例');
       if (await C.existsWhere(tx, erun, eq(erun.agentId, agentId), eq(erun.status, 'running'))) return undefined;
-      const def =
-        target === 'draft'
-          ? await loadLiveDefinition(tx, agentId)
-          : agent.publishedVersion === null
-            ? null
-            : ((await getAgentVersion(tx, agentId, agent.publishedVersion))?.definition ?? null);
+      let def: SH.AgentDefinition | null;
+      if (target === 'draft') {
+        def = await loadLiveDefinition(tx, agentId);
+      } else if (agent.publishedVersion === null) {
+        def = null;
+      } else {
+        const ver = await getAgentVersion(tx, agentId, agent.publishedVersion);
+        if (!ver) core.fail('CONFLICT', '智能体发布版本不存在，请重新发布后再试');
+        def = ver.definition;
+      }
       if (target === 'draft' && def) await assertDefinitionResources(tx, def);
       return erunCrud.insert(tx, {
         id: newId('evalRun'),
@@ -233,16 +237,13 @@ export const listRuns = (
 
 export const addResult = async (
   db: DbHandle,
-  input: Omit<typeof er.$inferInsert, 'createdAt' | 'caseId' | 'caseSnapshot'> & {
-    caseId: string;
-    caseSnapshot?: S.EvalCaseSnapshot;
-  },
+  input: Omit<typeof er.$inferInsert, 'createdAt' | 'caseId'> & { caseId: string },
   opts: { recordProgress?: boolean } = {},
 ): Promise<void> => {
   await db.transaction(async (tx) => {
     if (opts.recordProgress && (await erunCrud.lock(tx, input.evalRunId))?.status !== 'running') return;
     const [locked] = await tx.select({ id: ec.id }).from(ec).where(eq(ec.id, input.caseId)).limit(1).for('key share');
-    const row = { ...input, caseId: locked ? input.caseId : null, caseSnapshot: input.caseSnapshot ?? null };
+    const row = { ...input, caseId: locked ? input.caseId : null };
     const inserted = await C.insertIgnore(tx, er, row);
     if (opts.recordProgress && inserted && input.passed)
       await tx
@@ -252,19 +253,19 @@ export const addResult = async (
   });
 };
 
-function selectRunResults(db: Database, runId: string, limit?: number): Promise<core.StoredEvalResult[]> {
+async function selectRunResults(db: Database, runId: string, limit?: number): Promise<core.StoredEvalResult[]> {
   const q = db
-    .select({
-      ...C.pickCols(er, 'id', 'caseId', 'caseSnapshot', 'passed', 'output', 'judgeReason', 'runId'),
-      name: sql<string>`coalesce(${er.caseSnapshot}->>'name', ${ec.name}, 'Deleted case')`,
-      prompt: sql<string>`coalesce(${er.caseSnapshot}->>'prompt', ${ec.prompt}, '')`,
-      expectation: sql<string>`coalesce(${er.caseSnapshot}->>'expectation', ${ec.expectation}, '')`,
-    })
+    .select(C.pickCols(er, 'id', 'caseId', 'caseSnapshot', 'passed', 'output', 'judgeReason', 'runId'))
     .from(er)
-    .leftJoin(ec, eq(ec.id, er.caseId))
     .where(eq(er.evalRunId, runId))
     .orderBy(...C.orderPair(er.createdAt, er.id, 'asc'));
-  return limit === undefined ? q : q.limit(limit);
+  const rows = await (limit === undefined ? q : q.limit(limit));
+  return rows.map((r) => ({
+    ...r,
+    name: r.caseSnapshot.name,
+    prompt: r.caseSnapshot.prompt,
+    expectation: r.caseSnapshot.expectation,
+  }));
 }
 
 export async function getRunDetail(db: Database, id: string, limit?: number) {

@@ -89,7 +89,6 @@ function makeTestConfig(overrides: Partial<Config> = {}): Config {
     WEBHOOK_PRIVATE_HOST_ALLOWLIST: '',
     WREN_RUNTIME_URL: '',
     DB_PREPARE: true,
-    FAST_TEST_PASSWORD_HASH: true,
     ...overrides,
   };
 }
@@ -427,25 +426,31 @@ describe('POST /api/chat/attachments & staged attachment consumption', () => {
     );
     expect(stageLeft).toBeNull();
 
-    // Combined > 10 MiB limit across staged + inline PDFs rejected
-    const pdfPayload = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(6 * 1024 * 1024, 0x20)]);
-    const bigStaged = await stageAttachmentStream({
-      root: workspacesDir,
-      businessId: alice.businessId,
-      filename: 'part1.pdf',
-      stream: new Blob([pdfPayload]).stream(),
-      declaredMime: 'application/pdf',
-    });
-    const inlinePdf = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(5 * 1024 * 1024, 0x20)]).toString(
-      'base64',
-    );
+    // Combined > 10 MiB limit across staged PDFs rejected
+    const pdfPayload1 = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(6 * 1024 * 1024, 0x20)]);
+    const pdfPayload2 = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(5 * 1024 * 1024, 0x20)]);
+    const [bigStaged1, bigStaged2] = await Promise.all([
+      stageAttachmentStream({
+        root: workspacesDir,
+        businessId: alice.businessId,
+        filename: 'part1.pdf',
+        stream: new Blob([pdfPayload1]).stream(),
+        declaredMime: 'application/pdf',
+      }),
+      stageAttachmentStream({
+        root: workspacesDir,
+        businessId: alice.businessId,
+        filename: 'part2.pdf',
+        stream: new Blob([pdfPayload2]).stream(),
+        declaredMime: 'application/pdf',
+      }),
+    ]);
     const overErr = await startRun(
       alice,
       {
         agentId,
         message: 'combine',
-        attachmentIds: [bigStaged.id],
-        attachments: [{ filename: 'part2.pdf', dataBase64: inlinePdf }],
+        attachmentIds: [bigStaged1.id, bigStaged2.id],
       },
       ctx,
     ).catch((e: unknown) => e);

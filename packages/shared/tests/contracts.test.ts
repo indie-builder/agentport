@@ -15,7 +15,17 @@ import {
   updatePersonalProfileInputSchema,
   validateGrants,
 } from '../src/access.js';
+import {
+  AGENT_ROLES,
+  agentInputSchema,
+  agentOptionsSchema,
+  agentPackageSidecarSchema,
+  agentRoleSchema,
+  agentSchema,
+  ddPackageServerSchema,
+} from '../src/agent.js';
 import { serviceEnvShape } from '../src/base.js';
+import { chatRequestSchema } from '../src/chat.js';
 import { type EntityIdKind, ID_PREFIXES, isTypeId, typeIdSchema } from '../src/id.js';
 import { notificationListQuerySchema } from '../src/memory.js';
 import {
@@ -342,5 +352,60 @@ describe('access contracts & scope invariants', () => {
     expect(notificationListQuerySchema.parse({ unreadOnly: 'true' }).unreadOnly).toBe(true);
     expect(notificationListQuerySchema.parse({ unreadOnly: 'false' }).unreadOnly).toBe(false);
     expect(notificationListQuerySchema.safeParse({ unreadOnly: 'invalid' }).success).toBe(false);
+  });
+
+  test('Wave 2 single-track contracts: agent role, chat attachmentIds, agent options, and ddPackageServerSchema', () => {
+    expect(agentRoleSchema.parse(undefined)).toBe(AGENT_ROLES[0]);
+    expect(agentRoleSchema.safeParse('').success).toBe(false);
+    expect(agentRoleSchema.safeParse('自定义角色').success).toBe(false);
+    expect(agentInputSchema.safeParse({ slug: 'demo', name: 'Demo', role: '' }).success).toBe(false);
+    expect(agentInputSchema.parse({ slug: 'demo', name: 'Demo' }).role).toBe('通用助手');
+    expect(
+      agentSchema.safeParse({
+        id: 'agt_1',
+        slug: 'demo',
+        name: 'Demo',
+        role: '非法角色',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        createdBy: 'biz_1',
+        ownerBusinessId: 'biz_1',
+        parentId: null,
+        isDefault: false,
+      }).success,
+    ).toBe(false);
+
+    const uuid = '0195f0c1-1234-7000-8000-000000000001';
+    expect(chatRequestSchema.safeParse({ message: null, attachmentIds: [uuid] }).success).toBe(true);
+    expect(
+      chatRequestSchema.safeParse({
+        message: 'hi',
+        attachments: [{ filename: 'a.txt', dataBase64: 'aGk=' }],
+      }).success,
+    ).toBe(false);
+
+    const opts = agentOptionsSchema.parse({
+      servers: [
+        { id: 'srv_1', name: 'crm', kind: 'http' },
+        { id: 'srv_2', name: 'sales', kind: 'data_domain', dataDomainId: 'dd_1' },
+      ],
+      skills: [],
+      plugins: [],
+      runtimeEnvironments: [],
+    });
+    expect(opts.servers[1]?.dataDomainId).toBe('dd_1');
+
+    const ddSrv = ddPackageServerSchema.parse({
+      name: 'sales-data',
+      kind: 'data_domain',
+      dataDomainSlug: 'sales',
+    });
+    expect(ddSrv.dataDomainSlug).toBe('sales');
+    const sidecar = agentPackageSidecarSchema.parse({
+      version: 1,
+      agent: { slug: 'demo', name: 'Demo' },
+      servers: [ddSrv],
+    });
+    expect(sidecar.servers[0]?.kind).toBe('data_domain');
   });
 });

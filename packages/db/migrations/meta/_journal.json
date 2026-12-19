@@ -78,6 +78,13 @@
       "when": 1797123774105,
       "tag": "0010_pgvector_halfvec_bq_hnsw",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797658854788,
+      "tag": "0011_wave2_single_track_cleanup",
+      "breakpoints": true
     }
   ]
 }

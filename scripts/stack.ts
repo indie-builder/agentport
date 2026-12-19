@@ -15,7 +15,7 @@ const PIPED: ['ignore', 'pipe', 'pipe'] = ['ignore', 'pipe', 'pipe'];
 export const firstLine = (s: string) => s.trim().split('\n')[0] ?? '';
 export const randSecret = () =>
   crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true });
-export const httpOk = (url: string, ok = (s: number) => s === 200) =>
+export const httpOk = (url: string, ok: (s: number) => boolean = (s) => s === 200) =>
   fetch(url, { signal: AbortSignal.timeout(2_000) }).then(
     (r) => ok(r.status),
     () => false,

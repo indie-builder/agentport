@@ -39,22 +39,16 @@ export function runExecutionSubject(row: {
   return null;
 }
 
-export async function loadUserAgentAccess(
+export async function checkUserAgentAccess(
   db: Database,
   input: { businessId: string; agentId: string; permissions: ReadonlyArray<PermId> },
-): Promise<{ denial: RunAccessDenial | null; grants: S.PermissionGrant[] }> {
+): Promise<RunAccessDenial | null> {
   const { businessId, agentId, permissions } = input;
   const loaded = await loadAccess(db, businessId, agentId);
-  if (!loaded) return { denial: INACTIVE, grants: [] };
+  if (!loaded) return INACTIVE;
   const denied = permissions.some((p) => !S.agentPermissionAllows(loaded.grants, p, loaded.relation, businessId));
-  return {
-    denial: denied ? deny('permission_denied', '当前账户没有该操作的专家权限，运行未启动') : null,
-    grants: loaded.grants,
-  };
+  return denied ? deny('permission_denied', '当前账户没有该操作的专家权限，运行未启动') : null;
 }
-
-export const checkUserAgentAccess = async (db: Database, input: Parameters<typeof loadUserAgentAccess>[1]) =>
-  (await loadUserAgentAccess(db, input)).denial;
 
 export async function checkQueuedAgentActive(db: Database, agentId: string): Promise<RunAccessDenial | null> {
   const AG = schema.agents;

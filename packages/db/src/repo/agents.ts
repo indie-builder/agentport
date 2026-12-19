@@ -286,7 +286,7 @@ export async function publishDefaultAgentIfNeeded(db: Database): Promise<void> {
     const live = await loadLiveDefinition(tx, agent.id);
     if (!live?.resources.runtimeEnvironment) return;
     const pub = agent.publishedVersion === null ? null : await getAgentVersion(tx, agent.id, agent.publishedVersion);
-    if (pub?.definition?.resources.runtimeEnvironment == null)
+    if (pub?.definition.resources.runtimeEnvironment == null)
       await publishVer(tx, agent.id, live, 'default environment ready');
   });
 }

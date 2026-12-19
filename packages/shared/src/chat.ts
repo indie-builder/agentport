@@ -212,25 +212,13 @@ export const chatRequestSchema = TS('agentId:so,conversationId:so', {
       `消息超过 ${Z.ATTACHMENT_LIMITS.messageBytes / 1024} KiB（UTF-8 编码）`,
     )
     .nullable(),
-  attachments: Z.chatAttachmentInputsSchema.optional(),
   attachmentIds: Z.chatAttachmentIdsSchema.optional(),
   openuiAction: openUiActionSchema.optional(),
   output: outputRefSchema.optional(),
-})
-  .refine(
-    (v) =>
-      (v.message !== null && v.message.trim().length > 0) ||
-      (v.attachments?.length ?? 0) > 0 ||
-      (v.attachmentIds?.length ?? 0) > 0,
-    {
-      message: '消息正文或附件至少提供一项',
-      path: ['message'],
-    },
-  )
-  .refine((v) => (v.attachments?.length ?? 0) + (v.attachmentIds?.length ?? 0) <= Z.ATTACHMENT_LIMITS.count, {
-    message: `每条消息最多 ${Z.ATTACHMENT_LIMITS.count} 个附件`,
-    path: ['attachmentIds'],
-  });
+}).refine((v) => (v.message !== null && v.message.trim().length > 0) || (v.attachmentIds?.length ?? 0) > 0, {
+  message: '消息正文或附件至少提供一项',
+  path: ['message'],
+});
 export type ChatRequest = Inf<typeof chatRequestSchema>;
 export const stagedAttachmentResponseSchema = T('attachmentId:uuid,name:ne,size:pi', {
   mediaType: attachmentMimeTypeSchema,

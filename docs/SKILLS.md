@@ -6,7 +6,7 @@
 
 位于 `.claude/skills/` 真实目录，不进 `.agents/skills/` 或 `skills-lock.json`，更新上游时不得覆盖删除：
 
-- `visual-check`：UI 真实渲染抽查（`bun run visual:shots` → `scripts/visual-shots.mjs`），默认起隔离 PG/Redis 与 API/Web，截图落 `.visual/`（已 gitignore）；`--base-url` 复用已有栈，`--keep` 保留环境。
+- `visual-check`：UI 真实渲染抽查（`bun run visual:shots` → `scripts/visual-shots.ts`），默认起隔离 PG/Redis 与 API/Web，截图落 `.visual/`（已 gitignore）；`--base-url` 复用已有栈，`--keep` 保留环境。
 - `agent-run-lifecycle-formal`：Agent Run 生命周期 TLA+ 形式化验证（`formal/agent-run-lifecycle/`，`bun run verify:formal`）。
 
 ## 技能与插件更新 SOP

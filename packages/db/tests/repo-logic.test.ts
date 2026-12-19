@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { AppError } from '@agentport/core';
+import { encodeCursor } from '@agentport/shared';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
@@ -9,9 +10,13 @@ import { BUSINESS_ID_COLUMNS, findMissingBusinessIds } from '../src/repo/access.
 import { retryOnVersionConflict } from '../src/repo/agents-versions.js';
 import { isFkViolation, lockAgentTree } from '../src/repo/crud.js';
 import { touchApiToken } from '../src/repo/integrations.js';
+import { listDocuments, listFaqDocuments } from '../src/repo/knowledge-docs.js';
 import { chainHash, detailValue, verifyAuditChain, writeAuditInTx } from '../src/repo/ops-audit.js';
 import { claimScheduleTrigger, pruneOrphanMessages, pruneRuns } from '../src/repo/ops.js';
-import { deleteRuntimeEnvironment } from '../src/repo/platform.js';
+import { deleteRuntimeEnvironment, listHistoricalProviderDestinations } from '../src/repo/platform.js';
+import { providerMonthlyCostUsd } from '../src/repo/provider-usage.js';
+import { isRunBoundToServer } from '../src/repo/runs.js';
+import { getApprovedPolicyApprovalForConversation } from '../src/repo/security.js';
 import * as S from '../src/schema.js';
 
 const dialect = new PgDialect();
@@ -467,5 +472,122 @@ describe('integrations touchApiToken & ops guards', () => {
     expect(queries).toEqual([
       'select pg_advisory_xact_lock_shared(hashtextextended(k, 0)) from unnest($1::text[]) as k',
     ]);
+  });
+
+  test('Wave 2 DB single-track repos: strict 3-tuple cursor, FAQ filter, server_ids scope, provider destination, and failover usage', async () => {
+    // 1. listDocuments rejects raw ID cursor on default created/desc sort and emits 3-tuple cursor
+    const fakeDoc = { id: 'kdoc_1', createdAt: new Date('2026-01-01T00:00:00.000Z') };
+    const docDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({
+              limit: async () => [fakeDoc, { id: 'kdoc_2', createdAt: new Date('2026-01-01T00:00:00.000Z') }],
+            }),
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    expect(await listDocuments(docDb, { baseId: 'kb_1', cursor: 'kdoc_1', limit: 1 })).toBeNull();
+    const page = await listDocuments(docDb, { baseId: 'kb_1', limit: 1 });
+    expect(page?.nextCursor).toBe(encodeCursor(['created', 'desc', 'kdoc_1']));
+
+    // 2. listFaqDocuments omits legacy coalesce(..., 'true') fallback
+    const faqWhereSql: string[] = [];
+    const faqDb = {
+      select: () => ({
+        from: () => ({
+          where: (cond: SQL) => {
+            faqWhereSql.push(dialect.sqlToQuery(cond).sql);
+            return { orderBy: () => ({ limit: async () => [] }) };
+          },
+        }),
+      }),
+    } as unknown as Database;
+    await listFaqDocuments(faqDb, { baseId: 'kb_1', isRecommended: true, limit: 10 });
+    expect(faqWhereSql[0]).not.toContain('coalesce');
+
+    // 3. isRunBoundToServer queries server_ids directly without live-table fallback
+    const runScopeSql: string[] = [];
+    const runDb = {
+      select: () => ({
+        from: () => ({
+          where: (cond: SQL) => {
+            runScopeSql.push(dialect.sqlToQuery(cond).sql);
+            return { limit: async () => [{ x: 1 }] };
+          },
+        }),
+      }),
+    } as unknown as Database;
+    expect(await isRunBoundToServer(runDb, 'run_1', 'srv_1')).toBe(true);
+    expect(runScopeSql[0]).toContain('"agent_runs"."server_ids" @>');
+    expect(runScopeSql[0]).not.toContain('agent_servers');
+
+    // 4. getApprovedPolicyApprovalForConversation reads conversations.provider_destination only (no policy_approvals fallback)
+    let selectCount = 0;
+    const secDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              selectCount += 1;
+              return [{ v: null }];
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    expect(await getApprovedPolicyApprovalForConversation(secDb, 'conv_1')).toBeUndefined();
+    expect(selectCount).toBe(1);
+
+    // 5. listHistoricalProviderDestinations queries policy_approvals directly without recursive CTE
+    const histSql: string[] = [];
+    const histDb = {
+      selectDistinct: () => ({
+        from: () => ({
+          innerJoin: () => ({
+            where: (cond: SQL) => {
+              histSql.push(dialect.sqlToQuery(cond).sql);
+              return { limit: async () => [] };
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    expect(await listHistoricalProviderDestinations(histDb, 'conv_1', 'run_1')).toEqual([]);
+    expect(histSql[0]).toContain('"agent_runs"."conversation_id"');
+    expect(histSql[0]).not.toContain('recursive');
+
+    // 6. providerMonthlyCostUsd fallback query filters provider_failovers > 0 without served_provider_id is null
+    const usageSql: string[] = [];
+    const usageDb = {
+      select: () => ({
+        from: () => ({
+          where: (cond: SQL) => {
+            usageSql.push(dialect.sqlToQuery(cond).sql);
+            return {
+              groupBy: () =>
+                Object.assign(Promise.resolve([]), {
+                  as: () => ({
+                    providerId: S.providerRequestLogs.providerId,
+                    requests: S.agentRuns.providerFailovers,
+                    totalRequests: S.agentRuns.providerFailovers,
+                  }),
+                }),
+            };
+          },
+          leftJoinLateral: () => ({
+            where: (cond: SQL) => {
+              usageSql.push(dialect.sqlToQuery(cond).sql);
+              return { groupBy: async () => [] };
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    expect(await providerMonthlyCostUsd(usageDb, 'mp_1', new Date('2026-01-01'), new Date('2026-02-01'))).toBe(0);
+    const failoverQuery = usageSql.find((q) => q.includes('provider_failovers" > 0'));
+    expect(failoverQuery).toBeDefined();
+    expect(failoverQuery).not.toContain('served_provider_id" is null');
   });
 });

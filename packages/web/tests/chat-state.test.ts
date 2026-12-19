@@ -122,14 +122,14 @@ describe('chat-state streaming assembly and tool tracking', () => {
     expect(afterLate).toBe(items);
     expect(afterLate[1]).toMatchObject({ text: 'Part one complete.', closed: true, truncated: true });
 
-    // Without streamBlockId, assistant_block_start closes previous block so next delta starts a fresh item
-    let noSid: ChatItem[] = [user];
-    noSid = applyEvent(noSid, { type: 'text_delta', text: 'First', blockIndex: 0 });
-    noSid = applyEvent(noSid, { type: 'assistant_block_start', blockIndex: 0, kind: 'text' });
-    noSid = applyEvent(noSid, { type: 'text_delta', text: 'Second', blockIndex: 0 });
-    expect(noSid).toHaveLength(3);
-    expect(noSid[1]).toMatchObject({ text: 'First', closed: true });
-    expect(noSid[2]).toMatchObject({ text: 'Second' });
+    // Distinct streamBlockIds with the same blockIndex start separate text items
+    let multi: ChatItem[] = [user];
+    multi = applyEvent(multi, { type: 'text_delta', text: 'First', blockIndex: 0, streamBlockId: 'sb_a' });
+    multi = applyEvent(multi, { type: 'assistant_block_start', blockIndex: 0, kind: 'text', streamBlockId: 'sb_b' });
+    multi = applyEvent(multi, { type: 'text_delta', text: 'Second', blockIndex: 0, streamBlockId: 'sb_b' });
+    expect(multi).toHaveLength(3);
+    expect(multi[1]).toMatchObject({ text: 'First', streamBlockId: 'sb_a' });
+    expect(multi[2]).toMatchObject({ text: 'Second', streamBlockId: 'sb_b' });
   });
 
   test('tracks TodoWrite snapshots monotonically and selects latest top-level todos', () => {
@@ -198,7 +198,7 @@ describe('chat-state reconciliation and history hydration', () => {
       { kind: 'text', text: 'Old reply', runId: 'run_old', id: 'msg_old' },
       { kind: 'user', text: 'New turn' },
       { kind: 'text', text: 'Live text', streamBlockId: 'sb_ui', blockIndex: 0 },
-      { kind: 'text', text: 'Fallback 1', blockIndex: 1 },
+      { kind: 'text', text: 'Unkeyed text', blockIndex: 1 },
       { kind: 'tool', toolUseId: 'tu_q1', name: 'AskUserQuestion' },
     ];
     const q = makeQuestion();
@@ -212,14 +212,14 @@ describe('chat-state reconciliation and history hydration', () => {
       'run_new',
       [
         { id: 'msg_ui', blockIndex: 0, streamBlockId: 'sb_ui', ...uiProps },
-        { id: 'msg_fb', blockIndex: 1 },
+        { id: 'msg_no_sid', blockIndex: 1 },
       ],
       [q],
     );
 
     expect(reconciled[1]).toEqual(prev[1]);
     expect(reconciled[3]).toMatchObject({ id: 'msg_ui', messageId: 'msg_ui', runId: 'run_new', ...uiProps });
-    expect(reconciled[4]).toMatchObject({ id: 'msg_fb', messageId: 'msg_fb', runId: 'run_new' });
+    expect(reconciled[4]).toEqual({ kind: 'text', text: 'Unkeyed text', blockIndex: 1, runId: 'run_new' });
     expect(reconciled[5]).toMatchObject({ runId: 'run_new', question: q });
   });
 

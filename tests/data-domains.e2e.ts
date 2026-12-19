@@ -440,8 +440,12 @@ describe(SUITE, { parallel: false, timeout: 180_000 }, () => {
     const grants: Grants = [['data_domains.read', 'authorized_resources'], ['agents.create', 'own_data'], ...agGrants];
     const { cookie, api: user, tag } = await scopedUser('user', `E2E DD Portable ${B.uid()}`, grants, d.id, false);
     expect((await user.raw('GET', '/api/servers')).status).toBe(403);
-    const opts = await user.get<{ servers: Array<{ id: string; name: string; kind: string }> }>('/api/agents/options');
-    const hasDd = opts.servers.some((s) => s.id === serverId && s.kind === 'data_domain' && s.name === `dd-${d.slug}`);
+    const opts = await user.get<{
+      servers: Array<{ id: string; name: string; kind: string; dataDomainId?: string | null }>;
+    }>('/api/agents/options');
+    const hasDd = opts.servers.some(
+      (s) => s.id === serverId && s.kind === 'data_domain' && s.name === `dd-${d.slug}` && s.dataDomainId === d.id,
+    );
     expect(hasDd).toBe(true);
     const agSlug = `e2e-dd-portable-${tag}`.toLowerCase();
     const agent = await B.mkAgent(user, agSlug, `E2E Portable Agent ${tag}`, { serverIds: [serverId] });

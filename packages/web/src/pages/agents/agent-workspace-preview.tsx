@@ -143,19 +143,24 @@ const PREVIEW_FIELDS = [
 ] as const;
 
 const maskRec = (obj: Record<string, unknown>) => Object.fromEntries(Object.keys(obj).map((k) => [k, '<已配置>']));
-export const previewVirtualServer = (name: string, serverId: string): PreviewServerEntry => ({
+export const previewVirtualServer = (
+  name: string,
+  serverId: string,
+  kind: 'knowledge' | 'data_domain',
+): PreviewServerEntry => ({
   name,
+  kind,
   entry: knowledgeMcpEntry({ apiUrl: '<平台>', serverId, runId: '<run-id>', runToken: '<run-token>' }),
 });
 export function previewServerEntry(s: Server): PreviewServerEntry {
-  if (s.kind === 'knowledge' || s.kind === 'data_domain') return previewVirtualServer(s.name, s.id);
+  if (s.kind === 'knowledge' || s.kind === 'data_domain') return previewVirtualServer(s.name, s.id, s.kind);
   const entry: McpJsonArtifactEntry =
     s.kind === 'stdio'
       ? { command: s.command, args: s.args, env: maskRec(s.env) }
       : s.kind === 'http'
         ? { type: 'http', url: s.url, headers: maskRec(s.headers) }
         : { type: 'http', url: `<平台 /mcp/${s.id}>`, headers: { Authorization: '<运行时注入>' } };
-  return { name: s.name, entry };
+  return { name: s.name, kind: s.kind, entry };
 }
 
 const formatFiles = (draft: WorkspaceFiles, slug: string) =>

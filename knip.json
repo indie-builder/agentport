@@ -2,8 +2,8 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
     ".": {
-      "entry": ["scripts/*.{ts,mjs}", "e2e*.config.ts", "tests/**/*.e2e.ts"],
-      "project": ["scripts/**/*.{ts,mjs}", "tests/**/*.ts"]
+      "entry": ["scripts/*.ts", "e2e*.config.ts", "tests/**/*.e2e.ts"],
+      "project": ["scripts/**/*.ts", "tests/**/*.ts"]
     },
     "packages/api": {
       "project": ["src/**/*.ts", "tests/**/*.ts"],
@@ -19,7 +19,7 @@
       "project": ["src/**/*.ts", "scripts/**/*.js", "tests/**/*.ts"]
     },
     "packages/sandbox": {
-      "entry": ["src/{runner,session-supervisor,probe,native-plugins}.ts", "tests/**/*.test.{ts,tsx}"],
+      "entry": ["src/{session-supervisor,probe,native-plugins}.ts", "tests/**/*.test.{ts,tsx}"],
       "project": ["src/**/*.ts", "tests/**/*.ts"]
     },
     "packages/sdk": {

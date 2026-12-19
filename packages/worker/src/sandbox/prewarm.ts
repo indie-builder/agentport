@@ -113,13 +113,12 @@ export async function startPrewarmConsumer(opts: PrewarmConsumerOptions): Promis
 
 export function createDbPrewarmSpecResolver(deps: {
   db: Database;
-  logger: Logger;
   workspacesDir: string;
   hostWorkspacesDir: string;
   resolveRuntimeEnvironment: RuntimeEnvironmentResolver;
   ensureImage: (image: string, signal: AbortSignal) => Promise<void>;
 }): (msg: ChatPrewarmMessage, signal: AbortSignal) => Promise<SessionSandboxSpec | null> {
-  const { db, logger, workspacesDir, hostWorkspacesDir, resolveRuntimeEnvironment, ensureImage } = deps;
+  const { db, workspacesDir, hostWorkspacesDir, resolveRuntimeEnvironment, ensureImage } = deps;
   const { agents: AG, conversations: CV } = schema;
   const hp = (d: string) => toHostWorkspacePath({ workspacesDir, hostWorkspacesDir }, d);
 
@@ -134,11 +133,11 @@ export function createDbPrewarmSpecResolver(deps: {
     if (signal.aborted || !identity?.accountActive || relation.inactive || !agent) return null;
     if (!S.agentPermissionAllows(access.grants, 'agents.use', relation, msg.userId)) return null;
 
-    const def = await resolveAgentVersionSnapshot(
-      db,
-      { agentId: agent.id, agentVersion: agent.publishedVersion, definitionSnapshot: null },
-      { logger },
-    );
+    const def = await resolveAgentVersionSnapshot(db, {
+      agentId: agent.id,
+      agentVersion: agent.publishedVersion,
+      definitionSnapshot: null,
+    });
     if (signal.aborted) return null;
     if (def && !def.resources.runtimeEnvironment) return null;
     const eff = def ? applyAgentDef(def) : agent;

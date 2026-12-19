@@ -5,7 +5,7 @@ import { username } from 'better-auth/plugins/username';
 import { LRUCache } from 'lru-cache';
 
 import { type Config, getTrustedOrigins } from '../../config.js';
-import { createPasswordCrypto } from './password.js';
+import { defaultPasswordCrypto, type PasswordCrypto } from './password.js';
 import { AUTH_COOKIE, AUTH_MAX_AGE_SECONDS } from './types.js';
 
 const SESSION_COOKIE_CACHE_MAX_AGE_SECONDS = 60;
@@ -38,14 +38,14 @@ function sessionCacheVersion(sess: { id?: string }, u: Record<string, unknown>):
   return s === 0 && uid === 0 && biz === 0 ? PROCESS_BOOT_ID : `${PROCESS_BOOT_ID}:${s}:${uid}:${biz}`;
 }
 
-export function createAuth(cfg: Config, db: dbS.Database) {
+export function createAuth(cfg: Config, db: dbS.Database, passwordCrypto: PasswordCrypto = defaultPasswordCrypto) {
   const s1 = { user: dbS.authUsers, session: dbS.authSessions };
   const schema = { ...s1, account: dbS.authAccounts, verification: dbS.authVerifications };
   const database = drizzleAdapter(db, { provider: 'pg', schema });
   const emailAndPassword = {
     enabled: true,
     disableSignUp: true,
-    password: createPasswordCrypto(cfg.FAST_TEST_PASSWORD_HASH),
+    password: passwordCrypto,
   };
   const session = {
     expiresIn: AUTH_MAX_AGE_SECONDS,

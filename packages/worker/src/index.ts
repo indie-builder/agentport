@@ -168,7 +168,6 @@ export async function startWorker(opts: StartWorkerOptions = {}): Promise<Worker
       redisUrl: c.REDIS_URL,
       prepareSpec: createDbPrewarmSpecResolver({
         db,
-        logger,
         workspacesDir,
         hostWorkspacesDir,
         resolveRuntimeEnvironment,

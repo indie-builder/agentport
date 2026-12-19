@@ -38,7 +38,7 @@ export const emptyInput: AgentInput = { ...agentDefaults, slug: '', name: '' };
 export const toInput = (a: Agent): AgentInput => ({
   slug: a.slug,
   name: a.name,
-  role: a.role?.trim() || '通用助手',
+  role: a.role,
   description: a.description,
   model: a.model,
   systemPrompt: a.systemPrompt,
@@ -56,8 +56,8 @@ export const toInput = (a: Agent): AgentInput => ({
   budgetAlertRatio: a.budgetAlertRatio,
   timeoutMs: a.timeoutMs,
   enabled: a.enabled,
-  visibility: a.visibility ?? 'private',
-  tags: a.tags ?? [],
+  visibility: a.visibility,
+  tags: a.tags,
   runtimeEnvironmentId: a.runtimeEnvironmentId,
   effort: a.effort,
 });
@@ -242,19 +242,19 @@ export function buildCatalog(p: {
         .filter((x) => x.kind === 'knowledge')
         .map((x) => ({ id: x.id, label: x.name, hint: x.name, disabled: false }));
   const byId = new Map((p.dds ?? []).map((d) => [d.id, d]));
-  const bySlug = new Map((p.dds ?? []).map((d) => [`dd-${d.slug}`, d]));
-  const ddMap = new Map<string, { id: string; name: string; domainId?: string }>();
+  const ddMap = new Map<string, { id: string; name: string; domainId: string | null }>();
   if (p.can.srv && p.can.dd) {
     for (const x of p.servers ?? [])
       if (x.kind === 'data_domain') ddMap.set(x.id, { id: x.id, name: x.name, domainId: x.config.dataDomainId });
   }
   for (const x of optSrvs)
-    if (x.kind === 'data_domain' && !ddMap.has(x.id)) ddMap.set(x.id, { id: x.id, name: x.name });
+    if (x.kind === 'data_domain' && !ddMap.has(x.id))
+      ddMap.set(x.id, { id: x.id, name: x.name, domainId: x.dataDomainId ?? null });
   const ddOpts = [...ddMap.values()].map((x) => {
-    const dom = (x.domainId ? byId.get(x.domainId) : undefined) ?? bySlug.get(x.name);
+    const dom = x.domainId ? byId.get(x.domainId) : undefined;
     return {
       id: x.id,
-      slug: dom?.slug ?? x.name.replace(/^dd-/, ''),
+      serverName: x.name,
       label: dom?.name ?? x.name,
       hint: dom ? `${dom.slug} · ${dom.datasource}` : 'data_domain',
       badge: dom
@@ -312,15 +312,15 @@ function hasMissingDataDomain(p: {
   options: AgentOptions | undefined;
   dds: readonly DataDomain[] | undefined;
 }): boolean {
-  const dds = p.dds ?? [];
-  const hasMatch = (name: string, domainId?: string) =>
-    dds.some((d) => (domainId && d.id === domainId) || `dd-${d.slug}` === name);
+  const ddIds = new Set((p.dds ?? []).map((d) => d.id));
   if (p.canSrv) {
     return (p.servers ?? []).some(
-      (s) => s.kind === 'data_domain' && p.idSet.has(s.id) && !hasMatch(s.name, s.config.dataDomainId),
+      (s) => s.kind === 'data_domain' && p.idSet.has(s.id) && !ddIds.has(s.config.dataDomainId),
     );
   }
-  return (p.options?.servers ?? []).some((s) => s.kind === 'data_domain' && p.idSet.has(s.id) && !hasMatch(s.name));
+  return (p.options?.servers ?? []).some(
+    (s) => s.kind === 'data_domain' && p.idSet.has(s.id) && s.dataDomainId != null && !ddIds.has(s.dataDomainId),
+  );
 }
 
 export function configDrainFlags(p: {

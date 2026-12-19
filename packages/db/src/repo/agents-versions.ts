@@ -34,7 +34,7 @@ const { runtimeEnvironments: rte } = S;
 // ── Versions ──
 async function insertAgentVersion(tx: Transaction, agentId: string, def: Def, note: string | null = null) {
   const version = sql`(select coalesce(max(${av.version}), 0) + 1 from ${av} where ${av.agentId} = ${agentId})`;
-  const vals = { id: newId('agentVersion'), agentId, version, snapshot: def.agent, definition: def, note };
+  const vals = { id: newId('agentVersion'), agentId, version, definition: def, note };
   const rows = await tx.insert(av).values(vals).returning({ version: av.version });
   return C.mustFirst(rows, 'agent version insert').version;
 }
@@ -99,7 +99,7 @@ export async function assertDefinitionResources(db: DbHandle | Transaction, def:
       return ver.definition;
     }),
   );
-  const res = [def, ...children.filter((c) => c !== null)].map((i) => i.resources);
+  const res = [def, ...children].map((i) => i.resources);
   const servers = res.flatMap((i) => i.servers);
   const skills = res.flatMap((i) => i.skills);
   const srvSnap = (x: (typeof servers)[number]) => ({
@@ -288,10 +288,9 @@ async function applyDefinition(tx: Transaction, cur: AgentRow, def: Def) {
   await agCrud.update(tx, cur.id, {
     ...C.pickCols(agent, 'name', 'role', 'description', 'model', 'allowedTools', 'disallowedTools'),
     ...C.pickCols(agent, 'permissionMode', 'uiFormat', 'maxTurns', 'timeoutMs', 'runtimeEnvironmentId'),
+    ...C.pickCols(agent, 'visibility', 'tags'),
     systemPromptMd: agent.systemPrompt,
     effort: agent.effort ?? null,
-    visibility: agent.visibility ?? 'private',
-    tags: agent.tags ?? [],
     maxBudgetUsd: String(agent.maxBudgetUsd),
     monthlyBudgetUsd: agent.monthlyBudgetUsd === null ? null : String(agent.monthlyBudgetUsd),
     budgetAlertRatio: String(agent.budgetAlertRatio),

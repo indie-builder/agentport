@@ -2,30 +2,84 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
-import { stopRedisContainer } from './e2e-infra.ts';
-import { httpOk, pollUntil, REPO, startIsolatedInfra } from './stack.ts';
-import { loadTestEnv } from './test-env.ts';
+import { type IsolatedDatabase, type IsolatedRedis, stopRedisContainer } from './e2e-infra.js';
+import { httpOk, pollUntil, REPO, startIsolatedInfra } from './stack.js';
+import { loadTestEnv } from './test-env.js';
+
+interface Viewport {
+  width: number;
+  height: number;
+}
+
+type ParsedOpts =
+  | { help: true }
+  | {
+      help: false;
+      routes: string[];
+      parsedViewports: Viewport[];
+      outDir: string;
+      seed: 'none' | 'minimal';
+      baseUrl: string | null;
+      waitMs: number;
+      open: boolean;
+      fullPage: boolean;
+      keep: boolean;
+    };
+
+interface SpawnedSvc {
+  label: string;
+  log: string;
+  port: number;
+  child: Bun.Subprocess<'ignore', number, number>;
+}
+
+interface BrowserProgramConfig {
+  baseUrl: string;
+  routes: string[];
+  viewports: Viewport[];
+  waitMs: number;
+  fullPage: boolean;
+  outDir: string;
+  adminUser: string;
+  adminPassword: string;
+  seed: 'none' | 'minimal';
+  reuseBaseUrl: boolean;
+  spaceName: string;
+}
+
+interface Shot {
+  path?: string;
+  route?: string;
+  url?: string;
+  h1?: string;
+}
 
 const LOG_DIR = join(REPO, '.visual', 'logs');
 const API_PORT = Number(process.env.VISUAL_API_PORT) || 3000;
 const WEB_PORT = Number(process.env.VISUAL_WEB_PORT) || 5173;
-const USAGE = `用法: bun scripts/visual-shots.mjs --route <path> [options]
+const USAGE = `用法: bun scripts/visual-shots.ts --route <path> [options]
   --route <path> (可重复) | --viewports <WxH,...> (默认 1440x900,1200x900) | --out <dir>
   --seed none|minimal (默认 minimal) | --base-url <url> | --wait-ms <n> (默认 1200)
   --open / --no-open | --full / --full-page | --keep | -h, --help`;
 
-const fail = (msg) => {
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+function fail(msg: string): never {
   console.error(`[visual-shots] ${msg}`);
   process.exitCode = 1;
   throw new Error(`[visual-shots] ${msg}`);
-};
+}
 
-function parseOpts(argv) {
-  const routes = /** @type {string[]} */ ([]);
-  let [vps, out, seed, baseUrl, waitMs] = [['1440x900', '1200x900'], null, 'minimal', null, 1200];
+function parseOpts(argv: readonly string[]): ParsedOpts {
+  const routes: string[] = [];
+  let vps = ['1440x900', '1200x900'];
+  let out: string | null = null;
+  let seed = 'minimal';
+  let baseUrl: string | null = null;
+  let waitMs = 1200;
   let [open, fullPage, keep, help] = [true, false, false, false];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
+    if (a === undefined) continue;
     if (a === '-h' || a === '--help') help = true;
     else if (a === '--open' || a === '--no-open') open = a === '--open';
     else if (a === '--full' || a === '--full-page') fullPage = true;
@@ -63,12 +117,19 @@ function parseOpts(argv) {
   return { routes, parsedViewports, outDir, seed, baseUrl, waitMs, open, fullPage, keep, help: false };
 }
 
-const isListening = (p) => {
+const isListening = (p: number) => {
   const r = Bun.spawnSync(['lsof', `-tiTCP:${p}`, '-sTCP:LISTEN']);
   return r.exitCode === 0 && r.stdout.toString('utf8').trim().length > 0;
 };
-const tail = (p) => (existsSync(p) ? readFileSync(p, 'utf8').trim().split('\n').slice(-25).join('\n') : '');
-function spawnSvc(label, port, cmd, args, cwd, env) {
+const tail = (p: string) => (existsSync(p) ? readFileSync(p, 'utf8').trim().split('\n').slice(-25).join('\n') : '');
+function spawnSvc(
+  label: string,
+  port: number,
+  cmd: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): SpawnedSvc {
   const log = join(LOG_DIR, `${label}.log`);
   mkdirSync(dirname(log), { recursive: true });
   const fd = openSync(log, 'a');
@@ -80,18 +141,19 @@ function spawnSvc(label, port, cmd, args, cwd, env) {
     closeSync(fd);
   }
 }
-function killGroup(pid, sig) {
+function killGroup(pid: number, sig: NodeJS.Signals) {
   for (const t of [-pid, pid]) {
     try {
       return process.kill(t, sig);
     } catch (e) {
-      if (t === pid && e.code !== 'ESRCH') console.error(`[visual-shots] 终止进程组 ${pid} 失败：${e.message}`);
+      const code = e && typeof e === 'object' && 'code' in e ? e.code : undefined;
+      if (t === pid && code !== 'ESRCH') console.error(`[visual-shots] 终止进程组 ${pid} 失败：${errMsg(e)}`);
     }
   }
 }
 
 const buildBrowserProgram = (
-  cfg,
+  cfg: BrowserProgramConfig,
 ) => `const cfg=${JSON.stringify(cfg)},warnings=[],shots=[],H={'content-type':'application/json'};
 const routePath=r=>r.split(/[?#]/)[0],isLogin=r=>r.split('?')[0]==='/login',slugify=r=>r.replace(/^\\//,'').replace(/[^a-zA-Z0-9]+/g,'-').replace(/^-+|-+$/g,'').toLowerCase()||'root';
 const task=await taskSpace(cfg.spaceName);
@@ -113,20 +175,30 @@ try{
   console.log('SHOTS_JSON='+JSON.stringify(shots));if(warnings.length)console.log('SEED_WARNINGS='+JSON.stringify(warnings));
 }finally{try{await task.finish({keep:[]});}catch(e){console.error('关闭浏览器任务空间失败：'+e.message);}}`;
 
-const st = { opts: null, svcs: [], db: null, redis: null, child: null, done: false };
+const st: {
+  opts: Extract<ParsedOpts, { help: false }> | null;
+  svcs: SpawnedSvc[];
+  db: IsolatedDatabase | null;
+  redis: IsolatedRedis | null;
+  child: Bun.Subprocess | null;
+  done: boolean;
+} = { opts: null, svcs: [], db: null, redis: null, child: null, done: false };
 async function cleanupAll() {
   if (st.done || !st.opts || st.opts.keep) return;
   st.done = true;
   for (const s of st.svcs) killGroup(s.child.pid, 'SIGTERM');
   for (const end = Date.now() + 2000; Date.now() < end && st.svcs.some((s) => isListening(s.port));) Bun.sleepSync(200);
   for (const s of st.svcs) if (isListening(s.port)) killGroup(s.child.pid, 'SIGKILL');
-  const err = (l) => (e) => ((process.exitCode = 1), console.error(`[visual-shots] ${l}清理失败：${e.message}`));
+  const err = (l: string) => (e: unknown) => {
+    process.exitCode = 1;
+    console.error(`[visual-shots] ${l}清理失败：${errMsg(e)}`);
+  };
   await Promise.all([stopRedisContainer(st.redis).catch(err('Redis')), st.db?.close().catch(err('临时库'))]);
 }
 for (const [sig, code] of [
   ['SIGINT', 130],
   ['SIGTERM', 143],
-])
+] as const)
   process.on(sig, () => {
     if (st.child) killGroup(st.child.pid, 'SIGTERM');
     void cleanupAll().finally(() => process.exit(code));
@@ -150,7 +222,7 @@ async function main() {
       const a2 = { SELF_URL: `http://127.0.0.1:${API_PORT}`, CORS_ORIGINS: `http://localhost:${WEB_PORT}` };
       const aEnv = { ...process.env, ...a1, ...a2 };
       const wEnv = { ...process.env, VITE_API_TARGET: `http://localhost:${API_PORT}` };
-      const wArgs = ['run', 'vite', '--port', String(WEB_PORT), '--host', '127.0.0.1'];
+      const wArgs = ['--bun', 'vite', '--port', String(WEB_PORT), '--host', '127.0.0.1'];
       st.svcs = [
         spawnSvc('api', API_PORT, 'bun', ['run', '--filter', '@agentport/api', 'dev'], REPO, aEnv),
         spawnSvc('web', WEB_PORT, 'bun', wArgs, join(REPO, 'packages/web'), wEnv),
@@ -165,7 +237,7 @@ async function main() {
         );
       };
       await pollUntil('api & web', 60_000, checkReady).catch((e) =>
-        fail(`${e.message}\napi:\n${tail(st.svcs[0].log)}\nweb:\n${tail(st.svcs[1].log)}`),
+        fail(`${errMsg(e)}\napi:\n${tail(st.svcs[0]?.log ?? '')}\nweb:\n${tail(st.svcs[1]?.log ?? '')}`),
       );
     }
     const baseUrl = o.baseUrl ?? `http://localhost:${WEB_PORT}`;
@@ -176,7 +248,10 @@ async function main() {
     const child = Bun.spawn(['ego-browser', 'nodejs'], { detached: true, stdin, stdout: 'pipe', stderr: 'pipe' });
     st.child = child;
     let timedOut = false;
-    const timer = setTimeout(() => ((timedOut = true), killGroup(child.pid, 'SIGKILL')), 300_000);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup(child.pid, 'SIGKILL');
+    }, 300_000);
     const res = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     clearTimeout(timer);
     if (st.child === child) st.child = null;
@@ -184,24 +259,25 @@ async function main() {
     if (timedOut) fail('截图超时（300s），已终止 ego-browser。');
     const out = `${stdout}\n${stderr}`;
     const shotsMatch = /^SHOTS_JSON=(.+)$/m.exec(out);
-    if (status !== 0 || !shotsMatch)
+    if (status !== 0 || !shotsMatch?.[1])
       fail(`截图失败（exit ${status}）：\n${stdout.slice(-4000)}\n${stderr.slice(-4000)}`);
     const warnMatch = /^SEED_WARNINGS=(.+)$/m.exec(out);
-    if (warnMatch) for (const w of JSON.parse(warnMatch[1])) console.error(`[visual-shots] 种子警告：${w}`);
-    const shots = JSON.parse(shotsMatch[1]);
-    const missing = shots.filter((s) => !s?.path || !existsSync(s.path));
-    if (missing.length) fail(`截图文件未生成：${missing.map((s) => s?.path ?? '(missing)').join(', ')}`);
+    if (warnMatch?.[1])
+      for (const w of JSON.parse(warnMatch[1]) as string[]) console.error(`[visual-shots] 种子警告：${w}`);
+    const shots = JSON.parse(shotsMatch[1]) as Shot[];
+    const missing = shots.filter((s) => !s.path || !existsSync(s.path));
+    if (missing.length) fail(`截图文件未生成：${missing.map((s) => s.path ?? '(missing)').join(', ')}`);
+    const paths = shots.map((s) => s.path).filter((p): p is string => Boolean(p));
     console.log(`[visual-shots] ${shots.length} 张截图：${o.outDir}`);
     for (const s of shots) console.log(`  ${s.path}  [route=${s.route} -> url=${s.url}, h1=${JSON.stringify(s.h1)}]`);
-    if (o.open && process.platform === 'darwin') Bun.spawnSync(['open', ...shots.map((s) => s.path)]);
+    if (o.open && process.platform === 'darwin') Bun.spawnSync(['open', ...paths]);
   } finally {
     if (o.keep) console.log(`[visual-shots] --keep 已保留：db=${st.db?.name ?? '-'} redis=${st.redis?.name ?? '-'}`);
     else await cleanupAll();
   }
 }
 
-main().catch((e) => {
-  if (!(e instanceof Error && String(e.message).startsWith('[visual-shots]')))
-    console.error(`[visual-shots] ${e.message}`);
+main().catch((e: unknown) => {
+  if (!(e instanceof Error && e.message.startsWith('[visual-shots]'))) console.error(`[visual-shots] ${errMsg(e)}`);
   process.exitCode = 1;
 });

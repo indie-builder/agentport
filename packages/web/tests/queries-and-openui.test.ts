@@ -1,7 +1,7 @@
 /// <reference types="bun" />
 import { describe, expect, mock, test } from 'bun:test';
 
-import { type AgentSummary, isValidMemoryFileName } from '@agentport/shared';
+import { type AgentSummary, type DataDomain, isValidMemoryFileName } from '@agentport/shared';
 
 import type { CursorPages } from '../src/lib/queries/_factory.js';
 
@@ -35,6 +35,8 @@ const {
   useWriteAgentRule,
 } = await import('../src/lib/queries/agents.js');
 const { isAuthAgentBackfill, mergeReconciledHistoryPrefix } = await import('../src/lib/use-chat-stream.js');
+const { previewVirtualServer } = await import('../src/pages/agents/agent-workspace-preview.js');
+const { buildCatalog, configDrainFlags } = await import('../src/pages/agents/shared.js');
 const {
   belongsTo,
   deepEqual,
@@ -471,5 +473,88 @@ describe('memory panel toMd normalization', () => {
     expect(isValidMemoryFileName(toMd(' ./ '))).toBe(false);
     expect(toMd('../escape')).toBe('../escape.md');
     expect(isValidMemoryFileName(toMd('../escape'))).toBe(false);
+  });
+});
+
+describe('agent data-domain binding catalog & workspace preview', () => {
+  test('matches data-domain options strictly by dataDomainId and preserves kind on preview virtual servers', () => {
+    const dd: DataDomain = {
+      id: 'dd_01',
+      slug: 'orders',
+      name: '订单域',
+      description: '',
+      datasource: 'postgres',
+      maskedConnection: {},
+      queryApprovalMode: 'off',
+      onlineVersionId: 'ver_01',
+      createdBy: 'usr_1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const options = {
+      servers: [
+        { id: 'srv_dd_custom', name: 'custom-orders-mcp', kind: 'data_domain', dataDomainId: 'dd_01' },
+        { id: 'srv_dd_prefix_only', name: 'dd-orders', kind: 'data_domain', dataDomainId: null },
+      ],
+      skills: [],
+      plugins: [],
+      runtimeEnvironments: [],
+    };
+    const cat = buildCatalog({
+      can: { srv: false, kb: false, dd: true, sk: false, pl: false, rt: false },
+      options,
+      servers: undefined,
+      kbs: undefined,
+      dds: [dd],
+      skills: undefined,
+      plugins: undefined,
+      runtimes: undefined,
+      agents: [],
+      subDetails: [],
+      subAgentIds: [],
+    });
+    expect(cat.ddOpts).toEqual([
+      {
+        id: 'srv_dd_custom',
+        serverName: 'custom-orders-mcp',
+        label: '订单域',
+        hint: 'orders · postgres',
+        badge: { label: '已上线', tone: 'success' },
+      },
+      {
+        id: 'srv_dd_prefix_only',
+        serverName: 'dd-orders',
+        label: 'dd-orders',
+        hint: 'data_domain',
+        badge: undefined,
+      },
+    ]);
+    expect(
+      configDrainFlags({
+        needCap: false,
+        needCapOrPreview: true,
+        isSubAgent: false,
+        perms: { srv: false, dd: true, sk: false, pl: false, rt: false },
+        need: { srv: false, dd: true, sk: false, pl: false, rt: false },
+        activated: new Set(),
+        serverIds: ['srv_dd_custom'],
+        skillIds: [],
+        subAgentIds: [],
+        pluginIds: [],
+        servers: undefined,
+        kbs: undefined,
+        dds: [],
+        skills: undefined,
+        plugins: undefined,
+        options,
+        agents: [],
+        subDetails: [],
+        cat,
+      }).dataDomains,
+    ).toBe(true);
+    expect(previewVirtualServer('custom-orders-mcp', 'srv_dd_custom', 'data_domain')).toMatchObject({
+      name: 'custom-orders-mcp',
+      kind: 'data_domain',
+    });
   });
 });

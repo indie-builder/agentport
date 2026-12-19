@@ -32,7 +32,7 @@ import { isActivePhase, type QueuedMessage, useChatStore } from '../../../lib/ch
 import { cn } from '../../../lib/cn.js';
 import { isImeComposing } from '../../../lib/ime.js';
 import { meQuery } from '../../../lib/queries.js';
-import { toast } from '../../../lib/toast.js';
+import { toast, toastError } from '../../../lib/toast.js';
 import type { useChatStream } from '../../../lib/use-chat-stream.js';
 import { Badge } from '../../ui/badge.js';
 import { Button } from '../../ui/button.js';
@@ -177,7 +177,7 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
     const res = validateAttachmentFiles(s.files, selected);
     if (!res.ok) return setErr(res.error);
     s.setFiles(res.files);
-    if (p.enablePreupload) preuploadChatAttachments(selected);
+    if (p.enablePreupload) preuploadChatAttachments(selected, { onError: (e) => toastError(e) });
     setErr(null);
   };
 
@@ -320,7 +320,9 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
                         ? { state: 'uploading' as const, statusLabel: '上传中…' }
                         : status === 'done'
                           ? { state: 'done' as const, statusLabel: '已就绪' }
-                          : {}),
+                          : status === 'error'
+                            ? { state: 'error' as const, statusLabel: '上传失败' }
+                            : {}),
                     };
                   })}
                 />

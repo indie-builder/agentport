@@ -2,26 +2,28 @@ import { join } from 'node:path';
 
 import { parseSync, Visitor } from 'oxc-parser';
 
-import { finishRatchet, listRepoFiles, loadBaseline, parseRatchetArgs, sortRec } from './check-utils.mjs';
+import { finishRatchet, listRepoFiles, loadBaseline, parseRatchetArgs, sortRec } from './check-utils.js';
 
 const EXCL_D = ['packages/db/migrations/', 'packages/core/src/generated/', 'scripts/baselines/'];
-const EXCL_F = ['packages/web/src/routeTree.gen.ts', 'packages/web/src/lib/cn-tables.ts', 'scripts/check-ratchets.mjs'];
+const EXCL_F = ['packages/web/src/routeTree.gen.ts', 'packages/web/src/lib/cn-tables.ts', 'scripts/check-ratchets.ts'];
 const PROD_RE = /^packages\/[^/]+\/src\//;
 const SUP_RE = /@ts-(?:ignore|nocheck|expect-error)\b|\b(?:eslint-disable|biome-ignore|oxlint-disable)\b/;
 const FORBID_RE = /(@ts-ignore\b|@ts-nocheck\b|\beslint-disable(?:-(?:next-)?line)?\b|\bbiome-ignore(?:-all)?\b)/;
 const CAST_RE =
   /\bas(?:\s|\(|\/\*[\s\S]*?\*\/|\/\/[^\r\n\u2028\u2029]*(?:\r\n?|\n|\u2028|\u2029))+unknown(?:\s|\)|\/\*[\s\S]*?\*\/|\/\/[^\r\n\u2028\u2029]*(?:\r\n?|\n|\u2028|\u2029))+as\b/;
-const RULES = [
+const RULES: readonly (readonly [RegExp, (s: string) => boolean])[] = [
   [/\b(oxlint-disable(?:-next-line|-line)?)\b(.*)$/, (s) => /(?:--|:)\s*\S/.test(s)],
   [/(@ts-expect-error)\b(.*)$/, (s) => s.replace(/^[\s:-]+/, '').replace(/\s+/g, '').length >= 4],
 ];
 
-const lineAt = (s, off) => s.slice(0, off).split('\n').length;
+const lineAt = (s: string, off: number) => s.slice(0, off).split('\n').length;
 
-function inspectFile(file, src, checkCast) {
+function inspectFile(file: string, src: string, checkCast: boolean) {
   const lang = file.endsWith('.tsx') ? 'tsx' : file.endsWith('.ts') ? 'ts' : 'js';
   const ast = parseSync(file, src, { sourceType: 'unambiguous', lang });
-  const [problems, supLines, castLines] = [[], [], []];
+  const problems: string[] = [];
+  const supLines: number[] = [];
+  const castLines: number[] = [];
   for (const c of ast.comments) {
     const start = lineAt(src, c.start);
     for (const [off, text] of c.value.split('\n').entries()) {
@@ -34,7 +36,7 @@ function inspectFile(file, src, checkCast) {
         const m = text.match(re);
         if (!m) continue;
         supLines.push(ln);
-        if (!ok(m[2])) problems.push(`[suppression-reason] ${at}: ${m[1]} 必须附带具体原因说明`);
+        if (!ok(m[2] ?? '')) problems.push(`[suppression-reason] ${at}: ${m[1]} 必须附带具体原因说明`);
       }
     }
   }
@@ -42,8 +44,8 @@ function inspectFile(file, src, checkCast) {
     new Visitor({
       TSAsExpression(node) {
         let inner = node.expression;
-        while (inner?.type === 'ParenthesizedExpression') inner = inner.expression;
-        if (inner?.type === 'TSAsExpression' && inner.typeAnnotation?.type === 'TSUnknownKeyword')
+        while (inner.type === 'ParenthesizedExpression') inner = inner.expression;
+        if (inner.type === 'TSAsExpression' && inner.typeAnnotation.type === 'TSUnknownKeyword')
           castLines.push(lineAt(src, node.start));
       },
     }).visit(ast.program);
@@ -51,15 +53,24 @@ function inspectFile(file, src, checkCast) {
   return { problems, supLines, castLines };
 }
 
+type RatchetBaseline = { suppressions?: Record<string, number>; doubleCasts?: Record<string, number> };
+
 const { root, baselinePath, tighten } = parseRatchetArgs(process.argv.slice(2), 'scripts/baselines/suppressions.json');
-const { exists, data: raw } = await loadBaseline(baselinePath, 'ratchets', { suppressions: {}, doubleCasts: {} });
-const objOr = (v) => (v && typeof v === 'object' ? v : {});
+const { exists, data: raw } = await loadBaseline<RatchetBaseline>(baselinePath, 'ratchets', {
+  suppressions: {},
+  doubleCasts: {},
+});
+const objOr = (v: unknown): Record<string, number> =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, number>) : {};
 const [baseSup, baseCast] = [objOr(raw.suppressions), objOr(raw.doubleCasts)];
 const [nextSup, nextCast] = [{ ...baseSup }, { ...baseCast }];
 let tightened = false;
 
 const files = listRepoFiles(root, ['.ts', '.tsx', '.js', '.mjs'], EXCL_D, EXCL_F);
-const [checked, problems, supMap, castMap] = [new Set(files), [], new Map(), new Map()];
+const checked = new Set(files);
+const problems: string[] = [];
+const supMap = new Map<string, number[]>();
+const castMap = new Map<string, number[]>();
 const results = await Promise.all(
   files.map(async (f) => {
     const src = await Bun.file(join(root, f)).text();
@@ -75,9 +86,17 @@ for (const [i, f] of files.entries()) {
   if (r.castLines.length) castMap.set(f, r.castLines);
 }
 
-function checkBucket(tag, curMap, base, next, label, fix, extraZombie) {
-  const improved = [];
-  const bump = (f, n) => {
+function checkBucket(
+  tag: string,
+  curMap: Map<string, number[]>,
+  base: Record<string, number>,
+  next: Record<string, number>,
+  label: string,
+  fix: string,
+  extraZombie?: (f: string) => boolean,
+) {
+  const improved: string[] = [];
+  const bump = (f: string, n: number) => {
     if (n) next[f] = n;
     else delete next[f];
     tightened = true;
@@ -105,7 +124,7 @@ function checkBucket(tag, curMap, base, next, label, fix, extraZombie) {
 }
 
 const impSup = checkBucket('suppression-ratchet', supMap, baseSup, nextSup, '抑制注释', '请修复根因而非新增抑制');
-const nonProd = (f) => !PROD_RE.test(f);
+const nonProd = (f: string) => !PROD_RE.test(f);
 const impCast = checkBucket(
   'double-cast-ratchet',
   castMap,

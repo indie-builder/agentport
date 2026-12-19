@@ -3,12 +3,16 @@ import { join, resolve } from 'node:path';
 
 const WALK_SKIP = /(?:^|\/)(?:node_modules|\.git|dist|\.claude|\.agents)\//;
 const GIT_LS = 'git ls-files -z --cached --others --exclude-standard --'.split(' ');
-const die = (msg, code = 1) => (console.error(msg), process.exit(code));
+const die = (msg: string, code = 1): never => {
+  console.error(msg);
+  process.exit(code);
+};
 
-export function parseRatchetArgs(argv, defaultBaseline) {
+export function parseRatchetArgs(argv: readonly string[], defaultBaseline: string) {
   let [root, baselineRel, tighten] = [process.cwd(), defaultBaseline, false];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
+    if (a === undefined) continue;
     if (a === '--tighten') tighten = true;
     else if (/^--(?:root|baseline)(?:=|$)/.test(a)) {
       const isRoot = a.startsWith('--root');
@@ -21,8 +25,13 @@ export function parseRatchetArgs(argv, defaultBaseline) {
   return { root, baselinePath: resolve(root, baselineRel), tighten };
 }
 
-export function listRepoFiles(root, exts, exclDirs, exclFiles) {
-  let raw;
+export function listRepoFiles(
+  root: string,
+  exts: readonly string[],
+  exclDirs: readonly string[],
+  exclFiles: readonly string[],
+): string[] {
+  let raw: string[];
   if (existsSync(join(root, '.git'))) {
     const args = [...GIT_LS, ...exts.map((e) => `*${e}`)];
     const run = Bun.spawnSync(args, { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
@@ -33,23 +42,34 @@ export function listRepoFiles(root, exts, exclDirs, exclFiles) {
     const pat = `**/*.{${exts.map((e) => e.slice(1)).join(',')}}`;
     raw = [...new Bun.Glob(pat).scanSync({ cwd: root, onlyFiles: true })].filter((f) => !WALK_SKIP.test(f));
   }
-  const ok = (f) => !exclDirs.some((d) => f.startsWith(d)) && !exclFiles.includes(f) && existsSync(join(root, f));
+  const ok = (f: string) =>
+    !exclDirs.some((d) => f.startsWith(d)) && !exclFiles.includes(f) && existsSync(join(root, f));
   return raw
     .map((f) => f.replaceAll('\\', '/'))
     .filter(ok)
     .sort();
 }
 
-export async function loadBaseline(path, tag, fallback) {
+export async function loadBaseline<T extends Record<string, unknown>>(
+  path: string,
+  tag: string,
+  fallback: T,
+): Promise<{ exists: boolean; data: T }> {
   const exists = existsSync(path);
-  const data = exists ? JSON.parse(await Bun.file(path).text()) : fallback;
+  const data: unknown = exists ? JSON.parse(await Bun.file(path).text()) : fallback;
   if (!data || typeof data !== 'object' || Array.isArray(data)) die(`[${tag}] invalid baseline format: ${path}`);
-  return { exists, data };
+  return { exists, data: data as T };
 }
 
-export const sortRec = (r) => Object.fromEntries(Object.entries(r).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+export const sortRec = <T>(r: Record<string, T>): Record<string, T> =>
+  Object.fromEntries(Object.entries(r).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 
-export async function finishRatchet(name, count, problems, opt) {
+export async function finishRatchet(
+  name: string,
+  count: number,
+  problems: readonly string[],
+  opt: { tighten: boolean; tightened: boolean; path: string; write: boolean; payload: unknown; tip: string },
+): Promise<void> {
   const { tighten, tightened, path, write, payload, tip } = opt;
   if (tighten && tightened && write) await Bun.write(path, `${JSON.stringify(payload, null, 2)}\n`);
   if (problems.length) die(problems.join('\n'));

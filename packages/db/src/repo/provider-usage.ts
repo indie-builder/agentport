@@ -7,18 +7,11 @@ import * as C from './crud.js';
 
 const { agentRuns: ar, modelProviders: mp, providerRequestLogs: prl } = S;
 const PRL_OK = sql`${prl.statusCode} >= 200 and ${prl.statusCode} < 300 and ${prl.errorKind} is null`;
-const attrExpr = (served: SQLWrapper, status: SQLWrapper, failovers: SQLWrapper, provider: SQLWrapper) =>
-  sql<
-    string | null
-  >`coalesce(${served}, case when ${status} = 'succeeded' or ${failovers} > 0 then null else ${provider} end)`;
 const ratioSum = (col: SQLWrapper, reqs: SQL, total: SQL) =>
   sql<number>`coalesce(sum(${col} * ${reqs} / ${total}), 0)::float`;
 const reqPair = (t: { requests: SQLWrapper; totalRequests: SQLWrapper }) =>
   [sql`coalesce(${t.requests}, 1)`, sql`coalesce(${t.totalRequests}, 1)`] as const;
-const periodRunCols = {
-  ...C.pickCols(ar, 'id', 'providerId', 'servedProviderId', 'status'),
-  ...C.pickCols(ar, 'providerFailovers', 'costUsd', 'inputTokens', 'outputTokens'),
-};
+const periodRunCols = C.pickCols(ar, 'id', 'servedProviderId', 'costUsd', 'inputTokens', 'outputTokens');
 
 export function providerUsageByPeriod(db: DbHandle, start: Date, end: Date) {
   const pRuns = db.$with('period_runs').as(
@@ -40,7 +33,7 @@ export function providerUsageByPeriod(db: DbHandle, start: Date, end: Date) {
       .where(PRL_OK)
       .groupBy(prl.runId, prl.providerId),
   );
-  const pid = sql<string>`coalesce(${ok.providerId}, ${attrExpr(pRuns.servedProviderId, pRuns.status, pRuns.providerFailovers, pRuns.providerId)})`;
+  const pid = sql<string>`coalesce(${ok.providerId}, ${pRuns.servedProviderId})`;
   const [reqs, total] = reqPair(ok);
   return db
     .with(pRuns, ok)
@@ -76,7 +69,7 @@ async function providerMonthlyCostsUsd(
     .where(and(eq(prl.runId, ar.id), PRL_OK))
     .groupBy(prl.providerId)
     .as('successes');
-  const eff = sql<string>`coalesce(${ok.providerId}, ${attrExpr(ar.servedProviderId, ar.status, ar.providerFailovers, ar.providerId)})`;
+  const eff = sql<string>`coalesce(${ok.providerId}, ${ar.servedProviderId})`;
   const [reqs, total] = reqPair(ok);
   const range = and(gte(ar.startedAt, start), lt(ar.startedAt, end), sql`${ar.costUsd} > 0`);
   const [fastRows, fallbackRows] = await Promise.all([
@@ -95,7 +88,7 @@ async function providerMonthlyCostsUsd(
       })
       .from(ar)
       .leftJoinLateral(ok, sql`true`)
-      .where(and(range, sql`(${ar.providerFailovers} > 0 or ${ar.servedProviderId} is null)`, inArray(eff, ids)))
+      .where(and(range, sql`${ar.providerFailovers} > 0`, inArray(eff, ids)))
       .groupBy(eff),
   ]);
   for (const row of fastRows) {

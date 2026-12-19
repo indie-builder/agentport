@@ -192,50 +192,6 @@ const runRollback = (c: Ctx, version: number, run: () => Promise<allRepo.agents.
     async () => requireFound(await run(), 'agent'),
   );
 
-export function restoreAgentVersion(
-  c: Ctx,
-  cur: allRepo.agents.AgentRow,
-  target: { version: number; snapshot: S.Agent },
-) {
-  const s = target.snapshot;
-  const write: Partial<allRepo.agents.AgentWrite> = {
-    slug: cur.slug,
-    ...toAgentConfigValues({
-      ...s,
-      role: S.AGENT_ROLES.some((r) => r === s.role) ? s.role : cur.role,
-      uiFormat: s.uiFormat ?? 'markdown',
-      runtimeEnvironmentId: s.runtimeEnvironmentId ?? null,
-      monthlyBudgetUsd:
-        'monthlyBudgetUsd' in s
-          ? s.monthlyBudgetUsd
-          : cur.monthlyBudgetUsd === null
-            ? null
-            : Number(cur.monthlyBudgetUsd),
-      budgetAlertRatio: 'budgetAlertRatio' in s ? s.budgetAlertRatio : Number(cur.budgetAlertRatio),
-    }),
-    enabled: true,
-  };
-  return runRollback(c, target.version, () =>
-    repo.retryOnVersionConflict(() =>
-      c.db.transaction(async (tx) => {
-        const pb = (s as { pluginBindings?: S.Agent['pluginBindings'] }).pluginBindings;
-        const up = await repo.updateAgentTx(
-          tx,
-          cur.id,
-          write,
-          s.serverIds,
-          s.skillIds,
-          `rollback to v${target.version}`,
-          s.subAgentIds,
-          undefined,
-          pb,
-        );
-        return up ? repo.markLatestPublishedTx(tx, cur.id) : null;
-      }),
-    ),
-  );
-}
-
 export const publishAgentDefinitionRollback = (
   c: Ctx,
   cur: allRepo.agents.AgentRow,
@@ -259,7 +215,7 @@ export async function loadAgentBindingOptions(c: Ctx) {
     ),
     opt('data_domains.read', 'data_domain', (a) =>
       c.db
-        .select(sCols)
+        .select({ ...sCols, dataDomainId: ddT.id })
         .from(sT)
         .innerJoin(ddT, sql`${sT.config}->>'dataDomainId' = ${ddT.id}`)
         .where(and(eq(sT.kind, 'data_domain'), rw(a, ddT.id, ddT.ownerBusinessId)))
@@ -368,14 +324,9 @@ export const defResources = (d: S.AgentDefinition) => ({
 export async function getAgentVersionDetail(c: Ctx, cur: allRepo.agents.AgentRow, version: number, missingMsg: string) {
   const row = await repo.getAgentVersion(c.db, cur.id, version);
   if (!row) return fail('NOT_FOUND', missingMsg);
-  const allowed = row.definition === null ? null : new Set((await agentAccess(c, cur.id)).permissionIds);
-  let state: 'available' | 'forbidden' | 'legacy' =
-    row.definition === null
-      ? 'legacy'
-      : allowed && DEF_PERMS.every((id) => allowed.has(id))
-        ? 'available'
-        : 'forbidden';
-  if (state === 'available' && row.definition) {
+  const allowed = new Set((await agentAccess(c, cur.id)).permissionIds);
+  let state: 'available' | 'forbidden' = DEF_PERMS.every((id) => allowed.has(id)) ? 'available' : 'forbidden';
+  if (state === 'available') {
     try {
       await authorizeBoundResources(c, defResources(row.definition));
     } catch (err) {
@@ -385,8 +336,8 @@ export async function getAgentVersionDetail(c: Ctx, cur: allRepo.agents.AgentRow
   }
   return {
     version: row.version,
-    snapshot: { ...row.snapshot, isDefault: cur.isDefault },
-    definition: state === 'available' && row.definition ? toVersionDefinition(row.definition) : null,
+    snapshot: { ...row.definition.agent, isDefault: cur.isDefault },
+    definition: state === 'available' ? toVersionDefinition(row.definition) : null,
     definitionState: state,
     createdAt: row.createdAt,
   };

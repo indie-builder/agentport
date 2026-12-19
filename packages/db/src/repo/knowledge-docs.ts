@@ -85,10 +85,8 @@ type ListDocsFilter = DocFilter & {
 export async function listDocuments(db: Database, f: ListDocsFilter) {
   const sort = f.sort ?? 'created';
   const dir = f.order ?? (sort === 'title' ? 'asc' : 'desc');
-  const defOrd = sort === 'created' && dir === 'desc';
   const anc = f.cursor == null ? null : decodeCursor(f.cursor, 3);
-  const cursor =
-    f.cursor == null ? undefined : anc ? (anc[0] === sort && anc[1] === dir ? anc[2] : null) : defOrd ? f.cursor : null;
+  const cursor = f.cursor == null ? undefined : anc && anc[0] === sort && anc[1] === dir ? anc[2] : null;
   if (cursor === null) return null;
   const tagSql = f.tag
     ? sql`exists (select 1 from knowledge_document_tags dt join knowledge_tags t on t.id = dt.tag_id where dt.document_id = ${kd.id} and t.name = ${f.tag})`
@@ -110,15 +108,14 @@ export async function listDocuments(db: Database, f: ListDocsFilter) {
           cursorKind: isUpd ? 'timestamp' : 'text',
         });
   if (!page) return null;
-  const next = page.nextCursor;
-  return { ...page, nextCursor: next && !defOrd ? encodeCursor([sort, dir, next]) : next };
+  return { ...page, nextCursor: page.nextCursor ? encodeCursor([sort, dir, page.nextCursor]) : null };
 }
 
 export const listFaqDocuments = (db: Database, f: DocFilter & { isRecommended?: boolean }) => {
   const recSql =
     f.isRecommended === undefined
       ? undefined
-      : sql`coalesce((select v.faq ->> 'isRecommended' from knowledge_document_versions v where v.document_id = ${kd.id} and v.faq is not null order by v.version desc limit 1), 'true') = ${String(f.isRecommended)}`;
+      : sql`(select v.faq ->> 'isRecommended' from knowledge_document_versions v where v.document_id = ${kd.id} and v.faq is not null order by v.version desc limit 1) = ${String(f.isRecommended)}`;
   return C.listValueKeyset(db, kd, {
     column: kd.updatedAt,
     ...KB.pageOpts(f),

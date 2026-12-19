@@ -5,7 +5,6 @@ import { findStaleDistPackages } from './check-dist-fresh.js';
 
 const P = '[db-migrations]';
 const GEN = 'generate --dialect postgresql --schema ./src/schema.ts --name __ci_drift_probe__ --out'.split(' ');
-const BINS = ['drizzle-kit/bin.cjs', '.bin/drizzle-kit'];
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const listSql = (dir: string) => (existsSync(dir) ? [...new Bun.Glob('*.sql').scanSync({ cwd: dir })].sort() : []);
 const die: (msg: string) => never = (msg) => (console.error(msg), process.exit(1));
@@ -29,13 +28,10 @@ async function runCmd(cmd: string[], cwd: string) {
 }
 
 async function runDrizzleChecks(root: string, migDir: string, count: number, tmpDir: string) {
-  const nm = (p: string, b: string) => join(root, p, 'node_modules', b);
-  const bin = BINS.flatMap((b) => [nm('packages/db', b), nm('', b)]).find(existsSync);
-  if (!bin) return `${P} 找不到 drizzle-kit 可执行文件: ${join(root, 'node_modules/.bin/drizzle-kit')}`;
   const stale = findStaleDistPackages(root, ['shared', 'core']);
   if (stale.length)
     return `${P} workspace dist 产物缺失或过期 (${stale.map((i) => `${i.pkg}: ${i.reason} ${i.detail}`).join(', ')})，请先运行 bun run emit:dist 后再执行 bun run lint:db`;
-  const [cmd, dbDir] = [bin.endsWith('.cjs') ? [process.execPath, bin] : [bin], join(root, 'packages/db')];
+  const [cmd, dbDir] = [[process.execPath, '--bun', 'drizzle-kit'], join(root, 'packages/db')];
   mkdirSync(tmpDir, { recursive: true });
   const scratch = mkdtempSync(join(tmpDir, 'db-drift-'));
   try {

@@ -79,14 +79,14 @@ describe('segmentOpenUi & hasOpenUiSegment', () => {
 
   test('handles unclosed streaming openui fences cleanly', () => {
     const partial = 'Generating UI:\n```openui-lang\nroot = Card(\n  title: "Loading"';
-    expect(segmentOpenUi(partial, true)).toEqual([
+    expect(segmentOpenUi(partial)).toEqual([
       { kind: 'markdown', text: 'Generating UI:\n' },
       { kind: 'openui', text: 'root = Card(\n  title: "Loading"', blockKey: 's0' },
     ]);
     expect(hasOpenUiSegment(partial)).toBe(true);
 
     const unclosedOther = '```ts\nconst ex = "```openui-lang\\nroot = X()\\n```";';
-    expect(segmentOpenUi(unclosedOther, true)).toEqual([{ kind: 'markdown', text: unclosedOther }]);
+    expect(segmentOpenUi(unclosedOther)).toEqual([{ kind: 'markdown', text: unclosedOther }]);
     expect(hasOpenUiSegment(unclosedOther)).toBe(false);
   });
 
@@ -160,14 +160,19 @@ describe('openui URL and envelope schemas', () => {
   });
 
   test('validates openui action, state envelope, and tool result discriminated variants', () => {
-    expect(
-      openUiActionPartSchema.safeParse({
-        type: 'openui_action',
-        context: { step: 1 },
-        formState: { name: 'Alice' },
-        formName: 'signup',
-      }).success,
-    ).toBe(true);
+    const parsedAction = openUiActionPartSchema.safeParse({
+      type: 'openui_action',
+      params: { itemId: 'item_1', page: 2 },
+      context: { step: 1 },
+      formState: { name: 'Alice' },
+      formName: 'signup',
+    });
+    expect(parsedAction.success).toBe(true);
+    if (parsedAction.success) {
+      expect(parsedAction.data.params).toEqual({ itemId: 'item_1', page: 2 });
+      expect(parsedAction.data.context).toEqual({ step: 1 });
+    }
+    expect(openUiActionPartSchema.safeParse({ type: 'openui_action', params: 'bad' }).success).toBe(false);
     expect(openUiActionPartSchema.safeParse({ type: 'other' }).success).toBe(false);
 
     expect(openUiStateEnvelopeSchema.safeParse({ version: 1, blocks: { s0: { open: true } } }).success).toBe(true);

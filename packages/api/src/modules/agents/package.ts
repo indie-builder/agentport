@@ -9,10 +9,7 @@ import * as Z from '../../lib/package-zip.js';
 import {
   authExportedServers,
   authResources,
-  isDataDomainPackageServer,
   type PackageResourceAuthorization,
-  type PackageSidecar,
-  packageSidecarSchema,
   type PkgAuth,
   resolveImportedServers,
   toExportedServer,
@@ -23,7 +20,7 @@ import { toAgentConfigValues, unsupportedAllowedTool } from './write.js';
 type SkillRow = typeof skills.$inferSelect;
 type RuleRow = typeof agentRules.$inferSelect;
 type StyleRow = typeof agentOutputStyles.$inferSelect;
-export { isDataDomainPackageServer, type PackageResourceAuthorization };
+export type { PackageResourceAuthorization };
 type PkgFiles = {
   files: Record<string, string>;
   slug: string;
@@ -52,7 +49,7 @@ const AGENT_KEYS = [
 const SUB_KEYS = ['slug', 'enabled', 'allowedTools', 'disallowedTools', 'permissionMode', 'timeoutMs'] as const;
 const EXACT_PATHS = new Set<string>([P.claudeMd, P.mcpJson, P.settings, SC]);
 const CHILD_DEFAULTS = {
-  role: '通用助手',
+  role: '通用助手' as const,
   pluginBindings: [],
   uiFormat: 'markdown' as const,
   monthlyBudgetUsd: null,
@@ -226,7 +223,7 @@ export async function buildAgentPackage(
   if (env) await authResources(auth, 'runtime_environment', [env]);
 
   const sidecar = Z.parseSchemaOrFail(
-    packageSidecarSchema,
+    S.agentPackageSidecarSchema,
     {
       version: S.AGENT_PACKAGE_SIDECAR_VERSION,
       agent: {
@@ -318,8 +315,8 @@ function checkRefs(refs: string[], known: Set<string>, label: string, path: stri
   );
   for (const v of refs) if (!known.has(v)) bad(`引用的「${v}」不在包内的 ${label} 中`, path);
 }
-const parseSidecar = (raw: unknown): PackageSidecar =>
-  Z.parseSchemaOrFail(packageSidecarSchema, raw, (i) => ({
+const parseSidecar = (raw: unknown): S.AgentPackageSidecar =>
+  Z.parseSchemaOrFail(S.agentPackageSidecarSchema, raw, (i) => ({
     message: `${SC} 不合法：${i?.message ?? '字段校验失败'}`,
     path: `${SC}/${(i?.path ?? []).map(String).join('/')}`,
   }));
@@ -363,7 +360,7 @@ export function parseAgentPackage(
   const claudeMd = files.get(P.claudeMd) ?? bad('专家包缺少根 CLAUDE.md；它承载智能体的系统提示', P.claudeMd);
   const claude = C.parseClaudeMd(claudeMd);
   const scText = files.get(SC);
-  let sidecar: PackageSidecar;
+  let sidecar: S.AgentPackageSidecar;
   if (scText === undefined) {
     const mcp = files.get(P.mcpJson);
     if (mcp !== undefined) {

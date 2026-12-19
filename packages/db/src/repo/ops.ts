@@ -298,7 +298,6 @@ export async function listPendingApprovals(db: Database) {
     .where(
       and(
         isNotNull(apr.runId),
-        isNotNull(apr.decisionHash),
         isNull(apr.supersededAt),
         isNull(apr.approvedAt),
         isNull(apr.deniedAt),
@@ -549,8 +548,9 @@ function admitScheduleRun(
     if (!agentId) return 'duplicate' as const;
     await lockXactShared(tx, AGENT_BINDINGS_LOCK_KEY);
     const publishedVersion = await C.val(tx, ag, ag.publishedVersion, eq(ag.id, agentId));
-    const def =
-      publishedVersion === null ? null : ((await getAgentVersion(tx, agentId, publishedVersion))?.definition ?? null);
+    const ver = publishedVersion === null ? null : await getAgentVersion(tx, agentId, publishedVersion);
+    if (publishedVersion !== null && !ver) fail('CONFLICT', '智能体发布版本不存在，请重新发布后再试');
+    const def = ver?.definition ?? null;
     await C.lockAgentTree(tx, agentId, def?.agent.subAgentIds);
     const agent = await C.getById(tx, ag, agentId);
     const inactive = !agent || isAgentInactive(agent) || !agent.enabled;
