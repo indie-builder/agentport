@@ -199,7 +199,7 @@ export default defineConfig(({ mode }) => ({
               priority: 10,
             },
           ],
-          experimentalInlineCommonChunks: { maxSize: 5120 },
+          inlineChunks: { maxSize: 5120 },
         },
       },
     },

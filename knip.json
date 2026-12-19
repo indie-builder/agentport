@@ -16,7 +16,7 @@
       "project": ["src/**/*.ts", "tests/**/*.ts"]
     },
     "packages/db": {
-      "project": ["src/**/*.ts", "scripts/**/*.js", "tests/**/*.ts"]
+      "project": ["src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"]
     },
     "packages/sandbox": {
       "entry": ["src/{session-supervisor,probe,native-plugins}.ts", "tests/**/*.test.{ts,tsx}"],

@@ -66,7 +66,7 @@ services:
   migrate:
     build: { context: ., target: runtime-api }
     image: ${API_IMAGE:-agentport/api:dev}
-    command: ['bun', 'packages/db/scripts/migrate.js']
+    command: ['bun', 'packages/db/scripts/migrate.ts']
     restart: 'no'
     logging: *default-logging
     env_file: .env
