@@ -259,31 +259,9 @@ export const agentsRouter = os.router({
   get: os.get.handler(async ({ context: c, input: { params } }) =>
     U.agentDetail(c.db, await authorizedAgent(c, params.id, 'agents.config.read')),
   ),
-  budget: os.budget.handler(async ({ context: c, input: { params } }) => {
-    const row = await authorizedAgent(c, params.id, 'agents.config.read');
-    const periodStart = S.utcMonthStart();
-    const spentUsd = await repo.sumAgentSpendSince(c.db, row.id, periodStart);
-    const [monthlyBudgetUsd, budgetAlertRatio] = [
-      row.monthlyBudgetUsd === null ? null : Number(row.monthlyBudgetUsd),
-      Number(row.budgetAlertRatio),
-    ];
-    const state =
-      monthlyBudgetUsd === null
-        ? ('unlimited' as const)
-        : spentUsd >= monthlyBudgetUsd
-          ? ('exceeded' as const)
-          : spentUsd >= monthlyBudgetUsd * budgetAlertRatio
-            ? ('alert' as const)
-            : ('ok' as const);
-    return {
-      monthlyBudgetUsd,
-      budgetAlertRatio,
-      periodStart,
-      spentUsd,
-      ratio: monthlyBudgetUsd === null ? null : spentUsd / monthlyBudgetUsd,
-      state,
-    };
-  }),
+  budget: os.budget.handler(async ({ context: c, input: { params } }) =>
+    allRepo.governance.getAgentBudgetStatus(c.db, (await authorizedAgent(c, params.id, 'agents.config.read')).id),
+  ),
   access: os.access.handler(async ({ context: c, input: { params } }) => {
     const res = await agentAccess(c, requireFound(await repo.getAgent(c.db, params.id), 'agent').id);
     return res.permissionIds.includes('agents.read') ? res : notFound('agent');

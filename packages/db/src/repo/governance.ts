@@ -238,8 +238,21 @@ const formatBudget = (r: typeof bl.$inferSelect, scopeName: string, used: number
   updatedAt: r.updatedAt.toISOString(),
 });
 
-export async function listBudgetStatuses(db: DbHandle, i: { cursor?: string | undefined; limit: number }) {
-  const page = await C.listValueKeyset(db, bl, { column: bl.updatedAt, cursor: i.cursor, limit: i.limit });
+export async function listBudgetStatuses(
+  db: DbHandle,
+  i: {
+    cursor?: string | undefined;
+    limit: number;
+    scopeKind?: SH.BudgetScopeKind | undefined;
+    scopeId?: string | undefined;
+  },
+) {
+  const page = await C.listValueKeyset(db, bl, {
+    column: bl.updatedAt,
+    cursor: i.cursor,
+    limit: i.limit,
+    where: [C.optEq(bl.scopeKind, i.scopeKind), C.optEq(bl.scopeId, i.scopeId)],
+  });
   if (!page) return null;
   const [namesByKind, usedByKind] = [
     new Map<SH.BudgetScopeKind, Map<string, string>>(),
@@ -304,9 +317,44 @@ const checkUsdBudget = async (tx: Transaction, kind: SH.BudgetScopeKind, id: str
     );
 };
 
+export async function getAgentBudgetStatus(db: DbHandle, agentId: string): Promise<SH.AgentBudgetStatus> {
+  const { since } = monthWin();
+  const [row, spentUsd] = await Promise.all([
+    C.getOne(db, bl, scopeEq('agent', agentId), eq(bl.metric, 'cost_usd_month'), eq(bl.enabled, true)),
+    usedBudget(db, 'agent', agentId),
+  ]);
+  if (!row) {
+    return {
+      budgetLimitId: null,
+      limitUsd: null,
+      alertRatio: null,
+      periodStart: since.toISOString(),
+      spentUsd,
+      ratio: null,
+      state: 'unlimited',
+    };
+  }
+  const [limitUsd, alertRatio] = [Number(row.limitValue), Number(row.alertRatio)];
+  const state =
+    spentUsd >= limitUsd
+      ? ('exceeded' as const)
+      : spentUsd >= limitUsd * alertRatio
+        ? ('alert' as const)
+        : ('ok' as const);
+  return {
+    budgetLimitId: row.id,
+    limitUsd,
+    alertRatio,
+    periodStart: since.toISOString(),
+    spentUsd,
+    ratio: limitUsd > 0 ? spentUsd / limitUsd : null,
+    state,
+  };
+}
+
 export async function assertRunBudget(
   tx: Transaction,
-  i: { agentId: string; initiatedBy: string | null; definition?: SH.AgentDefinition | null },
+  i: { agentId: string; initiatedBy: string | null },
 ): Promise<string | null> {
   const deptId = i.initiatedBy === null ? null : await getDepartmentIdForBusinessId(tx, i.initiatedBy);
   const scopes = [
@@ -323,12 +371,6 @@ export async function assertRunBudget(
   await Promise.all(
     rows.filter((r) => r.enabled).map((r) => checkUsdBudget(tx, r.scopeKind, r.scopeId, Number(r.limitValue))),
   );
-  if (!rows.some((r) => r.scopeKind === 'agent')) {
-    const raw = i.definition
-      ? i.definition.agent.monthlyBudgetUsd
-      : await C.val(tx, ag, ag.monthlyBudgetUsd, eq(ag.id, i.agentId));
-    if (raw != null) await checkUsdBudget(tx, 'agent', i.agentId, Number(raw));
-  }
   return deptId;
 }
 

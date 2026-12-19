@@ -68,7 +68,7 @@ export type AgentLifecycleStatus = Inf<typeof agentLifecycleStatusSchema>;
 export const displayNameSchema = ne.max(128).refine((v) => !/[\r\n]/.test(v), '显示名不能包含换行');
 
 export const agentInputSchema = T(
-  'description:d:300,systemPrompt:s0,serverIds:sa0,skillIds:sa0,subAgentIds:sa0,allowedTools:sa0,disallowedTools:sa0,runtimeEnvironmentId:sn0,enabled:b1,permissionMode:e=default:default|acceptEdits|plan|dontAsk,uiFormat:e=markdown:markdown|openui,effort:e?:low|medium|high|xhigh|max,visibility:e=private:private|organization,monthlyBudgetUsd:nn0:0.01..,budgetAlertRatio:nd:0.001..1=0.8',
+  'description:d:300,systemPrompt:s0,serverIds:sa0,skillIds:sa0,subAgentIds:sa0,allowedTools:sa0,disallowedTools:sa0,runtimeEnvironmentId:sn0,enabled:b1,permissionMode:e=default:default|acceptEdits|plan|dontAsk,uiFormat:e=markdown:markdown|openui,effort:e?:low|medium|high|xhigh|max,visibility:e=private:private|organization',
   {
     slug: slugSchema,
     name: displayNameSchema,
@@ -90,8 +90,9 @@ export const agentSchema = agentInputSchema.and(
 );
 export type Agent = Inf<typeof agentSchema>;
 export const agentBudgetStatusSchema = T(
-  'monthlyBudgetUsd:nn,budgetAlertRatio:n,periodStart,spentUsd:n,ratio:nn,state:e:unlimited|ok|alert|exceeded',
+  'budgetLimitId:sn,limitUsd:nn,alertRatio:nn,periodStart,spentUsd:n,ratio:nn,state:e:unlimited|ok|alert|exceeded',
 );
+export type AgentBudgetStatus = Inf<typeof agentBudgetStatusSchema>;
 export const agentSummarySchema = T(
   'id,name,description,enabled:b,isDefault:b,createdBy,ownerBusinessId,role:so,slug:so,parentId:sno,createdAt:so,serverIds:sao,skillIds:sao,model:so,maxBudgetUsd:no,timeoutMs:io,tags:sa0,archivedAt:sno,deletedAt:sno,isFavorite:b0,lastUsedAt:sno,uiFormat:e?:markdown|openui,visibility:e=private:private|organization',
 );
@@ -511,8 +512,6 @@ const sidecarAgentFields = agentInputSchema.pick({
   uiFormat: true,
   maxTurns: true,
   maxBudgetUsd: true,
-  monthlyBudgetUsd: true,
-  budgetAlertRatio: true,
   timeoutMs: true,
   effort: true,
   enabled: true,
@@ -567,7 +566,7 @@ export const RUNTIME_ENVIRONMENT_BUILDS_QUEUE = 'runtime-environment-builds';
 export const RUNTIME_ENVIRONMENT_BUILD_CONCURRENCY = 1;
 export const RUNTIME_ENVIRONMENT_BUILD_LOG_LIMIT = 64 * 1024;
 export const DEFAULT_RUNTIME_ENVIRONMENT_NAME = '默认环境';
-export const DEFAULT_RUNTIME_DOCKERFILE = `# syntax=docker/dockerfile:1\nARG RUNTIME_BASE_IMAGE=agentport/sandbox:dev\nFROM \${RUNTIME_BASE_IMAGE}\n\nUSER root\n# 在下面安装额外系统包；安装归档与缓存要及时清理。\n# RUN apk add --no-cache <package> && rm -rf /var/cache/apk/*\n\nUSER node\nWORKDIR /app\n`;
+export const DEFAULT_RUNTIME_DOCKERFILE = `# syntax=docker/dockerfile:1\nARG RUNTIME_BASE_IMAGE=agentport/sandbox:dev\nFROM \${RUNTIME_BASE_IMAGE}\n\nUSER root\n# 在下面安装额外系统包；安装归档与缓存要及时清理。\n# RUN apk add --no-cache <package> && rm -rf /var/cache/apk/*\n\nUSER bun\nWORKDIR /app\n`;
 export const runtimeEnvironmentVersionStatusSchema = E('queued,building,ready,failed');
 export type RuntimeEnvironmentVersionStatus = Inf<typeof runtimeEnvironmentVersionStatusSchema>;
 export const runtimeEnvironmentInputSchema = T('name:tne:64', {

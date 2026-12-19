@@ -149,7 +149,7 @@ const RES: Record<string, OpenAPI.ResponseObject> = {
         ),
       },
       'application/x-ndjson': {
-        schema: ref('AuditExportLine', auditItem.extend({ chainSeq: int, prevHash: s.nullable(), hash: s.nullable() })),
+        schema: ref('AuditExportLine', auditItem.extend({ chainSeq: int, prevHash: s.nullable(), hash: s })),
       },
     },
     { ...attach, 'X-Next-After-Seq': hdr() },

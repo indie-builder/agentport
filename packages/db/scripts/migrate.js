@@ -1,6 +1,6 @@
 import { migrate } from 'drizzle-orm/bun-sql/migrator';
 
-import { createDb } from '../dist/client.js';
+import { createDb } from '../src/client.ts';
 
 const url = process.env.DATABASE_URL;
 if (!url) {

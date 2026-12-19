@@ -292,8 +292,6 @@ async function applyDefinition(tx: Transaction, cur: AgentRow, def: Def) {
     systemPromptMd: agent.systemPrompt,
     effort: agent.effort ?? null,
     maxBudgetUsd: String(agent.maxBudgetUsd),
-    monthlyBudgetUsd: agent.monthlyBudgetUsd === null ? null : String(agent.monthlyBudgetUsd),
-    budgetAlertRatio: String(agent.budgetAlertRatio),
     memoryPolicy: def.memoryPolicy,
     hooksEnabled: def.hooks.enabled,
     hooksConfig: def.hooks.config,

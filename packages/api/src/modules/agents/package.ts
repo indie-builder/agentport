@@ -52,8 +52,6 @@ const CHILD_DEFAULTS = {
   role: '通用助手' as const,
   pluginBindings: [],
   uiFormat: 'markdown' as const,
-  monthlyBudgetUsd: null,
-  budgetAlertRatio: 0.8,
   visibility: 'private' as const,
   tags: [],
 };
@@ -229,8 +227,6 @@ export async function buildAgentPackage(
       agent: {
         ...Z.pick(row, AGENT_KEYS),
         maxBudgetUsd: Number(row.maxBudgetUsd),
-        monthlyBudgetUsd: row.monthlyBudgetUsd === null ? null : Number(row.monthlyBudgetUsd),
-        budgetAlertRatio: Number(row.budgetAlertRatio),
         effort: row.effort ?? undefined,
         serverNames: rootServers.map((s) => s.name),
         skillSlugs: rootSkills.map((s) => s.slug),

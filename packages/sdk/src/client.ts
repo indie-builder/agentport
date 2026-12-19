@@ -189,8 +189,6 @@ export class AgentportClient {
       this.json<ExternalRunCancelResult>('POST', runPath(id, '/cancel'), opts),
     addInstruction: (id: string, content: string, opts?: RequestOptions & { idempotencyKey?: string | undefined }) =>
       this.idempotent<ExternalRunInstructionResult>('POST', runPath(id, '/instructions'), { content }, opts),
-    steer: (id: string, content: string, opts?: RequestOptions & { idempotencyKey?: string | undefined }) =>
-      this.runs.addInstruction(id, content, opts),
     listOutputs: async (id: string, opts?: RequestOptions) =>
       (await this.runs.get(id, { expand: ['outputs'], signal: opts?.signal })).outputs ?? [],
     createAndWait: async (input: ExternalRunInput, opts?: RunCreateAndWaitOptions) => {

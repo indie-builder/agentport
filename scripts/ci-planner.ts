@@ -1,7 +1,5 @@
 import { availableParallelism } from 'node:os';
 
-import { BACKEND_DIST_PACKAGES } from './check-dist-fresh.js';
-
 const BACKEND = ['shared', 'contract', 'core', 'db', 'sandbox', 'sdk', 'cli', 'worker', 'api'] as const;
 const WORKSPACE = [...BACKEND, 'web'] as const;
 const DEPS: Record<string, readonly string[]> = {
@@ -43,7 +41,6 @@ function excl(ex: string, inc: RegExp, add: RegExp): Matcher {
 }
 
 const BE_PKGS = new RegExp(`^(?:${BACKEND.join('|')})$`);
-const DIST_PKGS = new RegExp(`^(?:${BACKEND_DIST_PACKAGES.join('|')})$`);
 const FMT_A = /^(?:bunfig\.toml|package\.json|bun\.lock|\.gitignore)$/;
 const RAT_A = /^scripts\/(?:(?:check-ratchets|check-utils)\.ts|baselines\/suppressions\.json)$/;
 const LIN_A = /^scripts\/(?:(?:check-file-lines|check-utils)\.ts|baselines\/file-lines\.json)$/;
@@ -62,7 +59,6 @@ const M = {
   rat: excl(`^packages/db/migrations/|${S_GEN}`, /\.(?:tsx?|m?js)$/, RAT_A),
   lin: excl(`^packages/db/migrations/meta/|${S_GEN}`, /\.(?:tsx?|m?js|json)$/, LIN_A),
   doc: /^scripts\/check-docs\.ts$|\.md$/i,
-  dist: tc(/^scripts\/(?:emit-backend-dist|check-dist-fresh)\.ts$/, DIST_PKGS),
   tbe: tc(/^tsconfig\.json$/, BE_PKGS),
   tw: tc(/^packages\/web\/(?:(?:tsconfig|package)\.json$|vite\.config\.ts$|(?:src|tests)\/)/, WEB_DEP),
   ts: tc(/^(?:tsconfig\.scripts\.json$|(?:scripts|tests)\/.*\.(?:[cm]?[jt]sx?|json)$)/),
@@ -76,7 +72,7 @@ const M = {
     (f.startsWith('packages/web/') && !f.startsWith('packages/web/dist/') && !f.endsWith('.tsbuildinfo')) ||
     isPkg(f, WEB_DEP) ||
     /^(?:package\.json|bun\.lock)$/.test(f)) as Matcher,
-  oui: /^(?:(?:scripts\/(?:check-openui|check-dist-fresh)\.ts|package\.json|bun\.lock)$|packages\/(?:web\/(?:(?:tsconfig|package)\.json$|src\/(?:openui|components|lib)\/)|core\/(?:package\.json$|src\/(?:generated\/|openui))|shared\/(?:package\.json$|src\/)))/,
+  oui: /^(?:(?:scripts\/check-openui\.ts|package\.json|bun\.lock)$|packages\/(?:web\/(?:(?:tsconfig|package)\.json$|src\/(?:openui|components|lib)\/)|core\/(?:package\.json$|src\/(?:generated\/|openui))|shared\/(?:package\.json$|src\/)))/,
 };
 
 export function parseCiArgs(argv: readonly string[]) {
@@ -167,20 +163,11 @@ export function planCi(input: {
   const tcBe = fullRun || anyPkg || db || ((openui || chg(/^tests\/support\//)) && !options.fast);
   const tcWeb = fullRun || webAff || (openui && !options.fast);
   const testUnit = fullRun || anyPkg || chg(M.ut);
-  const emitDist =
-    tcBe ||
-    db ||
-    webAff ||
-    openui ||
-    testUnit ||
-    chg(M.openapi) ||
-    chg(/^scripts\/(?:emit-backend-dist|check-dist-fresh)\.ts$/) ||
-    options.e2e;
   const cpus = availableParallelism();
   const [beT, chkT, desT] = [Math.max(4, cpus >> 1), Math.max(2, Math.floor(cpus / 3)), Math.max(2, cpus >> 2)];
   const ox = `lint --no-script -c .oxlintrc.json --disable-nested-config --report-unused-disable-directives --type-aware --max-warnings 0 --threads ${beT}`;
   const knip = '--bun knip --no-progress --cache --cache-location .cache/knip';
-  const [U, D, sc] = [Infinity, 'emit:dist', (n: string) => `scripts/${n}`];
+  const [U, sc] = [Infinity, (n: string) => `scripts/${n}`];
   const chk = (p: string) => `check --threads ${chkT} -p ${p}`;
   const [fixR, beCmd] = [{ fix: 'bun run ratchet:tighten' } as Opts, `check --threads ${beT} -b tsconfig.json`];
   const desO: Opts = { cwd: 'packages/web', extra: webAff };
@@ -190,13 +177,12 @@ export function planCi(input: {
     cwd: 'packages/web',
     env: { NODE_ENV: 'production' },
     fast: 1,
-    deps: D,
   };
   const e2eO: Opts = {
     act: true,
     args: 'run e2e:suite',
     fast: 1,
-    deps: 'emit:dist typecheck:backend typecheck:web typecheck:e2e build:web openui:check',
+    deps: 'typecheck:backend typecheck:web typecheck:e2e build:web openui:check',
   };
 
   const s = (stage: string, priority: number, cmd?: string, cacheMatch?: Matcher, o: Opts = {}) => {
@@ -216,22 +202,21 @@ export function planCi(input: {
     s('lint:focus', 2, sc('check-focus-contract.ts'), M.focus, { extra: webAff }),
     s('lint:design', 80, `lint --no-script --max-warnings 0 --threads ${desT} src`, M.des, desO),
     s('lint:contract', 70, sc('check-project-contract.ts'), M.con, { m: 1, extra: anyPkg }),
-    s('lint:db', 60, sc('check-db-migrations.ts'), M.db, { act: db, fix: 'bun run db:generate', deps: D }),
-    s('lint:openapi', 55, sc('check-openapi-v1.ts'), M.openapi, { deps: D }),
+    s('lint:db', 60, sc('check-db-migrations.ts'), M.db, { act: db, fix: 'bun run db:generate' }),
+    s('lint:openapi', 55, sc('check-openapi-v1.ts'), M.openapi),
     s('lint:deadcode', 65, knip, M.knip, { m: 1, extra: del(/^(?:packages|scripts|tests)\//) }),
     s('lint:ratchet', 40, sc('check-ratchets.ts'), M.rat, fixR),
     s('lint:lines', 20, sc('check-file-lines.ts'), M.lin, fixR),
     s('lint:docs', 5, sc('check-docs.ts'), M.doc, { m: 1, extra: del(/^(?:packages|scripts|tests|docs|formal)\//) }),
-    s('emit:dist', U, sc('emit-backend-dist.ts'), M.dist, { act: emitDist, args: sc('emit-backend-dist.ts') }),
     s('typecheck:backend', U, beCmd, M.tbe, { act: tcBe, args: 'check -b tsconfig.json' }),
     s('typecheck:web', 61, chk('packages/web'), M.tw, { act: tcWeb }),
     s('typecheck:scripts', 62, chk('tsconfig.scripts.json'), M.ts, { extra: anyPkg }),
     s('typecheck:e2e', 63, chk('tsconfig.e2e.json'), M.te, { extra: anyBe }),
     s('typecheck:unit', 64, chk('tsconfig.unit.json'), M.tu, { extra: anyBe }),
-    s('test:unit', 66, 'test packages', M.ut, { act: testUnit, deps: D }),
+    s('test:unit', 66, 'test packages', M.ut, { act: testUnit }),
     s('formal', U, sc('verify-formal.ts'), M.fm, { act: fullRun || chg(FORMAL), args: 'run verify:formal', fast: 1 }),
     s('build:web', 90, '--bun vite build', M.web, webO),
-    s('openui:check', 75, sc('check-openui.ts'), M.oui, { act: openui, fast: 1, fix: 'bun run openui:spec', deps: D }),
+    s('openui:check', 75, sc('check-openui.ts'), M.oui, { act: openui, fast: 1, fix: 'bun run openui:spec' }),
   ];
   const reg = 'https://registry.npmjs.org';
   const audO: Opts = { act: true, fix: `bun audit --registry ${reg}` };

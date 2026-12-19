@@ -128,7 +128,7 @@ try {
   const am = {} as Record<AgentKey, { id: string; slug: string; name: string }>;
   const a1 = { allowedTools: [] as string[], disallowedTools: [] as string[], permissionMode: 'default' as const };
   const a2 = { uiFormat: 'markdown' as const, effort: null, enabled: true, visibility: 'organization' as const };
-  const a3 = { maxTurns: 20, maxBudgetUsd: '2', monthlyBudgetUsd: null, budgetAlertRatio: '0.800', timeoutMs: 600_000 };
+  const a3 = { maxTurns: 20, maxBudgetUsd: '2', timeoutMs: 600_000 };
   const agBase = { ...a1, ...a2, ...a3, model, createdBy: bid, ownerBusinessId: bid, runtimeEnvironmentId: null };
   for (const [key, slug, name, role, description, systemPromptMd, tag, ws] of AGENTS) {
     const inp = { ...agBase, slug, name, role, description, systemPromptMd, tags: ['演示', tag] };

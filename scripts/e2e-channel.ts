@@ -568,7 +568,8 @@ async function main() {
       );
     const probeImg = async () =>
       (await inspectImg()) !== null &&
-      (await dk(['run', '--rm', '--entrypoint', 'ls', IMAGE, 'dist/session-supervisor.js'], 30_000)).code === 0;
+      (await dk(['run', '--rm', '--entrypoint', 'ls', IMAGE, 'packages/sandbox/src/session-supervisor.ts'], 30_000))
+        .code === 0;
     const ready = await probeImg();
     const rebuild = process.env.E2E_CHANNEL_REBUILD_IMAGE === '1';
     if (EXEC && (!ready || rebuild)) fail('execution 模式要求已构建的沙盒基座，不允许覆盖已有 tag');

@@ -6,7 +6,7 @@ import * as H from './helpers.js';
 import { runtimeEnvironments, servers } from './platform.js';
 
 const { boolDef, boolDefs, createdAtCol, enumDef, fk, fkNull, idPk, idx, inCheck, intDef, intReq } = H;
-const { jsonArr, jsonCol, jsonObj, jsonReq, jsonStrArrCheck, nTxts, num, numDef, ownerCols, ownerColsReq } = H;
+const { jsonArr, jsonCol, jsonObj, jsonReq, jsonStrArrCheck, nTxts, numDef, ownerCols, ownerColsReq } = H;
 const { timestamps, tsCols, txt, txtDef, txtDefs, txts, uidx } = H;
 
 export const skills = pgTable(
@@ -93,8 +93,6 @@ export const agents = pgTable(
     publishedVersion: integer('published_version'),
     maxTurns: intDef('max_turns', 20),
     maxBudgetUsd: numDef('max_budget_usd', 10, 4, '2'),
-    monthlyBudgetUsd: num('monthly_budget_usd', 10, 4),
-    budgetAlertRatio: numDef('budget_alert_ratio', 4, 3, '0.800'),
     timeoutMs: intDef('timeout_ms', 600_000),
     ...boolDefs('isDefault hooksEnabled'),
     parentId: fkNull('parent_id', (): AnyPgColumn => agents.id, 'restrict'),

@@ -4,132 +4,38 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": {
-      "types": "./src/index.ts",
-      "default": "./dist/index.js"
-    },
-    "./access": {
-      "types": "./src/base.ts",
-      "default": "./dist/base.js"
-    },
-    "./errors": {
-      "types": "./src/base.ts",
-      "default": "./dist/base.js"
-    },
-    "./agents": {
-      "types": "./src/agents.ts",
-      "default": "./dist/agents.js"
-    },
-    "./workflows": {
-      "types": "./src/agents.ts",
-      "default": "./dist/agents.js"
-    },
-    "./skills": {
-      "types": "./src/agents.ts",
-      "default": "./dist/agents.js"
-    },
-    "./market": {
-      "types": "./src/agents.ts",
-      "default": "./dist/agents.js"
-    },
-    "./plugins": {
-      "types": "./src/agents.ts",
-      "default": "./dist/agents.js"
-    },
-    "./memory": {
-      "types": "./src/agents.ts",
-      "default": "./dist/agents.js"
-    },
-    "./memory-reviews": {
-      "types": "./src/agents.ts",
-      "default": "./dist/agents.js"
-    },
-    "./chat": {
-      "types": "./src/runtime.ts",
-      "default": "./dist/runtime.js"
-    },
-    "./channels": {
-      "types": "./src/runtime.ts",
-      "default": "./dist/runtime.js"
-    },
-    "./runs": {
-      "types": "./src/runtime.ts",
-      "default": "./dist/runtime.js"
-    },
-    "./eval": {
-      "types": "./src/runtime.ts",
-      "default": "./dist/runtime.js"
-    },
-    "./servers": {
-      "types": "./src/runtime.ts",
-      "default": "./dist/runtime.js"
-    },
-    "./data-domains": {
-      "types": "./src/runtime.ts",
-      "default": "./dist/runtime.js"
-    },
-    "./runtime-environments": {
-      "types": "./src/runtime.ts",
-      "default": "./dist/runtime.js"
-    },
-    "./auth": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
-    "./governance": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
-    "./security": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
-    "./ops": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
-    "./observability": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
-    "./overview": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
-    "./audit": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
-    "./notifications": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
-    "./model-providers": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
-    "./output-shares": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
-    "./personal": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
-    "./search": {
-      "types": "./src/platform.ts",
-      "default": "./dist/platform.js"
-    },
-    "./knowledge": {
-      "types": "./src/knowledge.ts",
-      "default": "./dist/knowledge.js"
-    }
+    ".": "./src/index.ts",
+    "./access": "./src/base.ts",
+    "./errors": "./src/base.ts",
+    "./agents": "./src/agents.ts",
+    "./workflows": "./src/agents.ts",
+    "./skills": "./src/agents.ts",
+    "./market": "./src/agents.ts",
+    "./plugins": "./src/agents.ts",
+    "./memory": "./src/agents.ts",
+    "./memory-reviews": "./src/agents.ts",
+    "./chat": "./src/runtime.ts",
+    "./channels": "./src/runtime.ts",
+    "./runs": "./src/runtime.ts",
+    "./eval": "./src/runtime.ts",
+    "./servers": "./src/runtime.ts",
+    "./data-domains": "./src/runtime.ts",
+    "./runtime-environments": "./src/runtime.ts",
+    "./auth": "./src/platform.ts",
+    "./governance": "./src/platform.ts",
+    "./security": "./src/platform.ts",
+    "./ops": "./src/platform.ts",
+    "./observability": "./src/platform.ts",
+    "./overview": "./src/platform.ts",
+    "./audit": "./src/platform.ts",
+    "./notifications": "./src/platform.ts",
+    "./model-providers": "./src/platform.ts",
+    "./output-shares": "./src/platform.ts",
+    "./personal": "./src/platform.ts",
+    "./search": "./src/platform.ts",
+    "./knowledge": "./src/knowledge.ts"
   },
-  "files": [
-    "dist"
-  ],
   "scripts": {
-    "build": "bun ../../scripts/emit-backend-dist.ts --packages=shared,contract",
     "typecheck": "bun check"
   },
   "dependencies": {

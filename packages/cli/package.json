@@ -7,16 +7,12 @@
     "bun": ">=1.5.0"
   },
   "bin": {
-    "agentport": "./dist/index.js"
+    "agentport": "./src/index.ts"
   },
   "exports": {
-    ".": {
-      "types": "./src/index.ts",
-      "default": "./dist/index.js"
-    }
+    ".": "./src/index.ts"
   },
   "scripts": {
-    "build": "bun ../../scripts/emit-backend-dist.ts --packages=shared,sdk,cli",
     "typecheck": "bun check"
   },
   "dependencies": {

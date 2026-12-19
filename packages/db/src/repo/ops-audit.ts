@@ -1,7 +1,7 @@
 import { canonicalJson, sha256Hex } from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import type { AuditActorKind, AuditStatus } from '@agentport/shared';
-import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNotNull, lt, type SQL, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, lt, type SQL, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
@@ -72,21 +72,24 @@ export function detailValue(value: unknown): Record<string, string | null> | nul
 }
 
 export function chainHash(r: Omit<typeof al.$inferSelect, 'chainSeq' | 'hash' | 'detail'> & { detail?: unknown }) {
-  const base = [
-    r.prevHash,
-    r.id,
-    r.actor,
-    r.actorKind,
-    r.subjectBusinessId,
-    r.action,
-    r.target,
-    r.inputDigest,
-    r.status,
-    r.durationMs,
-    r.requestId,
-    r.createdAt.toISOString(),
-  ];
-  return sha256Hex(JSON.stringify(r.detail == null ? base : [2, ...base, canonicalJson(r.detail)]));
+  return sha256Hex(
+    JSON.stringify([
+      2,
+      r.prevHash,
+      r.id,
+      r.actor,
+      r.actorKind,
+      r.subjectBusinessId,
+      r.action,
+      r.target,
+      r.inputDigest,
+      r.status,
+      r.durationMs,
+      r.requestId,
+      r.createdAt.toISOString(),
+      canonicalJson(r.detail ?? null),
+    ]),
+  );
 }
 
 function buildAuditRow(event: AuditEvent, prevHash: string | null) {
@@ -126,12 +129,7 @@ async function writeAuditBatchInTx(tx: Transaction, events: AuditEvent[]) {
     toInsert.push(event);
   }
   if (!toInsert.length) return;
-  const [last] = await tx
-    .select({ hash: al.hash })
-    .from(al)
-    .where(isNotNull(al.hash))
-    .orderBy(desc(al.chainSeq))
-    .limit(1);
+  const [last] = await tx.select({ hash: al.hash }).from(al).orderBy(desc(al.chainSeq)).limit(1);
   let prevHash = last?.hash ?? null;
   const rows = toInsert.map((event) => {
     const row = buildAuditRow(event, prevHash);
@@ -247,15 +245,15 @@ export async function verifyAuditChain(db: Database, opts: { afterSeq?: number; 
   let expectedPrev: string | null = null;
   let bound = gt(al.chainSeq, afterSeq);
   if (afterSeq > 0) {
-    const [cur] = await findSeqAnchor(db, afterSeq, [isNotNull(al.hash)]);
-    if (!cur?.hash) return { ok: false, checked: 0, brokenSeq: String(afterSeq), nextAfterSeq: null, complete: false };
+    const [cur] = await findSeqAnchor(db, afterSeq, []);
+    if (!cur) return { ok: false, checked: 0, brokenSeq: String(afterSeq), nextAfterSeq: null, complete: false };
     expectedPrev = cur.hash;
     bound = keysetBound(al, cur.id, al.chainSeq, 'asc');
   }
   const rows = await db
     .select(auditCols)
     .from(al)
-    .where(and(isNotNull(al.hash), bound))
+    .where(bound)
     .orderBy(asc(al.chainSeq), asc(al.id))
     .limit(limit + 1);
   const page = rows.slice(0, limit);

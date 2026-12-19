@@ -124,6 +124,8 @@ export function AgentOverview(p: {
   config: Agent | null;
   permissions: readonly PermissionId[];
   canReadKnowledge?: boolean;
+  canReadGovernance?: boolean;
+  canManageGovernance?: boolean;
   canViewRuns: boolean;
   usageDays?: number | undefined;
   onNavigate: (next: OverviewTarget) => void;
@@ -276,26 +278,42 @@ export function AgentOverview(p: {
       </PageSection>
 
       {canCfg && (
-        <PageSection title="本月预算">
+        <PageSection
+          title="本月预算"
+          actions={
+            p.canReadGovernance ? (
+              <Link
+                to="/governance"
+                search={{ tab: 'budgets' }}
+                className={buttonVariants({ variant: 'outline', size: 'sm' })}
+              >
+                {p.canManageGovernance ? '管理预算' : '查看预算'}
+              </Link>
+            ) : null
+          }
+        >
           {budget.isPending ? (
             <SkeletonRow label="本月预算" />
           ) : budget.isError ? (
             <FailedRow label="本月预算" error={budget.error} onRetry={() => void budget.refetch()} />
           ) : budget.data ? (
-            budget.data.monthlyBudgetUsd === null ? (
-              <p className="text-sm text-muted-foreground">未设置预算，本月不限。</p>
+            budget.data.budgetLimitId === null || budget.data.limitUsd === null ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                {budgetState && <StatusBadge tone={budgetState.tone}>{budgetState.label}</StatusBadge>}
+                <span className="text-fg">本月已花费 {F.formatCost(budget.data.spentUsd)}</span>
+              </div>
             ) : (
               <div className="flex min-w-0 flex-col gap-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
                   {budgetState && <StatusBadge tone={budgetState.tone}>{budgetState.label}</StatusBadge>}
                   <span className="text-fg">本月已花费 {F.formatCost(budget.data.spentUsd)}</span>
-                  <span className="text-muted-foreground">/ 上限 {F.formatCost(budget.data.monthlyBudgetUsd)}</span>
-                  <span className="text-muted-foreground">
-                    告警阈值 {Math.round(budget.data.budgetAlertRatio * 100)}%
-                  </span>
+                  <span className="text-muted-foreground">/ 上限 {F.formatCost(budget.data.limitUsd)}</span>
+                  {budget.data.alertRatio !== null && (
+                    <span className="text-muted-foreground">告警阈值 {Math.round(budget.data.alertRatio * 100)}%</span>
+                  )}
                 </div>
                 <Meter
-                  value={Math.min(100, (budget.data.ratio ?? 0) * 100)}
+                  value={budget.data.state === 'exceeded' ? 100 : Math.min(100, (budget.data.ratio ?? 0) * 100)}
                   min={0}
                   max={100}
                   aria-label="本月预算使用比例"

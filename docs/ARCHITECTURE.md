@@ -39,7 +39,7 @@
 
 ## 2. 运行时拓扑与命名运行环境
 
-- **镜像**：根 `Dockerfile` 提供 `runtime-api`（含前端静态产物，默认运行 `packages/api/dist/index.js`）与 `runtime-worker`（含 `docker-cli` / `docker-cli-buildx`，默认运行 `packages/worker/dist/index.js`）两个服务 target，以及 `sandbox` 沙盒基座镜像 target。
+- **镜像**：根 `Dockerfile` 统一基于 `oven/bun` 提供 `runtime-api`（含前端静态产物，默认运行 `packages/api/src/index.ts`）与 `runtime-worker`（含 `docker-cli` / `docker-cli-buildx`，默认运行 `packages/worker/src/index.ts`）两个服务 target，以及 `sandbox` 沙盒基座镜像 target（`USER bun`，入口 `packages/sandbox/src/session-supervisor.ts`）。
 - **单进程统一模式（可选）**：`scripts/unified-server.ts`（`bun run start:unified`）按 `AGENTPORT_ROLE=all|api|worker`（默认 `all`）启动；`all` 模式下 `api` 与 `worker` 同进程运行、共享单个 DB 连接池（`DB_POOL_MAX`，默认 10），并以 `@agentport/core` 的进程内 Zero-Hop `localBus` 承载会话预热与用户实时事件广播。
 - **Redis 四大用途**：BullMQ 队列与运行事件流（队列常量与流保留契约见 `packages/shared/src/run-stream.ts`）、取消通知、IP 限流。队列连接用官方 `createBunRedisClient`，业务 Redis 用 Bun `RedisClient`。
 - **会话容器复用**：每会话至多一个常驻 supervisor 容器，空闲 `SANDBOX_IDLE_TIMEOUT_MS`（默认 5m）或达 `SANDBOX_MAX_ACTIVE`（默认 6）时回收；仅正常完成或取消且确认停稳（`settled`）时保留。
@@ -67,7 +67,7 @@
 
 目录根 `WORKSPACES_DIR/<slug>/` 下仅 `agent-memory/`、`sdk-sessions/<convId>/`、`conversation-outputs/<convId>/`、`conversation-inputs/<convId>/` 为持久数据；`session-sandboxes/<convId>/{workspace,outputs}` 为可再生派生缓存（0700/0600，`/workspace:ro` 挂载，每轮重建 `.claude/agents/` 与 `.claude/skills/`）。
 
-- 会话续聊/分支走 SDK 原生 `resume`/`forkSession`（transcript 存于 `sdk-sessions/<convId>/` 挂 `/home/node/.claude`），不拼接历史文本。
+- 会话续聊/分支走 SDK 原生 `resume`/`forkSession`（transcript 存于 `sdk-sessions/<convId>/` 挂 `/home/bun/.claude`），不拼接历史文本。
 - 生成后缀锚定在 `<!-- agentport:generated:start -->` / `end` 之间；预览与运行时共用 `renderWorkspace()`。专家导出为官方 `.claude/` 目录 ZIP + 根 `agentport.json` 平台元数据 sidecar。
 - **内置工具默认禁用**：例外为 Bash（可显式 `disallowedTools`）、受 PreToolUse 路径 hook 约束的原生 Read/Write/Edit、显式启用的 `TodoWrite`、有子智能体时的 `Agent`/`TaskStop`（单层深度 `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`）及存在工作流时的 `Workflow`。MCP 允许规则逐 server 生成 `mcp__<name>__*`。
 
@@ -89,8 +89,8 @@
 
 智能体 `uiFormat=openui` 时在 `CLAUDE.md` 生成区追加组件签名提示词，模型输出 `` ```openui-lang `` 围栏，浏览器经 `@openuidev/react-lang` `<Renderer>` 用 shadcn/ui-sdk 渲染。
 
-- **源码落点**：`packages/shared/src/openui/`（`@agentport/shared/openui` 子路径导出，含唯一手写 Zod/reactive 定义 `definitions.ts`、自动抽取的 `meta.ts` 与围栏分段器 `segment.ts`）→ `packages/web/src/openui/library.tsx`（注入 `packages/web/src/openui/components/` 渲染器）→ `bun run openui:spec`（经 `scripts/generate-openui-meta.ts`、`scripts/emit-backend-dist.ts` 与 `scripts/generate-openui-spec.ts` 生成提交进仓的 `packages/core/src/generated/openui.spec.json`）→ `packages/core/src/openui.ts`（提示词生成、声明工具提取与 `resolveOpenUiResponseDetailed` 段合并，由 `packages/worker/src/messages.ts` 在 run 持久化落盘时调用）→ `packages/web/src/openui/renderer.tsx`（浏览器端 `RL.Renderer.Root` 渲染并在流式阶段用 `mergeStatements` 合并增量补丁）→ `packages/db/src/repo/chat.ts`（工具目录、状态持久化与会话审批）→ `packages/api/src/modules/chat/openui.ts`（状态保存、动作回传、工具执行桥与 8h 会话级审批）。
-- **升级 SOP**：先 `bun run openui:check` → 升级根/`core`/`web` 对应包（`lang-core` 与 `react-lang` 须同版本，`react-ui` 仅开发期对照）→ 对照上游 `schema.ts` 更新 `packages/shared/src/openui/definitions.ts`（勿从 JSON Schema 反编译，勿手改 `packages/core/src/generated/openui.spec.json`）→ 同步核对 `packages/core/src/openui.ts`、`packages/web/src/openui/renderer.tsx` 与 `packages/web/src/openui/components/` 对齐新版本 API → `bun run openui:spec`（自动重编 `shared`/`core` dist 并刷新元数据与 spec）→ `bun run openui:check` + `bun run ci` + 实屏验收。
+- **源码落点**：`packages/shared/src/openui/`（`@agentport/shared/openui` 子路径导出，含唯一手写 Zod/reactive 定义 `definitions.ts`、自动抽取的 `meta.ts` 与围栏分段器 `segment.ts`）→ `packages/web/src/openui/library.tsx`（注入 `packages/web/src/openui/components/` 渲染器）→ `bun run openui:spec`（经 `scripts/generate-openui-meta.ts` 与 `scripts/generate-openui-spec.ts` 生成提交进仓的 `packages/core/src/generated/openui.spec.json`）→ `packages/core/src/openui.ts`（提示词生成、声明工具提取与 `resolveOpenUiResponseDetailed` 段合并，由 `packages/worker/src/messages.ts` 在 run 持久化落盘时调用）→ `packages/web/src/openui/renderer.tsx`（浏览器端 `RL.Renderer.Root` 渲染并在流式阶段用 `mergeStatements` 合并增量补丁）→ `packages/db/src/repo/chat.ts`（工具目录、状态持久化与会话审批）→ `packages/api/src/modules/chat/openui.ts`（状态保存、动作回传、工具执行桥与 8h 会话级审批）。
+- **升级 SOP**：先 `bun run openui:check` → 升级根/`core`/`web` 对应包（`lang-core` 与 `react-lang` 须同版本，`react-ui` 仅开发期对照）→ 对照上游 `schema.ts` 更新 `packages/shared/src/openui/definitions.ts`（勿从 JSON Schema 反编译，勿手改 `packages/core/src/generated/openui.spec.json`）→ 同步核对 `packages/core/src/openui.ts`、`packages/web/src/openui/renderer.tsx` 与 `packages/web/src/openui/components/` 对齐新版本 API → `bun run openui:spec`（刷新元数据与 spec）→ `bun run openui:check` + `bun run ci` + 实屏验收。
 
 ## 6. 知识库运行时
 

@@ -394,7 +394,7 @@ export async function admitChatRun(db: Database, i: AdmitInput): Promise<AdmitRe
     if (!owner.enabled && i.allowDisabled !== true) fail('AGENT_DISABLED', SH.CHAT_AGENT_DISABLED_MESSAGE);
     if (!i.channel && i.trigger === 'channel') fail('INVALID_INPUT', '频道触发必须带频道与来源消息');
     const departmentId = !i.budgetExempt
-      ? await assertRunBudget(tx, { agentId: i.agentId, initiatedBy, definition: def })
+      ? await assertRunBudget(tx, { agentId: i.agentId, initiatedBy })
       : initiatedBy !== null
         ? await getDepartmentIdForBusinessId(tx, initiatedBy)
         : null;

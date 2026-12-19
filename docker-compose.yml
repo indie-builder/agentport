@@ -138,7 +138,7 @@ services:
     mem_limit: 768m
     logging: *default-logging
     stop_grace_period: 30s
-    command: ['bun', 'packages/worker/dist/index.js']
+    command: ['bun', 'packages/worker/src/index.ts']
     extra_hosts: ['host.docker.internal:host-gateway']
     env_file: .env
     environment:

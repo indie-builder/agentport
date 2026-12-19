@@ -52,8 +52,6 @@ export const toInput = (a: Agent): AgentInput => ({
   uiFormat: a.uiFormat,
   maxTurns: a.maxTurns,
   maxBudgetUsd: a.maxBudgetUsd,
-  monthlyBudgetUsd: a.monthlyBudgetUsd,
-  budgetAlertRatio: a.budgetAlertRatio,
   timeoutMs: a.timeoutMs,
   enabled: a.enabled,
   visibility: a.visibility,
@@ -105,8 +103,6 @@ export const agentFormSchema = z.object({
   uiFormat: s.uiFormat.unwrap(),
   maxTurns: s.maxTurns.unwrap(),
   maxBudgetUsd: s.maxBudgetUsd.unwrap(),
-  monthlyBudgetUsd: s.monthlyBudgetUsd.unwrap(),
-  budgetAlertRatio: z.number().min(0.001, '至少 0.1%').max(1, '最多 100%'),
   timeoutMs: s.timeoutMs.unwrap(),
   effort: s.effort,
   enabled: s.enabled.unwrap(),
@@ -165,18 +161,7 @@ const SECTION_FIELDS: ReadonlyArray<[SectionId, ReadonlyArray<keyof AgentInput>]
   ['behavior', ['model', 'effort', 'systemPrompt']],
   ['capability', ['serverIds', 'skillIds', 'pluginBindings', 'subAgentIds']],
   ['permissions', ['permissionMode', 'allowedTools', 'disallowedTools']],
-  [
-    'limits',
-    [
-      'runtimeEnvironmentId',
-      'uiFormat',
-      'maxTurns',
-      'maxBudgetUsd',
-      'monthlyBudgetUsd',
-      'budgetAlertRatio',
-      'timeoutMs',
-    ],
-  ],
+  ['limits', ['runtimeEnvironmentId', 'uiFormat', 'maxTurns', 'maxBudgetUsd', 'timeoutMs']],
 ];
 export const bindingKeys: Array<keyof AgentInput> = ['serverIds', 'skillIds', 'pluginBindings', 'subAgentIds'];
 export const configKeys: Array<keyof AgentInput> = SECTION_FIELDS.flatMap(([sec, ks]) =>
@@ -412,34 +397,17 @@ export function toolToggleMeta(
 }
 
 export type LimitSpec = [
-  'maxTurns' | 'maxBudgetUsd' | 'monthlyBudgetUsd' | 'budgetAlertRatio' | 'timeoutMs',
+  'maxTurns' | 'maxBudgetUsd' | 'timeoutMs',
   string,
   string,
   number,
   'numeric' | 'decimal',
   (string | undefined)?,
-  (boolean | undefined)?,
-  (number | undefined)?,
 ];
 
 export const limitSpecsFor = (isSubAgent: boolean): LimitSpec[] => [
   ['maxTurns', 'agent-turns', '最大轮次', 1, 'numeric'],
   ['maxBudgetUsd', 'agent-budget', '单次运行预算上限 (USD)', 0.01, 'decimal'],
-  ...(isSubAgent
-    ? []
-    : ([
-        ['monthlyBudgetUsd', 'agent-monthly-budget', '月度预算上限 (USD)', 0.01, 'decimal', '留空表示不限。', true],
-        [
-          'budgetAlertRatio',
-          'agent-budget-alert',
-          '预算告警阈值 (%)',
-          0.1,
-          'decimal',
-          '达到上限的该百分比时提醒（0.1–100）。',
-          false,
-          100,
-        ],
-      ] as LimitSpec[])),
   [
     'timeoutMs',
     'agent-timeout',

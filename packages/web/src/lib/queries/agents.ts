@@ -174,7 +174,7 @@ export const useAgentVersion = (id: string, version: number, enabled: boolean) =
   });
 export const useRollbackAgent = F.pFieldM('id', 'version', a.rollback, (c, r, { id }) => {
   if (r.kind === 'detail') c.setQueryData(AK.detail(id), r.agent);
-  F.inv(c, AK.all, AK.versions(id), AK.filesAll, AK.detail(id), AK.budget(id));
+  F.inv(c, AK.all, AK.versions(id), AK.filesAll, AK.detail(id));
 });
 export const usePublishAgent = F.mut(
   ({ id, note }: { id: string; note?: string }) => a.publish({ params: { id }, body: F.def({ note }) }),
@@ -213,7 +213,7 @@ export const useUpdateAgent = () => {
         if (data !== undefined) client.setQueryData(key, data);
       }
     },
-    onSettled: (_data, _err, v) => F.inv(client, AK.all, AK.tags, AK.filesAll, AK.detail(v.id), AK.budget(v.id)),
+    onSettled: (_data, _err, v) => F.inv(client, AK.all, AK.tags, AK.filesAll, AK.detail(v.id)),
   });
 };
 export const useDeleteAgent = F.idM(

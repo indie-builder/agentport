@@ -4,13 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun ../../scripts/emit-backend-dist.ts --packages=shared,sandbox",
     "typecheck": "bun check",
     "image": "docker build --target sandbox -t agentport/sandbox:dev ../.."
   },
-  "files": [
-    "dist"
-  ],
   "dependencies": {
     "@agentport/shared": "workspace:*",
     "@anthropic-ai/claude-agent-sdk": "catalog:",

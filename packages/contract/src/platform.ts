@@ -86,7 +86,12 @@ export const governanceContract = {
     }),
   },
   budgets: {
-    list: govR('GET /budgets', pageOf(S.budgetStatusSchema), { q: S.adminPageQuerySchema }),
+    list: govR('GET /budgets', pageOf(S.budgetStatusSchema), {
+      q: S.adminPageQuerySchema.extend({
+        scopeKind: S.budgetScopeKindSchema.optional(),
+        scopeId: ne.optional(),
+      }),
+    }),
     upsert: govM('PUT /budgets', S.budgetStatusSchema, { b: S.budgetInputSchema }),
     remove: govM('DELETE /budgets/{id}', voidOut, { p: typeIdParam('budgetLimit') }),
   },

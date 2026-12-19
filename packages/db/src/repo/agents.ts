@@ -1,6 +1,6 @@
 import { CONFIG_STALE_MESSAGE, fail } from '@agentport/core';
 import * as SH from '@agentport/shared';
-import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, or, type SQL, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, or, type SQL, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
@@ -244,14 +244,6 @@ export const restoreAgent = (db: DbHandle, id: string) =>
   agCrud.update(db, id, { archivedAt: null, deletedAt: null, updatedAt: now() });
 export const softDeleteAgent = (db: DbHandle, id: string) => C.updateExists(db, ag, stamp('deletedAt'), eq(ag.id, id));
 export const getAgent = agCrud.get;
-export async function sumAgentSpendSince(db: DbHandle, agentId: string, since: Date) {
-  const t = sql<number>`coalesce(sum(${ar.costUsd}), 0)::float`;
-  const [r] = await db
-    .select({ t })
-    .from(ar)
-    .where(and(eq(ar.agentId, agentId), gte(ar.startedAt, since)));
-  return Number(r?.t ?? 0);
-}
 export const findAgentSlug = (db: DbHandle, id: string) => C.val(db, ag, ag.slug, eq(ag.id, id));
 export const getDefaultAgent = (db: DbHandle) => C.getOne(db, ag, eq(ag.isDefault, true));
 

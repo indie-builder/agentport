@@ -16,7 +16,7 @@
 
 ### 2.1 前置与一键部署
 
-- 前置：Bun、Node.js 24 LTS（版本锁见根 `package.json`）、Docker Engine + Compose。
+- 前置：Bun（版本锁见根 `package.json`）、Docker Engine + Compose。
 - 一键部署：`bun install && bun run up`（首次从 `.env.example` 生成 `.env` 并随机填充密钥与 `ADMIN_PASSWORD` → 启动 postgres/redis → 构建 `agentport/sandbox:dev` → `migrate` → 起 api/worker → `bun run smoke`）。强制重建沙盒镜像用 `bun run up --rebuild`；停止用 `bun run down`（`--clean` 清卷）。
 - 生产托管与凭据：生产模式 web 由 api 静态托管（`WEB_DIST=/app/web`），Cookie 带 `Secure`，请用 `http://localhost` 或 HTTPS 访问；运行智能体需配置模型供应商或 `.env` 的 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`。
 - 沙盒镜像单独构建：`docker build --target sandbox -t agentport/sandbox:dev .`（或 `bun run --filter @agentport/sandbox image`），必须从仓库根 context 构建。

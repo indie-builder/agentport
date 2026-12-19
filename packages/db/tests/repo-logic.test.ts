@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { AppError } from '@agentport/core';
+import { AppError, sha256Hex } from '@agentport/core';
 import { encodeCursor } from '@agentport/shared';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -9,6 +9,7 @@ import type { Database, Transaction } from '../src/client.js';
 import { BUSINESS_ID_COLUMNS, findMissingBusinessIds } from '../src/repo/access.js';
 import { retryOnVersionConflict } from '../src/repo/agents-versions.js';
 import { isFkViolation, lockAgentTree } from '../src/repo/crud.js';
+import { assertRunBudget, getAgentBudgetStatus, listBudgetStatuses } from '../src/repo/governance.js';
 import { touchApiToken } from '../src/repo/integrations.js';
 import { listDocuments, listFaqDocuments } from '../src/repo/knowledge-docs.js';
 import { chainHash, detailValue, verifyAuditChain, writeAuditInTx } from '../src/repo/ops-audit.js';
@@ -67,7 +68,7 @@ describe('ops-audit detailValue & hash-chain v2', () => {
     expect(detailValue(circular)).toBeNull();
   });
 
-  test('writeAuditInTx produces valid canonical v2 hash chain verified by verifyAuditChain', async () => {
+  test('writeAuditInTx produces valid canonical v2 hash chain (including null detail) verified by verifyAuditChain', async () => {
     type StoredAudit = typeof S.auditLog.$inferSelect;
     const stored: StoredAudit[] = [];
 
@@ -75,16 +76,14 @@ describe('ops-audit detailValue & hash-chain v2', () => {
       execute: async () => [],
       select: (cols: Record<string, unknown>) => ({
         from: () => ({
-          where: () => ({
-            orderBy: () => ({
-              limit: async () => {
-                if ('hash' in cols && Object.keys(cols).length === 1) {
-                  const last = stored.at(-1);
-                  return last ? [{ hash: last.hash }] : [];
-                }
-                return [];
-              },
-            }),
+          orderBy: () => ({
+            limit: async () => {
+              if ('hash' in cols && Object.keys(cols).length === 1) {
+                const last = stored.at(-1);
+                return last ? [{ hash: last.hash }] : [];
+              }
+              return [];
+            },
           }),
         }),
       }),
@@ -105,7 +104,7 @@ describe('ops-audit detailValue & hash-chain v2', () => {
               requestId: row.requestId ?? null,
               createdAt: row.createdAt ?? new Date(),
               prevHash: row.prevHash ?? null,
-              hash: row.hash ?? null,
+              hash: row.hash,
               chainSeq: stored.length + 1,
             });
           }
@@ -126,31 +125,65 @@ describe('ops-audit detailValue & hash-chain v2', () => {
       status: 'ok',
       detail: { runsDeleted: 12, dryRun: false },
     });
+    await writeAuditInTx(tx, {
+      actor: 'system',
+      action: 'auth.logout',
+      status: 'ok',
+    });
 
-    expect(stored).toHaveLength(2);
+    expect(stored).toHaveLength(3);
     expect(stored[0]!.detail).toEqual({ policyId: 'pol_1', version: '2', enabled: 'true', note: null });
     expect(stored[1]!.detail).toEqual({ runsDeleted: '12', dryRun: 'false' });
+    expect(stored[2]!.detail).toBeNull();
     expect(stored[0]!.hash).toBe(chainHash(stored[0]!));
     expect(stored[1]!.prevHash).toBe(stored[0]!.hash);
+    expect(stored[2]!.prevHash).toBe(stored[1]!.hash);
+    // Verify null-detail rows strictly use v2 format [2, ..., "null"] rather than v1 array
+    const nullRow = stored[2]!;
+    expect(nullRow.hash).toBe(
+      sha256Hex(
+        JSON.stringify([
+          2,
+          nullRow.prevHash,
+          nullRow.id,
+          nullRow.actor,
+          nullRow.actorKind,
+          nullRow.subjectBusinessId,
+          nullRow.action,
+          nullRow.target,
+          nullRow.inputDigest,
+          nullRow.status,
+          nullRow.durationMs,
+          nullRow.requestId,
+          nullRow.createdAt.toISOString(),
+          'null',
+        ]),
+      ),
+    );
 
+    const verifyWhereSql: string[] = [];
     const db = {
       select: () => ({
         from: () => ({
-          where: () => ({
-            orderBy: () => ({
-              limit: async (limit: number) =>
-                stored.slice(0, limit).map((row) => ({
-                  ...row,
-                  detailType: row.detail === null ? null : 'object',
-                })),
-            }),
-          }),
+          where: (cond: SQL) => {
+            verifyWhereSql.push(dialect.sqlToQuery(cond).sql);
+            return {
+              orderBy: () => ({
+                limit: async (limit: number) =>
+                  stored.slice(0, limit).map((row) => ({
+                    ...row,
+                    detailType: row.detail === null ? null : 'object',
+                  })),
+              }),
+            };
+          },
         }),
       }),
     } as unknown as Database;
 
     const okRes = await verifyAuditChain(db);
-    expect(okRes).toEqual({ ok: true, checked: 2, brokenSeq: null, nextAfterSeq: null, complete: true });
+    expect(okRes).toEqual({ ok: true, checked: 3, brokenSeq: null, nextAfterSeq: null, complete: true });
+    expect(verifyWhereSql[0]).not.toContain('is not null');
 
     stored[1] = { ...stored[1]!, detail: { runsDeleted: '999', dryRun: 'false' } };
     const tampered = await verifyAuditChain(db);
@@ -589,5 +622,99 @@ describe('integrations touchApiToken & ops guards', () => {
     const failoverQuery = usageSql.find((q) => q.includes('provider_failovers" > 0'));
     expect(failoverQuery).toBeDefined();
     expect(failoverQuery).not.toContain('served_provider_id" is null');
+  });
+
+  test('Wave 3 single-source agent budgets: assertRunBudget, getAgentBudgetStatus, and listBudgetStatuses filters', async () => {
+    // 1. assertRunBudget queries only budget_limits (never falls back to agents table)
+    const queriedTables: unknown[] = [];
+    const makeChain = (rows: unknown[]) => {
+      const result: Promise<unknown[]> & {
+        limit: () => typeof result;
+        for: () => typeof result;
+        orderBy: () => typeof result;
+        groupBy: () => typeof result;
+      } = Object.assign(Promise.resolve(rows), {
+        limit: () => result,
+        for: () => result,
+        orderBy: () => result,
+        groupBy: () => result,
+      });
+      return result;
+    };
+    const tx = {
+      select: () => ({
+        from: (table: unknown) => {
+          queriedTables.push(table);
+          return { where: () => makeChain([]) };
+        },
+      }),
+    } as unknown as Transaction;
+    expect(await assertRunBudget(tx, { agentId: 'agt_1', initiatedBy: null })).toBeNull();
+    expect(queriedTables).toEqual([S.budgetLimits]);
+
+    // 2. getAgentBudgetStatus returns unlimited when no enabled budget_limits row exists
+    const makeBudgetDb = (limitRow: Record<string, unknown> | null, spent: number) =>
+      ({
+        select: () => ({
+          from: (table: unknown) => ({
+            where: () => {
+              if (table === S.budgetLimits) return makeChain(limitRow ? [limitRow] : []);
+              if (table === S.agentRuns) return makeChain(spent > 0 ? [{ id: 'agt_1', used: spent }] : []);
+              return makeChain([]);
+            },
+          }),
+        }),
+      }) as unknown as Database;
+
+    expect(await getAgentBudgetStatus(makeBudgetDb(null, 12.5), 'agt_1')).toMatchObject({
+      budgetLimitId: null,
+      limitUsd: null,
+      alertRatio: null,
+      spentUsd: 12.5,
+      ratio: null,
+      state: 'unlimited',
+    });
+
+    const blRow = { id: 'bl_01hzy9k3m2p4q5r6s7t8v9wxyz', limitValue: '100.0000', alertRatio: '0.800' };
+    expect(await getAgentBudgetStatus(makeBudgetDb(blRow, 40), 'agt_1')).toMatchObject({
+      budgetLimitId: blRow.id,
+      limitUsd: 100,
+      alertRatio: 0.8,
+      spentUsd: 40,
+      ratio: 0.4,
+      state: 'ok',
+    });
+    expect(await getAgentBudgetStatus(makeBudgetDb(blRow, 80), 'agt_1')).toMatchObject({
+      state: 'alert',
+      ratio: 0.8,
+    });
+    expect(await getAgentBudgetStatus(makeBudgetDb(blRow, 100), 'agt_1')).toMatchObject({
+      state: 'exceeded',
+      ratio: 1,
+    });
+    expect(await getAgentBudgetStatus(makeBudgetDb({ ...blRow, limitValue: '0.0000' }, 0), 'agt_1')).toMatchObject({
+      limitUsd: 0,
+      ratio: null,
+      state: 'exceeded',
+    });
+
+    // 3. listBudgetStatuses passes scopeKind & scopeId filters into SQL WHERE
+    const listWhereSql: string[] = [];
+    const listDb = {
+      select: () => ({
+        from: () => ({
+          where: (cond: SQL) => {
+            listWhereSql.push(dialect.sqlToQuery(cond).sql);
+            return { orderBy: () => ({ limit: async () => [] }) };
+          },
+        }),
+      }),
+    } as unknown as Database;
+    expect(await listBudgetStatuses(listDb, { limit: 10, scopeKind: 'agent', scopeId: 'agt_1' })).toEqual({
+      items: [],
+      nextCursor: null,
+    });
+    expect(listWhereSql[0]).toContain('"budget_limits"."scope_kind" = $1');
+    expect(listWhereSql[0]).toContain('"budget_limits"."scope_id" = $2');
   });
 });

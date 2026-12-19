@@ -87,7 +87,7 @@ async function runOneShotSandbox<TOut extends { ok: boolean; error?: string | un
       env: opts.env ?? { HOME: '/tmp' },
       name: `agentport-${opts.entry}-${crypto.getRandomValues(new Uint8Array(4)).toHex()}`,
       entrypoint: 'bun',
-      command: [`dist/${opts.entry}.js`],
+      command: [`packages/sandbox/src/${opts.entry}.ts`],
       ...(opts.extraMounts ? { extraMounts: opts.extraMounts } : {}),
       signal: abort.signal,
     });

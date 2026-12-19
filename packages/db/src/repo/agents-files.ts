@@ -88,8 +88,6 @@ export function toAgent(
     pluginBindings,
     subAgentIds,
     maxBudgetUsd: Number(r.maxBudgetUsd),
-    monthlyBudgetUsd: r.monthlyBudgetUsd === null ? null : Number(r.monthlyBudgetUsd),
-    budgetAlertRatio: Number(r.budgetAlertRatio),
     ...(r.effort === null ? {} : { effort: r.effort }),
     publishedAt: iso(r.publishedAt),
     archivedAt: iso(r.archivedAt),

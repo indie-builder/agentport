@@ -4,20 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": {
-      "types": "./src/index.ts",
-      "default": "./dist/index.js"
-    },
-    "./openui": {
-      "types": "./src/openui/index.ts",
-      "default": "./dist/openui/index.js"
-    }
+    ".": "./src/index.ts",
+    "./openui": "./src/openui/index.ts"
   },
-  "files": [
-    "dist"
-  ],
   "scripts": {
-    "build": "bun ../../scripts/emit-backend-dist.ts --packages=shared",
     "typecheck": "bun check"
   },
   "dependencies": {
