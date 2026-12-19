@@ -1,9 +1,10 @@
 import { knowledgeFaqImportMetadataSchema } from '@agentport/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { Upload } from 'lucide-react';
+import { Download, Upload } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 
 import { errorMessage, type KnowledgeFaqImportResponse } from '../../lib/api.js';
+import { downloadBlob, downloadJson } from '../../lib/browser-files.js';
 import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
@@ -32,6 +33,50 @@ const MODE_OPTS = [
 ] as const;
 const ACCEPT_FILES =
   '.json,.csv,.xlsx,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+const FAQ_TEMPLATE_ITEMS = [
+  {
+    question: '如何申请差旅报销？',
+    similarQuestions: ['出差费用怎么报销', '差旅报销流程是什么'],
+    negativeQuestions: ['如何申请年假'],
+    answers: ['请在 OA 系统提交「差旅报销单」，上传电子发票并关联审批单号，审批通过后 3 个工作日内打款。'],
+    answerStrategy: 'all',
+    isRecommended: true,
+    enabled: true,
+  },
+  {
+    question: '办公区访客 Wi-Fi 密码是什么？',
+    similarQuestions: ['访客无线网怎么连'],
+    negativeQuestions: [],
+    answers: ['访客可连接 Guest-WiFi，并在前台领取当日有效访客码登录。'],
+    answerStrategy: 'all',
+    isRecommended: false,
+    enabled: true,
+  },
+] as const;
+
+const csvCell = (v: string) => `"${v.replaceAll('"', '""')}"`;
+
+function downloadFaqTemplate(fmt: 'json' | 'csv') {
+  if (fmt === 'json') {
+    downloadJson({ items: FAQ_TEMPLATE_ITEMS }, 'faq-import-template.json');
+    return;
+  }
+  const header = 'question,similarQuestions,negativeQuestions,answers,answerStrategy,isRecommended,enabled';
+  const rows = FAQ_TEMPLATE_ITEMS.map((it) =>
+    [
+      csvCell(it.question),
+      csvCell(JSON.stringify(it.similarQuestions)),
+      csvCell(JSON.stringify(it.negativeQuestions)),
+      csvCell(JSON.stringify(it.answers)),
+      it.answerStrategy,
+      String(it.isRecommended),
+      String(it.enabled),
+    ].join(','),
+  );
+  const blob = new Blob([`\uFEFF${[header, ...rows].join('\n')}\n`], { type: 'text/csv;charset=utf-8' });
+  downloadBlob(blob, 'faq-import-template.csv');
+}
 
 const refetchErrored = (qs: readonly { isError: boolean; refetch: () => unknown }[]) => {
   for (const q of qs) if (q.isError) void q.refetch();
@@ -520,7 +565,19 @@ export function FaqImportDialog({
                   />
                 </Fd.Field>
                 <Fd.Field className="gap-1.5">
-                  <Fd.FieldLabel htmlFor="faq-imp-file">或选择文件</Fd.FieldLabel>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Fd.FieldLabel htmlFor="faq-imp-file">或选择文件</Fd.FieldLabel>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button type="button" variant="ghost" size="xs" onClick={() => downloadFaqTemplate('json')}>
+                        <Download data-icon="inline-start" aria-hidden="true" />
+                        下载 JSON 示例模板
+                      </Button>
+                      <Button type="button" variant="ghost" size="xs" onClick={() => downloadFaqTemplate('csv')}>
+                        <Download data-icon="inline-start" aria-hidden="true" />
+                        下载 CSV 示例模板
+                      </Button>
+                    </div>
+                  </div>
                   <FileInput
                     accept={ACCEPT_FILES}
                     disabled={locked}

@@ -1,4 +1,8 @@
-import type { KnowledgeSourceInput } from '@agentport/shared';
+import {
+  type KnowledgeSourceInput,
+  knowledgeSourceRangeKindSchema,
+  knowledgeSourceStatusSchema,
+} from '@agentport/shared';
 import {
   BookMarked,
   BookOpen,
@@ -13,7 +17,9 @@ import {
   NotebookText,
   Rss,
 } from 'lucide-react';
+import { z } from 'zod';
 
+import { splitCsv } from '../../../components/knowledge/knowledge-common.js';
 import type { KnowledgeSource } from '../../../lib/api.js';
 
 export type SourceType = KnowledgeSourceInput['type'];
@@ -199,4 +205,134 @@ export function sourceSummary(s: KnowledgeSource) {
     })
     .join(' · ');
   return s.syncCron ? `${txt} · cron ${s.syncCron}` : txt;
+}
+
+export const credOf = (t: SourceType, m: AuthMode) => {
+  const c = CONNECTORS[t]?.cred;
+  return typeof c === 'function' ? c(m) : (c ?? null);
+};
+export const isReq = (s: FieldSpec, m: AuthMode) =>
+  typeof s.required === 'function' ? s.required(m) : (s.required ?? true);
+export const visFields = (t: SourceType, m: AuthMode) =>
+  (provOf(t).fields ?? []).filter((f) => !f.visible || f.visible(m));
+
+const sfPaths = (raw: string) => raw.split(',').map((p) => p.trim());
+const sfIssue = (raw: string) => {
+  const paths = sfPaths(raw);
+  if (paths.some((p) => p === '/')) return null;
+  if (!paths.length || paths.some((p) => !p.replace(/^\/+|\/+$/g, '')))
+    return '每个 Seafile 范围都需要目录根；全库请填 /';
+  return paths.some((p) => /[\\\0]/.test(p) || p.split('/').some((s) => s === '..'))
+    ? 'Seafile 路径不能包含反斜杠或 ..'
+    : null;
+};
+
+const sourceBaseSchema = z.object({
+  name: z.string().trim().min(1, '请填写来源名称').max(120),
+  secret: z.string(),
+  fields: z.object({
+    appId: z.string(),
+    baseUrl: z.string(),
+    email: z.string(),
+    cloudId: z.string(),
+    username: z.string(),
+    operatorUnionId: z.string(),
+    clientId: z.string(),
+    corpId: z.string(),
+  }),
+  authMode: z.enum(['cloud_basic', 'cloud_scoped', 'dc_pat']),
+  cron: z.string(),
+  syncDeletions: z.boolean(),
+  status: knowledgeSourceStatusSchema,
+  ranges: z.array(
+    z.object({
+      kind: knowledgeSourceRangeKindSchema,
+      externalId: z.string(),
+      ref: z.string(),
+      pathsText: z.string(),
+      enabled: z.boolean(),
+      label: z.string().optional(),
+    }),
+  ),
+});
+export type SourceForm = z.infer<typeof sourceBaseSchema>;
+export type RangeRow = SourceForm['ranges'][number];
+
+export const newRange = (kind: RangeKind): RangeRow => ({
+  kind,
+  externalId: '',
+  ref: '',
+  pathsText: kind === 'seafile_repo' ? '/' : '',
+  enabled: true,
+});
+
+export const toRangeInput = (r: RangeRow): KnowledgeSourceInput['ranges'][number] => {
+  const kind = r.kind as RangeKind;
+  const paths =
+    kind === 'seafile_repo'
+      ? sfPaths(r.pathsText).some((p) => p === '/')
+        ? []
+        : sfPaths(r.pathsText).map((p) => p.replace(/^\/+|\/+$/g, ''))
+      : kind === 'github_repo' || kind === 'gitlab_project'
+        ? splitCsv(r.pathsText)
+        : [];
+  return { kind, externalId: r.externalId.trim(), ref: r.ref.trim() || null, paths, enabled: r.enabled };
+};
+
+export const makeSourceSchema = (type: SourceType, editing: boolean, hasSecret: boolean) =>
+  sourceBaseSchema.superRefine((v, ctx) => {
+    const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
+    const cred = credOf(type, v.authMode);
+    if (cred && !(editing && hasSecret) && !v.secret) issue(['secret'], `请填写 ${cred.label}`);
+    for (const sp of visFields(type, v.authMode))
+      if (isReq(sp, v.authMode) && !v.fields[sp.key].trim()) issue(['fields', sp.key], `请填写 ${sp.label}`);
+    let rootErr: string | null = !v.ranges.length ? '至少需要选择一个同步范围' : null;
+    v.ranges.forEach((r, i) => {
+      if (!r.externalId.trim()) {
+        issue(['ranges', i, 'externalId'], `请填写${RANGE_META[r.kind][1]}`);
+        rootErr ??= '每个范围都需要外部 ID';
+      }
+      if (type === 'gitlab' && !r.ref.trim()) {
+        issue(['ranges', i, 'ref'], '请填写 Ref');
+        rootErr ??= '每个 GitLab 范围都需要 Ref';
+      }
+      const se = type === 'seafile' ? sfIssue(r.pathsText) : null;
+      if (se) {
+        issue(['ranges', i, 'pathsText'], se);
+        rootErr ??= se;
+      }
+    });
+    if (!rootErr && type === 'yuque' && v.ranges.some((r) => !/^[1-9]\d*$/.test(r.externalId.trim())))
+      rootErr = '语雀知识库 ID 需为正整数';
+    if (!rootErr && type === 'nextcloud' && v.ranges.some((r) => !r.externalId.trim().startsWith('/')))
+      rootErr = 'Nextcloud 目录路径需以 / 开头';
+    if (!rootErr && !v.ranges.some((r) => r.enabled)) rootErr = '至少需要一个启用的范围';
+    if (rootErr) issue(['ranges', 'root'], rootErr);
+  });
+
+export function buildConnectionConfig(
+  type: SourceType,
+  authMode: AuthMode,
+  fields: SourceForm['fields'],
+  syncDeletions: boolean,
+): Record<string, unknown> {
+  if (type === 'feed') return {};
+  const cfg: Record<string, unknown> = { syncDeletions };
+  if (type === 'confluence') cfg.authMode = authMode;
+  for (const sp of visFields(type, authMode)) {
+    const val = fields[sp.key].trim();
+    if (val || isReq(sp, authMode)) cfg[sp.key] = val;
+  }
+  return cfg;
+}
+
+export function buildConfig(
+  type: SourceType,
+  v: SourceForm,
+  norm: ReturnType<typeof toRangeInput>[],
+): Record<string, unknown> {
+  const cfg = buildConnectionConfig(type, v.authMode, v.fields, v.syncDeletions);
+  if (type === 'github' || type === 'gitlab') cfg.projectId = norm[0]?.externalId ?? '';
+  if (type === 'gitlab') cfg.ref = norm.find((r) => r.ref)?.ref ?? '';
+  return cfg;
 }
