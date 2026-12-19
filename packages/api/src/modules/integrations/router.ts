@@ -146,7 +146,7 @@ export const integrationsRouter = os.router({
           },
         },
         (tx) =>
-          emb.createEmbedChannel(tx as unknown as Parameters<typeof emb.createEmbedChannel>[0], {
+          emb.createEmbedChannel(tx, {
             agentId: b.agentId,
             name: b.name,
             publicToken,

@@ -3,7 +3,7 @@ import { knowledgeDocumentStatusSchema } from '@agentport/shared';
 
 import { errOut, out, outKv, outPage, printJson, printTable } from './io.js';
 
-export interface KbCommandCtx {
+interface KbCommandCtx {
   args: readonly string[];
   s: (key: string) => string | undefined;
   b: (key: string) => boolean;
@@ -13,7 +13,7 @@ export interface KbCommandCtx {
   c: AgentportClient;
 }
 
-export interface KbCommandDeps<TSpec> {
+interface KbCommandDeps<TSpec> {
   apiCmd: (
     name: string,
     argUsage: string,

@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 
-import { isReservedSandboxEnvKey, mergeUserSandboxEnv } from '../src/runs/user-env.js';
+import { isReservedSandboxEnvKey, mergeUserSandboxEnv, shouldInjectPersonalContext } from '../src/runs/user-env.js';
 
 describe('worker sandbox personal env vars guard', () => {
-  test('blocks reserved system, proxy, Anthropic, Claude Code, and Agentport env keys', () => {
+  test('blocks reserved system, proxy, runtime injection, Anthropic, Claude Code, and Agentport env keys', () => {
     for (const key of [
       'PATH',
       'HOME',
@@ -16,6 +16,19 @@ describe('worker sandbox personal env vars guard', () => {
       'AGENTPORT_INTERNAL_TOKEN',
       'SANDBOX_API_URL',
       'HTTPS_PROXY',
+      'ALL_PROXY',
+      'NODE_OPTIONS',
+      'BUN_OPTIONS',
+      'NODE_EXTRA_CA_CERTS',
+      'SSL_CERT_FILE',
+      'SSL_CERT_DIR',
+      'BASH_ENV',
+      'ENV',
+      'ZDOTDIR',
+      'PYTHONSTARTUP',
+      'PYTHONPATH',
+      'GIT_SSH_COMMAND',
+      'GIT_EXEC_PATH',
       'LD_PRELOAD',
       'DYLD_INSERT_LIBRARIES',
     ]) {
@@ -25,6 +38,33 @@ describe('worker sandbox personal env vars guard', () => {
     for (const key of ['GITHUB_TOKEN', 'JIRA_API_KEY', 'MY_CUSTOM_ENDPOINT', 'DB_READONLY_URL']) {
       expect(isReservedSandboxEnvKey(key)).toBe(false);
     }
+  });
+
+  test('skips personal memory and personal env var injection for embed widget, event, channel, and service runs', () => {
+    expect(shouldInjectPersonalContext({ trigger: 'chat', channelId: null, metadata: {} }, { kind: 'user' })).toBe(
+      true,
+    );
+    expect(
+      shouldInjectPersonalContext(
+        { trigger: 'event', channelId: null, metadata: { embedChannelId: 'emb_1' } },
+        { kind: 'user' },
+      ),
+    ).toBe(false);
+    expect(
+      shouldInjectPersonalContext(
+        { trigger: 'chat', channelId: null, metadata: { embedChannelId: 'emb_1' } },
+        { kind: 'user' },
+      ),
+    ).toBe(false);
+    expect(shouldInjectPersonalContext({ trigger: 'event', channelId: null, metadata: {} }, { kind: 'user' })).toBe(
+      false,
+    );
+    expect(shouldInjectPersonalContext({ trigger: 'chat', channelId: 'ch_1', metadata: {} }, { kind: 'user' })).toBe(
+      false,
+    );
+    expect(shouldInjectPersonalContext({ trigger: 'chat', channelId: null, metadata: {} }, { kind: 'service' })).toBe(
+      false,
+    );
   });
 
   test('injects safe personal env vars without overriding baseEnv or reserved keys', () => {

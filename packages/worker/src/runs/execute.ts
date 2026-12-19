@@ -26,7 +26,7 @@ import { memoryMountFor, type SessionSandboxes, type SessionSandboxLease } from 
 import * as WS from '../session-workspace.js';
 import * as Out from './outputs.js';
 import { checkQueuedAgentActive, checkQueuedRunAccess, runExecutionSubject } from './run-access.js';
-import { loadUserSandboxEnv, mergeUserSandboxEnv } from './user-env.js';
+import { loadUserSandboxEnv, mergeUserSandboxEnv, shouldInjectPersonalContext } from './user-env.js';
 
 type Db = ReturnType<typeof createDb>['db'];
 type FinFields = Partial<
@@ -183,10 +183,9 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
     slug = eff.slug;
     const baseMem = resolveWorkspaceMemoryPolicy(def?.memoryPolicy ?? agent.memoryPolicy, { mode: 'run', channelId });
     const memoryPolicy = snap ? { ...baseMem, writeMode: 'proposal_only' as const } : baseMem;
+    const allowPersonal = shouldInjectPersonalContext(run, subject);
     const personalBizId =
-      subject.kind === 'user' && channelId === null && memoryPolicy.injectPersonalMemory
-        ? subject.businessId
-        : undefined;
+      allowPersonal && subject.kind === 'user' && memoryPolicy.injectPersonalMemory ? subject.businessId : undefined;
     const syncPersonal = async () => {
       if (!personalBizId) return;
       const cacheKey = `${workspacesDir}\0${personalBizId}`;
@@ -362,7 +361,9 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         ...stableTask
       } = baseTask;
       const userEnv =
-        subject.kind === 'user' ? await loadUserSandboxEnv(db, subject.businessId, secretKey, runLog) : {};
+        allowPersonal && subject.kind === 'user'
+          ? await loadUserSandboxEnv(db, subject.businessId, secretKey, runLog)
+          : {};
       const userEnvHash = Object.keys(userEnv).length ? core.sha256Hex(core.canonicalJson(userEnv)) : undefined;
       const persistentKey = dynMcp.eligible
         ? core.sha256Hex(

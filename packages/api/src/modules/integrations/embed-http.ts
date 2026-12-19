@@ -1,7 +1,8 @@
 import { fail } from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
-import { repo } from '@agentport/db';
+import { type Database, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import type { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
@@ -10,6 +11,7 @@ import { requestBodyLimit } from '../../http/body-limit.js';
 import * as H from '../../http/context.js';
 import { INVALID_JSON_BODY_MESSAGE, SERVICE_UNAVAILABLE_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
+import { buildEmbedCspHeader } from '../../http/security.js';
 import { beginSse } from '../../http/sse.js';
 import { subscribeRun } from '../../queue/producer.js';
 import { defineLuaScript, evalLua, getSharedRedis } from '../../redis/client.js';
@@ -123,7 +125,7 @@ function originMatchesRule(candidate: URL, rule: string): boolean {
   if (wild) {
     const [, proto, domain, port] = wild;
     if (candidate.protocol !== `${proto}:`) return false;
-    if (port && candidate.port !== port) return false;
+    if (port !== undefined && candidate.port !== port) return false;
     const host = candidate.hostname.toLowerCase();
     return domain !== undefined && (host === domain || host.endsWith(`.${domain}`));
   }
@@ -139,19 +141,13 @@ function originMatchesRule(candidate: URL, rule: string): boolean {
   const hostLower = candidate.hostname.toLowerCase();
   const hostWithPort = candidate.host.toLowerCase();
   if (r.startsWith('*.')) {
-    const suffix = r.slice(2);
+    const rest = r.slice(2);
+    const colon = rest.lastIndexOf(':');
+    const [suffix, requiredPort] = colon > 0 ? [rest.slice(0, colon), rest.slice(colon + 1)] : [rest, undefined];
+    if (requiredPort !== undefined && candidate.port !== requiredPort) return false;
     return hostLower === suffix || hostLower.endsWith(`.${suffix}`);
   }
   return hostWithPort === r || hostLower === r;
-}
-
-function toCspFrameSource(rule: string): string | null {
-  const r = rule.trim().toLowerCase().replace(/\/+$/, '');
-  if (!r || /[\s;,'"\p{Cc}]/u.test(r)) return null;
-  if (r === '*') return '*';
-  if (WILDCARD_ORIGIN_RE.test(r) || r.startsWith('http://') || r.startsWith('https://')) return r;
-  if (HOST_PATTERN_RE.test(r)) return `https://${r} http://${r}`;
-  return null;
 }
 
 export interface EmbedOriginCheckResult {
@@ -160,31 +156,34 @@ export interface EmbedOriginCheckResult {
   cspHeader: string;
 }
 
-const EMBED_BASE_CSP =
-  "default-src 'self'; base-uri 'self'; font-src 'self' https: data:; form-action 'self'; img-src 'self' https: data: blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'";
-
 export function checkEmbedOrigin(
   allowedOrigins: readonly string[],
   originHeader: string | null,
   refererHeader: string | null,
+  selfOrigins: readonly string[] = [],
 ): EmbedOriginCheckResult {
   const reqOrigin = parseCandidateOrigin(originHeader);
+  const cspHeader = buildEmbedCspHeader(allowedOrigins);
   if (allowedOrigins.length === 0) {
     return {
       allowed: true,
       corsAllowOrigin: reqOrigin ? reqOrigin.origin : '*',
-      cspHeader: `${EMBED_BASE_CSP}; frame-ancestors *`,
+      cspHeader,
     };
   }
 
-  const cspSources = allowedOrigins.map(toCspFrameSource).filter((v): v is string => v !== null);
-  const frameAncestors = cspSources.includes('*')
-    ? 'frame-ancestors *'
-    : `frame-ancestors 'self' ${cspSources.join(' ')}`.trim();
-  const cspHeader = `${EMBED_BASE_CSP}; ${frameAncestors}`;
-
   const candidate = reqOrigin ?? parseCandidateOrigin(refererHeader);
   if (!candidate) return { allowed: false, corsAllowOrigin: null, cspHeader };
+
+  const candOriginLower = candidate.origin.toLowerCase();
+  const isSelfOrigin = selfOrigins.some((o) => o.toLowerCase() === candOriginLower);
+  if (isSelfOrigin) {
+    return {
+      allowed: true,
+      corsAllowOrigin: reqOrigin ? candidate.origin : null,
+      cspHeader,
+    };
+  }
 
   const matched = allowedOrigins.some((rule) => originMatchesRule(candidate, rule));
   return {
@@ -236,6 +235,28 @@ export async function checkEmbedRateLimit(input: {
   };
 }
 
+export async function assertEmbedConversationOwnership(
+  db: Database,
+  input: { conversationId: string; channelId: string; visitorId?: string | undefined },
+): Promise<void> {
+  const ar = schema.agentRuns;
+  const [existing] = await db
+    .select({ metadata: ar.metadata })
+    .from(ar)
+    .where(
+      and(eq(ar.conversationId, input.conversationId), sql`${ar.metadata} ->> 'embedChannelId' = ${input.channelId}`),
+    )
+    .orderBy(desc(ar.createdAt), desc(ar.id))
+    .limit(1);
+  if (!existing) {
+    fail('NOT_FOUND', '嵌入对话会话不存在或不属于当前渠道');
+  }
+  const boundVisitor = existing.metadata.visitorId;
+  if (boundVisitor !== undefined && input.visitorId !== boundVisitor) {
+    fail('FORBIDDEN', '无权继续该访客会话');
+  }
+}
+
 function applyEmbedHeaders(ctx: H.RequestContext, originCheck: EmbedOriginCheckResult): void {
   ctx.responseHeaders.set('Content-Security-Policy', originCheck.cspHeader);
   ctx.responseHeaders.set('Vary', 'Origin');
@@ -246,13 +267,20 @@ function applyEmbedHeaders(ctx: H.RequestContext, originCheck: EmbedOriginCheckR
   }
 }
 
-function extractCitationsFromToolResult(raw: string): Array<{
+function selfOriginsFor(ctx: H.RequestContext): string[] {
+  const origins: string[] = [];
+  for (const raw of [ctx.request.url, ctx.config.SELF_URL]) {
+    const parsed = parseCandidateOrigin(raw ?? null);
+    if (parsed && !origins.includes(parsed.origin)) origins.push(parsed.origin);
+  }
+  return origins;
+}
+
+export function extractPublicEmbedCitations(raw: string): Array<{
   title: string;
   heading?: string | null;
   quote?: string;
   sourceUrl?: string | null;
-  documentId?: string;
-  chunkId?: string;
 }> {
   if (!raw.includes('"hits"') && !raw.includes('"citations"')) return [];
   try {
@@ -264,8 +292,6 @@ function extractCitationsFromToolResult(raw: string): Array<{
       heading?: string | null;
       quote?: string;
       sourceUrl?: string | null;
-      documentId?: string;
-      chunkId?: string;
     }> = [];
     for (const item of list) {
       if (!isRecord(item) || typeof item.title !== 'string') continue;
@@ -274,8 +300,6 @@ function extractCitationsFromToolResult(raw: string): Array<{
         ...(typeof item.heading === 'string' || item.heading === null ? { heading: item.heading } : {}),
         ...(typeof item.quote === 'string' ? { quote: item.quote.slice(0, 240) } : {}),
         ...(typeof item.sourceUrl === 'string' || item.sourceUrl === null ? { sourceUrl: item.sourceUrl } : {}),
-        ...(typeof item.documentId === 'string' ? { documentId: item.documentId } : {}),
-        ...(typeof item.chunkId === 'string' ? { chunkId: item.chunkId } : {}),
       });
     }
     return out;
@@ -302,6 +326,7 @@ export function registerEmbedHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDepend
       channel.allowedOrigins,
       c.req.header('origin') ?? null,
       c.req.header('referer') ?? null,
+      selfOriginsFor(ctx),
     );
     applyEmbedHeaders(ctx, originCheck);
     if (!originCheck.allowed) fail('FORBIDDEN', '当前页面来源不在嵌入渠道允许的域名白名单中');
@@ -314,6 +339,7 @@ export function registerEmbedHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDepend
   });
 
   app.get('/api/embed/:token/config', embedSvc, async (c) => {
+    await H.requestContext(c).limit(60, 'embed:config');
     const { ctx, channel } = await resolveChannelAndOrigin(c);
     const agent = await repo.agents.getAgent(ctx.db, channel.agentId);
     if (!agent?.enabled || repo.agents.isAgentInactive(agent)) {
@@ -351,6 +377,14 @@ export function registerEmbedHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDepend
       fail('INVALID_INPUT', parsed.error.issues[0]?.message ?? '请求参数不合法');
     }
     const { message, visitorId, conversationId: requestedConversationId } = parsed.data;
+
+    if (requestedConversationId !== undefined) {
+      await assertEmbedConversationOwnership(ctx.db, {
+        conversationId: requestedConversationId,
+        channelId: channel.id,
+        visitorId,
+      });
+    }
 
     const agent = await repo.agents.getAgent(ctx.db, channel.agentId);
     if (!agent?.enabled || repo.agents.isAgentInactive(agent)) {
@@ -412,7 +446,7 @@ export function registerEmbedHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDepend
               return;
             }
             if (ev.type === 'tool_result') {
-              const citations = extractCitationsFromToolResult(ev.content);
+              const citations = extractPublicEmbedCitations(ev.content);
               if (citations.length > 0) await writeEvent('citations', { citations });
               return;
             }
@@ -420,13 +454,19 @@ export function registerEmbedHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDepend
               if (ev.status === 'succeeded') {
                 await writeEvent('done', { runId, conversationId, status: ev.status });
               } else {
-                await writeEvent('error', { message: ev.error || `运行结束：${ev.status}` });
+                const publicMsg =
+                  ev.status === 'cancelled'
+                    ? '本次对话已取消'
+                    : ev.status === 'timeout'
+                      ? '本次对话响应超时，请稍后重试'
+                      : '本次对话执行失败，请稍后重试';
+                await writeEvent('error', { message: publicMsg });
               }
               s.finish();
               return;
             }
             if (ev.type === 'error' || ev.type === 'run_unavailable') {
-              await writeEvent('error', { message: ev.message });
+              await writeEvent('error', { message: '对话连接不可用，请稍后重试' });
               s.finish();
             }
           },

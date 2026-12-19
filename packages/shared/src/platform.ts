@@ -296,6 +296,46 @@ export const userEnvVarKeySchema = s.regex(
   /^[A-Z][A-Z0-9_]{0,127}$/,
   '环境变量名须以大写字母开头，仅含大写字母、数字与下划线（最长 128 字符）',
 );
+
+const RESERVED_SANDBOX_ENV_KEYS = new Set([
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'TERM',
+  'PWD',
+  'TMPDIR',
+  'LANG',
+  'LC_ALL',
+  'NODE_ENV',
+  'BUN_INSTALL',
+  'SANDBOX_API_URL',
+  'CLAUDE_CONFIG_DIR',
+  'HTTPS_PROXY',
+  'HTTP_PROXY',
+  'NO_PROXY',
+  'ALL_PROXY',
+  'NODE_OPTIONS',
+  'BUN_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'BASH_ENV',
+  'ENV',
+  'ZDOTDIR',
+  'PYTHONSTARTUP',
+  'PYTHONPATH',
+  'GIT_SSH_COMMAND',
+  'GIT_EXEC_PATH',
+]);
+const RESERVED_SANDBOX_ENV_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_', 'AGENTPORT_', 'LD_', 'DYLD_'] as const;
+
+export function isReservedSandboxEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  if (RESERVED_SANDBOX_ENV_KEYS.has(upper)) return true;
+  return RESERVED_SANDBOX_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
 export const userEnvVarSchema = T(
   'id,key,maskedValue,hasValue:b,description:sn,scope:e:sandbox|mcp_header|all,createdAt,updatedAt',
 );

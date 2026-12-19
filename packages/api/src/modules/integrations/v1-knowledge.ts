@@ -11,7 +11,11 @@ import { routerFor } from '../../http/orpc.js';
 import { cursorOption, invalidCursor, requireCursorPage } from '../../http/pagination.js';
 import * as M from '../knowledge/common.js';
 import { searchKnowledge } from '../knowledge/retrieval.js';
-import { listScopedKnowledgeBases, searchMultipleBases } from '../servers/mcp-knowledge.js';
+import {
+  listScopedKnowledgeBases,
+  resolveExternalSearchForBase,
+  searchMultipleBases,
+} from '../servers/mcp-knowledge.js';
 
 const os = routerFor(externalV1Contract);
 const K = repo.knowledge;
@@ -40,31 +44,26 @@ export const v1KnowledgeBasesHandlers = {
       ...cursorOption(q.cursor),
     });
     if (!page) return invalidCursor();
-    return page;
+    return {
+      items: page.items.map(({ id, slug, name, description, status, updatedAt }) => ({
+        id,
+        slug,
+        name,
+        description,
+        status,
+        updatedAt,
+      })),
+      nextCursor: page.nextCursor,
+    };
   }),
 
   search: os.knowledgeBases.search.handler(async ({ input: { params, body }, context: c }) => {
     await authApiToken(c, 'knowledge.read', { baseId: params.baseId });
     const base = await authorizeV1Base(c, params.baseId, 'knowledge.read');
     if (base.status !== 'active') fail('BASE_DISABLED', C.KNOWLEDGE_BASE_DISABLED_MESSAGE);
-    return searchKnowledge(
-      c.db,
-      base.id,
-      {
-        q: body.query,
-        limit: body.topK,
-        kinds: body.kinds,
-        rerank: body.rerank,
-        minVectorScore: body.minVectorScore,
-        onlyRecommended: body.onlyRecommended,
-        faqPriority: body.faqPriority,
-        faqDirectAnswerThreshold: body.faqDirectAnswerThreshold,
-        folders: [],
-        tags: [],
-        diagnostics: false,
-      },
-      { secretKey: c.config.APP_SECRET_KEY },
-    );
+    return searchKnowledge(c.db, base.id, resolveExternalSearchForBase(base.settings, body), {
+      secretKey: c.config.APP_SECRET_KEY,
+    });
   }),
 
   searchAll: os.knowledgeBases.searchAll.handler(async ({ input: { body }, context: c }) => {
