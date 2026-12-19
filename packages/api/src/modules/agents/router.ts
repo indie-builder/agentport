@@ -445,39 +445,39 @@ export const agentsRouter = os.router({
   memory: os.memory.handler(async ({ context: c, input: { params } }) =>
     listMemoryFiles(c.config.WORKSPACES_DIR, (await authorizedAgent(c, params.id, 'agents.memory.read')).slug),
   ),
-  memoryFile: os.memoryFile.handler(async ({ context: c, input: { params } }) =>
+  memoryFile: os.memoryFile.handler(async ({ context: c, input: { params, query } }) =>
     requireFound(
       await readMemoryFile(
         c.config.WORKSPACES_DIR,
         (await authorizedAgent(c, params.id, 'agents.memory.read')).slug,
-        params.name,
+        query.name,
       ),
       'agent',
     ),
   ),
-  writeMemory: os.writeMemory.handler(async ({ context: c, input: { params, body } }) => {
+  writeMemory: os.writeMemory.handler(async ({ context: c, input: { params, query, body } }) => {
     const { agent, result } = await withLockedMem(
       c,
       params.id,
       'agents.memory.write',
-      (agentId) => ({ kind: 'agent_memory', agentId, name: params.name }),
+      (agentId) => ({ kind: 'agent_memory', agentId, name: query.name }),
       async (row, _u, _t, write) => {
         await write({ manualContent: body.content, ...(body.before !== undefined && { beforeContent: body.before }) });
         return (
-          (await readMemoryFile(c.config.WORKSPACES_DIR, row.slug, params.name)) ??
+          (await readMemoryFile(c.config.WORKSPACES_DIR, row.slug, query.name)) ??
           fail('INTERNAL_ERROR', 'memory file disappeared after write')
         );
       },
     );
-    await U.auditAgent(c, 'memory.write', agent.id, { name: params.name });
+    await U.auditAgent(c, 'memory.write', agent.id, { name: query.name });
     return result;
   }),
-  deleteMemory: os.deleteMemory.handler(async ({ context: c, input: { params, body } }) => {
+  deleteMemory: os.deleteMemory.handler(async ({ context: c, input: { params, query, body } }) => {
     const { agent, result } = await withLockedMem(
       c,
       params.id,
       'agents.memory.write',
-      (agentId) => ({ kind: 'agent_memory', agentId, name: params.name }),
+      (agentId) => ({ kind: 'agent_memory', agentId, name: query.name }),
       async (_row, uid, target, write) => {
         const cur = await readMemoryTarget(c.db, c.config.WORKSPACES_DIR, target, uid);
         if (cur.content === null && (body?.before === undefined || body.before === null)) return false;
@@ -486,7 +486,7 @@ export const agentsRouter = os.router({
       },
     );
     if (!result) return notFound('agent');
-    await U.auditAgent(c, 'memory.delete', agent.id, { name: params.name });
+    await U.auditAgent(c, 'memory.delete', agent.id, { name: query.name });
   }),
   rules: os.rules.handler(async ({ context: c, input: { params } }) =>
     repo.listRules(c.db, (await authorizedAgent(c, params.id, 'agents.rules.read')).id),

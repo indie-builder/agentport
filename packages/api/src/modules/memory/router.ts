@@ -4,7 +4,7 @@ import * as C from '@agentport/core';
 import { AGENT_SELECTION_MISSING_MESSAGE, fail, notFound } from '@agentport/core';
 import { type Database as Db, idSuffix, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
-import { and, asc, eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 
 import { authorizeObject, requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
@@ -124,11 +124,11 @@ export const memoryRouter = os.router({
   agentFileVersions: os.agentFileVersions.handler(
     ({
       input: {
-        params: { id, name },
+        params: { id },
         query,
       },
       context: c,
-    }) => listVers(c, id, { kind: 'agent_memory', name, includeIndexChanges: name === IDX }, query),
+    }) => listVers(c, id, { kind: 'agent_memory', name: query.name, includeIndexChanges: query.name === IDX }, query),
   ),
   agentRuleVersions: os.agentRuleVersions.handler(({ input: i, context: c }) =>
     listVers(c, i.params.id, { kind: 'agent_rule', slug: i.params.slug }, i.query),
@@ -249,15 +249,12 @@ export const memoryRouter = os.router({
   }),
   rollback: os.rollback.handler(async ({ input: i, context: c }) => {
     const mc = schema.memoryChanges;
-    const [ch] = await c.db
-      .select()
-      .from(mc)
-      .where(and(eq(mc.id, i.params.id), eq(mc.businessId, uid(c))))
-      .limit(1);
+    const [ch] = await c.db.select().from(mc).where(eq(mc.id, i.params.id)).limit(1);
     if (!ch) nf(S.MEMORY_VERSION_NOT_FOUND_MESSAGE);
     const t = S.memoryReviewTargetSchema.safeParse(ch.target);
     if (!t.success) bad('记忆版本的目标非法，无法回滚');
     if (t.data.kind === 'personal') {
+      if (ch.businessId !== uid(c)) nf(S.MEMORY_VERSION_NOT_FOUND_MESSAGE);
       const res = { objectId: ch.id, createdBy: ch.businessId, privateContent: true };
       await authorizeObject(c, 'personal_memory.write', res, S.MEMORY_VERSION_NOT_FOUND_MESSAGE);
     } else

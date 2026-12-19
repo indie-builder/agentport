@@ -12,10 +12,22 @@ const E_TRIAL = ['AGENT_DISABLED', 'BUDGET_EXCEEDED', 'CONTENT_BLOCKED', 'CONTEN
 const agS = S.agentSchema;
 const agSum = S.agentSummarySchema;
 const slugP = obj({ id: agIdS, slug: S.slugSchema });
-const agMem = scope('/agents/{id}/memory/{name}', {
-  p: obj({ id: agIdS, name: S.memoryFileNameSchema }),
+const memQ = obj({ name: S.memoryFileNameSchema });
+const agMemEp = scope('/agents/{id}/memory/file', {
+  p: obj({ id: agIdS }),
   perm: 'agents.memory',
 });
+const agMem = <
+  Out extends z.ZodType,
+  Q extends z.ZodType = typeof memQ,
+  B extends z.ZodType | undefined = undefined,
+  const E extends readonly S.ErrorCode[] | undefined = undefined,
+>(
+  spec: Parameters<typeof agMemEp>[0],
+  access: 'read' | 'write',
+  out: Out,
+  opts?: { q?: Q; b?: B; e?: E },
+) => agMemEp(spec, access, out, { ...opts, q: (opts?.q ?? memQ) as Q });
 const agRule = scopeA('/agents/{id}/rules/{slug}', 'agents.rules.write', { p: slugP, e: CS });
 const agSty = scopeA('/agents/{id}/output-styles/{slug}', 'agents.styles.write', { p: slugP, e: C });
 const agMb = scopeA('/agents/{id}/members/{businessId}', 'agents.members.manage', {
@@ -223,7 +235,7 @@ export const memoryContract = {
     e: C,
   }),
   personalVersions: ep('GET /me/memory/versions', PMR, memVer, { q: pq }),
-  agentFileVersions: agMem('GET /versions', 'read', memVer, { q: pq }),
+  agentFileVersions: agMem('GET /versions', 'read', memVer, { q: pq.extend({ name: S.memoryFileNameSchema }) }),
   agentRuleVersions: ag('GET /{id}/rules/{slug}/versions', 'rules.read', memVer, { p: slugP, q: pq }),
   agentMemoryOverview: agId('GET /memory/overview', 'memory.read', S.agentMemoryOverviewSchema),
   agentMemoryAssembly: agId('GET /memory/assembly', 'memory.read', S.agentMemoryAssemblySchema),

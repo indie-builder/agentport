@@ -42,7 +42,7 @@ const TRIGGERS: Record<AgentMemoryAssembly['blocks'][number]['trigger'], string>
   skipped: '已跳过',
 };
 const WRITE_MODES: Array<[MemoryPolicy['writeMode'], string, string]> = [
-  ['native_auto', '模型自动写入', '模型运行中可改记忆，改动不进版本账本。'],
+  ['native_auto', '模型自动写入', '模型运行中可改记忆，运行结束后自动记入版本账本。'],
   ['proposal_only', '仅提案', '运行期不可写，只能通过记忆提案写入并记账。'],
 ];
 const POLICY_SWITCHES = [

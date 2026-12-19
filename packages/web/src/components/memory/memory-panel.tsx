@@ -37,7 +37,10 @@ type PanelProps = {
   onPendingChange?: ((pending: boolean) => void) | undefined;
 };
 
-export const toMd = (v: string) => (v.trim().endsWith('.md') ? v.trim() : `${v.trim()}.md`);
+export const toMd = (v: string) => {
+  const s = v.trim().replace(/^\.\//, '');
+  return s.endsWith('.md') ? s : `${s}.md`;
+};
 
 const qProps = (q: UseQueryResult<unknown>, p: PanelProps) => ({
   isPending: q.isPending,
@@ -285,7 +288,7 @@ function MemoryFileSync({
         control={form.control}
         name="name"
         label="记忆文件名"
-        placeholder="主题.md"
+        placeholder="主题.md 或 topics/主题.md"
         mono
         disabled={disabled}
         className="gap-1.5"

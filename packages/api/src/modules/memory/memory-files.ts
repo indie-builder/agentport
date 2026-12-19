@@ -28,10 +28,17 @@ export const journalMatchesTarget = (e: MemoryJournalEntry, t: AgentMemoryTarget
 const bad: (m: string) => never = (m) => fail('INVALID_INPUT', m);
 const badLink: () => never = () => bad('记忆目录与文件不允许符号链接');
 const tooBig: () => never = () => fail('PAYLOAD_TOO_LARGE', S.MEMORY_FILE_TOO_LARGE_MESSAGE);
-const safeN = (n: string) => (S.memoryFileNamePattern.test(n) ? n : bad(S.MEMORY_FILE_NAME_INVALID_MESSAGE));
+const safeN = (n: string) => (S.isValidMemoryFileName(n) ? n : bad(S.MEMORY_FILE_NAME_INVALID_MESSAGE));
+function splitMemoryPath(name: string): { dirs: string[]; file: string } {
+  const valid = safeN(name);
+  const idx = valid.lastIndexOf('/');
+  return idx === -1 ? { dirs: [], file: valid } : { dirs: valid.slice(0, idx).split('/'), file: valid.slice(idx + 1) };
+}
 const jName = (id: string) => (OP_RE.test(id) ? `${id}.json` : bad('记忆写入操作 ID 非法'));
 const noEnt = <T>(p: Promise<T>, fb: T) => p.catch((e) => (isCode(e, 'ENOENT') ? fb : Promise.reject(e)));
-type DirOp<T> = (d: string) => Promise<T>;
+const noDir = <T>(p: Promise<T>, fb: T) =>
+  p.catch((e) => (isCode(e, 'ENOENT') || isCode(e, 'ENOTDIR') ? fb : Promise.reject(e)));
+type DirOp<T> = (d: string, h: F.FileHandle) => Promise<T>;
 
 async function dirPath(h: F.FileHandle) {
   if (process.platform === 'linux') return `/proc/self/fd/${h.fd}`;
@@ -41,34 +48,37 @@ async function dirPath(h: F.FileHandle) {
   }
   throw new Error('Secure memory directory handles are unsupported on this platform');
 }
-async function withSub<T>(r: string, s: string, lf: string, mk: boolean, op: DirOp<T>) {
+async function openChildDir(h: F.FileHandle, part: string, mk: boolean): Promise<F.FileHandle> {
+  const cur = join(await dirPath(h), part);
+  if (mk) await F.mkdir(cur, { mode: D_MODE }).catch((e) => (isCode(e, 'EEXIST') ? undefined : Promise.reject(e)));
+  const info = await F.lstat(cur);
+  if (info.isSymbolicLink()) badLink();
+  if (!info.isDirectory()) throw Object.assign(new Error('Memory parent is not a directory'), { code: 'ENOTDIR' });
+  return F.open(cur, D_F);
+}
+async function withSub<T>(r: string, s: string, lf: string, mk: boolean, op: DirOp<T>, dirs: readonly string[] = []) {
   if (!S.slugSchema.safeParse(s).success) bad(AGENT_DIR_SLUG_INVALID_MESSAGE);
   const dir = resolve(r, s, lf);
   const root = parse(dir).root;
   let h = await F.open(root, D_F);
   try {
-    for (const part of dir.slice(root.length).split(sep)) {
-      const cur = join(await dirPath(h), part);
-      if (mk) {
-        const ign = (e: unknown) => (isCode(e, 'EEXIST') ? undefined : Promise.reject(e));
-        await F.mkdir(cur, { mode: D_MODE }).catch(ign);
-      }
-      const info = await F.lstat(cur);
-      if (info.isSymbolicLink()) badLink();
-      if (!info.isDirectory()) throw Object.assign(new Error('Memory parent is not a directory'), { code: 'ENOTDIR' });
-      const next = await F.open(cur, D_F);
+    const parts = [...dir.slice(root.length).split(sep).filter(Boolean), ...dirs];
+    for (const part of parts) {
+      const next = await openChildDir(h, part, mk);
       await h.close();
       h = next;
     }
-    return await op(await dirPath(h));
+    return await op(await dirPath(h), h);
   } catch (e) {
     if (isCode(e, 'ELOOP')) badLink();
+    if (mk && isCode(e, 'ENOTDIR')) bad('记忆父路径已被普通文件占用，无法创建子目录');
     throw e;
   } finally {
     await h.close().catch(() => undefined);
   }
 }
-const inMem = <T>(r: string, s: string, fb: T, op: DirOp<T>) => noEnt(withSub(r, s, 'agent-memory', false, op), fb);
+const inMem = <T>(r: string, s: string, fb: T, op: DirOp<T>, dirs: readonly string[] = []) =>
+  noDir(withSub(r, s, 'agent-memory', false, op, dirs), fb);
 const inJrn = <T>(r: string, s: string, fb: T, op: DirOp<T>) => noEnt(withSub(r, s, '.memory-journal', false, op), fb);
 async function withRead<T>(file: string, fn: (h: F.FileHandle) => Promise<T>) {
   const h = await F.open(file, R_F);
@@ -107,40 +117,76 @@ async function atomicW(dir: string, name: string, pfx: string, data: string | Ui
     throw err;
   }
 }
-export const listMemoryFiles = (r: string, s: string): Promise<S.MemoryFileList> =>
-  inMem(r, s, { files: [], initialized: false }, async (dir) => {
-    const files: S.MemoryFile[] = [];
-    for (const name of await F.readdir(dir)) {
-      if (!S.memoryFileNamePattern.test(name)) continue;
-      const info = await regFile(join(dir, name));
-      if (info) files.push({ name, size: info.size, updatedAt: info.mtime.toISOString() });
+async function collectMemoryFiles(
+  dirHandle: F.FileHandle,
+  prefix: string,
+  depth: number,
+  files: S.MemoryFile[],
+): Promise<void> {
+  const dir = await dirPath(dirHandle);
+  for (const entry of await F.readdir(dir)) {
+    if (entry.startsWith('.')) continue;
+    const full = join(dir, entry);
+    const info = await noEnt(F.lstat(full), null);
+    if (!info || info.isSymbolicLink()) continue;
+    if (info.isDirectory()) {
+      if (depth >= S.MEMORY_SUBDIR_MAX_DEPTH || !S.MEMORY_SUBDIR_SEGMENT_PATTERN.test(entry)) continue;
+      let child: F.FileHandle | undefined;
+      try {
+        child = await F.open(full, D_F);
+      } catch (e) {
+        if (isCode(e, 'ENOENT') || isCode(e, 'ELOOP') || isCode(e, 'ENOTDIR')) continue;
+        throw e;
+      }
+      try {
+        await collectMemoryFiles(child, prefix ? `${prefix}/${entry}` : entry, depth + 1, files);
+      } finally {
+        await child.close().catch(() => undefined);
+      }
+      continue;
     }
+    if (!info.isFile()) continue;
+    const rel = prefix ? `${prefix}/${entry}` : entry;
+    if (!S.isValidMemoryFileName(rel)) continue;
+    files.push({ name: rel, size: info.size, updatedAt: info.mtime.toISOString() });
+  }
+}
+export const listMemoryFiles = (r: string, s: string): Promise<S.MemoryFileList> =>
+  inMem(r, s, { files: [], initialized: false }, async (_dir, handle) => {
+    const files: S.MemoryFile[] = [];
+    await collectMemoryFiles(handle, '', 0, files);
     files.sort((a, b) => (a.name === IDX ? -1 : b.name === IDX ? 1 : a.name.localeCompare(b.name)));
     return { files, initialized: files.some((f) => f.name === IDX) };
   });
 export const countMemoryTopics = async (r: string, s: string) =>
   (await listMemoryFiles(r, s)).files.filter((f) => f.name !== IDX).length;
 async function readData(r: string, s: string, name: string) {
-  safeN(name);
-  return inMem(r, s, null, async (dir) => {
-    const target = join(dir, name);
-    if (!(await regFile(target))) return null;
-    return withRead(target, async (h) => {
-      const info = await h.stat();
-      if (!info.isFile()) bad(NOT_REG);
-      const lim = S.MEMORY_FILE_MAX_BYTES;
-      if (info.size > lim) tooBig();
-      const buf = Buffer.alloc(lim + 1);
-      let sz = 0;
-      while (sz < buf.length) {
-        const { bytesRead } = await h.read(buf, sz, buf.length - sz, sz);
-        if (!bytesRead) break;
-        sz += bytesRead;
-      }
-      if (sz > lim) tooBig();
-      return { data: buf.subarray(0, sz), updatedAt: info.mtime.toISOString() };
-    });
-  });
+  const { dirs, file } = splitMemoryPath(name);
+  return inMem(
+    r,
+    s,
+    null,
+    async (dir) => {
+      const target = join(dir, file);
+      if (!(await regFile(target))) return null;
+      return withRead(target, async (h) => {
+        const info = await h.stat();
+        if (!info.isFile()) bad(NOT_REG);
+        const lim = S.MEMORY_FILE_MAX_BYTES;
+        if (info.size > lim) tooBig();
+        const buf = Buffer.alloc(lim + 1);
+        let sz = 0;
+        while (sz < buf.length) {
+          const { bytesRead } = await h.read(buf, sz, buf.length - sz, sz);
+          if (!bytesRead) break;
+          sz += bytesRead;
+        }
+        if (sz > lim) tooBig();
+        return { data: buf.subarray(0, sz), updatedAt: info.mtime.toISOString() };
+      });
+    },
+    dirs,
+  );
 }
 export async function readMemoryFile(r: string, s: string, name: string) {
   const f = await readData(r, s, name);
@@ -149,19 +195,50 @@ export async function readMemoryFile(r: string, s: string, name: string) {
 export const readMemoryFileBytes = async (r: string, s: string, name: string) =>
   (await readData(r, s, name))?.data ?? null;
 export async function writeMemoryFile(r: string, s: string, name: string, data: string | Buffer) {
-  safeN(name);
+  const { dirs, file } = splitMemoryPath(name);
   if (Buffer.byteLength(data) > S.MEMORY_FILE_MAX_BYTES) tooBig();
-  return withSub(r, s, 'agent-memory', true, (d) => atomicW(d, name, '.memory', data, true));
+  return withSub(r, s, 'agent-memory', true, (d) => atomicW(d, file, '.memory', data, true), dirs);
 }
-export const deleteMemoryFile = (r: string, s: string, name: string) => {
-  safeN(name);
-  return inMem(r, s, false, async (dir) => {
-    const target = join(dir, name);
-    if (!(await regFile(target))) return false;
-    await F.unlink(target);
-    return true;
+export async function deleteMemoryFile(r: string, s: string, name: string) {
+  const { dirs, file } = splitMemoryPath(name);
+  return inMem(r, s, false, async (_dir, memHandle) => {
+    const stack: Array<{ parent: F.FileHandle; seg: string; child: F.FileHandle }> = [];
+    let cur = memHandle;
+    try {
+      for (const seg of dirs) {
+        const next = await noDir(openChildDir(cur, seg, false), null);
+        if (!next) return false;
+        stack.push({ parent: cur, seg, child: next });
+        cur = next;
+      }
+      const target = join(await dirPath(cur), file);
+      if (!(await regFile(target))) return false;
+      await F.unlink(target);
+      while (true) {
+        const frame = stack.pop();
+        if (!frame) break;
+        await frame.child.close().catch(() => undefined);
+        const parentDir = await dirPath(frame.parent);
+        const removed = await F.rmdir(join(parentDir, frame.seg))
+          .then(() => true)
+          .catch((e) =>
+            isCode(e, 'ENOTEMPTY') || isCode(e, 'EEXIST') || isCode(e, 'ENOENT') ? false : Promise.reject(e),
+          );
+        if (!removed) break;
+      }
+      return true;
+    } catch (e) {
+      if (isCode(e, 'ELOOP')) badLink();
+      throw e;
+    } finally {
+      while (true) {
+        const frame = stack.pop();
+        if (!frame) break;
+        await frame.child.close().catch(() => undefined);
+      }
+    }
   });
-};
+}
 export const listMemoryJournals = (r: string, s: string): Promise<MemoryJournalEntry[]> =>
   inJrn(r, s, [], async (dir) => {
     const out: MemoryJournalEntry[] = [];

@@ -1,7 +1,7 @@
 /// <reference types="bun" />
 import { describe, expect, mock, test } from 'bun:test';
 
-import type { AgentSummary } from '@agentport/shared';
+import { type AgentSummary, isValidMemoryFileName } from '@agentport/shared';
 
 import type { CursorPages } from '../src/lib/queries/_factory.js';
 
@@ -22,6 +22,7 @@ const {
 const { conversationInfiniteQuery } = await import('../src/lib/queries/preload.js');
 const { cachedSegmentOpenUi } = await import('../src/lib/chat-state.js');
 const { VIRTUALIZE_THRESHOLD } = await import('../src/components/data-table-virtual.js');
+const { toMd } = await import('../src/components/memory/memory-panel.js');
 const { disposeCodeHighlighter } = await import('../src/components/code-highlighter.js');
 const {
   buildScopedDeleteParams,
@@ -253,12 +254,14 @@ describe('agent query cache helpers and Wave 3 before params', () => {
     expect(matchesAgentBrowseFilters(dup, { q: 'missing' })).toBe(false);
   });
 
-  test('buildScopedDeleteParams supports legacy string and Wave 3 before baseline', () => {
+  test('buildScopedDeleteParams supports query-based memory names and slug-based rule deletes', () => {
     expect(buildScopedDeleteParams('agent_1', 'name', 'MEMORY.md')).toEqual({
-      params: { id: 'agent_1', name: 'MEMORY.md' },
+      params: { id: 'agent_1' },
+      query: { name: 'MEMORY.md' },
     });
-    expect(buildScopedDeleteParams('agent_1', 'name', { name: 'MEMORY.md', before: 'prev content' })).toEqual({
-      params: { id: 'agent_1', name: 'MEMORY.md' },
+    expect(buildScopedDeleteParams('agent_1', 'name', { name: 'topics/deploy.md', before: 'prev content' })).toEqual({
+      params: { id: 'agent_1' },
+      query: { name: 'topics/deploy.md' },
       body: { before: 'prev content' },
     });
     expect(buildScopedDeleteParams('agent_1', 'slug', { slug: 'no-console', before: null })).toEqual({
@@ -271,8 +274,8 @@ describe('agent query cache helpers and Wave 3 before params', () => {
     type WriteRuleVar = Parameters<ReturnType<typeof useWriteAgentRule>['mutateAsync']>[0];
     type DeleteRuleVar = Parameters<ReturnType<typeof useDeleteAgentRule>['mutateAsync']>[0];
 
-    const writeMemSample: WriteMemoryVar = { name: 'MEMORY.md', content: 'x', before: 'old' };
-    const deleteMemSample: DeleteMemoryVar = { name: 'MEMORY.md', before: null };
+    const writeMemSample: WriteMemoryVar = { name: 'topics/deploy.md', content: 'x', before: 'old' };
+    const deleteMemSample: DeleteMemoryVar = { name: 'topics/deploy.md', before: null };
     const writeRuleSample: WriteRuleVar = { slug: 'no-console', content: 'x', globs: '', before: null };
     const deleteRuleSample: DeleteRuleVar = { slug: 'no-console', before: 'old' };
     expect([writeMemSample.before, deleteMemSample, writeRuleSample.before, deleteRuleSample]).toHaveLength(4);
@@ -455,5 +458,18 @@ describe('OpenUI pure state and merge helpers', () => {
     expect(convOpts.gcTime).toBe(60_000);
     expect(VIRTUALIZE_THRESHOLD).toBe(30);
     expect(() => disposeCodeHighlighter()).not.toThrow();
+  });
+});
+
+describe('memory panel toMd normalization', () => {
+  test('normalizes nested paths, leading dot-slash, whitespace, and preserves traversal rejection', () => {
+    expect(toMd('topics/deploy')).toBe('topics/deploy.md');
+    expect(toMd('topics/deploy.md')).toBe('topics/deploy.md');
+    expect(toMd('./topics/deploy')).toBe('topics/deploy.md');
+    expect(toMd('./topics/deploy.md')).toBe('topics/deploy.md');
+    expect(toMd(' ./ ')).toBe('.md');
+    expect(isValidMemoryFileName(toMd(' ./ '))).toBe(false);
+    expect(toMd('../escape')).toBe('../escape.md');
+    expect(isValidMemoryFileName(toMd('../escape'))).toBe(false);
   });
 });

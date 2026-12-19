@@ -456,7 +456,7 @@ function CreateFields({
                 control={form.control}
                 name={isRule ? 'newRuleSlug' : 'newMemoryName'}
                 label={isRule ? '新规则 slug' : '新主题文件名'}
-                placeholder={isRule ? '如 memory-review' : '如 deployment.md'}
+                placeholder={isRule ? '如 memory-review' : '如 deployment.md 或 topics/deployment.md'}
                 mono
                 disabled={pending}
               />
