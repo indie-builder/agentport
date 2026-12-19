@@ -49,8 +49,14 @@ import {
 import { type EntityIdKind, ID_PREFIXES, isTypeId, typeIdSchema } from '../src/id.js';
 import {
   KNOWLEDGE_JOB_TIMEOUT_MS,
+  knowledgeBaseSchema,
   knowledgeBaseSettingsSchema,
+  knowledgeBaseStatsSchema,
+  knowledgeChunkPreviewInputSchema,
+  knowledgeChunkPreviewResultSchema,
   knowledgeChunkSchema,
+  knowledgeChunkSeparatorsSchema,
+  knowledgeChunkStrategySchema,
   knowledgeDocumentMetadataSchema,
   knowledgeDocumentSchema,
   knowledgeImageSearchResultSchema,
@@ -59,7 +65,10 @@ import {
   knowledgeJobSpanSchema,
   knowledgeJobTypeSchema,
   knowledgeProcessOverridesSchema,
+  knowledgeSourceBrowseInputSchema,
+  knowledgeSourceBrowseResultSchema,
   knowledgeSourceInputSchema,
+  knowledgeSourceResourceItemSchema,
   knowledgeSourceTypeSchema,
   knowledgeWikiLintResultSchema,
   knowledgeWikiRebuildLinksResultSchema,
@@ -865,5 +874,152 @@ describe('access contracts & scope invariants', () => {
         name: 'Alice',
       }).success,
     ).toBe(true);
+  });
+
+  test('Round 3 Wave 7 KB foundation schemas: stats, chunking strategy, parentContent, and source browsing', () => {
+    // 1. KB list stats & document chunkCount defaults
+    expect(knowledgeBaseStatsSchema.parse({})).toEqual({
+      documentCount: 0,
+      faqCount: 0,
+      wikiPageCount: 0,
+      activeJobCount: 0,
+    });
+    const kb = knowledgeBaseSchema.parse({
+      id: `kb_${VALID_SUFFIX}`,
+      name: '产品手册',
+      slug: 'product-docs',
+      createdAt: '2026-12-19T00:00:00.000Z',
+      updatedAt: '2026-12-19T00:00:00.000Z',
+      serverId: `srv_${VALID_SUFFIX}`,
+      embeddingProfileId: `kmp_${VALID_SUFFIX}`,
+      rerankProfileId: null,
+      asrProfileId: null,
+      status: 'active',
+      settings: { wikiAutoUpdate: false, chunkTokens: 800, chunkOverlap: 120 },
+    });
+    expect(kb).toMatchObject({ documentCount: 0, faqCount: 0, wikiPageCount: 0, activeJobCount: 0 });
+
+    const doc = knowledgeDocumentSchema.parse({
+      id: `kdoc_${VALID_SUFFIX}`,
+      createdAt: '2026-12-19T00:00:00.000Z',
+      updatedAt: '2026-12-19T00:00:00.000Z',
+      baseId: `kb_${VALID_SUFFIX}`,
+      folderId: null,
+      title: '指南.md',
+      sourceUrl: null,
+      sourcePath: null,
+      mimeType: 'text/markdown',
+      sizeBytes: 1024,
+      currentVersionId: `kdv_${VALID_SUFFIX}`,
+      tags: ['ops'],
+      lastSyncedAt: null,
+      status: 'ready',
+      sourceType: 'upload',
+    });
+    expect(doc.chunkCount).toBe(0);
+    expect(doc.sizeBytes).toBe(1024);
+
+    // 2. Chunking strategy, separators, parent-child settings & preview schemas
+    expect(knowledgeChunkStrategySchema.options).toEqual(['auto', 'heading', 'heuristic', 'recursive']);
+    expect(knowledgeChunkSeparatorsSchema.parse(['\n\n', '\n', '。', '. ', ' '])).toHaveLength(5);
+    expect(knowledgeChunkSeparatorsSchema.safeParse([]).success).toBe(false);
+    expect(knowledgeChunkSeparatorsSchema.safeParse(['']).success).toBe(false);
+    expect(knowledgeChunkSeparatorsSchema.safeParse(Array.from({ length: 9 }, () => '\n')).success).toBe(false);
+
+    const settings = knowledgeBaseSettingsSchema.parse({
+      wikiAutoUpdate: true,
+      chunkTokens: 600,
+      chunkOverlap: 80,
+      chunkStrategy: 'recursive',
+      chunkSeparators: ['\n\n', '。'],
+      parentChildEnabled: false,
+      parentChunkTokens: 2048,
+    });
+    expect(settings).toMatchObject({
+      chunkStrategy: 'recursive',
+      chunkSeparators: ['\n\n', '。'],
+      parentChildEnabled: false,
+      parentChunkTokens: 2048,
+    });
+    expect(
+      knowledgeProcessOverridesSchema.parse({
+        chunkStrategy: 'heading',
+        parentChildEnabled: true,
+        parentChunkTokens: 1024,
+      }),
+    ).toMatchObject({ chunkStrategy: 'heading', parentChildEnabled: true, parentChunkTokens: 1024 });
+    expect(knowledgeProcessOverridesSchema.safeParse({ parentChunkTokens: 256 }).success).toBe(false);
+
+    expect(
+      knowledgeChunkPreviewInputSchema.parse({
+        sample: '# A\nhello',
+        chunkTokens: 500,
+        chunkOverlap: 50,
+        chunkStrategy: 'heading',
+        chunkSeparators: ['\n\n'],
+        parentChildEnabled: true,
+        parentChunkTokens: 1500,
+      }),
+    ).toMatchObject({ chunkStrategy: 'heading', parentChildEnabled: true, parentChunkTokens: 1500 });
+
+    const prevOut = knowledgeChunkPreviewResultSchema.parse({
+      chunks: [{ index: 0, length: 10, heading: 'A', content: 'hello', estimatedTokens: 2, parentOrdinal: null }],
+      stats: { count: 1, avgChars: 10, minChars: 10, maxChars: 10 },
+      truncated: false,
+      strategyUsed: 'heading',
+      totalChunks: 1,
+      parentCount: 0,
+      avgTokens: 2,
+      minTokens: 2,
+      maxTokens: 2,
+    });
+    expect(prevOut.strategyUsed).toBe('heading');
+    expect(prevOut.chunks[0]?.estimatedTokens).toBe(2);
+
+    // 3. Chunk parentContent
+    const chunk = knowledgeChunkSchema.parse({
+      id: `kchk_${VALID_SUFFIX}`,
+      documentId: `kdoc_${VALID_SUFFIX}`,
+      versionId: `kdv_${VALID_SUFFIX}`,
+      ordinal: 1,
+      parentOrdinal: 0,
+      parentContent: 'Parent section text',
+      heading: 'A',
+      content: 'Child text',
+      enabled: true,
+      editedByUser: false,
+      pageFrom: 1,
+      pageTo: 1,
+      kind: 'text',
+    });
+    expect(chunk.parentContent).toBe('Parent section text');
+
+    // 4. Remote source resource browsing schemas
+    const item = knowledgeSourceResourceItemSchema.parse({
+      externalId: 'space_1',
+      kind: 'wiki_space',
+      name: '研发文档',
+      hasChildren: true,
+      parentId: null,
+      url: 'https://example.com/wiki/space_1',
+    });
+    expect(item.hasChildren).toBe(true);
+    expect(
+      knowledgeSourceBrowseInputSchema.parse({
+        type: 'feishu_wiki',
+        connectionId: `ksrc_${VALID_SUFFIX}`,
+        parentId: 'node_1',
+        cursor: 'cur_2',
+      }),
+    ).toMatchObject({ type: 'feishu_wiki', parentId: 'node_1' });
+    expect(knowledgeSourceBrowseInputSchema.safeParse({ type: 'notion', connectionId: 'bad_id' }).success).toBe(false);
+    expect(
+      knowledgeSourceBrowseResultSchema.parse({
+        supported: true,
+        items: [item],
+        nextCursor: null,
+        message: null,
+      }).items,
+    ).toHaveLength(1);
   });
 });

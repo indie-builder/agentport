@@ -34,6 +34,13 @@ export const knowledgeTabs = [
   { id: 'wiki', label: 'Wiki' },
   { id: 'jobs', label: '处理记录' },
 ] as const;
+export const knowledgePrimaryTabs = [
+  { id: 'documents', label: '文档' },
+  { id: 'faqs', label: 'FAQ' },
+  { id: 'wiki', label: 'Wiki' },
+  { id: 'search', label: '检索与评估' },
+] as const;
+export type KnowledgePrimaryTab = (typeof knowledgePrimaryTabs)[number]['id'];
 export type AgentTab = (typeof agentTabs)[number]['id'];
 export type AgentSection = (typeof agentSections)[number]['id'];
 export type AgentInstruction = (typeof agentInstructions)[number]['id'];

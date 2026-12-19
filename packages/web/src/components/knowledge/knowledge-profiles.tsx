@@ -5,8 +5,8 @@ import {
   knowledgeModelProfileKindSchema,
   supportsKnowledgeImageVectors,
 } from '@agentport/shared';
-import { Cpu } from 'lucide-react';
-import { type KeyboardEvent, useEffect, useState } from 'react';
+import { AlertCircle, Cpu, Plus } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { Controller, type FieldPath, type UseFormReturn, useWatch, Watch } from 'react-hook-form';
 import { z } from 'zod';
 
@@ -73,7 +73,6 @@ const defaultProfile = (p: KnowledgeModelProfile | null, locked?: KnowledgeModel
 function ProfileForm(p: {
   profile?: KnowledgeModelProfile | null;
   lockedKind?: 'embedding';
-  nested?: boolean;
   submitLabel?: string;
   pendingLabel?: string;
   submitVariant?: 'default' | 'outline';
@@ -82,7 +81,7 @@ function ProfileForm(p: {
   onDirtyChange: (dirty: boolean) => void;
   onPendingChange?: (pending: boolean) => void;
 }) {
-  const { profile = null, lockedKind, nested = false, onDirtyChange, onPendingChange } = p;
+  const { profile = null, lockedKind, onDirtyChange, onPendingChange } = p;
   const [create, update] = [Q.useCreateKnowledgeModelProfile(), Q.useUpdateKnowledgeModelProfile()];
   const form = useZodForm(profileSchema, { defaultValues: defaultProfile(profile, lockedKind) });
   const c = form.control;
@@ -129,20 +128,14 @@ function ProfileForm(p: {
     }
   });
 
-  const onEnter = (e: KeyboardEvent<HTMLFieldSetElement>) => {
-    if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
-      e.preventDefault();
-      void save();
-    }
-  };
   const ff = (
     name: FieldPath<ProfileFormValues>,
     label: string,
     extra?: { required?: boolean; mono?: boolean; placeholder?: string; className?: string },
   ) => <FormField control={c} name={name} label={label} disabled={busy} {...extra} />;
 
-  const body = (
-    <>
+  return (
+    <form className="flex flex-col gap-3 rounded-item border border-line p-3" onSubmit={save}>
       <Fd.FieldGroup className="grid gap-3 sm:grid-cols-2">
         {!profile && !lockedKind && (
           <SelectField control={c} name="kind" label="类型" disabled={busy} options={KIND_OPTS} />
@@ -199,29 +192,10 @@ function ProfileForm(p: {
             取消
           </Button>
         )}
-        <Button
-          type={nested ? 'button' : 'submit'}
-          variant={p.submitVariant ?? 'default'}
-          size="sm"
-          disabled={busy}
-          aria-busy={busy}
-          {...(nested ? { onClick: () => void save() } : {})}
-        >
+        <Button type="submit" variant={p.submitVariant ?? 'default'} size="sm" disabled={busy} aria-busy={busy}>
           {busy ? (p.pendingLabel ?? '保存中…') : (p.submitLabel ?? '保存')}
         </Button>
       </div>
-    </>
-  );
-
-  return nested ? (
-    <div className="rounded-item border border-line p-3">
-      <Fd.FieldSet className="gap-3" onKeyDown={onEnter}>
-        {body}
-      </Fd.FieldSet>
-    </div>
-  ) : (
-    <form className="flex flex-col gap-3 rounded-item border border-line p-3" onSubmit={save}>
-      {body}
     </form>
   );
 }
@@ -453,6 +427,49 @@ const baseFormSchema = z.object({
 });
 type BaseForm = z.infer<typeof baseFormSchema>;
 
+function CreateEmbeddingProfileDialog({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: (profile: KnowledgeModelProfile) => void;
+}) {
+  const [formDirty, setFormDirty] = useState(false);
+  const [formPending, setFormPending] = useState(false);
+  const dialog = useDialogClose(onClose);
+  const guard = useDraftGuard(formDirty, formPending, dialog.close);
+
+  return (
+    <>
+      <Dialog
+        open={dialog.open}
+        onOpenChangeComplete={dialog.onOpenChangeComplete}
+        onOpenChange={guardedOpenChange(formPending, guard.close)}
+      >
+        <DialogShell
+          title="配置 Embedding 模型"
+          description="创建完成后自动返回并选中该 Embedding Profile。"
+          closeDisabled={formPending}
+        >
+          <ProfileForm
+            lockedKind="embedding"
+            submitLabel="创建并使用"
+            pendingLabel="创建中…"
+            onCancel={guard.close}
+            onSaved={(saved) => {
+              onCreated(saved);
+              guard.finish();
+            }}
+            onDirtyChange={setFormDirty}
+            onPendingChange={setFormPending}
+          />
+        </DialogShell>
+      </Dialog>
+      <DraftGuardDialogs guard={guard} draft="Embedding profile 草稿会丢失。" pending={formPending} />
+    </>
+  );
+}
+
 export function CreateBaseDialog({
   canManageModels,
   onClose,
@@ -466,59 +483,65 @@ export function CreateBaseDialog({
 }) {
   const [create, profiles] = [Q.useCreateKnowledgeBase(), Q.useKnowledgeModelProfileSelections()];
   const missing = profiles.isSuccess && !(profiles.data ?? []).some((p) => p.enabled && p.kind === 'embedding');
-  const [profilePending, setProfilePending] = useState(false);
+  const [creatingEmb, setCreatingEmb] = useState(false);
+  const [createdEmbId, setCreatedEmbId] = useState<string | null>(null);
 
   return (
-    <FormDialog
-      title="新建知识库"
-      onClose={onClose}
-      finalFocus={finalFocus}
-      schema={baseFormSchema}
-      draft="新建知识库草稿会丢失。"
-      submitLabel="创建"
-      pendingLabel="创建中…"
-      pending={profilePending}
-      submitDisabled={missing}
-      defaultValues={{
-        slug: '',
-        name: '',
-        description: '',
-        embeddingProfileId: '',
-        rerankProfileId: 'none',
-        asrProfileId: 'none',
-        chunkTokens: '800',
-        chunkOverlap: '120',
-        wikiAutoUpdate: false,
-      }}
-      onSubmit={async (v) => {
-        const base = await create.mutateAsync({
-          slug: v.slug || slugFromName(v.name) || `kb-${crypto.randomUUID().slice(0, 8)}`,
-          name: v.name,
-          description: v.description,
-          embeddingProfileId: v.embeddingProfileId,
-          rerankProfileId: v.rerankProfileId === 'none' ? null : v.rerankProfileId,
-          asrProfileId: v.asrProfileId === 'none' ? null : v.asrProfileId,
-          settings: {
-            chunkTokens: Number(v.chunkTokens),
-            chunkOverlap: Number(v.chunkOverlap),
-            wikiAutoUpdate: v.wikiAutoUpdate,
-          },
-        });
-        toastSuccess(`已创建「${base.name}」`);
-        onCreated({ id: base.id, name: base.name });
-      }}
-    >
-      {(form, { pending }) => (
-        <CreateBaseFields
-          form={form}
-          pending={pending}
-          canManageModels={canManageModels}
-          profiles={profiles}
-          missing={missing}
-          onProfilePending={setProfilePending}
-        />
+    <>
+      <FormDialog
+        title="新建知识库"
+        onClose={onClose}
+        finalFocus={finalFocus}
+        schema={baseFormSchema}
+        draft="新建知识库草稿会丢失。"
+        submitLabel="创建"
+        pendingLabel="创建中…"
+        submitDisabled={missing}
+        defaultValues={{
+          slug: '',
+          name: '',
+          description: '',
+          embeddingProfileId: '',
+          rerankProfileId: 'none',
+          asrProfileId: 'none',
+          chunkTokens: '800',
+          chunkOverlap: '120',
+          wikiAutoUpdate: false,
+        }}
+        onSubmit={async (v) => {
+          const base = await create.mutateAsync({
+            slug: v.slug || slugFromName(v.name) || `kb-${crypto.randomUUID().slice(0, 8)}`,
+            name: v.name,
+            description: v.description,
+            embeddingProfileId: v.embeddingProfileId,
+            rerankProfileId: v.rerankProfileId === 'none' ? null : v.rerankProfileId,
+            asrProfileId: v.asrProfileId === 'none' ? null : v.asrProfileId,
+            settings: {
+              chunkTokens: Number(v.chunkTokens),
+              chunkOverlap: Number(v.chunkOverlap),
+              wikiAutoUpdate: v.wikiAutoUpdate,
+            },
+          });
+          toastSuccess(`已创建「${base.name}」`);
+          onCreated({ id: base.id, name: base.name });
+        }}
+      >
+        {(form, { pending }) => (
+          <CreateBaseFields
+            form={form}
+            pending={pending}
+            canManageModels={canManageModels}
+            profiles={profiles}
+            missing={missing}
+            createdEmbId={createdEmbId}
+            onOpenCreateEmb={() => setCreatingEmb(true)}
+          />
+        )}
+      </FormDialog>
+      {creatingEmb && (
+        <CreateEmbeddingProfileDialog onClose={() => setCreatingEmb(false)} onCreated={(p) => setCreatedEmbId(p.id)} />
       )}
-    </FormDialog>
+    </>
   );
 }
 
@@ -528,14 +551,16 @@ function CreateBaseFields({
   canManageModels,
   profiles,
   missing,
-  onProfilePending,
+  createdEmbId,
+  onOpenCreateEmb,
 }: {
   form: UseFormReturn<BaseForm>;
   pending: boolean;
   canManageModels: boolean;
   profiles: ReturnType<typeof Q.useKnowledgeModelProfileSelections>;
   missing: boolean;
-  onProfilePending: (v: boolean) => void;
+  createdEmbId: string | null;
+  onOpenCreateEmb: () => void;
 }) {
   const c = form.control;
   const list = (profiles.data ?? []).filter((p) => p.enabled);
@@ -543,7 +568,7 @@ function CreateBaseFields({
   const onlyEmb = embedding.length === 1 ? embedding[0] : undefined;
   const err = form.formState.errors;
   const hasAdvErr = Boolean(
-    missing || profiles.isError || err.slug || err.embeddingProfileId || err.chunkTokens || err.chunkOverlap,
+    profiles.isError || err.slug || err.embeddingProfileId || err.chunkTokens || err.chunkOverlap,
   );
   const [advOpen, setAdvOpen] = useState(hasAdvErr);
   const [prevHasAdvErr, setPrevHasAdvErr] = useState(hasAdvErr);
@@ -553,9 +578,13 @@ function CreateBaseFields({
   }
 
   useEffect(() => {
+    if (createdEmbId) {
+      form.setValue('embeddingProfileId', createdEmbId, { shouldValidate: true });
+      return;
+    }
     if (onlyEmb && form.getValues('embeddingProfileId') === '')
       form.setValue('embeddingProfileId', onlyEmb.id, { shouldValidate: true });
-  }, [onlyEmb, form]);
+  }, [onlyEmb, createdEmbId, form]);
 
   const optNone = (kind: 'rerank' | 'asr') => [
     { value: 'none', label: '不启用' },
@@ -575,6 +604,29 @@ function CreateBaseFields({
 
   return (
     <>
+      {missing && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-item border border-line bg-warning-soft px-3.5 py-3"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <AlertCircle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+            <div className="min-w-0 text-xs">
+              <p className="font-medium text-fg">尚未配置可用的 Embedding 模型</p>
+              <p className="mt-0.5 text-muted-foreground">
+                {canManageModels
+                  ? '创建知识库前需要先添加一个 Embedding Profile，配置后将自动选中。'
+                  : '创建知识库前，需要由有「管理模型端点」权限的成员先添加一个 Embedding Profile。'}
+              </p>
+            </div>
+          </div>
+          {canManageModels && (
+            <Button type="button" variant="outline" size="sm" disabled={pending} onClick={onOpenCreateEmb}>
+              <Plus data-icon="inline-start" aria-hidden="true" /> 配置 Embedding 模型
+            </Button>
+          )}
+        </div>
+      )}
       {ff('name', '名称', { required: true })}
       <TextareaField control={c} name="description" label="描述" rows={2} disabled={pending} />
       <Disclosure
@@ -593,28 +645,6 @@ function CreateBaseFields({
                 重试
               </Button>
             </div>
-          )}
-          {missing && (
-            <Fd.FieldDescription>
-              {canManageModels
-                ? '当前无启用的 embedding profile；先创建一个再回填到上方。'
-                : '当前无可用的 embedding 模型。创建知识库前，需要由有「管理模型端点」权限的成员先添加一个。'}
-            </Fd.FieldDescription>
-          )}
-          {missing && canManageModels && (
-            <ProfileForm
-              lockedKind="embedding"
-              nested
-              submitLabel="创建 embedding profile"
-              pendingLabel="创建中…"
-              submitVariant="outline"
-              onSaved={(p) => (
-                onProfilePending(false),
-                form.setValue('embeddingProfileId', p.id, { shouldValidate: true })
-              )}
-              onDirtyChange={() => {}}
-              onPendingChange={onProfilePending}
-            />
           )}
           {embedding.length > 1 ? (
             sf(

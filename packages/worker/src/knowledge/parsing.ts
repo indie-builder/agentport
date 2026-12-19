@@ -1,5 +1,10 @@
 import * as core from '@agentport/core';
-import { errorText, type KnowledgeAudioMetadata, type KnowledgeLocator } from '@agentport/shared';
+import {
+  errorText,
+  type KnowledgeAudioMetadata,
+  type KnowledgeChunkStrategy,
+  type KnowledgeLocator,
+} from '@agentport/shared';
 import { parse as parseCsv } from 'csv-parse/sync';
 
 import * as K from './connector-kit.js';
@@ -297,16 +302,30 @@ function findPageAt(pageMap: core.ParsedDocument['pageMap'], offset: number) {
 export function chunkMarkdown(
   markdown: string,
   pageMap: core.ParsedDocument['pageMap'],
-  opts: { chunkTokens: number; overlap: number },
+  opts: {
+    chunkTokens: number;
+    overlap: number;
+    strategy?: KnowledgeChunkStrategy | undefined;
+    separators?: readonly string[] | undefined;
+    parentChildEnabled?: boolean | undefined;
+    parentChunkTokens?: number | undefined;
+  },
   parsedBlocks?: core.ParsedDocument['blocks'],
-): ChunkDraft[] {
-  const blocks = parsedBlocks?.length
-    ? parsedBlocks
-    : core.markdownBlocks(markdown, (line, startOffset = 0, endOffset) => {
-        const r = findPageAt(pageMap, startOffset);
-        return { line, startOffset, ...(endOffset !== undefined ? { endOffset } : {}), ...(r ? { page: r.page } : {}) };
-      });
-  return core.chunkBlocks(blocks, markdown, { chunkSize: opts.chunkTokens, chunkOverlap: opts.overlap }).map((c) => {
+): { strategyUsed: core.ResolvedChunkStrategy; drafts: ChunkDraft[] } {
+  const res = core.chunkMarkdownWithStrategy(markdown, {
+    chunkSize: opts.chunkTokens,
+    chunkOverlap: opts.overlap,
+    strategy: opts.strategy,
+    separators: opts.separators,
+    parentChildEnabled: opts.parentChildEnabled,
+    parentChunkTokens: opts.parentChunkTokens,
+    blocks: parsedBlocks,
+    locator: (line, startOffset = 0, endOffset) => {
+      const r = findPageAt(pageMap, startOffset);
+      return { line, startOffset, ...(endOffset !== undefined ? { endOffset } : {}), ...(r ? { page: r.page } : {}) };
+    },
+  });
+  const drafts: ChunkDraft[] = res.chunks.map((c) => {
     const l = c.locator;
     const b = K.rec(l.bbox);
     const loc: KnowledgeLocator = {
@@ -322,13 +341,22 @@ export function chunkMarkdown(
         : {}),
       ...(c.heading ? { headingPath: c.heading.split(' > ').filter(Boolean) } : {}),
     };
+    const isParent = c.indexRole === 'parent';
     return {
-      kind: (c.kind !== undefined ? c.kind === 'table' : core.isTableBlock(c.content)) ? 'table' : 'text',
+      kind: isParent
+        ? 'text'
+        : (c.kind !== undefined ? c.kind === 'table' : core.isTableBlock(c.content))
+          ? 'table'
+          : 'text',
       heading: c.heading || null,
       content: c.content,
       pageFrom: loc.pageFrom ?? null,
       pageTo: loc.pageTo ?? null,
+      parentOrdinal: c.parentOrdinal,
+      indexRole: c.indexRole,
       locator: loc,
+      ...(isParent ? { searchText: '', embedding: null } : {}),
     };
   });
+  return { strategyUsed: res.strategyUsed, drafts };
 }

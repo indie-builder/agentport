@@ -1,7 +1,17 @@
 import { type KnowledgeDocument, knowledgeDocumentStatusSchema } from '@agentport/shared';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Toolbar, ToolbarButton } from '@ui-sdk/react/toolbar';
-import { ChevronRight, type LucideIcon } from 'lucide-react';
+import {
+  ChevronRight,
+  File,
+  FileAudio,
+  FileCode,
+  FileImage,
+  FileSpreadsheet,
+  FileText,
+  Globe,
+  type LucideIcon,
+} from 'lucide-react';
 import { type CSSProperties, type ReactNode, useState } from 'react';
 
 import type {
@@ -80,6 +90,64 @@ export const sourceStatusLabel = {
 } as const;
 export const pageStatusLabel = { draft: '草稿', published: '已发布', stale: '待刷新', failed: '生成失败' } as const;
 export const contentKindLabel: Record<KnowledgeContentKind, string> = { document: '文档', faq: 'FAQ', wiki: 'Wiki' };
+export const sourceTypeLabel: Record<KnowledgeDocument['sourceType'], string> = {
+  upload: '上传',
+  url: '网址',
+  manual: '手写',
+  feishu_wiki: '飞书知识库',
+  feishu_drive: '飞书云盘',
+  lark_wiki: 'Lark Wiki',
+  lark_drive: 'Lark Drive',
+  github: 'GitHub',
+  gitlab: 'GitLab',
+  feed: 'RSS',
+  notion: 'Notion',
+  confluence: 'Confluence',
+  yuque: '语雀',
+  dingtalk: '钉钉',
+  ima: 'ima',
+  seafile: 'Seafile',
+  nextcloud: 'Nextcloud',
+  wecom_drive: '企微文档',
+};
+
+export function docFileType(doc: Pick<KnowledgeDocument, 'mimeType' | 'sourceType' | 'title' | 'sourcePath'>): {
+  icon: LucideIcon;
+  label: string;
+} {
+  if (doc.sourceType === 'url') return { icon: Globe, label: 'URL' };
+  const mime = (doc.mimeType.split(';')[0] ?? '').trim().toLowerCase();
+  const ext = (doc.sourcePath ?? doc.title).split('.').pop()?.toLowerCase() ?? '';
+  if (mime === 'application/pdf' || ext === 'pdf') return { icon: FileText, label: 'PDF' };
+  if (mime.startsWith('audio/') || mime === 'application/ogg' || AUDIO_EXTS.has(ext))
+    return { icon: FileAudio, label: '音频' };
+  if (mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext))
+    return { icon: FileImage, label: '图片' };
+  if (
+    mime === 'text/csv' ||
+    mime === 'text/tab-separated-values' ||
+    mime.includes('spreadsheet') ||
+    mime.includes('excel') ||
+    ['xlsx', 'xls', 'csv', 'tsv'].includes(ext)
+  ) {
+    return {
+      icon: FileSpreadsheet,
+      label: ext === 'csv' ? 'CSV' : ext === 'tsv' ? 'TSV' : 'XLSX',
+    };
+  }
+  if (mime.includes('wordprocessingml') || mime === 'application/msword' || ['docx', 'doc'].includes(ext))
+    return { icon: FileText, label: 'DOCX' };
+  if (mime === 'text/markdown' || ['md', 'mdx'].includes(ext)) return { icon: FileText, label: 'MD' };
+  if (
+    mime === 'application/json' ||
+    mime.includes('xml') ||
+    ['json', 'ts', 'tsx', 'js', 'jsx', 'py', 'sql', 'yaml', 'yml', 'sh', 'css', 'html', 'xml'].includes(ext)
+  ) {
+    return { icon: FileCode, label: ext ? ext.toUpperCase().slice(0, 4) : 'CODE' };
+  }
+  if (mime.startsWith('text/') || ext === 'txt' || doc.sourceType === 'manual') return { icon: FileText, label: 'TXT' };
+  return { icon: File, label: ext ? ext.toUpperCase().slice(0, 4) : 'FILE' };
+}
 const originLabel: Record<KnowledgeVersionOrigin, string> = {
   source: '来源解析',
   manual: '人工编辑',
@@ -188,6 +256,13 @@ export function useSelection<T extends { id: string }>(items: readonly T[]) {
     selected: items.filter((x) => ids.has(x.id)),
     all: items.length > 0 && items.every((x) => ids.has(x.id)),
     toggle,
+    setIds: (nextIds: Iterable<string>) => {
+      const next = new Set<string>();
+      for (const id of nextIds) {
+        if (visibleIds.has(id)) next.add(id);
+      }
+      setRawIds(next);
+    },
     setAll: (checked: boolean) => setRawIds(checked ? new Set(items.map((x) => x.id)) : new Set()),
     clear: () => setRawIds(new Set()),
   };
@@ -242,6 +317,7 @@ export const Disclosure = (p: {
 export const BatchBar = (p: {
   label: string;
   count: number;
+  floating?: boolean | undefined;
   actions: readonly {
     label: string;
     icon?: LucideIcon | undefined;
@@ -254,8 +330,16 @@ export const BatchBar = (p: {
   }[];
   onClear: () => void;
 }) => (
-  <Toolbar aria-label={p.label} className="flex min-w-0 flex-wrap items-center gap-2 rounded-item bg-sunken px-3 py-2">
-    <span className="text-xs text-fg">已选 {p.count} 个</span>
+  <Toolbar
+    aria-label={p.label}
+    className={cn(
+      'flex min-w-0 flex-wrap items-center gap-2',
+      p.floating
+        ? 'sticky bottom-4 z-30 mx-auto w-fit max-w-full rounded-dialog border border-line-strong bg-surface/95 px-3.5 py-2 shadow-overlay backdrop-blur-sm'
+        : 'rounded-item bg-sunken px-3 py-2',
+    )}
+  >
+    <span className="text-xs font-medium tabular-nums text-fg">已选 {p.count} 项</span>
     {p.actions
       .filter((a) => a.show !== false)
       .map((a) => (
@@ -269,7 +353,10 @@ export const BatchBar = (p: {
           {a.label}
         </ToolbarButton>
       ))}
-    <ToolbarButton className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'ml-auto')} onClick={p.onClear}>
+    <ToolbarButton
+      className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), !p.floating && 'ml-auto')}
+      onClick={p.onClear}
+    >
       取消选择
     </ToolbarButton>
   </Toolbar>

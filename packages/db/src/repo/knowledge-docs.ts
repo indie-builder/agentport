@@ -16,6 +16,7 @@ export {
   countEditedChunks,
   editDocumentChunks,
   getChunk,
+  getParentContentsByOrdinal,
   insertChunks,
   listChunks,
   listChunkSummaries,
@@ -68,6 +69,19 @@ export const findSourceDocument = (db: Database, baseId: string, sourceType: Doc
   C.getOne(db, kd, eq(kd.baseId, baseId), eq(kd.sourceType, sourceType), eq(kd.sourceId, sourceId));
 export const getDocumentsByIds = docs.byIds;
 export const isDocumentReadable = (db: Database, id: string) => C.existsWhere(db, kd, eq(kd.id, id), readableDocSql);
+
+export async function getDocumentChunkCounts(db: DbHandle, versionIds: string[]): Promise<Map<string, number>> {
+  const uniqueIds = [...new Set(versionIds)];
+  const out = new Map<string, number>(uniqueIds.map((id) => [id, 0]));
+  if (!uniqueIds.length) return out;
+  const rows = await db
+    .select({ versionId: S.knowledgeChunks.versionId, count: sql<number>`count(*)::int` })
+    .from(S.knowledgeChunks)
+    .where(and(inArray(S.knowledgeChunks.versionId, uniqueIds), eq(S.knowledgeChunks.indexRole, 'leaf')))
+    .groupBy(S.knowledgeChunks.versionId);
+  for (const r of rows) out.set(r.versionId, Number(r.count) || 0);
+  return out;
+}
 
 export async function sourceScopeAllowsDocumentById(db: Database, id: string) {
   const [r] = await db.execute<{ ok: boolean }>(sql`

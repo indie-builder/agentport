@@ -16,8 +16,15 @@ import { assertRunBudget, getAgentBudgetStatus, listBudgetStatuses } from '../sr
 import { listImChannels } from '../src/repo/im-channels.js';
 import { touchApiToken } from '../src/repo/integrations.js';
 import { consumeInviteAtomic } from '../src/repo/invite-links.js';
-import { updateChunkQuestions } from '../src/repo/knowledge-chunks.js';
+import { getBaseListStats } from '../src/repo/knowledge-bases.js';
 import {
+  getParentContentsByOrdinal,
+  listChunkSummaries,
+  listImageAssets,
+  updateChunkQuestions,
+} from '../src/repo/knowledge-chunks.js';
+import {
+  getDocumentChunkCounts,
   listDocuments,
   listFaqDocuments,
   moveDocumentsToBase,
@@ -1018,5 +1025,132 @@ describe('integrations touchApiToken & ops guards', () => {
     expect(invSql[0]!.sql).toContain('"invite_links"."revoked_at" is null');
     expect(invSql[0]!.sql).toContain('"invite_links"."used_count" < "invite_links"."max_uses"');
     expect(invSql[0]!.params).toEqual(['CODE1']);
+  });
+
+  test('Round 3 Wave 7 KB foundation DB helpers: batch stats, chunk counts, parentContent, and image filtering/sorting', async () => {
+    // 1. getBaseListStats: empty short-circuit + single grouped SQL query
+    expect(await getBaseListStats({} as Database, [])).toEqual(new Map());
+    const statsSql: Array<{ sql: string; params: unknown[] }> = [];
+    const statsDb = {
+      execute: async (q: SQL) => {
+        statsSql.push(dialect.sqlToQuery(q));
+        return [{ id: 'kb_1', documentCount: 12, faqCount: 3, wikiPageCount: 4, activeJobCount: 2 }];
+      },
+    } as unknown as Database;
+    const statsMap = await getBaseListStats(statsDb, ['kb_1', 'kb_2', 'kb_1']);
+    expect(statsSql).toHaveLength(1);
+    expect(statsSql[0]!.sql).toContain('knowledge_documents');
+    expect(statsSql[0]!.sql).toContain('knowledge_wiki_pages');
+    expect(statsSql[0]!.sql).toContain("status in ('queued', 'running')");
+    expect(statsMap.get('kb_1')).toEqual({ documentCount: 12, faqCount: 3, wikiPageCount: 4, activeJobCount: 2 });
+    expect(statsMap.get('kb_2')).toEqual({ documentCount: 0, faqCount: 0, wikiPageCount: 0, activeJobCount: 0 });
+
+    // 2. getDocumentChunkCounts: empty short-circuit + single grouped leaf count query
+    expect(await getDocumentChunkCounts({} as Database, [])).toEqual(new Map());
+    const countSql: Array<{ sql: string; params: unknown[] }> = [];
+    const countDb = {
+      select: () => ({
+        from: () => ({
+          where: (cond: SQL) => {
+            countSql.push(dialect.sqlToQuery(cond));
+            return {
+              groupBy: async () => [{ versionId: 'kdv_1', count: 7 }],
+            };
+          },
+        }),
+      }),
+    } as unknown as Database;
+    const counts = await getDocumentChunkCounts(countDb, ['kdv_1', 'kdv_2']);
+    expect(countSql).toHaveLength(1);
+    expect(countSql[0]!.sql).toContain('"knowledge_chunks"."index_role" =');
+    expect(countSql[0]!.params).toContain('leaf');
+    expect(counts.get('kdv_1')).toBe(7);
+    expect(counts.get('kdv_2')).toBe(0);
+
+    // 3. getParentContentsByOrdinal & listChunkSummaries includeParentContent
+    expect(await getParentContentsByOrdinal({} as Database, 'kdv_1', [])).toEqual(new Map());
+    let summaryQueries = 0;
+    const chunkDb = {
+      select: (cols: Record<string, unknown>) => ({
+        from: () => ({
+          where: () => {
+            summaryQueries++;
+            if ('ordinal' in cols && 'content' in cols && Object.keys(cols).length === 2) {
+              return Promise.resolve([{ ordinal: 0, content: 'Full parent section text' }]);
+            }
+            return {
+              orderBy: () => ({
+                limit: async () => [
+                  {
+                    id: 'kchk_0',
+                    ordinal: 0,
+                    parentOrdinal: null,
+                    indexRole: 'parent',
+                    content: 'Full parent section text',
+                  },
+                  { id: 'kchk_1', ordinal: 1, parentOrdinal: 0, indexRole: 'leaf', content: 'Child 1' },
+                ],
+              }),
+            };
+          },
+        }),
+      }),
+    } as unknown as Database;
+    const plainPage = await listChunkSummaries(chunkDb, 'kdv_1', { limit: 10 });
+    expect(summaryQueries).toBe(1);
+    expect(plainPage?.items[1]?.parentContent).toBeUndefined();
+
+    const enrichedPage = await listChunkSummaries(chunkDb, 'kdv_1', { limit: 10, includeParentContent: true });
+    expect(summaryQueries).toBe(3);
+    expect(enrichedPage?.items[0]?.parentContent).toBeNull();
+    expect(enrichedPage?.items[1]?.parentContent).toBe('Full parent section text');
+
+    // 4. listImageAssets: documentId filter, document sort, and sort-bound keyset cursor validation
+    const imgQueries: Array<{ sql: string; params: unknown[] }> = [];
+    const imgDb = {
+      execute: async (q: SQL) => {
+        imgQueries.push(dialect.sqlToQuery(q));
+        return [
+          {
+            is_anchor: false,
+            documentId: 'kdoc_1',
+            documentTitle: 'Alpha',
+            versionId: 'kdv_1',
+            name: 'img1.png',
+            mimeType: 'image/png',
+            page: '1',
+            caption: 'cap',
+            ocrText: null,
+            updated_at: '2026-12-19T00:00:00.000Z',
+            updated_at_cursor: '2026-12-19T00:00:00.000000Z',
+          },
+          {
+            is_anchor: false,
+            documentId: 'kdoc_2',
+            documentTitle: 'Beta',
+            versionId: 'kdv_2',
+            name: 'img2.png',
+            mimeType: 'image/png',
+            page: '2',
+            caption: null,
+            ocrText: 'ocr',
+            updated_at: '2026-12-18T00:00:00.000Z',
+            updated_at_cursor: '2026-12-18T00:00:00.000000Z',
+          },
+        ];
+      },
+    } as unknown as Database;
+
+    const docSorted = await listImageAssets(imgDb, 'kb_1', { documentId: 'kdoc_1', sort: 'document', limit: 1 });
+    expect(imgQueries[0]!.sql).toContain('and d.id =');
+    expect(imgQueries[0]!.sql).toContain('order by x."documentTitle" asc, x."documentId" asc, x.name asc');
+    expect(imgQueries[0]!.params).toContain('kdoc_1');
+    expect(docSorted?.items).toHaveLength(1);
+    expect(docSorted?.nextCursor).toBeTruthy();
+
+    // Passing a 'document' sort cursor to 'newest' sort must be rejected (null) without querying DB
+    const beforeReject = imgQueries.length;
+    expect(await listImageAssets(imgDb, 'kb_1', { sort: 'newest', cursor: docSorted!.nextCursor! })).toBeNull();
+    expect(imgQueries.length).toBe(beforeReject);
   });
 });

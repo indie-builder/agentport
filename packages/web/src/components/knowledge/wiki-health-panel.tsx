@@ -1,6 +1,6 @@
 import type { KnowledgeWikiLintIssue } from '@agentport/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpRight, Link2, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Link2, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import { useState } from 'react';
 
 import { cn } from '../../lib/cn.js';
@@ -121,7 +121,7 @@ export function WikiHealthPanel({
             <Button
               variant="outline"
               size="sm"
-              disabled={rebuildLinks.isPending}
+              disabled={rebuildLinks.isPending || stats.totalPages === 0}
               aria-busy={rebuildLinks.isPending}
               onClick={() => rebuildLinks.mutate()}
             >
@@ -132,127 +132,144 @@ export function WikiHealthPanel({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="按问题类型筛选">
-        <button
-          type="button"
-          onClick={() => setFilterKind('all')}
-          className={cn(
-            'inline-flex items-center gap-1.5 rounded-item border px-2.5 py-1 text-xs outline-none transition-colors duration-150 ease-out-soft focus-visible:ring-2 focus-visible:ring-ring',
-            filterKind === 'all'
-              ? 'border-line-strong bg-selected font-medium text-fg'
-              : 'border-line bg-surface text-muted-foreground hover:bg-hover hover:text-fg',
-          )}
-        >
-          全部问题
-          <span className="font-mono tabular-nums">{issues.length}</span>
-        </button>
-        {KIND_ORDER.map((kind) => {
-          const meta = KIND_META[kind];
-          const count = stats[meta.statKey];
-          const active = filterKind === kind;
-          return (
+      {stats.totalPages === 0 ? (
+        <EmptyState
+          variant="idle"
+          scale="section"
+          icon={<BookOpen aria-hidden="true" />}
+          title="暂无 Wiki 页面，生成或新建页面后可进行健康巡检"
+          description="创建或由文档生成 Wiki 页面后，此处将自动巡检断链、孤立页、待更新与重名问题。"
+        />
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="按问题类型筛选">
             <button
-              key={kind}
               type="button"
-              onClick={() => setFilterKind(active ? 'all' : kind)}
+              onClick={() => setFilterKind('all')}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-item border px-2.5 py-1 text-xs outline-none transition-colors duration-150 ease-out-soft focus-visible:ring-2 focus-visible:ring-ring',
-                active
+                filterKind === 'all'
                   ? 'border-line-strong bg-selected font-medium text-fg'
                   : 'border-line bg-surface text-muted-foreground hover:bg-hover hover:text-fg',
               )}
             >
-              <span>{meta.label}</span>
-              <StatusBadge tone={count > 0 ? meta.tone : 'outline'}>
-                <span className="font-mono tabular-nums">{count}</span>
-              </StatusBadge>
+              全部问题
+              <span className="font-mono tabular-nums">{issues.length}</span>
             </button>
-          );
-        })}
-      </div>
-
-      {stats.brokenLinks > 0 && canManage && (
-        <PageNote
-          title={`检测到 ${stats.brokenLinks} 条断链`}
-          description="可先点击「重建链接」重新解析双向链接，或打开对应页面修正链接目标。"
-          action={
-            <Button variant="outline" size="sm" disabled={rebuildLinks.isPending} onClick={() => rebuildLinks.mutate()}>
-              重建链接
-            </Button>
-          }
-        />
-      )}
-
-      {issues.length === 0 ? (
-        <EmptyState
-          variant="clear"
-          scale="section"
-          icon={<ShieldCheck aria-hidden="true" />}
-          title="Wiki 健康状况良好"
-          description={`已检查 ${stats.totalPages} 个页面，未发现断链、孤立页、待更新或重名问题。`}
-        />
-      ) : filtered.length === 0 ? (
-        <EmptyState
-          variant="filter"
-          scale="section"
-          title={`没有「${KIND_META[filterKind as IssueKind].label}」类型的问题`}
-          action={
-            <Button variant="outline" size="sm" onClick={() => setFilterKind('all')}>
-              查看全部问题
-            </Button>
-          }
-        />
-      ) : (
-        <ul className="divide-y divide-line rounded-card border border-line bg-surface">
-          {filtered.map((issue, idx) => {
-            const meta = KIND_META[issue.kind];
-            const isRefreshing = refreshingIds.has(issue.pageId);
-            return (
-              <li
-                key={`${issue.kind}:${issue.pageId}:${issue.targetSlug ?? idx}`}
-                className="flex flex-wrap items-start justify-between gap-3 px-4 py-3"
-              >
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <StatusBadge tone={SEVERITY_TONE[issue.severity]}>{meta.label}</StatusBadge>
-                    <button
-                      type="button"
-                      onClick={() => onSelectPage(issue.pageId)}
-                      className="min-w-0 truncate text-left text-sm font-medium text-fg underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {issue.pageTitle}
-                    </button>
-                    <span className="truncate font-mono text-2xs text-muted-foreground">/{issue.pageSlug}</span>
-                    {issue.targetSlug && (
-                      <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-2xs text-danger">
-                        → {issue.targetSlug}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted-foreground">{issue.message}</p>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {issue.kind === 'stale_page' && canExecute && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={isRefreshing}
-                      aria-busy={isRefreshing}
-                      onClick={() => void triggerRefresh(issue)}
-                    >
-                      <Sparkles data-icon="inline-start" aria-hidden="true" />
-                      {isRefreshing ? '提交中…' : 'AI 刷新'}
-                    </Button>
+            {KIND_ORDER.map((kind) => {
+              const meta = KIND_META[kind];
+              const count = stats[meta.statKey];
+              const active = filterKind === kind;
+              return (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() => setFilterKind(active ? 'all' : kind)}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-item border px-2.5 py-1 text-xs outline-none transition-colors duration-150 ease-out-soft focus-visible:ring-2 focus-visible:ring-ring',
+                    active
+                      ? 'border-line-strong bg-selected font-medium text-fg'
+                      : 'border-line bg-surface text-muted-foreground hover:bg-hover hover:text-fg',
                   )}
-                  <Button variant="ghost" size="sm" onClick={() => onSelectPage(issue.pageId)}>
-                    打开页面
-                    <ArrowUpRight data-icon="inline-end" aria-hidden="true" />
-                  </Button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+                >
+                  <span>{meta.label}</span>
+                  <StatusBadge tone={count > 0 ? meta.tone : 'outline'}>
+                    <span className="font-mono tabular-nums">{count}</span>
+                  </StatusBadge>
+                </button>
+              );
+            })}
+          </div>
+
+          {stats.brokenLinks > 0 && canManage && (
+            <PageNote
+              title={`检测到 ${stats.brokenLinks} 条断链`}
+              description="可先点击「重建链接」重新解析双向链接，或打开对应页面修正链接目标。"
+              action={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={rebuildLinks.isPending}
+                  onClick={() => rebuildLinks.mutate()}
+                >
+                  重建链接
+                </Button>
+              }
+            />
+          )}
+
+          {issues.length === 0 ? (
+            <EmptyState
+              variant="clear"
+              scale="section"
+              icon={<ShieldCheck aria-hidden="true" />}
+              title="Wiki 健康状况良好"
+              description={`已检查 ${stats.totalPages} 个页面，未发现断链、孤立页、待更新或重名问题。`}
+            />
+          ) : filtered.length === 0 ? (
+            <EmptyState
+              variant="filter"
+              scale="section"
+              title={`没有「${KIND_META[filterKind as IssueKind].label}」类型的问题`}
+              action={
+                <Button variant="outline" size="sm" onClick={() => setFilterKind('all')}>
+                  查看全部问题
+                </Button>
+              }
+            />
+          ) : (
+            <ul className="divide-y divide-line rounded-card border border-line bg-surface">
+              {filtered.map((issue, idx) => {
+                const meta = KIND_META[issue.kind];
+                const isRefreshing = refreshingIds.has(issue.pageId);
+                return (
+                  <li
+                    key={`${issue.kind}:${issue.pageId}:${issue.targetSlug ?? idx}`}
+                    className="flex flex-wrap items-start justify-between gap-3 px-4 py-3"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <StatusBadge tone={SEVERITY_TONE[issue.severity]}>{meta.label}</StatusBadge>
+                        <button
+                          type="button"
+                          onClick={() => onSelectPage(issue.pageId)}
+                          className="min-w-0 truncate text-left text-sm font-medium text-fg underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {issue.pageTitle}
+                        </button>
+                        <span className="truncate font-mono text-2xs text-muted-foreground">/{issue.pageSlug}</span>
+                        {issue.targetSlug && (
+                          <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-2xs text-danger">
+                            → {issue.targetSlug}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground">{issue.message}</p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {issue.kind === 'stale_page' && canExecute && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={isRefreshing}
+                          aria-busy={isRefreshing}
+                          onClick={() => void triggerRefresh(issue)}
+                        >
+                          <Sparkles data-icon="inline-start" aria-hidden="true" />
+                          {isRefreshing ? '提交中…' : 'AI 刷新'}
+                        </Button>
+                      )}
+                      <Button variant="ghost" size="sm" onClick={() => onSelectPage(issue.pageId)}>
+                        打开页面
+                        <ArrowUpRight data-icon="inline-end" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </>
       )}
     </div>
   );

@@ -354,16 +354,28 @@ export const baseDocHandlers = {
       }),
     };
     const page = requireCursorPage(await K.listDocuments(c.db, opts));
-    const tags = await K.getDocumentTagNames(
-      c.db,
-      page.items.map((r) => r.id),
-    );
-    return { items: page.items.map((r) => M.documentWire(r, tags.get(r.id) ?? [])), nextCursor: page.nextCursor };
+    const versionIds = page.items.map((r) => r.currentVersionId).filter((v): v is string => v !== null);
+    const [tags, chunkCounts] = await Promise.all([
+      K.getDocumentTagNames(
+        c.db,
+        page.items.map((r) => r.id),
+      ),
+      K.getDocumentChunkCounts(c.db, versionIds),
+    ]);
+    return {
+      items: page.items.map((r) =>
+        M.documentWire(r, tags.get(r.id) ?? [], r.currentVersionId ? (chunkCounts.get(r.currentVersionId) ?? 0) : 0),
+      ),
+      nextCursor: page.nextCursor,
+    };
   }),
   images: H.bases.images.handler(async ({ input: { params, query }, context: c }) => {
     await M.authBase(c, params.id);
     return requireCursorPage(
-      await K.listImageAssets(c.db, params.id, { ...pageOptions(query), ...M.defined({ q: query.q }) }),
+      await K.listImageAssets(c.db, params.id, {
+        ...pageOptions(query),
+        ...M.defined({ q: query.q, documentId: query.documentId, sort: query.sort }),
+      }),
     );
   }),
   updateImageEvidence: H.bases.updateImageEvidence.handler(async ({ input: { params, body }, context: c }) => {
@@ -429,9 +441,18 @@ export const baseDocHandlers = {
 };
 
 export const documentHandlers = {
-  get: H.documents.get.handler(async ({ input: { params }, context: c }) =>
-    M.documentWithTags(c.db, await M.authDoc(c, params.documentId)),
-  ),
+  get: H.documents.get.handler(async ({ input: { params }, context: c }) => {
+    const doc = await M.authDoc(c, params.documentId);
+    const [tags, chunkCounts] = await Promise.all([
+      K.getDocumentTagNames(c.db, [doc.id]),
+      doc.currentVersionId ? K.getDocumentChunkCounts(c.db, [doc.currentVersionId]) : new Map<string, number>(),
+    ]);
+    return M.documentWire(
+      doc,
+      tags.get(doc.id) ?? [],
+      doc.currentVersionId ? (chunkCounts.get(doc.currentVersionId) ?? 0) : 0,
+    );
+  }),
   update: H.documents.update.handler(
     async ({ input: { params, body }, context: c }) => (
       await M.authDoc(c, params.documentId, 'knowledge.content.manage'),
@@ -595,7 +616,9 @@ export const documentHandlers = {
       const v = await K.getVersion(c.db, vId);
       if (!v || v.documentId !== row.id) M.bad(M.VERSION_NOT_IN_DOCUMENT_MESSAGE);
     }
-    return requireCursorPage(await K.listChunkSummaries(c.db, vId, pageOptions(query)));
+    return requireCursorPage(
+      await K.listChunkSummaries(c.db, vId, { ...pageOptions(query), includeParentContent: true }),
+    );
   }),
   createChunk: H.documents.createChunk.handler(async ({ input: { params, body }, context: c }) => {
     const row = await M.authDoc(c, params.documentId, 'knowledge.content.manage');
