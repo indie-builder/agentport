@@ -614,13 +614,16 @@ export function aggregateMultiBaseResults(
   perBase: ReadonlyArray<{ base: Pick<BaseRow, 'id' | 'name' | 'settings'>; result: S.KnowledgeSearchResult }>,
   topK: number,
 ): S.MultiBaseSearchResult {
-  const warningsByCode = new Map<S.KnowledgeSearchWarning['code'], S.KnowledgeSearchWarning>();
+  const warningsByKey = new Map<string, S.KnowledgeSearchWarning>();
   let degraded = false;
   const ranked: Array<{ hit: S.MultiBaseSearchHit; rawScore: number }> = [];
 
   for (const { base, result } of perBase) {
     if (result.degraded) degraded = true;
-    for (const w of result.warnings) if (!warningsByCode.has(w.code)) warningsByCode.set(w.code, w);
+    for (const w of result.warnings) {
+      const key = `${w.code}\0${w.message}`;
+      if (!warningsByKey.has(key)) warningsByKey.set(key, w);
+    }
     const rrfK = base.settings.retrievalDefaults?.rrfK ?? DEFAULT_RRF_K;
     const needsSigmoid = result.hits.some((h) => h.scoreKind === 'rerank' && (h.score < 0 || h.score > 1));
     for (const h of result.hits) {
@@ -662,12 +665,12 @@ export function aggregateMultiBaseResults(
     hits.push(hit);
     if (hits.length >= topK) break;
   }
-  return { degraded, hits, warnings: [...warningsByCode.values()] };
+  return { degraded, hits, warnings: [...warningsByKey.values()] };
 }
 
 export async function searchMultiBase(
   db: Database,
-  input: S.MultiBaseSearchInput,
+  input: Partial<Omit<S.MultiBaseSearchInput, 'query'>> & { query: string },
   opts: {
     secretKey: string;
     access?: S.ResourceAccessFilter | undefined;
@@ -708,27 +711,47 @@ export async function searchMultiBase(
   const limitRun = C.createConcurrencyLimit(MULTI_BASE_CONCURRENCY);
   const perBase = await Promise.all(
     targets.map((base) =>
-      limitRun(async () => ({
-        base,
-        result: await searchKnowledge(
-          db,
-          base.id,
-          {
-            q: input.query,
-            folders: [],
-            tags: [],
-            limit: input.topK,
-            rerank: input.rerank,
-            minVectorScore: input.minVectorScore,
-            kinds: input.kinds,
-            onlyRecommended: input.onlyRecommended,
-            diagnostics: false,
-          },
-          { secretKey: opts.secretKey, ...(opts.signal && { signal: opts.signal }) },
-          { base, seg },
-        ),
-      })),
+      limitRun(async () => {
+        try {
+          return {
+            base,
+            result: await searchKnowledge(
+              db,
+              base.id,
+              {
+                q: input.query,
+                folders: [],
+                tags: [],
+                diagnostics: false,
+                ...(input.topK !== undefined && { limit: input.topK }),
+                ...(input.rerank !== undefined && { rerank: input.rerank }),
+                ...(input.minVectorScore !== undefined && { minVectorScore: input.minVectorScore }),
+                ...(input.kinds !== undefined && { kinds: input.kinds }),
+                ...(input.onlyRecommended !== undefined && { onlyRecommended: input.onlyRecommended }),
+              },
+              { secretKey: opts.secretKey, ...(opts.signal && { signal: opts.signal }) },
+              { base, seg },
+            ),
+          };
+        } catch (err) {
+          if (opts.signal?.aborted) throw err;
+          return {
+            base,
+            result: {
+              hits: [],
+              degraded: true,
+              warnings: [
+                {
+                  code: 'embedding_unavailable' as const,
+                  message: `知识库「${base.name}」检索失败，已跳过：${C.isAppError(err) ? err.message : S.errorText(err)}`,
+                },
+              ],
+              directAnswer: null,
+            } satisfies S.KnowledgeSearchResult,
+          };
+        }
+      }),
     ),
   );
-  return aggregateMultiBaseResults(perBase, input.topK);
+  return aggregateMultiBaseResults(perBase, input.topK ?? 10);
 }

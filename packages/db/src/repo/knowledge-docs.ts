@@ -1,3 +1,4 @@
+import { fail, KNOWLEDGE_BASE_NOT_FOUND_MESSAGE } from '@agentport/core';
 import { decodeCursor, encodeCursor } from '@agentport/shared';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 
@@ -5,6 +6,7 @@ import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
 import * as C from './crud.js';
+import { assertKnowledgeDocumentQuota } from './governance.js';
 import * as KB from './knowledge-bases.js';
 import { insertDocChunks, type NewChunk } from './knowledge-chunks.js';
 import { type AuditEntry, type DocRow, docs, readableDocSql, type VerRow } from './knowledge-versions.js';
@@ -234,7 +236,7 @@ export const copyDocumentSnapshot = (db: DbHandle, i: CopyDocInput) =>
   });
 
 export const moveDocumentsToBase = (
-  db: Database,
+  db: DbHandle,
   i: {
     sourceBaseId: string;
     targetBaseId: string;
@@ -242,8 +244,16 @@ export const moveDocumentsToBase = (
     targetFolderId?: string | null;
     audit?: AuditEntry;
   },
-) =>
-  db.transaction(async (tx) => {
+) => {
+  if (i.sourceBaseId === i.targetBaseId) fail('INVALID_INPUT', '目标知识库不能与源知识库相同');
+  return db.transaction(async (tx) => {
+    const [targetBase] = await tx
+      .select({ id: S.knowledgeBases.id })
+      .from(S.knowledgeBases)
+      .where(eq(S.knowledgeBases.id, i.targetBaseId))
+      .limit(1)
+      .for('update');
+    if (!targetBase) fail('NOT_FOUND', KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
     const rows = await tx
       .select({ id: kd.id })
       .from(kd)
@@ -252,6 +262,7 @@ export const moveDocumentsToBase = (
       .for('update');
     const movedDocumentIds = rows.map((r) => r.id);
     if (!movedDocumentIds.length) return { movedDocumentIds };
+    await assertKnowledgeDocumentQuota(tx, i.targetBaseId, movedDocumentIds.length);
     const now = new Date();
     const folderId = i.targetFolderId ?? null;
     await KB.markWikiStaleByDocumentsTx(tx, movedDocumentIds);
@@ -274,3 +285,4 @@ export const moveDocumentsToBase = (
     });
     return { movedDocumentIds };
   });
+};
