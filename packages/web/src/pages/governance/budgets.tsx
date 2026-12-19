@@ -137,7 +137,10 @@ export function GovList<T extends { id: string }>(p: {
   );
 }
 
-export function NumInput(p: {
+export function NumInput({
+  field: { ref: fieldRef, ...field },
+  ...p
+}: {
   field: {
     name: string;
     value: number;
@@ -157,18 +160,18 @@ export function NumInput(p: {
 }) {
   return (
     <Num.NumberInput
-      name={p.field.name}
-      value={Number.isFinite(p.field.value) ? p.field.value : null}
-      onValueChange={(next, d) => (d?.reason === 'input-commit' ? d.cancel() : p.field.onChange(next ?? Number.NaN))}
+      name={field.name}
+      value={Number.isFinite(field.value) ? field.value : null}
+      onValueChange={(next, d) => (d?.reason === 'input-commit' ? d.cancel() : field.onChange(next ?? Number.NaN))}
       step={p.step ?? 1}
       {...defined({ disabled: p.disabled, className: p.className })}
     >
       <Num.NumberInputGroup>
         {p.stepper && <Num.NumberInputDecrement />}
         <Num.NumberInputControl
-          ref={p.field.ref}
+          ref={fieldRef}
           inputMode={p.inputMode ?? 'numeric'}
-          onBlur={p.field.onBlur}
+          onBlur={field.onBlur}
           aria-invalid={p.invalid}
           {...defined({ id: p.id, 'aria-label': p.ariaLabel, 'aria-describedby': p.describedBy })}
         />

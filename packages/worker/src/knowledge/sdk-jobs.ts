@@ -2,7 +2,16 @@ import { mkdir, mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import * as core from '@agentport/core';
-import { type Database, repo, schema } from '@agentport/db';
+import {
+  type Database,
+  type knowledgeBases,
+  knowledgeChunks as tChunks,
+  knowledgeDocuments as tDocs,
+  knowledgeJobs as tJobs,
+  knowledgeWikiPages as tWiki,
+  knowledgeWikiSources as tWikiSrc,
+  repo,
+} from '@agentport/db';
 import * as S from '@agentport/shared';
 import { createSdkMcpServer, query, type SDKUserMessage, tool } from '@anthropic-ai/claude-agent-sdk';
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -25,16 +34,9 @@ import { resolveTmpDir } from '../tmp.js';
 import { KnowledgeCancelled } from './connector-kit.js';
 
 const kr = repo.knowledge;
-const {
-  knowledgeChunks: tChunks,
-  knowledgeDocuments: tDocs,
-  knowledgeJobs: tJobs,
-  knowledgeWikiPages: tWiki,
-  knowledgeWikiSources: tWikiSrc,
-} = schema;
 type JobRow = typeof tJobs.$inferSelect;
 type DocRow = typeof tDocs.$inferSelect;
-type BaseRow = typeof schema.knowledgeBases.$inferSelect;
+type BaseRow = typeof knowledgeBases.$inferSelect;
 type SdkDeps = {
   db: Database;
   config: {

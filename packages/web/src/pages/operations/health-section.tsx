@@ -273,52 +273,57 @@ export function HealthSection(p: HealthSectionProps = {}) {
       <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
         {(
           [
-            [
-              '进程',
-              ms(false),
-              d &&
+            {
+              title: '进程',
+              state: ms(false),
+              rows:
+                d &&
                 mkRows(
                   ['运行时长', F.formatUptime(d.process.uptimeSeconds)],
                   ['内存 RSS', F.formatBytes(d.process.memoryRssBytes)],
                   ['Bun', d.process.bunVersion],
                 ),
-              null,
-              null,
-            ],
-            [
-              '队列 agent-runs',
-              ms(qh.condition === 'unavailable', qh.condition === 'ok'),
-              queue &&
+              fallback: null,
+              footer: null,
+            },
+            {
+              title: '队列 agent-runs',
+              state: ms(qh.condition === 'unavailable', qh.condition === 'ok'),
+              rows:
+                queue &&
                 mkRows(
                   ['等待', String(queue.waiting)],
                   ['运行中', String(queue.active)],
                   ['失败', String(queue.failed)],
                   ['延迟', String(queue.delayed)],
                 ),
-              d && <Reason text={qMsg} />,
-              queue && qh.condition !== 'ok' && <Reason tone="warn" text={qMsg} />,
-            ],
-            [
-              '数据库',
-              ms(!db?.connected),
-              db &&
+              fallback: d && <Reason text={qMsg} />,
+              footer: queue && qh.condition !== 'ok' && <Reason tone="warn" text={qMsg} />,
+            },
+            {
+              title: '数据库',
+              state: ms(!db?.connected),
+              rows:
+                db &&
                 mkRows(
                   ['连接', db.connected ? '正常' : '失败', false],
                   ['Ping', db.pingMs === null ? '未测得' : `${db.pingMs} ms`],
                   ['连接上限', db.maxConnections === null ? '未提供' : String(db.maxConnections)],
                 ),
-              d && unknown('指标端点未返回数据库数据。'),
-              db && !db.connected && <Reason text="数据库探测失败：检查 DATABASE_URL 与 PostgreSQL 服务。" />,
-            ],
-            [
-              'Redis',
-              ms(!redis),
-              redis && mkRows(['Ping', `${redis.pingMs} ms`], ['状态', 'PONG']),
-              d && <Reason text="Ping 失败：检查 REDIS_URL 与 redis 容器；队列、会话和限流都会同时受影响。" />,
-              null,
-            ],
-          ] as [string, State, RecordRow[] | null, ReactNode, ReactNode][]
-        ).map(([title, state, rows, fallback, footer]) => (
+              fallback: d && unknown('指标端点未返回数据库数据。'),
+              footer: db && !db.connected && <Reason text="数据库探测失败：检查 DATABASE_URL 与 PostgreSQL 服务。" />,
+            },
+            {
+              title: 'Redis',
+              state: ms(!redis),
+              rows: redis && mkRows(['Ping', `${redis.pingMs} ms`], ['状态', 'PONG']),
+              fallback: d && (
+                <Reason text="Ping 失败：检查 REDIS_URL 与 redis 容器；队列、会话和限流都会同时受影响。" />
+              ),
+              footer: null,
+            },
+          ] as { title: string; state: State; rows: RecordRow[] | null; fallback: ReactNode; footer: ReactNode }[]
+        ).map(({ title, state, rows, fallback, footer }) => (
           <C.Card key={title} size="sm" hover="static" className="min-w-0">
             <C.CardHeader>
               <C.CardTitle>

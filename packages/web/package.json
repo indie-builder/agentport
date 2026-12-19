@@ -8,7 +8,7 @@
     "build": "NODE_ENV=production vite build",
     "preview": "vite preview",
     "typecheck": "bun check",
-    "lint:design": "oxlint --max-warnings 0 src"
+    "lint:design": "bun lint --no-script --max-warnings 0 src"
   },
   "dependencies": {
     "@agentport/contract": "workspace:*",
@@ -54,7 +54,6 @@
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
-    "oxlint": "catalog:",
     "tailwindcss": "4.3.5",
     "typescript": "catalog:",
     "vite": "8.4.4"

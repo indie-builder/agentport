@@ -43,6 +43,22 @@ const srcOf = (p: OpenUiBlockProps): Source => ({
   blockKey: p.blockKey,
 });
 
+function createSyncBus() {
+  let epoch = 0;
+  const listeners = new Set<() => void>();
+  return {
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    getSnapshot: () => epoch,
+    bump: () => {
+      epoch += 1;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 export const belongsTo = (a: Source, b: Source) =>
   (a.conversationId === undefined || a.conversationId === b.conversationId) &&
   (a.blockKey === undefined || a.blockKey === b.blockKey) &&
@@ -256,21 +272,7 @@ function OpenUiBlockInner(props: OpenUiBlockProps) {
     }
   }, []);
 
-  const syncBus = React.useMemo(() => {
-    let epoch = 0;
-    const listeners = new Set<() => void>();
-    return {
-      subscribe: (listener: () => void) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      getSnapshot: () => epoch,
-      bump: () => {
-        epoch += 1;
-        for (const listener of listeners) listener();
-      },
-    };
-  }, []);
+  const syncBus = React.useMemo(() => createSyncBus(), []);
 
   React.useLayoutEffect(() => {
     const s = stateRef.current;

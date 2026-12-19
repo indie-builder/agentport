@@ -272,7 +272,7 @@ export function OverviewPage() {
   const [sloOpen, setSloOpen] = useState(false);
   const [smokeOpen, setSmokeOpen] = useState(false);
   const [smokeTick, setSmokeTick] = useState(0);
-  const retFocus = useTriggerFocus();
+  const { capture: captureRetFocus, finalFocus: retFinalFocus } = useTriggerFocus();
   const sloRef = useRef<HTMLButtonElement>(null);
   const smokeRef = useRef<HTMLButtonElement>(null);
   const fetching = useIsFetching({ predicate: (q) => HEALTH_KEYS.has(String(q.queryKey[0])) }) > 0;
@@ -302,7 +302,7 @@ export function OverviewPage() {
 
   const actions =
     section === 'overview' ? (
-      <Button ref={retFocus.capture} variant="outline" onClick={() => setRetOpen(true)}>
+      <Button ref={captureRetFocus} variant="outline" onClick={() => setRetOpen(true)}>
         数据保留
       </Button>
     ) : section === 'observability' ? (
@@ -469,7 +469,7 @@ export function OverviewPage() {
                   open={retOpen}
                   onOpenChange={setRetOpen}
                   canManage={Boolean(canMgr)}
-                  finalFocus={retFocus.finalFocus}
+                  finalFocus={retFinalFocus}
                 />
               </>
             )}

@@ -3,7 +3,7 @@
   "version": "0.14.0",
   "private": true,
   "type": "module",
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "workspaces": {
     "packages": [
       "packages/*"
@@ -23,7 +23,7 @@
       "@orpc/server": "1.17.4",
       "@orpc/zod": "1.17.4",
       "@shadcn/react": "0.3.1",
-      "@types/bun": "1.4.5",
+      "@types/bun": "1.5.0",
       "@types/node": "24.19.5",
       "@ui-sdk/core": "0.1.0-beta.26",
       "@ui-sdk/react": "0.1.0-beta.26",
@@ -34,7 +34,6 @@
       "drizzle-orm": "0.45.4",
       "lru-cache": "11.6.0",
       "mdast-util-from-markdown": "2.1.0",
-      "oxlint": "1.98.0",
       "typescript": "7.1.2",
       "zod": "4.6.7",
       "zustand": "5.1.0"
@@ -53,7 +52,7 @@
   },
   "engines": {
     "node": ">=24.22.2 <25",
-    "bun": "1.4.5"
+    "bun": "1.5.0"
   },
   "scripts": {
     "dev": "bun scripts/emit-backend-dist.ts && bun run --parallel emit:dist:watch dev:services",
@@ -72,9 +71,9 @@
     "typecheck:unit": "bun check -p tsconfig.unit.json",
     "fmt": "bun fmt --no-script",
     "fmt:check": "bun fmt --no-script --check",
-    "lint:oxlint": "oxlint -c .oxlintrc.json --disable-nested-config --report-unused-disable-directives --type-aware --max-warnings 0",
-    "lint": "bun run fmt:check && bun run lint:oxlint",
-    "lint:fix": "oxlint -c .oxlintrc.json --disable-nested-config --report-unused-disable-directives --type-aware --fix --max-warnings 0 && bun fmt --no-script",
+    "lint:code": "bun lint --no-script -c .oxlintrc.json --disable-nested-config --report-unused-disable-directives --type-aware --max-warnings 0",
+    "lint": "bun run fmt:check && bun run lint:code",
+    "lint:fix": "bun lint --no-script -c .oxlintrc.json --disable-nested-config --report-unused-disable-directives --type-aware --fix --max-warnings 0 && bun fmt --no-script",
     "audit": "bun audit --registry https://registry.npmjs.org",
     "audit:high": "bun audit --audit-level=high --registry https://registry.npmjs.org",
     "lint:focus": "bun scripts/check-focus-contract.mjs",
@@ -129,8 +128,6 @@
     "e2e": "0.26.1",
     "knip": "6.56.2",
     "oxc-parser": "0.163.0",
-    "oxlint": "catalog:",
-    "oxlint-tsgolint": "7.1.2000",
     "portless": "0.19.0",
     "typescript": "catalog:"
   }

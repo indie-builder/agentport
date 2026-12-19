@@ -17,7 +17,7 @@ const dockerNodeRe = /^\s*FROM\s+(?:--\S+\s+)*(?:[^\s/]+\/)*node(?::|@|\s|$)/i;
 const dockerNode24Re = /^\s*FROM\s+(?:--\S+\s+)*(?:[^\s/]+\/)*node:24(?:\.\d+)*(?:-|\s|@|$)/i;
 const depFields = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
 const bannedExact = new Set(
-  'effect @tanstack/react-table ioredis redis @anthropic-ai/sdk vitest playwright @playwright/test sonner framer-motion'.split(
+  'effect @tanstack/react-table ioredis redis @anthropic-ai/sdk vitest playwright @playwright/test sonner framer-motion oxlint oxlint-tsgolint'.split(
     ' ',
   ),
 );

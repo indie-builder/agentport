@@ -59,7 +59,7 @@ export function EvalCasesTab(p: {
   query: string;
   filter: EvalCaseFilter;
 }) {
-  const { ctx } = p;
+  const { createButtonRef, ...ctx } = p.ctx;
   const { cases, caseItems } = ctx;
   const [importCtrl] = useState(createFileInputController);
   const [draftState, setDraftState] = useState<{ base: string; value: string } | null>(null);
@@ -108,7 +108,7 @@ export function EvalCasesTab(p: {
         : cases.fetchNextPage(),
   };
   const createBtn = ctx.canManage ? (
-    <Button variant="outline" size="sm" ref={ctx.createButtonRef} onClick={(e) => ctx.onCreateCase(e.currentTarget)}>
+    <Button variant="outline" size="sm" ref={createButtonRef} onClick={(e) => ctx.onCreateCase(e.currentTarget)}>
       <Plus data-icon="inline-start" aria-hidden="true" />
       新建用例
     </Button>

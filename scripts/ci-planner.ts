@@ -178,12 +178,12 @@ export function planCi(input: {
     options.e2e;
   const cpus = availableParallelism();
   const [beT, chkT, desT] = [Math.max(4, cpus >> 1), Math.max(2, Math.floor(cpus / 3)), Math.max(2, cpus >> 2)];
-  const ox = `-c .oxlintrc.json --disable-nested-config --report-unused-disable-directives --type-aware --max-warnings 0 --threads ${beT}`;
+  const ox = `lint --no-script -c .oxlintrc.json --disable-nested-config --report-unused-disable-directives --type-aware --max-warnings 0 --threads ${beT}`;
   const knip = 'node_modules/knip/bin/knip.js --no-progress --cache --cache-location .cache/knip';
   const [U, D, sc] = [Infinity, 'emit:dist', (n: string) => `scripts/${n}`];
   const chk = (p: string) => `check --threads ${chkT} -p ${p}`;
   const [fixR, beCmd] = [{ fix: 'bun run ratchet:tighten' } as Opts, `check --threads ${beT} -b tsconfig.json`];
-  const desO: Opts = { bin: 'packages/web/node_modules/.bin/oxlint', cwd: 'packages/web', extra: webAff };
+  const desO: Opts = { cwd: 'packages/web', extra: webAff };
   const webO: Opts = {
     act: fullRun || webAff,
     args: 'run --filter @agentport/web build',
@@ -213,9 +213,9 @@ export function planCi(input: {
 
   const stages = [
     s('lint:fmt', 30, 'fmt --no-script --check', M.fmt, { args: 'run fmt:check', fix: 'bun run fmt' }),
-    s('lint:oxlint', U, ox, M.ox, { bin: 'node_modules/.bin/oxlint', fix: 'bun run lint:fix' }),
+    s('lint:code', U, ox, M.ox, { args: 'run lint:code', fix: 'bun run lint:fix' }),
     s('lint:focus', 2, sc('check-focus-contract.mjs'), M.focus, { extra: webAff }),
-    s('lint:design', 80, `--max-warnings 0 --threads ${desT} src`, M.des, desO),
+    s('lint:design', 80, `lint --no-script --max-warnings 0 --threads ${desT} src`, M.des, desO),
     s('lint:contract', 70, sc('check-project-contract.mjs'), M.con, { m: 1, extra: anyPkg }),
     s('lint:db', 60, sc('check-db-migrations.ts'), M.db, { act: db, fix: 'bun run db:generate', deps: D }),
     s('lint:openapi', 55, sc('check-openapi-v1.ts'), M.openapi, { deps: D }),

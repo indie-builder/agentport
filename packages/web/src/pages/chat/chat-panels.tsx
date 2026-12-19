@@ -259,7 +259,10 @@ export function HistorySidebar(p: {
   );
 }
 
-export function ChatTopBar(p: {
+export function ChatTopBar({
+  workspaceToggleRef,
+  ...p
+}: {
   agentCtx: AgentSelectCtx;
   title: string;
   conversationId: string | null;
@@ -353,7 +356,7 @@ export function ChatTopBar(p: {
         </DM.DropdownMenu>
       </div>
       <Button
-        ref={p.workspaceToggleRef}
+        ref={workspaceToggleRef}
         variant="muted"
         size="none"
         aria-label={p.workspaceOpen ? '隐藏会话成果' : '打开会话成果'}
