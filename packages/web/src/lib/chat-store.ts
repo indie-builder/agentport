@@ -1,4 +1,6 @@
-import type { ChatContextRef, OutputRef, TerminalRunStatus } from '@agentport/shared';
+import type { ChatContextRef, ChatRequest, OutputRef, TerminalRunStatus } from '@agentport/shared';
+
+export type ChatEffort = NonNullable<ChatRequest['effortOverride']>;
 import { create } from 'zustand';
 
 import { applyTextDeltas as mergeTextDeltas, type ChatItem, type TextDeltaEvent } from './chat-state.js';
@@ -68,6 +70,8 @@ export interface QueuedMessage {
   attachments: File[];
   outputRef: OutputRef | null;
   contextRefs?: ChatContextRef[];
+  modelOverride?: string | null;
+  effortOverride?: ChatEffort | null;
 }
 
 export interface RunMetrics {
@@ -155,6 +159,8 @@ interface ChatWorkspaceState {
   lastRunId: string | null;
   outputRef: OutputRef | null;
   contextRefs: ChatContextRef[];
+  modelOverride: string | null;
+  effortOverride: ChatEffort | null;
   pendingAttachments: File[];
   queuedMessages: QueuedMessage[];
   historyOpen: boolean;
@@ -171,6 +177,8 @@ interface ChatWorkspaceState {
   setContextRefs: (refs: ChatContextRef[]) => void;
   addContextRef: (ref: ChatContextRef) => void;
   removeContextRef: (kind: ChatContextRef['kind'], id: string) => void;
+  setModelOverride: (model: string | null) => void;
+  setEffortOverride: (effort: ChatEffort | null) => void;
   setPendingAttachments: (files: File[]) => void;
   enqueueMessage: (msg: Omit<QueuedMessage, 'id'>) => QueuedMessage;
   prependQueuedMessage: (msg: QueuedMessage) => void;
@@ -193,6 +201,8 @@ const initial = {
   lastRunId: null,
   outputRef: null,
   contextRefs: [] as ChatContextRef[],
+  modelOverride: null as string | null,
+  effortOverride: null as ChatEffort | null,
   pendingAttachments: [] as File[],
   queuedMessages: [] as QueuedMessage[],
   historyOpen: false,
@@ -248,6 +258,8 @@ export const useChatStore = create<ChatWorkspaceState>()((set, get) => ({
     }),
   removeContextRef: (kind, id) =>
     set((s) => ({ contextRefs: s.contextRefs.filter((r) => !(r.kind === kind && r.id === id)) })),
+  setModelOverride: (modelOverride) => set({ modelOverride }),
+  setEffortOverride: (effortOverride) => set({ effortOverride }),
   setPendingAttachments: (pendingAttachments) => set({ pendingAttachments }),
   enqueueMessage: (msg) => {
     const entry: QueuedMessage = { ...msg, id: `q_${++queuedSeq}` };

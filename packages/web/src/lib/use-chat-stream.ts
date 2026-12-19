@@ -551,13 +551,20 @@ export function useChatStream({
     async (
       text?: string,
       action?: ChatRequest['openuiAction'],
-      override?: Pick<QueuedMessage, 'text' | 'attachments' | 'outputRef' | 'contextRefs'> & { id?: string },
+      override?: Pick<
+        QueuedMessage,
+        'text' | 'attachments' | 'outputRef' | 'contextRefs' | 'modelOverride' | 'effortOverride'
+      > & {
+        id?: string;
+      },
     ) => {
       const s = gs();
       const { input, items, phase, conversationId: cid } = s;
       const fromComposer = text === undefined && override === undefined;
       const outputRef: OutputRef | null = override ? override.outputRef : fromComposer ? s.outputRef : null;
       const contextRefs = override ? (override.contextRefs ?? []) : fromComposer ? s.contextRefs : [];
+      const modelOverride = override ? (override.modelOverride ?? null) : s.modelOverride;
+      const effortOverride = override ? (override.effortOverride ?? null) : s.effortOverride;
       const atts = override ? override.attachments : fromComposer ? s.pendingAttachments : [];
       const body = (override ? override.text : (text ?? input)).trim();
       if (!mounted.current || (!body && !atts.length) || phase.kind !== 'idle') return;
@@ -586,6 +593,8 @@ export function useChatStream({
           ...(attachmentIds.length ? { attachmentIds } : {}),
           ...(outputRef ? { output: outputRef } : {}),
           ...(contextRefs.length ? { contextRefs } : {}),
+          ...(modelOverride ? { modelOverride } : {}),
+          ...(effortOverride ? { effortOverride } : {}),
         });
         if (!isGen(gen)) return;
         if (fromComposer && gs().input === '') s.clearDraft(cid, input);
@@ -606,6 +615,8 @@ export function useChatStream({
             attachments: override.attachments,
             outputRef: override.outputRef,
             ...(override.contextRefs ? { contextRefs: override.contextRefs } : {}),
+            ...(override.modelOverride !== undefined ? { modelOverride: override.modelOverride } : {}),
+            ...(override.effortOverride !== undefined ? { effortOverride: override.effortOverride } : {}),
           });
         s.setItems([...items, { kind: 'notice', tone: 'error', text: errorMessage(e) }]);
         toastError(e);

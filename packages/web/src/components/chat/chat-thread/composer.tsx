@@ -39,6 +39,7 @@ import { Button } from '../../ui/button.js';
 import { FileInput, FileInputTrigger } from '../../ui/file-input.js';
 import * as IG from '../../ui/input-group.js';
 import { ContextMentionPopover, ContextRefChips, VoiceDictationButton } from './composer-context.js';
+import { ComposerRuntimeControls } from './composer-runtime-controls.js';
 import { AttachmentList, IconBtn } from './parts.js';
 
 const ACCEPT = 'txt,md,csv,tsv,json,jsonl,png,jpg,jpeg,gif,webp,pdf'
@@ -71,6 +72,7 @@ type ComposerProps = {
   placeholder?: string;
   enableContextMentions?: boolean;
   enableVoiceDictation?: boolean;
+  enableRuntimeControls?: boolean;
 };
 
 const AT_MENTION_RE = /(?:^|\s)@([^\s@]{0,40})$/;
@@ -90,6 +92,8 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
       setContextRefs: st.setContextRefs,
       addContextRef: st.addContextRef,
       removeContextRef: st.removeContextRef,
+      modelOverride: st.modelOverride,
+      effortOverride: st.effortOverride,
       files: st.pendingAttachments,
       setFiles: st.setPendingAttachments,
       queued: st.queuedMessages,
@@ -147,6 +151,8 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
       attachments: [...attachments],
       outputRef: s.outputRef,
       ...(s.contextRefs.length ? { contextRefs: [...s.contextRefs] } : {}),
+      ...(s.modelOverride ? { modelOverride: s.modelOverride } : {}),
+      ...(s.effortOverride ? { effortOverride: s.effortOverride } : {}),
     });
     if (p.onValueChange) p.onValueChange('', 0);
     else {
@@ -470,6 +476,9 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
                 )}
                 {p.enableVoiceDictation && (
                   <VoiceDictationButton disabled={!enabled || !ready || locked} onTranscribed={handleTranscribed} />
+                )}
+                {p.enableRuntimeControls && (
+                  <ComposerRuntimeControls agent={p.agent} disabled={!enabled || !ready || locked} />
                 )}
                 <span>
                   {dragging

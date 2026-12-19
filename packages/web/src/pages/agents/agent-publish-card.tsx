@@ -1,10 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Code2, ExternalLink, Globe, KeyRound, Terminal } from 'lucide-react';
+import { Bot, Code2, ExternalLink, Globe, KeyRound, Terminal } from 'lucide-react';
 import { useState } from 'react';
 
 import { CodeBlock } from '../../components/code-block.js';
 import { EMBED_CHANNELS_KEY, embedPath, THEME_LABEL } from '../../components/integrations/embed-dialogs.js';
+import {
+  IM_CHANNELS_KEY,
+  IM_PLATFORM_LABEL,
+  IM_SESSION_MODE_LABEL,
+} from '../../components/integrations/im-channel-dialogs.js';
 import { PageSection } from '../../components/page.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { buttonVariants } from '../../components/ui/button.js';
@@ -27,8 +32,16 @@ export function AgentPublishCard(p: { agentId: string; agentSlug: string; canRea
       rpc.integrations.embedChannels.list({ query: { agentId: p.agentId, limit: 20 } }, { signal }),
   });
 
+  const imChannels = useQuery({
+    queryKey: [...IM_CHANNELS_KEY, 'agent', p.agentId],
+    enabled: p.canReadIntegrations,
+    queryFn: ({ signal }) => rpc.integrations.imChannels.list({ query: { agentId: p.agentId, limit: 20 } }, { signal }),
+  });
+
   const channels = embeds.data?.items ?? [];
   const activeChannels = channels.filter((c) => c.enabled);
+  const imList = imChannels.data?.items ?? [];
+  const activeImList = imList.filter((c) => c.enabled);
   const origin = originUrl();
 
   const codeByTab: Record<SnippetTab, string> = {
@@ -58,6 +71,13 @@ const run = await client.runs.create({ agentId: ${JSON.stringify(p.agentId)}, me
             </Link>
             <Link
               to="/integrations"
+              search={{ tab: 'im', agent: p.agentId }}
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            >
+              <Bot data-icon="inline-start" aria-hidden="true" /> IM 机器人
+            </Link>
+            <Link
+              to="/integrations"
               search={{ tab: 'tokens' }}
               className={buttonVariants({ variant: 'outline', size: 'sm' })}
             >
@@ -74,7 +94,7 @@ const run = await client.runs.create({ agentId: ${JSON.stringify(p.agentId)}, me
         ) : undefined
       }
     >
-      <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
         <C.Card hover="static" size="sm" className="min-w-0">
           <C.CardHeader className="flex flex-row items-center justify-between gap-2">
             <C.CardTitle className="flex items-center gap-1.5">
@@ -132,6 +152,67 @@ const run = await client.runs.create({ agentId: ${JSON.stringify(p.agentId)}, me
         </C.Card>
 
         <C.Card hover="static" size="sm" className="min-w-0">
+          <C.CardHeader className="flex flex-row items-center justify-between gap-2">
+            <C.CardTitle className="flex items-center gap-1.5">
+              <Bot className="size-4 text-muted-foreground" aria-hidden="true" />
+              外部 IM 机器人
+            </C.CardTitle>
+            {p.canReadIntegrations && (
+              <StatusBadge tone={activeImList.length > 0 ? 'success' : 'default'}>
+                {activeImList.length} 个已启用
+              </StatusBadge>
+            )}
+          </C.CardHeader>
+          <C.CardContent className="flex flex-col gap-2.5">
+            {!p.canReadIntegrations ? (
+              <p className="text-xs text-muted-foreground">当前账户无集成查看权限，请联系管理员配置 IM 机器人。</p>
+            ) : imChannels.isPending ? (
+              <p className="text-xs text-muted-foreground">加载 IM 机器人渠道中…</p>
+            ) : imList.length === 0 ? (
+              <div className="flex flex-col items-start gap-2">
+                <p className="text-xs text-muted-foreground">
+                  尚未绑定外部 IM 机器人，支持接入飞书、企业微信、钉钉与 Slack。
+                </p>
+                <Link
+                  to="/integrations"
+                  search={{ tab: 'im', agent: p.agentId }}
+                  className={buttonVariants({ variant: 'outline', size: 'xs' })}
+                >
+                  前往配置 IM 机器人
+                </Link>
+              </div>
+            ) : (
+              <ul className="flex flex-col divide-y divide-line">
+                {imList.slice(0, 4).map((ch) => (
+                  <li key={ch.id} className="flex items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-fg">{ch.name}</p>
+                      <p className="text-2xs text-muted-foreground">
+                        {IM_PLATFORM_LABEL[ch.platform]} · {IM_SESSION_MODE_LABEL[ch.sessionMode]}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <StatusBadge tone={ch.enabled ? 'success' : 'default'}>
+                        {ch.enabled ? '启用' : '停用'}
+                      </StatusBadge>
+                      <Link
+                        to="/integrations"
+                        search={{ tab: 'im', agent: p.agentId }}
+                        className={buttonVariants({ variant: 'ghost', size: 'icon-xs' })}
+                        aria-label={`管理 ${ch.name}`}
+                        title="前往集成页管理"
+                      >
+                        <ExternalLink className="size-3.5" aria-hidden="true" />
+                      </Link>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </C.CardContent>
+        </C.Card>
+
+        <C.Card hover="static" size="sm" className="min-w-0 lg:col-span-2">
           <C.CardHeader className="flex flex-row items-center justify-between gap-2">
             <C.CardTitle className="flex items-center gap-1.5">
               <Code2 className="size-4 text-muted-foreground" aria-hidden="true" />

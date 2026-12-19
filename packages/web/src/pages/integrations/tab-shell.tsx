@@ -18,11 +18,13 @@ import { type ColSpec, mkCols } from '../_shared-columns.js';
 export type TokenStatus = 'all' | 'active' | 'revoked';
 export type HookStatus = 'all' | 'enabled' | 'disabled';
 export type HookDir = 'all' | 'outbound' | 'inbound';
+export type ImPlatformFilter = 'all' | 'feishu' | 'wecom' | 'dingtalk' | 'slack';
 export type SearchPatch = {
   q?: string | undefined;
   tokenStatus?: TokenStatus | undefined;
   webhookStatus?: HookStatus | undefined;
   direction?: HookDir | undefined;
+  imPlatform?: ImPlatformFilter | undefined;
   view?: ListView | undefined;
 };
 export type FilterSpec = [keyof SearchPatch, string, string, string, { value: string; label: string }[], string];

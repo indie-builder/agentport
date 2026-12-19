@@ -1,5 +1,5 @@
 import { type OpenUiAction, type OutputFile, type PublicRunQuestion } from '@agentport/shared';
-import { BookPlus, ClipboardList, GitBranch, RotateCcw, Sparkles } from 'lucide-react';
+import { BookPlus, ClipboardList, GitBranch, Pencil, RotateCcw, Sparkles, Undo2 } from 'lucide-react';
 import { memo, type ReactNode, useMemo } from 'react';
 
 import type { ApprovalRequest } from '../../../lib/api.js';
@@ -41,6 +41,9 @@ export type ChatPaneFeatures = {
   onSelectOutput?: ((selection: OutputSelection) => void) | undefined;
   onBranchMessage?: ((messageId: string) => void) | undefined;
   branchingMessageId?: string | null | undefined;
+  onEditResendMessage?: ((info: { messageId: string; text: string; trigger: HTMLElement | null }) => void) | undefined;
+  onRewindMessage?: ((info: { messageId: string; trigger: HTMLElement | null }) => void) | undefined;
+  rewindingMessageId?: string | null | undefined;
   onRegenerate?: (() => void) | undefined;
   regenerating?: boolean | undefined;
   onCreateSkillDraft?: ((runId: string) => void) | undefined;
@@ -67,6 +70,9 @@ export type HistoryChatFeatures = Pick<
   | 'onSelectOutput'
   | 'onBranchMessage'
   | 'branchingMessageId'
+  | 'onEditResendMessage'
+  | 'onRewindMessage'
+  | 'rewindingMessageId'
   | 'onCreateSkillDraft'
   | 'creatingSkillDraftRunId'
   | 'onCreateEvalCase'
@@ -430,17 +436,59 @@ export const TurnView = memo(function TurnView(p: TurnViewProps) {
             )}
           </div>
         )}
-        {chat?.onBranchMessage && messageId && (
+        {messageId && (chat?.onBranchMessage || chat?.onEditResendMessage || chat?.onRewindMessage) && (
           <div className="mt-1 flex justify-end">
-            <span className={cn(REVEAL_CLS, chat.branchingMessageId === messageId && 'opacity-100')}>
-              <IconBtn
-                variant="ghost"
-                size="icon-sm"
-                label="从这条消息分支"
-                disabled={chat.branchingMessageId != null || ctx.running}
-                onClick={() => chat.onBranchMessage?.(messageId)}
-                icon={<SpinIcon busy={chat.branchingMessageId === messageId} icon={<GitBranch aria-hidden="true" />} />}
-              />
+            <span
+              className={cn(
+                REVEAL_CLS,
+                'items-center gap-0.5',
+                (chat.branchingMessageId === messageId || chat.rewindingMessageId === messageId) && 'opacity-100',
+              )}
+            >
+              {chat.onEditResendMessage && firstUser && (
+                <IconBtn
+                  variant="ghost"
+                  size="icon-sm"
+                  label="编辑并重发"
+                  disabled={chat.branchingMessageId != null || chat.rewindingMessageId != null || ctx.running}
+                  onClick={(e) =>
+                    chat.onEditResendMessage?.({
+                      messageId,
+                      text: firstUser.text,
+                      trigger: e.currentTarget,
+                    })
+                  }
+                  icon={<Pencil aria-hidden="true" />}
+                />
+              )}
+              {chat.onRewindMessage && (
+                <IconBtn
+                  variant="ghost"
+                  size="icon-sm"
+                  label="回退到此处"
+                  disabled={chat.branchingMessageId != null || chat.rewindingMessageId != null || ctx.running}
+                  aria-busy={chat.rewindingMessageId === messageId}
+                  onClick={(e) =>
+                    chat.onRewindMessage?.({
+                      messageId,
+                      trigger: e.currentTarget,
+                    })
+                  }
+                  icon={<SpinIcon busy={chat.rewindingMessageId === messageId} icon={<Undo2 aria-hidden="true" />} />}
+                />
+              )}
+              {chat.onBranchMessage && (
+                <IconBtn
+                  variant="ghost"
+                  size="icon-sm"
+                  label="从这条消息分支"
+                  disabled={chat.branchingMessageId != null || chat.rewindingMessageId != null || ctx.running}
+                  onClick={() => chat.onBranchMessage?.(messageId)}
+                  icon={
+                    <SpinIcon busy={chat.branchingMessageId === messageId} icon={<GitBranch aria-hidden="true" />} />
+                  }
+                />
+              )}
             </span>
           </div>
         )}
