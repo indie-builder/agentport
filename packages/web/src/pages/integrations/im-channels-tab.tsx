@@ -41,8 +41,6 @@ function configSummaryRows(c: ImChannel): [string, string, boolean?][] {
   if (c.config.corpId) rows.push(['企业 CorpID', c.config.corpId, true]);
   if (c.config.agentId) rows.push(['应用 AgentID', c.config.agentId, true]);
   if (c.config.botUserId) rows.push(['Bot User ID', c.config.botUserId, true]);
-  if (c.config.encryptKey) rows.push(['Encrypt Key', '已配置']);
-  if (c.config.verificationToken) rows.push(['Verification Token', '已配置']);
   rows.push(['密钥凭证', c.hasSecrets ? '已加密保存' : '未配置']);
   return rows;
 }
