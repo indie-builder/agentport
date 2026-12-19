@@ -117,7 +117,7 @@ export const memoryReviewSchema = T(
   {
     target: memoryReviewTargetSchema,
     status: runStatusSchema,
-    sources: arr(T('conversationId,title,messageCount:ni')),
+    sources: arr(T('conversationId,title,messageCount:ni,agentId:sn')),
     before: memoryContentSnapshotSchema,
     proposal: memoryReviewProposalSchema.nullable(),
   },

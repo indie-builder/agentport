@@ -9,7 +9,7 @@ import { BUSINESS_ID_COLUMNS, findMissingBusinessIds } from '../src/repo/access.
 import { retryOnVersionConflict } from '../src/repo/agents-versions.js';
 import { touchApiToken } from '../src/repo/integrations.js';
 import { chainHash, detailValue, verifyAuditChain, writeAuditInTx } from '../src/repo/ops-audit.js';
-import { claimScheduleTrigger, pruneRuns } from '../src/repo/ops.js';
+import { claimScheduleTrigger, pruneOrphanMessages, pruneRuns } from '../src/repo/ops.js';
 import * as S from '../src/schema.js';
 
 const dialect = new PgDialect();
@@ -377,7 +377,23 @@ describe('integrations touchApiToken & ops guards', () => {
     expect(updatedTables).toEqual([]);
   });
 
-  test('pruneRuns SQL excludes memory_reviews runs and pending memory review conversation/evidence messages', async () => {
+  const expectReviewProtectionSql = (sqlText: string, convCol: string, idCol: string) => {
+    expect(sqlText).toContain(
+      `exists (select 1 from "memory_reviews" rev where rev.decision in ('pending', 'applied') and (`,
+    );
+    expect(sqlText).toContain(
+      `rev.proposal is not null and rev.proposal->'evidence' @> jsonb_build_array(jsonb_build_object('messageId', ${idCol}))`,
+    );
+    expect(sqlText).toContain(
+      `rev.decision = 'pending' and rev.sources @> jsonb_build_array(jsonb_build_object('conversationId', ${convCol}))`,
+    );
+    expect(sqlText).toContain(
+      `rev.decision = 'applied' and (rev.sources @> jsonb_build_array(jsonb_build_object('conversationId', ${convCol}, 'fromMessageId', ${idCol})) or rev.sources @> jsonb_build_array(jsonb_build_object('conversationId', ${convCol}, 'throughMessageId', ${idCol})))`,
+    );
+    expect(sqlText).not.toContain('rejected');
+  };
+
+  test('pruneRuns SQL protects pending conversation/evidence and applied anchors/evidence without protecting rejected reviews', async () => {
     const queries: string[] = [];
     const db = {
       $client: { array: (vals: string[]) => vals },
@@ -391,8 +407,22 @@ describe('integrations touchApiToken & ops guards', () => {
     expect(queries).toHaveLength(1);
     const sqlText = queries[0]!;
     expect(sqlText).toContain('not exists (select 1 from "memory_reviews" rev where rev.run_id = r.id)');
-    expect(sqlText).toContain("rev.decision = 'pending'");
-    expect(sqlText).toContain("jsonb_build_object('conversationId',");
-    expect(sqlText).toContain("jsonb_build_object('messageId',");
+    expectReviewProtectionSql(sqlText, '"messages"."conversation_id"', '"messages"."id"');
+  });
+
+  test('pruneOrphanMessages SQL protects pending conversation/evidence and applied anchors/evidence without protecting rejected reviews', async () => {
+    const queries: string[] = [];
+    const db = {
+      $client: { array: (vals: string[]) => vals },
+      execute: async (query: SQL) => {
+        queries.push(dialect.sqlToQuery(query).sql);
+        return Object.assign([], { count: 0 });
+      },
+    } as unknown as Database;
+
+    const deleted = await pruneOrphanMessages(db, 30, { retainedMessageIds: [] });
+    expect(deleted).toBe(0);
+    expect(queries).toHaveLength(1);
+    expectReviewProtectionSql(queries[0]!, 'm.conversation_id', 'm.id');
   });
 });

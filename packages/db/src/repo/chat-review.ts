@@ -11,14 +11,17 @@ export type ReviewWindowSpec = {
   throughMessageId?: string | undefined;
 };
 
-export async function getConversationTitles(db: DbHandle, ids: string[]): Promise<Map<string, string>> {
+export async function getConversationReviewMeta(
+  db: DbHandle,
+  ids: string[],
+): Promise<Map<string, { title: string; agentId: string }>> {
   const unique = [...new Set(ids)];
   if (unique.length === 0) return new Map();
   const rows = await db
-    .select({ id: cv.id, title: cv.title })
+    .select({ id: cv.id, title: cv.title, agentId: cv.agentId })
     .from(cv)
     .where(and(inArray(cv.id, unique), isNull(cv.channelId)));
-  return new Map(rows.map((r) => [r.id, r.title]));
+  return new Map(rows.map((r) => [r.id, { title: r.title, agentId: r.agentId }]));
 }
 
 const HAS_MESSAGE_TEXT_SQL = sql`case jsonb_typeof(m.content)

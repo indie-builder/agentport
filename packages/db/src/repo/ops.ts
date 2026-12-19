@@ -672,14 +672,18 @@ export async function pruneAgentVersions(db: Database, keepPerAgent: number) {
   );
 }
 
-const pendingReviewMsg = (convCol: AnyColumn | SQL, idCol: AnyColumn | SQL) =>
-  sql`exists (select 1 from ${mr} rev where rev.decision = 'pending' and (rev.sources @> jsonb_build_array(jsonb_build_object('conversationId', ${convCol})) or (rev.proposal is not null and rev.proposal->'evidence' @> jsonb_build_array(jsonb_build_object('messageId', ${idCol})))))`;
+const reviewProtectedMsg = (convCol: AnyColumn | SQL, idCol: AnyColumn | SQL) => {
+  const byConv = sql`rev.sources @> jsonb_build_array(jsonb_build_object('conversationId', ${convCol}))`;
+  const byAnchor = sql`(rev.sources @> jsonb_build_array(jsonb_build_object('conversationId', ${convCol}, 'fromMessageId', ${idCol})) or rev.sources @> jsonb_build_array(jsonb_build_object('conversationId', ${convCol}, 'throughMessageId', ${idCol})))`;
+  const byEv = sql`(rev.proposal is not null and rev.proposal->'evidence' @> jsonb_build_array(jsonb_build_object('messageId', ${idCol})))`;
+  return sql`exists (select 1 from ${mr} rev where rev.decision in ('pending', 'applied') and (${byEv} or (rev.decision = 'pending' and ${byConv}) or (rev.decision = 'applied' and ${byAnchor})))`;
+};
 
 export async function pruneRuns(db: Database, olderThanDays: number, opts: { retainedMessageIds?: string[] } = {}) {
   const days = positive(olderThanDays, 'olderThanDays');
   const retained = sql`${msg.id} = any(${sql.param(db.$client.array(opts.retainedMessageIds ?? [], 'TEXT'))}::text[])`;
   const hasAtt = sql`${attLen(msg.content)} > 0`;
-  const keepMsg = sql`(${retained} or (${msg.role} = 'user' and ${hasAtt}) or ${pendingReviewMsg(msg.conversationId, msg.id)})`;
+  const keepMsg = sql`(${retained} or (${msg.role} = 'user' and ${hasAtt}) or ${reviewProtectedMsg(msg.conversationId, msg.id)})`;
   let runs = 0;
   let messages = 0;
   while (true) {
@@ -708,7 +712,7 @@ export function pruneOrphanMessages(db: Database, olderThanDays: number, opts: {
     (days, limit) => sql`delete from ${msg} where ${msg.id} in (select m.id from ${msg} m
       where m.run_id is null and ${olderThan(sql`m.created_at`, days)} and not (m.id = any(${retained})) and ${attLen(sql`m.content`)} = 0
         and not exists (select 1 from conversations c where c.id = m.conversation_id and c.branch_of_message_id is not null)
-        and not ${pendingReviewMsg(sql`m.conversation_id`, sql`m.id`)} limit ${limit})`,
+        and not ${reviewProtectedMsg(sql`m.conversation_id`, sql`m.id`)} limit ${limit})`,
   );
 }
 
