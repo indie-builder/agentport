@@ -20,7 +20,7 @@ export interface UploadTaskItem {
   updatedAt: number;
 }
 
-export interface EnqueueUploadTaskInput {
+interface EnqueueUploadTaskInput {
   id?: string;
   baseId: string;
   baseName: string;
