@@ -69,7 +69,7 @@ type ComposerProps = {
   placeholder?: string;
 };
 
-export const Composer = memo(function Composer(p: ComposerProps) {
+export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerProps) {
   const me = useQuery(meQuery);
   const s = useChatStore(
     useShallow((st) => ({
@@ -162,7 +162,7 @@ export const Composer = memo(function Composer(p: ComposerProps) {
     else s.setInput(item.text);
     if (item.attachments.length) s.setFiles(item.attachments);
     if (item.outputRef) s.setOutputRef(item.outputRef);
-    p.textareaRef.current?.focus();
+    textareaRef.current?.focus();
   };
 
   const sendQueuedNow = (item: QueuedMessage) => {
@@ -326,7 +326,7 @@ export const Composer = memo(function Composer(p: ComposerProps) {
               </div>
             )}
             <IG.InputGroupTextarea
-              ref={p.textareaRef}
+              ref={textareaRef}
               variant="composer"
               aria-label="消息"
               aria-describedby={canSend ? undefined : 'composer-send-denied'}

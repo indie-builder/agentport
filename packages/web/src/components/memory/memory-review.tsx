@@ -236,7 +236,8 @@ export function MemoryReviews() {
 
   const [seed, setSeed] = useState<MemoryReview | null>(null);
   if (!createRequested && seed !== null) setSeed(null);
-  const [createFocus, detailFocus] = [useTriggerFocus(), useTriggerFocus()];
+  const { capture: captureCreateFocus, finalFocus: createFinalFocus } = useTriggerFocus();
+  const detailFocus = useTriggerFocus();
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const busy = apply.isPending || reject.isPending || cancel.isPending || rollback.isPending;
 
@@ -451,7 +452,7 @@ export function MemoryReviews() {
       headerActions={
         canReview ? (
           <Button
-            ref={createFocus.capture}
+            ref={captureCreateFocus}
             onClick={() => openCreate()}
             disabled={agents.isPending || agents.isError || !canCreate}
             title={disabledHint}
@@ -528,7 +529,7 @@ export function MemoryReviews() {
               seed={seed}
               perms={{ useAgents, readMem, writeMem, readRule, writeRule }}
               onClose={() => (setSeed(null), go({ create: undefined }))}
-              finalFocus={createFocus.finalFocus}
+              finalFocus={createFinalFocus}
             />
           )}
           <DetailInspector

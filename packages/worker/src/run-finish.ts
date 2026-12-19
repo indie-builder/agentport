@@ -1,12 +1,11 @@
 import type { Logger } from '@agentport/core/logger';
-import { type Database, newId, repo, schema } from '@agentport/db';
+import { agentRuns as AR, budgetLimits as BL, type Database, newId, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, eq, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 
 import { clearRunCancel, publishChannelEventSafely, publishRun, publishUserEvent } from './runner-client.js';
 
 export type RunFinishedEvent = Extract<S.ChatEvent, { type: 'run_finished' }>;
-const { agentRuns: AR, budgetLimits: BL } = schema;
 const CHANNEL_NOTICE: Record<Exclude<RunFinishedEvent['status'], 'succeeded'>, string> = {
   failed: '运行失败，打开运行详情查看原因。',
   timeout: '运行超时，未完成回复，打开运行详情查看原因。',

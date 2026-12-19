@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises';
 
 import * as core from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
-import { type Database, repo, schema } from '@agentport/db';
+import { type Database, knowledgeDocuments as tDocs, knowledgeJobs as tJobs, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, eq, isNull, ne } from 'drizzle-orm';
 
@@ -19,7 +19,6 @@ import {
 import { describeKnowledgeImage, triggerPostIngestSdkJobs } from './sdk-jobs.js';
 
 const kr = repo.knowledge;
-const { knowledgeDocuments: tDocs, knowledgeJobs: tJobs } = schema;
 
 export type DocRow = typeof tDocs.$inferSelect;
 export type JobRow = typeof tJobs.$inferSelect;

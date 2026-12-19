@@ -495,13 +495,13 @@ export function GovernancePage() {
   const groupBy = search.groupBy ?? 'user';
   const [creatingBudget, setCreatingBudget] = useState(false);
   const [creatingDepartment, setCreatingDepartment] = useState(false);
-  const createFocus = useTriggerFocus();
+  const { capture: captureCreateFocus, finalFocus: createFinalFocus } = useTriggerFocus();
   const go = (patch: Partial<typeof search>) =>
     navigate({ to: '/governance', search: { ...search, ...patch }, replace: true });
   const actions =
     canManage && (tab === 'budgets' || tab === 'departments') ? (
       <Button
-        ref={createFocus.capture}
+        ref={captureCreateFocus}
         onClick={() => (tab === 'budgets' ? setCreatingBudget(true) : setCreatingDepartment(true))}
       >
         <Plus data-icon="inline-start" aria-hidden="true" /> {tab === 'budgets' ? '新建预算' : '新建部门'}
@@ -556,7 +556,7 @@ export function GovernancePage() {
                 canManage={canManage}
                 creating={creatingBudget}
                 onCreatingChange={setCreatingBudget}
-                createFinalFocus={createFocus.finalFocus}
+                createFinalFocus={createFinalFocus}
               />
             )}
             {tab === 'departments' && (
@@ -564,7 +564,7 @@ export function GovernancePage() {
                 canManage={canManage}
                 creating={creatingDepartment}
                 onCreatingChange={setCreatingDepartment}
-                createFinalFocus={createFocus.finalFocus}
+                createFinalFocus={createFinalFocus}
               />
             )}
             {tab === 'grants' && <GrantsSection canManage={canManage} />}

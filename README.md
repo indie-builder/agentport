@@ -26,7 +26,7 @@ bun run up            # 生成 .env、起 PG/Redis、构建沙盒镜像、迁移
 | `bun run up` / `bun run down` | Compose 一键部署（`--rebuild` 重建沙盒镜像）/ 停止（`--clean` 删卷） |
 | `bun run dev` / `build` / `typecheck` | 全包开发 / 全量构建 / 全仓类型检查 |
 | `bun run ci:changed` / `ci:fast` / `ci` | 日常增量验收 / 防腐快检 / 全量本地 CI |
-| `bun run lint` / `lint:fix` / `fmt` | `bun fmt` 格式化与 `oxlint` 全仓静态检查 |
+| `bun run lint` / `lint:fix` / `fmt` | `bun fmt` 格式化与 `bun lint` 全仓静态检查 |
 | `bun run e2e:suite` / `test:e2e` | 隔离栈 E2E 套件（另含 `e2e:channel:execution` / `ui`） |
 | `bun run db:generate` / `db:migrate` / `db:seed` | 生成 Drizzle 迁移 / 应用迁移 / 幂等演示种子（仅开发库） |
 | `bun run backup` / `restore` / `smoke` | 一致性全量备份（留最近 7 份）/ 恢复 / 部署自检 |

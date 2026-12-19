@@ -1,5 +1,15 @@
 import { resolveOpenUiResponseDetailed } from '@agentport/core';
-import { type Database, newId, repo, schema } from '@agentport/db';
+import {
+  agentRuns as AR,
+  agents as AG,
+  channelMessages as CM,
+  channels as CH,
+  conversations as CV,
+  type Database,
+  messages as MSG,
+  newId,
+  repo,
+} from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 
@@ -27,7 +37,6 @@ type SavedMsg = {
   uiFormat: 'markdown' | 'openui';
   uiProgram: string | null;
 };
-const { agents: AG, conversations: CV, channels: CH, channelMessages: CM, agentRuns: AR, messages: MSG } = schema;
 
 const parseToolInput = (raw?: string): unknown => {
   if (raw === undefined) return {};

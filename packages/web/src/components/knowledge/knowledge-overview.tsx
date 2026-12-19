@@ -127,7 +127,7 @@ export function KnowledgeOverview({
   const profiles = useKnowledgeModelProfileSelections();
   const [duplicating, setDuplicating] = useState(false);
   const dupIdRef = useRef<string | null>(null);
-  const copyFocus = useTriggerFocus();
+  const { capture: captureCopyFocus, finalFocus: copyFinalFocus } = useTriggerFocus();
 
   const pName = (id: string | null) =>
     !id
@@ -168,7 +168,7 @@ export function KnowledgeOverview({
                 </Button>
               )}
               {canCreate && (
-                <Button ref={copyFocus.capture} variant="outline" size="sm" onClick={() => setDuplicating(true)}>
+                <Button ref={captureCopyFocus} variant="outline" size="sm" onClick={() => setDuplicating(true)}>
                   <Copy data-icon="inline-start" aria-hidden="true" /> 复制知识库
                 </Button>
               )}
@@ -290,7 +290,7 @@ export function KnowledgeOverview({
       {duplicating && (
         <DuplicateBaseDialog
           base={base}
-          finalFocus={copyFocus.finalFocus}
+          finalFocus={copyFinalFocus}
           onClose={() => {
             setDuplicating(false);
             const id = dupIdRef.current;

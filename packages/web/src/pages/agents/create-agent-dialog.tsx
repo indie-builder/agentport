@@ -34,7 +34,10 @@ export type ActionMenuItem = {
   onSelect?: (() => void | Promise<void>) | undefined;
 };
 
-export function ActionMenu(p: {
+export function ActionMenu({
+  triggerRef,
+  ...p
+}: {
   items: readonly (ActionMenuItem | null | false | undefined)[];
   ariaLabel?: string;
   title?: string;
@@ -50,7 +53,7 @@ export function ActionMenu(p: {
       <Dm.DropdownMenuTrigger
         render={
           <Button
-            ref={p.triggerRef}
+            ref={triggerRef}
             variant="ghost"
             size="icon"
             aria-label={p.ariaLabel ?? '更多操作'}
@@ -124,7 +127,10 @@ export function CompactSelect(p: {
   );
 }
 
-export const ModelAutocomplete = (p: {
+export const ModelAutocomplete = ({
+  inputRef,
+  ...p
+}: {
   id: string;
   value: string;
   onChange: (next: string) => void;
@@ -144,7 +150,7 @@ export const ModelAutocomplete = (p: {
     }
   >
     <Ac.AutocompleteInput
-      ref={p.inputRef}
+      ref={inputRef}
       id={p.id}
       onBlur={p.onBlur}
       aria-invalid={p.invalid}

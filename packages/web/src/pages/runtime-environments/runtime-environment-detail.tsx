@@ -146,7 +146,7 @@ export function RuntimeEnvironmentDetailPage() {
   const [leaving, setLeaving] = useState(false);
   const [view, setView] = useState<InspectorView>('log');
   const logFocus = useTriggerFocus();
-  const delFocus = useTriggerFocus();
+  const { capture: captureDelFocus, finalFocus: delFinalFocus } = useTriggerFocus();
   const baseId = useRef<string | null>(null);
   const readDirty = useEffectEvent(() => form.formState.isDirty);
 
@@ -336,7 +336,7 @@ export function RuntimeEnvironmentDetailPage() {
                     <DD.DropdownMenu>
                       <DD.DropdownMenuTrigger
                         render={
-                          <Button ref={delFocus.capture} variant="ghost" size="icon" aria-label="运行环境操作">
+                          <Button ref={captureDelFocus} variant="ghost" size="icon" aria-label="运行环境操作">
                             <I.EllipsisVertical />
                           </Button>
                         }
@@ -539,7 +539,7 @@ export function RuntimeEnvironmentDetailPage() {
           toastSuccess('已删除运行环境');
           void navigate({ href: backTo, ignoreBlocker: true });
         }}
-        finalFocus={delFocus.finalFocus}
+        finalFocus={delFinalFocus}
       />
       <ConfirmDialog
         open={blocker.status === 'blocked'}
