@@ -79,7 +79,7 @@ function makeContext(db: Database, overrides: Partial<RequestContext> = {}): Req
 function makeSelectChain(rows: unknown[]) {
   const chain = Object.assign(Promise.resolve(rows), {
     from: () => chain,
-    where: () => chain,
+    where: (_cond?: unknown) => chain,
     orderBy: () => chain,
     limit: () => chain,
     innerJoin: () => chain,
@@ -206,7 +206,7 @@ describe('document custom KV metadata & filtering', () => {
       updatedAt: now,
     };
 
-    let savedMeta: Record<string, string> | null = null;
+    const savedMeta: { value: Record<string, string> | null } = { value: null };
     const auditActions: string[] = [];
 
     const makeTx = () => ({
@@ -215,11 +215,11 @@ describe('document custom KV metadata & filtering', () => {
       update: () => ({
         set: (vals: Record<string, unknown>) => {
           if (vals.customMetadata && typeof vals.customMetadata === 'object') {
-            savedMeta = vals.customMetadata as Record<string, string>;
+            savedMeta.value = vals.customMetadata as Record<string, string>;
           }
           return {
             where: () => ({
-              returning: async () => [{ ...doc, customMetadata: savedMeta ?? {} }],
+              returning: async () => [{ ...doc, customMetadata: savedMeta.value ?? {} }],
             }),
           };
         },
@@ -254,7 +254,7 @@ describe('document custom KV metadata & filtering', () => {
       { context: makeContext(db) },
     );
 
-    expect(savedMeta).toEqual({ department: 'security', region: 'cn-east' });
+    expect(savedMeta.value).toEqual({ department: 'security', region: 'cn-east' });
     expect(auditActions).toContain('knowledge.document.metadata_updated');
     expect(updated.customMetadata).toEqual({ department: 'security', region: 'cn-east' });
   });
