@@ -64,11 +64,11 @@ const formSchema = z.object({
   appId: z.string().trim().max(200),
   corpId: z.string().trim().max(200),
   wecomAgentId: z.string().trim().max(200),
+  botUserId: z.string().trim().max(200),
+  // Secret fields (write-only)
+  appSecret: z.string().trim().max(1024),
   encryptKey: z.string().trim().max(256),
   verificationToken: z.string().trim().max(256),
-  botUserId: z.string().trim().max(200),
-  // Secret fields
-  appSecret: z.string().trim().max(1024),
   corpSecret: z.string().trim().max(1024),
   token: z.string().trim().max(1024),
   encodingAesKey: z.string().trim().max(1024),
@@ -80,7 +80,17 @@ type FormValues = z.infer<typeof formSchema>;
 
 function SecretField(p: {
   control: Control<FormValues>;
-  name: keyof Pick<FormValues, 'appSecret' | 'corpSecret' | 'token' | 'encodingAesKey' | 'signingSecret' | 'botToken'>;
+  name: keyof Pick<
+    FormValues,
+    | 'appSecret'
+    | 'encryptKey'
+    | 'verificationToken'
+    | 'corpSecret'
+    | 'token'
+    | 'encodingAesKey'
+    | 'signingSecret'
+    | 'botToken'
+  >;
   label: string;
   placeholder: string;
   description?: string;
@@ -134,9 +144,9 @@ function buildPayload(v: FormValues): { config: ImChannelConfig; secrets?: ImCha
 
   if (v.platform === 'feishu') {
     putCfg('appId', v.appId);
-    putCfg('encryptKey', v.encryptKey);
-    putCfg('verificationToken', v.verificationToken);
     putSec('appSecret', v.appSecret);
+    putSec('encryptKey', v.encryptKey);
+    putSec('verificationToken', v.verificationToken);
   } else if (v.platform === 'wecom') {
     putCfg('corpId', v.corpId);
     putCfg('agentId', v.wecomAgentId);
@@ -199,10 +209,10 @@ export function ImChannelDialog(p: {
         appId: editing?.config.appId ?? '',
         corpId: editing?.config.corpId ?? '',
         wecomAgentId: editing?.config.agentId ?? '',
-        encryptKey: editing?.config.encryptKey ?? '',
-        verificationToken: editing?.config.verificationToken ?? '',
         botUserId: editing?.config.botUserId ?? '',
         appSecret: '',
+        encryptKey: '',
+        verificationToken: '',
         corpSecret: '',
         token: '',
         encodingAesKey: '',
@@ -313,18 +323,18 @@ export function ImChannelDialog(p: {
                       placeholder={secretHint}
                       disabled={pending}
                     />
-                    <FormField
+                    <SecretField
                       control={form.control}
                       name="encryptKey"
                       label="Encrypt Key（可选）"
-                      placeholder="开启事件加密时填写"
+                      placeholder={editing?.hasSecrets ? '已配置，留空保持不变' : '开启事件加密时填写'}
                       disabled={pending}
                     />
-                    <FormField
+                    <SecretField
                       control={form.control}
                       name="verificationToken"
                       label="Verification Token（可选）"
-                      placeholder="用于校验回调来源"
+                      placeholder={editing?.hasSecrets ? '已配置，留空保持不变' : '用于校验回调来源'}
                       disabled={pending}
                     />
                   </>
