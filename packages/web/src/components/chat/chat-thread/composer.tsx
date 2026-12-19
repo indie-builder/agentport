@@ -38,6 +38,7 @@ import { Badge } from '../../ui/badge.js';
 import { Button } from '../../ui/button.js';
 import { FileInput, FileInputTrigger } from '../../ui/file-input.js';
 import * as IG from '../../ui/input-group.js';
+import { ContextMentionPopover, ContextRefChips, VoiceDictationButton } from './composer-context.js';
 import { AttachmentList, IconBtn } from './parts.js';
 
 const ACCEPT = 'txt,md,csv,tsv,json,jsonl,png,jpg,jpeg,gif,webp,pdf'
@@ -68,7 +69,11 @@ type ComposerProps = {
   canSend?: boolean;
   sendDenied?: string;
   placeholder?: string;
+  enableContextMentions?: boolean;
+  enableVoiceDictation?: boolean;
 };
+
+const AT_MENTION_RE = /(?:^|\s)@([^\s@]{0,40})$/;
 
 export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerProps) {
   const me = useQuery(meQuery);
@@ -81,6 +86,10 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
       phase: st.phase,
       outputRef: st.outputRef,
       setOutputRef: st.setOutputRef,
+      contextRefs: st.contextRefs,
+      setContextRefs: st.setContextRefs,
+      addContextRef: st.addContextRef,
+      removeContextRef: st.removeContextRef,
       files: st.pendingAttachments,
       setFiles: st.setPendingAttachments,
       queued: st.queuedMessages,
@@ -91,6 +100,8 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
   );
   const [err, setErr] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionTrigger, setMentionTrigger] = useState<{ start: number; end: number; query: string } | null>(null);
   const dragDepth = useRef(0);
   const prewarmerRef = useRef<ReturnType<typeof createChatPrewarmer> | null>(null);
   prewarmerRef.current ??= createChatPrewarmer();
@@ -131,7 +142,12 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
 
   const enqueueCurrent = () => {
     if (!hasContent) return;
-    s.enqueue({ text: input, attachments: [...attachments], outputRef: s.outputRef });
+    s.enqueue({
+      text: input,
+      attachments: [...attachments],
+      outputRef: s.outputRef,
+      ...(s.contextRefs.length ? { contextRefs: [...s.contextRefs] } : {}),
+    });
     if (p.onValueChange) p.onValueChange('', 0);
     else {
       s.setInput('', false);
@@ -139,6 +155,7 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
     }
     if (attachments.length) s.setFiles([]);
     if (s.outputRef) s.setOutputRef(null);
+    if (s.contextRefs.length) s.setContextRefs([]);
     setErr(null);
   };
 
@@ -163,6 +180,44 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
     else s.setInput(item.text);
     if (item.attachments.length) s.setFiles(item.attachments);
     if (item.outputRef) s.setOutputRef(item.outputRef);
+    if (item.contextRefs?.length) s.setContextRefs(item.contextRefs);
+    textareaRef.current?.focus();
+  };
+
+  const updateInputValue = (nextVal: string, caret: number | null) => {
+    if (p.onValueChange) p.onValueChange(nextVal, caret);
+    else s.setInput(nextVal);
+    if (p.enableContextMentions && caret !== null) {
+      const before = nextVal.slice(0, caret);
+      const m = AT_MENTION_RE.exec(before);
+      if (m) {
+        const atIdx = before.lastIndexOf('@');
+        setMentionTrigger({ start: atIdx, end: caret, query: m[1] ?? '' });
+        setMentionOpen(true);
+      } else if (mentionTrigger) {
+        setMentionTrigger(null);
+        setMentionOpen(false);
+      }
+    }
+  };
+
+  const handlePickContextRef = (ref: (typeof s.contextRefs)[number]) => {
+    s.addContextRef(ref);
+    if (mentionTrigger) {
+      const nextText = `${input.slice(0, mentionTrigger.start)}${input.slice(mentionTrigger.end)}`;
+      if (p.onValueChange) p.onValueChange(nextText, mentionTrigger.start);
+      else s.setInput(nextText);
+      setMentionTrigger(null);
+    }
+    setMentionOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  const handleTranscribed = (transcribed: string) => {
+    const sep = input.trim() && !input.endsWith(' ') && !input.endsWith('\n') ? ' ' : '';
+    const next = `${input}${sep}${transcribed}`;
+    if (p.onValueChange) p.onValueChange(next, next.length);
+    else s.setInput(next);
     textareaRef.current?.focus();
   };
 
@@ -287,6 +342,9 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
           onDrop={handleDrop}
         >
           <IG.InputGroup variant="composer">
+            {p.enableContextMentions && (
+              <ContextRefChips refs={s.contextRefs} disabled={locked} onRemove={s.removeContextRef} />
+            )}
             {s.outputRef && (
               <div className="flex min-w-0 items-center gap-2 px-4 pt-3">
                 <Badge variant="outline" className="min-w-0 max-w-full">
@@ -348,12 +406,16 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
               disabled={!enabled || !ready}
               value={input}
               className={p.welcome ? 'min-h-20' : 'min-h-14'}
-              onChange={(e) =>
-                p.onValueChange ? p.onValueChange(e.target.value, e.target.selectionStart) : s.setInput(e.target.value)
-              }
+              onChange={(e) => updateInputValue(e.target.value, e.target.selectionStart)}
               onPaste={handlePaste}
               onKeyDown={(e) => {
                 if (isImeComposing(e)) return;
+                if (mentionOpen && e.key === 'Escape') {
+                  e.preventDefault();
+                  setMentionOpen(false);
+                  setMentionTrigger(null);
+                  return;
+                }
                 if (p.onKeyDown?.(e)) return e.preventDefault();
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
@@ -393,12 +455,30 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
                     )}
                   </>
                 )}
+                {p.enableContextMentions && (
+                  <ContextMentionPopover
+                    open={mentionOpen}
+                    onOpenChange={(next) => {
+                      setMentionOpen(next);
+                      if (!next) setMentionTrigger(null);
+                    }}
+                    externalQuery={mentionTrigger?.query ?? null}
+                    selectedRefs={s.contextRefs}
+                    disabled={!enabled || !ready || locked}
+                    onPick={handlePickContextRef}
+                  />
+                )}
+                {p.enableVoiceDictation && (
+                  <VoiceDictationButton disabled={!enabled || !ready || locked} onTranscribed={handleTranscribed} />
+                )}
                 <span>
                   {dragging
                     ? '松开即可添加资料'
                     : running && allowQueue
                       ? 'Enter 排队 · ⌥↵ 插话 · Shift+Enter 换行'
-                      : 'Enter 发送 · Shift+Enter 换行'}
+                      : p.enableContextMentions
+                        ? 'Enter 发送 · Shift+Enter 换行 · @ 引用上下文'
+                        : 'Enter 发送 · Shift+Enter 换行'}
                 </span>
               </div>
               <div className="ml-auto flex shrink-0 items-center gap-1.5">

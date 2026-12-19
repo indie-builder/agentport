@@ -174,7 +174,8 @@ export const runsSearchSchema = searchObj({
 });
 export const channelsSearchSchema = viewOnly;
 export const integrationsSearchSchema = searchObj({
-  tab: e('tokens', 'webhooks'),
+  tab: e('tokens', 'webhooks', 'embeds', 'playground'),
+  agent: ne,
   q: str,
   tokenStatus: e('all', 'active', 'revoked'),
   webhookStatus: enDis,

@@ -2,6 +2,8 @@ import type { AgentSummary, OutputFile } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import {
+  Copy,
+  Download,
   EllipsisVertical,
   GitBranch,
   LoaderCircle,
@@ -266,6 +268,8 @@ export function ChatTopBar({
   agentCtx: AgentSelectCtx;
   title: string;
   conversationId: string | null;
+  dataDomainRestricted?: boolean;
+  exportingMarkdown?: boolean;
   deleting: boolean;
   showAgentPicker: boolean;
   historyVisible: boolean;
@@ -276,6 +280,8 @@ export function ChatTopBar({
   workspaceToggleRef: RefObject<HTMLButtonElement | null>;
   onRename: (trigger: HTMLElement) => void;
   onFork: () => void;
+  onCopyMarkdown?: () => void;
+  onExportMarkdown?: () => void;
   onDelete: (trigger: HTMLElement) => void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -327,7 +333,7 @@ export function ChatTopBar({
               />
             }
           />
-          <DM.DropdownMenuContent align="start" sideOffset={4} className="w-40">
+          <DM.DropdownMenuContent align="start" sideOffset={4} className="w-44">
             <DM.DropdownMenuGroup>
               {canUpdate && (
                 <DM.DropdownMenuItem
@@ -340,6 +346,24 @@ export function ChatTopBar({
               {canCreate && (
                 <DM.DropdownMenuItem disabled={p.deleting} onSelect={p.onFork}>
                   <GitBranch /> 分支会话
+                </DM.DropdownMenuItem>
+              )}
+              {p.onCopyMarkdown && (
+                <DM.DropdownMenuItem
+                  disabled={p.deleting || Boolean(p.exportingMarkdown) || Boolean(p.dataDomainRestricted)}
+                  title={p.dataDomainRestricted ? '包含受限数据域内容，禁止复制或导出' : undefined}
+                  onSelect={p.onCopyMarkdown}
+                >
+                  <Copy /> 复制 Markdown
+                </DM.DropdownMenuItem>
+              )}
+              {p.onExportMarkdown && (
+                <DM.DropdownMenuItem
+                  disabled={p.deleting || Boolean(p.exportingMarkdown) || Boolean(p.dataDomainRestricted)}
+                  title={p.dataDomainRestricted ? '包含受限数据域内容，禁止复制或导出' : undefined}
+                  onSelect={p.onExportMarkdown}
+                >
+                  <Download /> 导出 Markdown
                 </DM.DropdownMenuItem>
               )}
               {canDelete && (

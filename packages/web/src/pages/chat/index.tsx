@@ -6,15 +6,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { type ChatPaneFeatures } from '../../components/chat/chat-thread/message-pane.js';
+import { type SaveToKnowledgeTarget } from '../../components/chat/chat-thread/save-to-knowledge-dialog.js';
 import { type OutputSelection } from '../../components/chat/conversation-outputs.js';
 import { ErrorState, LoadingState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
 import { defined } from '../../components/ui/part-class.js';
 import { can } from '../../lib/access.js';
 import { type ApprovalRequest } from '../../lib/api.js';
+import { downloadBlob } from '../../lib/browser-files.js';
 import { mergeOlderHistory, titleFromDetail } from '../../lib/chat-state.js';
+import { copyTextToClipboard } from '../../lib/chat-steering.js';
 import { isActivePhase, useChatStore } from '../../lib/chat-store.js';
 import { useFormBlocker } from '../../lib/form.js';
+import { rpc } from '../../lib/orpc.js';
 import * as Q from '../../lib/queries.js';
 import { writeStorage } from '../../lib/storage.js';
 import { toast, toastError, toastSuccess } from '../../lib/toast.js';
@@ -138,6 +142,8 @@ function ChatWorkspace(p: {
   const [renaming, setRenaming] = useState<{ entry: HistoryEntry; trigger: HTMLElement } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string; trigger: HTMLElement } | null>(null);
   const [evalTarget, setEvalTarget] = useState<ChatEvalTarget | null>(null);
+  const [saveKbTarget, setSaveKbTarget] = useState<SaveToKnowledgeTarget | null>(null);
+  const [exportingMarkdown, setExportingMarkdown] = useState(false);
   const [searchTrigger, setSearchTrigger] = useState<HTMLElement | null>(null);
   const desktop = useMediaQuery(MEDIA_LG);
   const wide = useMediaQuery(MEDIA_XL);
@@ -314,6 +320,62 @@ function ChatWorkspace(p: {
   const title = conversationId && detail.data ? titleFromDetail(detail.data) : '未命名会话';
   const canCreateSkillDraft = !dataDomainRestricted && can(me.data, 'skills.create');
   const canCreateEvalCase = !dataDomainRestricted && can(me.data, 'eval.manage');
+  const canSaveToKnowledge = !dataDomainRestricted && can(me.data, 'knowledge.content.manage');
+  const handleSaveToKnowledge = useCallback(
+    (info: { answer: string; messageId: string | null; runId: string | undefined; trigger: HTMLElement | null }) => {
+      const items = useChatStore.getState().items;
+      let question = '';
+      if (info.runId) {
+        const direct = items.find((i) => i.kind === 'user' && i.runId === info.runId);
+        if (direct?.kind === 'user') question = direct.text;
+        else {
+          const idx = items.findIndex((i) => i.kind !== 'user' && i.kind !== 'notice' && i.runId === info.runId);
+          for (let j = (idx < 0 ? items.length : idx) - 1; j >= 0; j -= 1) {
+            const it = items[j];
+            if (it?.kind === 'user') {
+              question = it.text;
+              break;
+            }
+          }
+        }
+      }
+      setSaveKbTarget({
+        title: question ? (question.split('\n')[0]?.slice(0, 80) ?? title) : title,
+        question,
+        answer: info.answer,
+        conversationId,
+        messageId: info.messageId,
+        trigger: info.trigger,
+      });
+    },
+    [conversationId, title],
+  );
+  const exportMarkdown = useCallback(
+    async (mode: 'copy' | 'download') => {
+      if (!conversationId || exportingMarkdown) return;
+      if (dataDomainRestricted) {
+        toastError(new Error('该会话包含受限数据域内容，禁止复制或导出。'));
+        return;
+      }
+      setExportingMarkdown(true);
+      try {
+        const res = await rpc.chat.exportConversation({ params: { conversationId } });
+        if (mode === 'copy') {
+          const ok = await copyTextToClipboard(res.markdown);
+          if (ok) toastSuccess('已复制会话 Markdown');
+          else toastError(new Error('无法访问剪贴板，请使用「导出 Markdown」下载文件。'));
+        } else {
+          downloadBlob(new Blob([res.markdown], { type: 'text/markdown;charset=utf-8' }), res.filename);
+          toastSuccess('已导出会话 Markdown');
+        }
+      } catch (err) {
+        toastError(err);
+      } finally {
+        setExportingMarkdown(false);
+      }
+    },
+    [conversationId, dataDomainRestricted, exportingMarkdown],
+  );
   const handleCreateSkillDraft = useCallback(
     (targetRunId: string) =>
       createSkillDraft(targetRunId, {
@@ -425,6 +487,9 @@ function ChatWorkspace(p: {
       onCreateSkillDraft: canCreateSkillDraft ? handleCreateSkillDraft : undefined,
       creatingSkillDraftRunId,
       onCreateEvalCase: canCreateEvalCase ? handleCreateEvalCase : undefined,
+      onSaveToKnowledge: canSaveToKnowledge ? handleSaveToKnowledge : undefined,
+      conversationTitle: title,
+      canEvaluate: canCreateEvalCase,
       openUi: openUiEnabled,
       onAction: openUiAction,
       openUiSnapshot,
@@ -449,6 +514,9 @@ function ChatWorkspace(p: {
       creatingSkillDraftRunId,
       canCreateEvalCase,
       handleCreateEvalCase,
+      canSaveToKnowledge,
+      handleSaveToKnowledge,
+      title,
       openUiEnabled,
       openUiAction,
       openUiSnapshot,
@@ -511,6 +579,10 @@ function ChatWorkspace(p: {
       prewarmAgentId={historyAgentId}
       title={title}
       conversationId={conversationId}
+      lastRunId={lastRunId}
+      hasItems={hasItems}
+      dataDomainRestricted={dataDomainRestricted}
+      exportingMarkdown={exportingMarkdown}
       deleting={deleteMut.isPending}
       showAgentPicker={desktop ? historyCollapsed : !historyOpen}
       historyVisible={desktop ? !historyCollapsed : historyOpen}
@@ -532,6 +604,8 @@ function ChatWorkspace(p: {
         conversationId && setRenaming({ entry: { id: conversationId, title, updatedAt: '' }, trigger })
       }
       onFork={() => conversationId && branch(conversationId)}
+      onCopyMarkdown={() => void exportMarkdown('copy')}
+      onExportMarkdown={() => void exportMarkdown('download')}
       onDelete={(trigger) => conversationId && setDeleteTarget({ id: conversationId, title, trigger })}
       threadLoading={conversationId !== null && !running && !hasItems && !hydrated}
       detailError={detail.isError ? detail.error : null}
@@ -625,6 +699,8 @@ function ChatWorkspace(p: {
             },
           })
         }
+        saveKbTarget={saveKbTarget}
+        onCloseSaveKb={() => setSaveKbTarget(null)}
         fallbackFocus={() => composerRef.current}
       />
     </div>
