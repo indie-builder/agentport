@@ -19,6 +19,7 @@ export const apiTokens = pgTable(
     ...ownerColsReq(),
     scopes: enumCol('scopes', S.integrationScopeSchema).array().notNull(),
     allowedAgentIds: text('allowed_agent_ids').array(),
+    allowedKnowledgeBaseIds: text('allowed_knowledge_base_ids').array(),
     maxConcurrentRuns: integer('max_concurrent_runs'),
     previousTokenHash: text('previous_token_hash'),
     ...tsCols('previousTokenExpiresAt expiresAt revokedAt lastUsedAt'),
@@ -128,5 +129,29 @@ export const toolApprovalPolicies = pgTable(
       'tool_approval_policies_role_check',
       sql`${t.role} is null or ${t.role} ~ '^(platform:[A-Za-z0-9_]+|agent:(owner|maintainer|user)|channel:(owner|admin|member|viewer)|service:(system|mcp))$'`,
     ),
+  ],
+);
+
+export const embedChannels = pgTable(
+  'embed_channels',
+  {
+    id: idPk(),
+    agentId: fk('agent_id', () => agents.id, 'cascade'),
+    ...txts('name publicToken createdBy'),
+    enabled: boolDef('enabled', true),
+    allowedOrigins: text('allowed_origins').array().notNull().default([]),
+    welcomeMessage: text('welcome_message'),
+    theme: enumDef('theme', S.embedChannelThemeSchema, 'system'),
+    rateLimitPerMinute: intDef('rate_limit_per_minute', 20),
+    rateLimitPerDay: intDef('rate_limit_per_day', 500),
+    ...timestamps(),
+  },
+  (t) => [
+    uidx('embed_channels_public_token_idx', t.publicToken),
+    idx('embed_channels_agent_idx', t.agentId),
+    idx('embed_channels_created_by_idx', t.createdBy),
+    inCheck('embed_channels_theme_check', t.theme, S.embedChannelThemeSchema),
+    check('embed_channels_rate_limit_min_check', sql`${t.rateLimitPerMinute} >= 1`),
+    check('embed_channels_rate_limit_day_check', sql`${t.rateLimitPerDay} >= 1`),
   ],
 );

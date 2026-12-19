@@ -9,15 +9,19 @@ import type { Database, Transaction } from '../src/client.js';
 import { BUSINESS_ID_COLUMNS, findMissingBusinessIds } from '../src/repo/access.js';
 import { retryOnVersionConflict } from '../src/repo/agents-versions.js';
 import { isFkViolation, lockAgentTree } from '../src/repo/crud.js';
+import { listEmbedChannels } from '../src/repo/embed-channels.js';
 import { assertRunBudget, getAgentBudgetStatus, listBudgetStatuses } from '../src/repo/governance.js';
 import { touchApiToken } from '../src/repo/integrations.js';
+import { updateChunkQuestions } from '../src/repo/knowledge-chunks.js';
 import { listDocuments, listFaqDocuments } from '../src/repo/knowledge-docs.js';
+import { listAllJobs } from '../src/repo/knowledge-sync.js';
 import { chainHash, detailValue, verifyAuditChain, writeAuditInTx } from '../src/repo/ops-audit.js';
 import { claimScheduleTrigger, pruneOrphanMessages, pruneRuns } from '../src/repo/ops.js';
 import { deleteRuntimeEnvironment, listHistoricalProviderDestinations } from '../src/repo/platform.js';
 import { providerMonthlyCostUsd } from '../src/repo/provider-usage.js';
 import { isRunBoundToServer } from '../src/repo/runs.js';
 import { getApprovedPolicyApprovalForConversation } from '../src/repo/security.js';
+import { listByUser as listUserEnvVars } from '../src/repo/user-env-vars.js';
 import * as S from '../src/schema.js';
 
 const dialect = new PgDialect();
@@ -202,6 +206,8 @@ describe('access.ts business ID column registry', () => {
       'channel_messages.author_business_id',
       'api_tokens.owner_business_id',
       'webhook_endpoints.owner_business_id',
+      'embed_channels.created_by',
+      'user_env_vars.user_id',
       'notifications.business_id',
     ];
     for (const k of required) expect(keys).toContain(k);
@@ -716,5 +722,90 @@ describe('integrations touchApiToken & ops guards', () => {
     });
     expect(listWhereSql[0]).toContain('"budget_limits"."scope_kind" = $1');
     expect(listWhereSql[0]).toContain('"budget_limits"."scope_id" = $2');
+  });
+
+  test('WeKnora foundation repos: embedChannels, userEnvVars, updateChunkQuestions, and listAllJobs kind filter', async () => {
+    // 1. listEmbedChannels applies agentId and own_data AccessFilter
+    const embSql: string[] = [];
+    const embDb = {
+      select: () => ({
+        from: () => ({
+          leftJoin: () => ({
+            where: (cond: SQL) => {
+              embSql.push(dialect.sqlToQuery(cond).sql);
+              return { orderBy: () => ({ limit: async () => [] }) };
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    expect(
+      await listEmbedChannels(embDb, {
+        agentId: 'agt_1',
+        access: { businessId: 'biz_1', scopes: ['own_data'] },
+        limit: 10,
+      }),
+    ).toEqual({ items: [], nextCursor: null });
+    expect(embSql[0]).toContain('"embed_channels"."agent_id" = $1');
+    expect(embSql[0]).toContain('"embed_channels"."created_by" = $2');
+
+    // 2. listUserEnvVars filters by userId and includes 'all' when scope is 'sandbox'
+    const envSql: Array<{ sql: string; params: unknown[] }> = [];
+    const envDb = {
+      select: () => ({
+        from: () => ({
+          where: (cond: SQL) => {
+            envSql.push(dialect.sqlToQuery(cond));
+            return { orderBy: async () => [] };
+          },
+        }),
+      }),
+    } as unknown as Database;
+    expect(await listUserEnvVars(envDb, 'biz_1', 'sandbox')).toEqual([]);
+    expect(envSql[0]!.sql).toContain('"user_env_vars"."user_id" = $1');
+    expect(envSql[0]!.params).toEqual(['biz_1', 'sandbox', 'all']);
+
+    // 3. updateChunkQuestions updates generatedQuestions on knowledge_chunks
+    const updatedSets: Record<string, unknown>[] = [];
+    const chkDb = {
+      update: (table: unknown) => {
+        expect(table).toBe(S.knowledgeChunks);
+        return {
+          set: (vals: Record<string, unknown>) => {
+            updatedSets.push(vals);
+            return {
+              where: () => ({ returning: async () => [{ id: 'kchk_1', generatedQuestions: ['Q1?'] }] }),
+            };
+          },
+        };
+      },
+    } as unknown as Database;
+    const updatedChunk = await updateChunkQuestions(chkDb, 'kchk_1', ['Q1?']);
+    expect(updatedChunk?.generatedQuestions).toEqual(['Q1?']);
+    expect(updatedSets[0]?.generatedQuestions).toEqual(['Q1?']);
+
+    // 4. listAllJobs filters by kind, status, and baseId
+    const jobSql: Array<{ sql: string; params: unknown[] }> = [];
+    const jobDb = {
+      select: () => ({
+        from: () => ({
+          leftJoin: () => ({
+            leftJoin: () => ({
+              leftJoin: () => ({
+                where: (cond: SQL) => {
+                  jobSql.push(dialect.sqlToQuery(cond));
+                  return { orderBy: () => ({ limit: async () => [] }) };
+                },
+              }),
+            }),
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    expect(
+      await listAllJobs(jobDb, { baseId: 'kb_1', status: 'running', kind: 'question_generate', limit: 20 }),
+    ).toEqual({ items: [], nextCursor: null });
+    expect(jobSql[0]!.sql).toContain('"knowledge_jobs"."type" = $3');
+    expect(jobSql[0]!.params).toEqual(['kb_1', 'running', 'question_generate']);
   });
 });

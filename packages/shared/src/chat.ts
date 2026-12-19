@@ -205,6 +205,11 @@ export const CHAT_AGENT_DISABLED_MESSAGE = '该智能体已停用，无法发起
 export const CONVERSATION_NOT_IN_AGENT_MESSAGE = '会话不存在或不属于该智能体；请从会话列表重新打开';
 export const REGENERATE_MISSING_MESSAGE = '该会话没有可重新生成的回复';
 
+export const chatContextRefKindSchema = E('knowledge_base,knowledge_document,skill');
+export type ChatContextRefKind = Inf<typeof chatContextRefKindSchema>;
+export const chatContextRefSchema = TS('kind:e:knowledge_base|knowledge_document|skill,id:ne:200,label:tneo:200');
+export type ChatContextRef = Inf<typeof chatContextRefSchema>;
+
 export const chatRequestSchema = TS('agentId:so,conversationId:so', {
   message: s
     .refine(
@@ -215,6 +220,7 @@ export const chatRequestSchema = TS('agentId:so,conversationId:so', {
   attachmentIds: Z.chatAttachmentIdsSchema.optional(),
   openuiAction: openUiActionSchema.optional(),
   output: outputRefSchema.optional(),
+  contextRefs: arr(chatContextRefSchema).max(10).optional(),
 }).refine((v) => (v.message !== null && v.message.trim().length > 0) || (v.attachmentIds?.length ?? 0) > 0, {
   message: '消息正文或附件至少提供一项',
   path: ['message'],

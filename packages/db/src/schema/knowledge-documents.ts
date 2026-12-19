@@ -136,6 +136,7 @@ export const knowledgeChunks = pgTable(
     locator: jsonCol<S.KnowledgeLocator>('locator'),
     tokenCount: intDef('token_count'),
     metadata: jsonObj('metadata'),
+    generatedQuestions: jsonArr('generated_questions'),
     ...timestamps(),
   },
   (t) => [

@@ -11,6 +11,7 @@ import {
   type TerminalRunStatus,
 } from './base.js';
 import { messageAttachmentSchema } from './chat.js';
+import { knowledgeTargetKindSchema } from './knowledge.js';
 import * as Z from './z.js';
 
 const { T, TS, E, F, arr, du, i, ne, obj, rec, s, sa, safeNn, tr } = Z;
@@ -103,7 +104,9 @@ const extMsgSchema = s
   .min(1, '请输入消息')
   .refine((v) => Z.utf8Bytes(v) <= Z.ATTACHMENT_LIMITS.messageBytes, '消息不能超过 64KiB');
 const gracePeriodHoursSchema = i.min(0).max(168).default(24);
-export const integrationScopeSchema = E('agents.read,runs.create,runs.read,runs.cancel,mcp.invoke');
+export const integrationScopeSchema = E(
+  'agents.read,runs.create,runs.read,runs.cancel,mcp.invoke,knowledge.read,knowledge.write',
+);
 export type IntegrationScope = Inf<typeof integrationScopeSchema>;
 export const integrationSourceKindSchema = E('api_token,webhook');
 export type IntegrationSourceKind = Inf<typeof integrationSourceKindSchema>;
@@ -112,6 +115,7 @@ export const apiTokenSchema = T(
   {
     scopes: arr(integrationScopeSchema),
     allowedAgentIds: sa.nullable(),
+    allowedKnowledgeBaseIds: sa.nullable().default(null),
     maxConcurrentRuns: i.nullable(),
   },
 );
@@ -123,6 +127,11 @@ export const apiTokenCreateInputSchema = TS('name:tne:100,expiresAt:isoo', {
   allowedAgentIds: arr(ne)
     .max(100, '最多指定 100 个允许访问的专家')
     .refine((v) => new Set(v).size === v.length, '允许访问的专家列表不能重复')
+    .nullable()
+    .optional(),
+  allowedKnowledgeBaseIds: arr(ne)
+    .max(100, '最多指定 100 个允许访问的知识库')
+    .refine((v) => new Set(v).size === v.length, '允许访问的知识库列表不能重复')
     .nullable()
     .optional(),
   maxConcurrentRuns: i.min(1).max(100).nullable().optional(),
@@ -247,3 +256,40 @@ export const liveWebhookEventSchema = T('eventId,endpointId:sn,payload,timestamp
   eventType: webhookEventTypeSchema,
 });
 export type LiveWebhookEvent = Inf<typeof liveWebhookEventSchema>;
+
+export const embedChannelThemeSchema = E('light,dark,system');
+export type EmbedChannelTheme = Inf<typeof embedChannelThemeSchema>;
+export const embedChannelSchema = T(
+  'id,agentId,agentName:sn0,name,publicToken,enabled:b,allowedOrigins:sa,welcomeMessage:sn,theme:e:light|dark|system,rateLimitPerMinute:pi,rateLimitPerDay:pi,createdBy,createdAt,updatedAt',
+);
+export type EmbedChannel = Inf<typeof embedChannelSchema>;
+export const embedChannelCreateInputSchema = TS(
+  'agentId:ne,name:tne:120,enabled:b1,welcomeMessage:sn0:2000,theme:e=system:light|dark|system,rateLimitPerMinute:id:1..600=20,rateLimitPerDay:id:1..100000=500',
+  { allowedOrigins: arr(ne.max(255)).max(50).default([]) },
+);
+export type EmbedChannelCreateInput = Inf<typeof embedChannelCreateInputSchema>;
+export const embedChannelUpdateInputSchema = Z.patchOf(embedChannelCreateInputSchema.omit({ agentId: true })).refine(
+  (v) => Object.keys(v).length > 0,
+  { message: '至少提供一项修改' },
+);
+export type EmbedChannelUpdateInput = Inf<typeof embedChannelUpdateInputSchema>;
+
+export const externalKnowledgeBaseSchema = T('id,slug,name,description,status:e:active|disabled,updatedAt');
+export type ExternalKnowledgeBase = Inf<typeof externalKnowledgeBaseSchema>;
+export const externalKnowledgeDocumentSchema = T(
+  'id,baseId,folderId:sn,title,contentKind:e:document|faq|wiki,status:e:pending|processing|ready|failed|disabled,tags:sa,createdAt,updatedAt',
+);
+export type ExternalKnowledgeDocument = Inf<typeof externalKnowledgeDocumentSchema>;
+export const externalKnowledgeCreateDocumentInputSchema = TS('title:tne:300,content:ne:200000,folderId:nen0', {
+  tags: arr(Z.tne.max(64)).max(50).default([]),
+});
+export type ExternalKnowledgeCreateDocumentInput = Inf<typeof externalKnowledgeCreateDocumentInputSchema>;
+export const externalKnowledgeSearchInputSchema = TS(
+  'query:tne:500,topK:id:1..50=10,rerank:b1,minVectorScore:nd:-1..1=0.3,onlyRecommended:b0,faqPriority:b0,faqDirectAnswerThreshold:nd:-1..1=0.9',
+  { kinds: arr(knowledgeTargetKindSchema).min(1).default(['document', 'faq', 'wiki']) },
+);
+export type ExternalKnowledgeSearchInput = Inf<typeof externalKnowledgeSearchInputSchema>;
+export const externalKnowledgeSearchAllInputSchema = externalKnowledgeSearchInputSchema.extend({
+  baseIds: arr(ne).max(50).optional(),
+});
+export type ExternalKnowledgeSearchAllInput = Inf<typeof externalKnowledgeSearchAllInputSchema>;

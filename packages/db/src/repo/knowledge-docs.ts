@@ -1,5 +1,5 @@
 import { decodeCursor, encodeCursor } from '@agentport/shared';
-import { eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
@@ -21,6 +21,8 @@ export {
   patchChunkEmbeddings,
   readVersionText,
   replaceChunks,
+  updateChunkQuestions,
+  updateImageChunkEvidence,
 } from './knowledge-chunks.js';
 export type { NewChunk } from './knowledge-chunks.js';
 export { publishFaqImport, saveFaqImportDrafts } from './knowledge-faq-import.js';
@@ -229,4 +231,46 @@ export const copyDocumentSnapshot = (db: DbHandle, i: CopyDocInput) =>
     }
     const input = { baseId, sourceDocumentId: i.sourceDocumentId };
     await KB.auditInTx(tx, { ...i.audit, action: 'knowledge.document.copied', target: id, input });
+  });
+
+export const moveDocumentsToBase = (
+  db: Database,
+  i: {
+    sourceBaseId: string;
+    targetBaseId: string;
+    documentIds: string[];
+    targetFolderId?: string | null;
+    audit?: AuditEntry;
+  },
+) =>
+  db.transaction(async (tx) => {
+    const rows = await tx
+      .select({ id: kd.id })
+      .from(kd)
+      .where(and(eq(kd.baseId, i.sourceBaseId), inArray(kd.id, i.documentIds)))
+      .orderBy(asc(kd.id))
+      .for('update');
+    const movedDocumentIds = rows.map((r) => r.id);
+    if (!movedDocumentIds.length) return { movedDocumentIds };
+    const now = new Date();
+    const folderId = i.targetFolderId ?? null;
+    await KB.markWikiStaleByDocumentsTx(tx, movedDocumentIds);
+    await tx.delete(S.knowledgeDocumentTags).where(inArray(S.knowledgeDocumentTags.documentId, movedDocumentIds));
+    await tx
+      .delete(S.knowledgeDocumentSourceRanges)
+      .where(inArray(S.knowledgeDocumentSourceRanges.documentId, movedDocumentIds));
+    await tx
+      .update(kd)
+      .set({ baseId: i.targetBaseId, folderId, sourceConnectionId: null, updatedAt: now })
+      .where(inArray(kd.id, movedDocumentIds));
+    await tx
+      .update(S.knowledgeChunks)
+      .set({ baseId: i.targetBaseId, folderId, updatedAt: now })
+      .where(inArray(S.knowledgeChunks.documentId, movedDocumentIds));
+    await KB.auditInTx(tx, i.audit, i.targetBaseId, {
+      sourceBaseId: i.sourceBaseId,
+      targetBaseId: i.targetBaseId,
+      count: movedDocumentIds.length,
+    });
+    return { movedDocumentIds };
   });

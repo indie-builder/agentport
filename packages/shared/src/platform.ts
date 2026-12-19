@@ -289,3 +289,41 @@ export const QUEUE_REGISTRY = [
   { name: DATA_DOMAIN_ENRICHMENTS_QUEUE, apiMonitored: null },
 ] as const;
 export type MonitoredQueueName = Extract<(typeof QUEUE_REGISTRY)[number], { apiMonitored: true }>['name'];
+
+export const userEnvVarScopeSchema = E('sandbox,mcp_header,all');
+export type UserEnvVarScope = Inf<typeof userEnvVarScopeSchema>;
+export const userEnvVarKeySchema = s.regex(
+  /^[A-Z][A-Z0-9_]{0,127}$/,
+  '环境变量名须以大写字母开头，仅含大写字母、数字与下划线（最长 128 字符）',
+);
+export const userEnvVarSchema = T(
+  'id,key,maskedValue,hasValue:b,description:sn,scope:e:sandbox|mcp_header|all,createdAt,updatedAt',
+);
+export type UserEnvVar = Inf<typeof userEnvVarSchema>;
+export const userEnvVarUpsertInputSchema = TS(
+  'value:ne:16384,description:sn0:500,scope:e=sandbox:sandbox|mcp_header|all',
+  {
+    key: userEnvVarKeySchema,
+  },
+);
+export type UserEnvVarUpsertInput = Inf<typeof userEnvVarUpsertInputSchema>;
+
+export const onboardingStatusSchema = T(
+  'hasModelProvider:b,hasKnowledgeProfile:b,hasKnowledgeBase:b,hasIndexedDocument:b,hasPublishedAgent:b,hasConversation:b',
+);
+export type OnboardingStatus = Inf<typeof onboardingStatusSchema>;
+
+export const modelProviderDebugInputSchema = TS('prompt:tne:16000,model:tneo:200,maxTokens:io:1..8192');
+export type ModelProviderDebugInput = Inf<typeof modelProviderDebugInputSchema>;
+export const modelProviderDebugResultSchema = T('text,model,latencyMs:ni,inputTokens:nio,outputTokens:nio');
+export type ModelProviderDebugResult = Inf<typeof modelProviderDebugResultSchema>;
+export const modelProviderFailoverStateSchema = E('closed,open,half_open');
+export type ModelProviderFailoverState = Inf<typeof modelProviderFailoverStateSchema>;
+export const modelProviderFailoverItemSchema = T(
+  'providerId,name,enabled:b,priority:i,state:e:closed|open|half_open,consecutiveFailures:ni,recentRequests:ni,recentErrors:ni,errorRate:n,lastError:sn,lastErrorAt:sn,lastSuccessAt:sn,cooldownUntil:sn',
+);
+export type ModelProviderFailoverItem = Inf<typeof modelProviderFailoverItemSchema>;
+export const modelProviderFailoverStatusSchema = T('generatedAt,totalFailovers24h:ni', {
+  providers: arr(modelProviderFailoverItemSchema),
+});
+export type ModelProviderFailoverStatus = Inf<typeof modelProviderFailoverStatusSchema>;

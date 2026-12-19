@@ -50,10 +50,24 @@ export const knowledgeImageProcessingSchema = imgProcBase
 export type KnowledgeImageProcessing = Inf<typeof knowledgeImageProcessingSchema>;
 export const knowledgeImageProcessingPatchSchema = patchOf(imgProcBase);
 
+export const knowledgeRetrievalDefaultsSchema = T(
+  'rerank:bo,topK:io:1..50,rrfK:io:1..500,minVectorScore:no:-1..1,onlyRecommended:bo,faqPriority:bo,faqDirectAnswerThreshold:no:-1..1,imageVectorMinScore:no:-1..1',
+  { kinds: arr(E('document,faq,wiki')).min(1).optional() },
+);
+export type KnowledgeRetrievalDefaults = Inf<typeof knowledgeRetrievalDefaultsSchema>;
+
+export const knowledgeBaseProfileSchema = T('gist:s:2000,updatedAt,origin:e:auto|manual', {
+  topics: arr(tne.max(100)).max(20),
+  sampleQuestions: arr(tne.max(300)).max(20),
+});
+export type KnowledgeBaseProfile = Inf<typeof knowledgeBaseProfileSchema>;
+
 export const knowledgeBaseSettingsSchema = T(
-  'wikiAutoUpdate:b,autoSummary:bo,autoTag:bo,chunkTokens:i:200..4000,chunkOverlap:i:0..1000',
+  'wikiAutoUpdate:b,autoSummary:bo,autoTag:bo,autoQuestions:bo,questionCount:io:1..5,summaryModel:tneno:200,visionModel:tneno:200,chunkTokens:i:200..4000,chunkOverlap:i:0..1000',
   {
     imageProcessing: knowledgeImageProcessingSchema.default(imgProcBase.parse({})),
+    retrievalDefaults: knowledgeRetrievalDefaultsSchema.optional(),
+    profile: knowledgeBaseProfileSchema.optional(),
   },
 );
 export type KnowledgeBaseSettings = Inf<typeof knowledgeBaseSettingsSchema>;
@@ -84,7 +98,7 @@ export const knowledgeModelProfileSelectionSchema = T(
 );
 
 export const knowledgeSourceTypeSchema = E(
-  'upload,url,feishu_wiki,feishu_drive,gitlab,github,feed,manual,lark_wiki,lark_drive,notion,confluence,yuque,dingtalk,ima,seafile,nextcloud',
+  'upload,url,feishu_wiki,feishu_drive,gitlab,github,feed,manual,lark_wiki,lark_drive,notion,confluence,yuque,dingtalk,ima,seafile,nextcloud,wecom_drive',
 );
 type KnowledgeSourceType = Inf<typeof knowledgeSourceTypeSchema>;
 export const knowledgeSourceConfigTypeSchema = knowledgeSourceTypeSchema.exclude(['upload', 'url', 'manual']);
@@ -99,6 +113,7 @@ export const knowledgeSourceRangeExternalIdMax = {
   ima: 128,
   seafile: 36,
   nextcloud: 255,
+  wecom_drive: 128,
 } as const satisfies Partial<Record<KnowledgeSourceType, number>>;
 
 export const knowledgeDocumentStatusSchema = E('pending,processing,ready,failed,disabled');
@@ -196,7 +211,7 @@ export type KnowledgeDocumentVersion = Inf<typeof knowledgeDocumentVersionSchema
 export const knowledgeChunkKindSchema = E('text,table,image');
 export const knowledgeChunkIndexRoleSchema = E('leaf,parent');
 export const knowledgeChunkSchema = T(
-  'id,documentId,versionId,ordinal:i,parentOrdinal:in0,heading:sn,content,enabled:b,editedByUser:b,pageFrom:in,pageTo:in,metadata:r0,indexRole:e=leaf:leaf|parent,kind:e:text|table|image',
+  'id,documentId,versionId,ordinal:i,parentOrdinal:in0,heading:sn,content,enabled:b,editedByUser:b,pageFrom:in,pageTo:in,metadata:r0,generatedQuestions:sa0,indexRole:e=leaf:leaf|parent,kind:e:text|table|image',
   { locator: knowledgeLocatorSchema.nullable().default(null) },
 );
 export type KnowledgeChunk = Inf<typeof knowledgeChunkSchema>;
@@ -268,7 +283,9 @@ const searchDiagnosticsSchema = T('fused:i,returned:i,rerank:e:off|applied|unava
 });
 export type KnowledgeSearchDiagnostics = Inf<typeof searchDiagnosticsSchema>;
 
-export const knowledgeJobTypeSchema = E('ingest,reindex,sync,source_probe,wiki_generate,summary,tag_generate,cleanup');
+export const knowledgeJobTypeSchema = E(
+  'ingest,reindex,sync,source_probe,wiki_generate,summary,tag_generate,question_generate,profile_generate,cleanup',
+);
 type KnowledgeJobType = Inf<typeof knowledgeJobTypeSchema>;
 export const KNOWLEDGE_JOB_TIMEOUT_MS: Record<KnowledgeJobType, number> = {
   ingest: 30 * 60_000,
@@ -278,6 +295,8 @@ export const KNOWLEDGE_JOB_TIMEOUT_MS: Record<KnowledgeJobType, number> = {
   wiki_generate: 15 * 60_000,
   summary: 10 * 60_000,
   tag_generate: 5 * 60_000,
+  question_generate: 10 * 60_000,
+  profile_generate: 5 * 60_000,
   cleanup: 30 * 60_000,
 };
 export const knowledgeJobStatusSchema = E('queued,running,succeeded,failed,cancelled');
@@ -287,7 +306,7 @@ export const knowledgeBaseSummarySchema = T('documents:ni,faqs:ni,wikiPages:ni,s
 const probeResultSchema = T('ok:b', { checks: arr(T('rangeId,ok:b,code:so,message:so')) });
 export type KnowledgeSourceProbeResult = Inf<typeof probeResultSchema>;
 export const knowledgeJobSchema = T(
-  'id,step:sn,progress:i,attempts:i,error:sn,documentId:sn,sourceId:sn,documentTitle:sn,sourceName:sn,createdAt,startedAt:sn,endedAt:sn,status:e:queued|running|succeeded|failed|cancelled',
+  'id,baseId:sn0,baseName:sn0,step:sn,progress:i,attempts:i,error:sn,documentId:sn,sourceId:sn,documentTitle:sn,sourceName:sn,createdAt,startedAt:sn,endedAt:sn,status:e:queued|running|succeeded|failed|cancelled',
   { type: knowledgeJobTypeSchema, result: probeResultSchema.nullable().default(null) },
 );
 export type KnowledgeJob = Inf<typeof knowledgeJobSchema>;
@@ -297,7 +316,7 @@ export const knowledgeSyncItemSchema = T(
 );
 
 export const knowledgeSourceRangeKindSchema = E(
-  'wiki_space,wiki_node,drive_folder,gitlab_project,github_repo,feed,notion_page,notion_database,notion_data_source,confluence_space,confluence_page,yuque_repo,dingtalk_workspace,dingtalk_node,ima_kb,seafile_repo,nextcloud_path',
+  'wiki_space,wiki_node,drive_folder,gitlab_project,github_repo,feed,notion_page,notion_database,notion_data_source,confluence_space,confluence_page,yuque_repo,dingtalk_workspace,dingtalk_node,ima_kb,seafile_repo,nextcloud_path,wecom_drive_space,wecom_drive_folder',
 );
 export const knowledgeSourceRangeInputSchema = T('externalId:ne,ref:sn0,paths:sa0,enabled:b1', {
   kind: knowledgeSourceRangeKindSchema,
@@ -335,6 +354,7 @@ export const knowledgeSourceInputSchema = du('type', [
   srcEntry('ima', T('clientId:ne,syncDeletions:b0'), T('apiKey:ne')),
   srcEntry('seafile', T('baseUrl:url,syncDeletions:b0'), T('apiToken:ne')),
   srcEntry('nextcloud', T('baseUrl:url,username:ne,syncDeletions:b0'), T('appPassword:ne')),
+  srcEntry('wecom_drive', T('corpId:ne,baseUrl:urlo,syncDeletions:b0'), T('corpSecret:ne')),
 ]);
 export type KnowledgeSourceInput = Inf<typeof knowledgeSourceInputSchema>;
 
@@ -362,6 +382,8 @@ export const knowledgeJobPayloadSchema = du('type', [
   T('type:l:wiki_generate,baseId,pageId:so,title:so,instruction:so,sourceDocumentIds:sao'),
   T('type:l:summary,baseId,documentId,versionId'),
   T('type:l:tag_generate,baseId,documentId,versionId:so'),
+  T('type:l:question_generate,baseId,documentId,versionId:so'),
+  T('type:l:profile_generate,baseId'),
   T('type:l:cleanup,baseId:so'),
 ]);
 export type KnowledgeJobPayload = Inf<typeof knowledgeJobPayloadSchema>;
@@ -383,6 +405,29 @@ export const knowledgeSearchResultSchema = T('degraded:b0', {
   directAnswer: directAnswerSchema.nullable().default(null),
 });
 export type KnowledgeSearchResult = Inf<typeof knowledgeSearchResultSchema>;
+
+export const multiBaseSearchInputSchema = obj({
+  query: tne.max(500),
+  baseIds: arr(ne).max(50).optional(),
+  topK: i.min(1).max(50).default(10),
+  rerank: b.default(true),
+  minVectorScore: n.min(-1).max(1).default(0.3),
+  kinds: arr(knowledgeTargetKindSchema).min(1).default(['document', 'faq', 'wiki']),
+  onlyRecommended: b.default(false),
+});
+export type MultiBaseSearchInput = Inf<typeof multiBaseSearchInputSchema>;
+
+export const multiBaseSearchHitSchema = T(
+  'baseId,baseName,documentId,documentTitle,chunkId,content,score:n,kind:e:document|faq|wiki',
+  { locator: knowledgeLocatorSchema.nullable().default(null) },
+);
+export type MultiBaseSearchHit = Inf<typeof multiBaseSearchHitSchema>;
+
+export const multiBaseSearchResultSchema = T('degraded:b0', {
+  hits: arr(multiBaseSearchHitSchema),
+  warnings: arr(knowledgeSearchWarningSchema).default([]),
+});
+export type MultiBaseSearchResult = Inf<typeof multiBaseSearchResultSchema>;
 export const knowledgeReadInputSchema = obj({
   target: knowledgeTargetSchema.describe(
     'Target to read; kind is document, faq or wiki and id comes from search/list results.',

@@ -276,3 +276,19 @@ export const dataDomainEnrichmentProposals = pgTable(
     }).onDelete('cascade'),
   ],
 );
+
+export const userEnvVars = pgTable(
+  'user_env_vars',
+  {
+    id: idPk(),
+    ...txts('userId key encryptedValue'),
+    description: text('description'),
+    scope: enumDef('scope', S.userEnvVarScopeSchema, 'sandbox'),
+    ...timestamps(),
+  },
+  (t) => [
+    uidx('user_env_vars_user_key_idx', [t.userId, t.key]),
+    idx('user_env_vars_user_idx', t.userId),
+    inCheck('user_env_vars_scope_check', t.scope, S.userEnvVarScopeSchema),
+  ],
+);

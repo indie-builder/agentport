@@ -328,12 +328,13 @@ export const findActiveIngestJobId = (db: DbHandle, docId: string) => findActive
 export const findActiveReprocessJobId = (db: DbHandle, docId: string) =>
   findActiveDocJob(db, docId, ['ingest', 'reindex']);
 
-const { baseId: _jb, payload: _jp, ...JOB_LIST_COLS } = getTableColumns(kj);
+const { payload: _jp, ...JOB_LIST_COLS } = getTableColumns(kj);
 
 type ListJobsFilter = KB.PageOptions & {
   baseId?: string;
   documentId?: string;
   status?: JobRow['status'];
+  kind?: JobRow['type'];
   ids?: string[];
   access?: ResourceAccessFilter;
 };
@@ -347,13 +348,15 @@ export function listJobs(db: Database, f: ListJobsFilter = {}) {
       C.optEq(kj.baseId, f.baseId),
       C.optEq(kj.documentId, f.documentId),
       C.optEq(kj.status, f.status),
+      C.optEq(kj.type, f.kind),
       f.ids?.length ? inArray(kj.id, f.ids) : undefined,
       scope ? inArray(kj.baseId, db.select({ id: kb.id }).from(kb).where(scope)) : undefined,
     ],
     load: ({ where, limit }) =>
       db
-        .select({ ...JOB_LIST_COLS, documentTitle: kd.title, sourceName: ks.name })
+        .select({ ...JOB_LIST_COLS, baseName: kb.name, documentTitle: kd.title, sourceName: ks.name })
         .from(kj)
+        .leftJoin(kb, eq(kj.baseId, kb.id))
         .leftJoin(kd, eq(kj.documentId, kd.id))
         .leftJoin(ks, eq(kj.sourceId, ks.id))
         .where(where)
@@ -361,6 +364,8 @@ export function listJobs(db: Database, f: ListJobsFilter = {}) {
         .limit(limit),
   });
 }
+
+export const listAllJobs = listJobs;
 
 async function updateActiveSyncRunTx(tx: Transaction, job: JobRow, set: Parameters<typeof syncRuns.update>[2]) {
   const p = job.payload;

@@ -210,6 +210,7 @@ const ovQ = obj({ days: cInt(1, 3650, 7) });
 export const overviewContract = {
   snapshot: ep('GET /overview', 'overview.read', S.overviewSchema, { q: ovQ }),
   timeseries: ep('GET /overview/timeseries', 'overview.read', S.overviewTimeseriesSchema, { q: ovQ }),
+  onboardingStatus: ep('GET /overview/onboarding', 'overview.read', S.onboardingStatusSchema),
 };
 
 export const auditQuerySchema = S.adminPageQuerySchema.extend({
@@ -258,12 +259,26 @@ const [intR, intM] = rwA('/integrations', 'integrations');
 const tokOut = S.apiTokenCreateResultSchema;
 const tokP = typeIdParam('apiToken');
 const whP = typeIdParam('webhookEndpoint');
+const embP = typeIdParam('embedChannel');
 export const integrationsContract = {
   tokens: {
     list: intR('GET /tokens', pageOf(S.apiTokenSchema), { q: pq }),
     create: intM('POST:201 /tokens', tokOut, { b: S.apiTokenCreateInputSchema }),
     rotate: intM('POST /tokens/{id}/rotate', tokOut, { p: tokP, b: S.apiTokenRotateInputSchema, e: C }),
     revoke: intM('DELETE /tokens/{id}', voidOut, { p: tokP }),
+  },
+  embedChannels: {
+    list: intR('GET /embed-channels', pageOf(S.embedChannelSchema), {
+      q: pq.extend({ agentId: S.typeIdSchema('agent').optional() }),
+    }),
+    create: intM('POST:201 /embed-channels', S.embedChannelSchema, { b: S.embedChannelCreateInputSchema, e: C }),
+    update: intM('PATCH /embed-channels/{id}', S.embedChannelSchema, {
+      p: embP,
+      b: S.embedChannelUpdateInputSchema,
+      e: C,
+    }),
+    remove: intM('DELETE /embed-channels/{id}', voidOut, { p: embP }),
+    rotateToken: intM('POST /embed-channels/{id}/rotate-token', S.embedChannelSchema, { p: embP, empty: true }),
   },
   webhooks: {
     list: intR('GET /webhooks', pageOf(S.webhookEndpointSchema), { q: pq }),
@@ -300,6 +315,11 @@ export const modelProvidersContract = {
   }),
   usage: mp[0]('GET /usage', arr(S.modelProviderUsageSchema)),
   test: mp[1]('POST /{id}/test', S.modelProviderTestResultSchema, { p: typeIdParam('modelProvider') }),
+  debug: mp[1]('POST /{id}/debug', S.modelProviderDebugResultSchema, {
+    p: typeIdParam('modelProvider'),
+    b: S.modelProviderDebugInputSchema,
+  }),
+  failoverStatus: mp[0]('GET /failover-status', S.modelProviderFailoverStatusSchema),
 };
 
 const CS_P = 'conversations.share';
@@ -329,6 +349,11 @@ export const personalContract = {
     q: pq.extend({ agentId: B.oId }),
   }),
   outputs: me('GET /outputs', 'conversations.read', S.personalOutputListSchema, { q: S.personalOutputListQuerySchema }),
+  listEnvVars: me('GET /env-vars', 'auth', B.itemsOf(S.userEnvVarSchema), {
+    q: obj({ scope: S.userEnvVarScopeSchema.optional() }),
+  }),
+  upsertEnvVar: me('PUT /env-vars', 'auth', S.userEnvVarSchema, { b: S.userEnvVarUpsertInputSchema }),
+  deleteEnvVar: me('DELETE /env-vars/{id}', 'auth', voidOut, { p: typeIdParam('userEnvVar') }),
 };
 
 export const searchContract = {
