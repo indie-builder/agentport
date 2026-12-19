@@ -1,5 +1,5 @@
 import { constants as fsConstants, type Stats } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, open, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 
 import { type AttachmentMimeType, hasErrorCode, PERSONAL_MEMORY_FILENAME } from '@agentport/shared';
@@ -122,7 +122,7 @@ export async function readBoundedRegularFile(
 ): Promise<Buffer> {
   if (maxBytes === undefined) {
     await assertRegularFile(full, domain, path);
-    return readFile(full);
+    return Buffer.from(await Bun.file(full).bytes());
   }
   const { chunks } = await consumeBounded(full, domain, path, maxBytes, null);
   return chunks.length === 1 ? (chunks[0] ?? Buffer.alloc(0)) : Buffer.concat(chunks);

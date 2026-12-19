@@ -1,5 +1,5 @@
 import { SECRET_MASK } from '@agentport/shared';
-import { isMap, parseDocument } from 'yaml';
+import * as Bun from 'bun';
 
 import { splitFrontmatter, splitHeading, stripBom } from './plugin-display.js';
 import { isRecord } from './record.js';
@@ -25,10 +25,9 @@ const stemOf = (p: string) => (p.split('/').at(-1) ?? p).replace(/\.[^.]+$/, '')
 const arr = (a: unknown, b?: unknown) => (Array.isArray(a) ? a : Array.isArray(b) ? b : []);
 
 function parseYamlValue(content: string): { ok: true; value: unknown; isMap: boolean } | { ok: false } {
-  const doc = parseDocument(content);
-  if (doc.errors.length) return { ok: false };
   try {
-    return { ok: true, value: doc.toJS(), isMap: isMap(doc.contents) };
+    const value = Bun.YAML.parse(content);
+    return { ok: true, value, isMap: isRecord(value) };
   } catch {
     return { ok: false };
   }

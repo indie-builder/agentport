@@ -84,6 +84,7 @@ function checkPackageBoundaries(ctx: ContractContext): void {
   const dbBan = ap('api worker contract web sandbox hono bullmq pg');
   const coreBan = ap('db api worker sandbox contract web drizzle-orm bullmq hono');
   const all = ctx.allSrcFiles;
+  const nativeApiFiles = [...all, ...A.walkDir(join(ctx.root, 'tests'), /\.(ts|tsx)$/)];
   ctx.importRules([
     ['web-server-import', f('web'), webBan, 'web 仅允许 browser-safe core/shared/contract'],
     ['shared-import', f('shared', true), sharedBan, 'shared 仅允许 zod 与相对路径'],
@@ -97,9 +98,15 @@ function checkPackageBoundaries(ctx: ContractContext): void {
     ['api-import', f('api'), ap('worker sandbox web'), 'api 仅允许 contract/core/db/shared'],
     ['core-fs-boundary', f('core', true), ['node:fs', 'fs'], 'fs 仅限 safe-fs/outputs/attachments', fsOpt],
     ['sandbox-sdk-only-in-runner', f('sandbox'), sdkPkg, 'SDK 值导入仅限 runner.ts', sdkOpt],
-    ['bun-native-apis', all, ['node:child_process', 'child_process'], '改用 Bun.spawn', val],
-    ['bun-native-apis', all, ['node:http', 'http', 'node:https', 'https'], '改用 Bun.serve/fetch', val],
-    ['bun-native-apis', all, ['node:crypto', 'crypto'], '禁导入 createHash（改用 Bun.CryptoHasher）', hashOpt],
+    ['bun-native-apis', nativeApiFiles, ['node:child_process', 'child_process'], '改用 Bun.spawn', val],
+    ['bun-native-apis', nativeApiFiles, ['node:http', 'http', 'node:https', 'https'], '改用 Bun.serve/fetch', val],
+    [
+      'bun-native-apis',
+      nativeApiFiles,
+      ['node:crypto', 'crypto'],
+      '禁导入 createHash（改用 Bun.CryptoHasher）',
+      hashOpt,
+    ],
   ]);
   ctx.checkEnv('core-no-process-env', f('core', true), 'packages/core/src/net-guard.ts', 'core 仅限 net-guard.ts');
 

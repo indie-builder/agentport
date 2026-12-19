@@ -1,16 +1,11 @@
-import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
 import * as Sdk from '../packages/sdk/src/index.js';
 import * as B from './support/browser-api.js';
 
-const execFileAsync = promisify(execFile);
-const REPO = fileURLToPath(new URL('../', import.meta.url));
-const CLI = fileURLToPath(new URL('../packages/cli/src/index.ts', import.meta.url));
+const REPO = Bun.fileURLToPath(new URL('../', import.meta.url));
+const CLI = Bun.fileURLToPath(new URL('../packages/cli/src/index.ts', import.meta.url));
 const INT = '/api/integrations';
 const V1_PATHS =
   '/v1/agents /v1/events/stream /v1/runs /v1/runs/{id} /v1/runs/{id}/cancel /v1/runs/{id}/instructions /v1/runs/{id}/events /v1/runs/{id}/outputs/download /webhooks/inbound/{id}';
@@ -228,7 +223,19 @@ test(FULL_NAME, { session: 'admin', timeout: 180_000 }, async ({ app, browser })
     // @agentport/cli real integration
     const cliEnv = { ...process.env, AGENTPORT_CONFIG_PATH: '/tmp/agentport-e2e-cli-nonexistent.json' };
     const cliArgs = [CLI, 'agents', 'list', '--url', baseUrl, '--token', rot.token, '--json'];
-    const { stdout } = await execFileAsync('bun', cliArgs, { cwd: REPO, env: cliEnv, timeout: 30_000 });
+    const proc = Bun.spawn(['bun', ...cliArgs], { cwd: REPO, env: cliEnv, stdout: 'pipe', stderr: 'pipe' });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.kill('SIGKILL');
+    }, 30_000);
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]).finally(() => clearTimeout(timer));
+    if (timedOut) throw new Error(`CLI timed out after 30s\n${stderr}`);
+    if (exitCode !== 0) throw new Error(`CLI failed (${exitCode})\n${stderr}`);
     onlyA((JSON.parse(stdout) as { items: Sdk.ExternalAgent[] }).items.map((a) => a.id));
   } catch (err) {
     errors.push(err);

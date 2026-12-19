@@ -908,35 +908,80 @@ describe('SessionSandboxes write failure recovery & finalizeRun awaiting', () =>
   });
 });
 
-describe('P0 memory hardening (sharp stats, one-shot semaphore, workspace fast-path)', () => {
-  test('assertUsableImage validates real images via stats and rejects corrupted or truncated bytes', async () => {
-    const sharpMod = (await import('sharp')).default;
-    const png = new Uint8Array(
-      await sharpMod({ create: { width: 8, height: 8, channels: 4, background: { r: 10, g: 20, b: 30, alpha: 1 } } })
-        .png()
-        .toBuffer(),
-    );
-    const jpeg = new Uint8Array(
-      await sharpMod({ create: { width: 8, height: 8, channels: 3, background: { r: 40, g: 50, b: 60 } } })
-        .jpeg()
-        .toBuffer(),
-    );
+describe('P0 memory hardening (Bun.Image decode, one-shot semaphore, workspace fast-path)', () => {
+  test('assertUsableImage validates real images via Bun.Image and rejects corrupted, truncated, or oversized bytes', async () => {
+    // Minimal valid 1x1 GIF89a with 2-entry global color table
+    const gif = new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
+    ]);
+    const png = await new Bun.Image(gif).resize(8, 8).png().bytes();
+    const jpeg = await new Bun.Image(gif).resize(8, 8).jpeg().bytes();
+    const webp = await new Bun.Image(gif).resize(8, 8).webp().bytes();
 
     await assertUsableImage({ mimeType: 'image/png', data: png });
     await assertUsableImage({ mimeType: 'image/jpeg', data: jpeg });
+    await assertUsableImage({ mimeType: 'image/webp', data: webp });
+    await assertUsableImage({ mimeType: 'image/gif', data: gif });
 
-    const expectDecodeFail = async (input: { mimeType: string; data: Uint8Array }) => {
-      let caught: unknown;
+    const captureErr = async (input: { mimeType: string; data: Uint8Array }) => {
       try {
         await assertUsableImage(input);
       } catch (err) {
-        caught = err;
+        return err;
       }
+      throw new Error('expected assertUsableImage to throw');
+    };
+    const expectDecodeFail = async (input: { mimeType: string; data: Uint8Array }) => {
+      const caught = await captureErr(input);
       expect(caught).toBeInstanceOf(Error);
       expect((caught as Error).message).toContain('图片无法解码');
     };
+    const expectPixelCapFail = async (input: { mimeType: string; data: Uint8Array }) => {
+      const caught = await captureErr(input);
+      expect(caught).toBeInstanceOf(core.AppError);
+      expect((caught as core.AppError).code).toBe('INVALID_INPUT');
+    };
+
     await expectDecodeFail({ mimeType: 'image/png', data: png.subarray(0, png.length - 12) });
+    await expectDecodeFail({ mimeType: 'image/jpeg', data: jpeg.subarray(0, jpeg.length - 10) });
     await expectDecodeFail({ mimeType: 'image/jpeg', data: new Uint8Array([0xff, 0xd8, 0xff, 0x00, 0x01]) });
+
+    // 6000x6000 = 36M > KNOWLEDGE_IMAGE_MAX_PIXELS (25M)
+    const oversizedGif = gif.slice();
+    oversizedGif[6] = oversizedGif[24] = 0x70;
+    oversizedGif[7] = oversizedGif[25] = 0x17;
+    oversizedGif[8] = oversizedGif[26] = 0x70;
+    oversizedGif[9] = oversizedGif[27] = 0x17;
+    await expectPixelCapFail({ mimeType: 'image/gif', data: oversizedGif });
+
+    // 1000x1000 first frame x 26 frames = 26M > KNOWLEDGE_IMAGE_MAX_PIXELS (25M)
+    const frame = gif.slice(19, 34);
+    const frame1k = frame.slice();
+    frame1k[5] = frame1k[7] = 0xe8;
+    frame1k[6] = frame1k[8] = 0x03;
+    const multiFrameGif = new Uint8Array(19 + frame.length * 26 + 1);
+    multiFrameGif.set(gif.subarray(0, 19), 0);
+    multiFrameGif[6] = multiFrameGif[8] = 0xe8;
+    multiFrameGif[7] = multiFrameGif[9] = 0x03;
+    for (let i = 0; i < 26; i += 1) multiFrameGif.set(i === 0 ? frame1k : frame, 19 + i * frame.length);
+    multiFrameGif[multiFrameGif.length - 1] = 0x3b;
+    await expectPixelCapFail({ mimeType: 'image/gif', data: multiFrameGif });
+
+    // 500x500 LSD + 101 1x1 frames = 25,250,000 > KNOWLEDGE_IMAGE_MAX_PIXELS (25M)
+    const lsdMultiFrameGif = new Uint8Array(19 + frame.length * 101 + 1);
+    lsdMultiFrameGif.set(gif.subarray(0, 19), 0);
+    lsdMultiFrameGif[6] = lsdMultiFrameGif[8] = 0xf4;
+    lsdMultiFrameGif[7] = lsdMultiFrameGif[9] = 0x01;
+    for (let i = 0; i < 101; i += 1) lsdMultiFrameGif.set(frame, 19 + i * frame.length);
+    lsdMultiFrameGif[lsdMultiFrameGif.length - 1] = 0x3b;
+    await expectPixelCapFail({ mimeType: 'image/gif', data: lsdMultiFrameGif });
+
+    // 10000x10000 LSD + 1x1 first frame = 100M > KNOWLEDGE_IMAGE_MAX_PIXELS (25M)
+    const lsdOversizedGif = gif.slice();
+    lsdOversizedGif[6] = lsdOversizedGif[8] = 0x10;
+    lsdOversizedGif[7] = lsdOversizedGif[9] = 0x27;
+    await expectPixelCapFail({ mimeType: 'image/gif', data: lsdOversizedGif });
   });
 
   test('runOneShotSdkQuery enforces concurrency semaphore and releases slot on abort while queued', async () => {

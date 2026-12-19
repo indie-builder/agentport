@@ -1,9 +1,5 @@
-import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, test } from 'e2e';
 
@@ -11,11 +7,9 @@ import * as B from './support/browser-api.js';
 import type { DataDomainStackInfo } from './support/data-domains-stack.js';
 
 const [REPO, STACK] = [
-  fileURLToPath(new URL('..', import.meta.url)),
-  fileURLToPath(new URL('./support/data-domains-stack.ts', import.meta.url)),
+  Bun.fileURLToPath(new URL('..', import.meta.url)),
+  Bun.fileURLToPath(new URL('./support/data-domains-stack.ts', import.meta.url)),
 ];
-type Unzip = { unzipSync: (data: Uint8Array) => Record<string, Uint8Array> };
-const { unzipSync } = createRequire(new URL('../packages/api/package.json', import.meta.url))('fflate') as Unzip;
 const [MASK, DD, fx] = ['••••', '/api/data-domains', B.fixtureFor('data-domains')];
 type DomS = Record<'id' | 'slug' | 'description' | 'datasource', string>;
 type Domain = DomS & { onlineVersionId: string | null; maskedConnection: Record<string, string> };
@@ -24,7 +18,8 @@ type VerDet = Ver & { logTail: string; projectFiles: Record<string, string>; mdl
 type Named = Array<{ name: string }>;
 const names = (xs: Named) => xs.map((x) => x.name);
 let stack: DataDomainStackInfo | undefined;
-let stackProc: ChildProcessWithoutNullStreams | undefined;
+let stackProc: Bun.Subprocess<'pipe', 'pipe', 'pipe'> | undefined;
+let stackOutDone: Promise<void> | undefined;
 let prevEnv: [string | undefined, string | undefined] | undefined;
 let cleanStop = false;
 let adminCookie = '';
@@ -35,32 +30,72 @@ const http = B.httpClient(() => {
 const admin = http.as(() => adminCookie);
 async function startStack() {
   cleanStop = false;
-  const proc = spawn('bun', ['--no-env-file', STACK], { cwd: REPO, stdio: ['pipe', 'pipe', 'pipe'] });
-  let [stderr, stdout, started] = ['', '', false];
-  proc.stderr.setEncoding('utf8').on('data', (c: string) => {
-    if ((stderr += c).length > 32_000) stderr = stderr.slice(-16_000);
+  const proc = Bun.spawn(['bun', '--no-env-file', STACK], {
+    cwd: REPO,
+    stdin: 'pipe',
+    stdout: 'pipe',
+    stderr: 'pipe',
   });
+  let stderr = '';
+  const drainErr = async () => {
+    const reader = proc.stderr.getReader();
+    const dec = new TextDecoder();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if ((stderr += dec.decode(value, { stream: true })).length > 32_000) stderr = stderr.slice(-16_000);
+    }
+    if ((stderr += dec.decode()).length > 32_000) stderr = stderr.slice(-16_000);
+  };
+  void drainErr().catch(() => undefined);
+  let outDone: Promise<void> | undefined;
   const info = await new Promise<DataDomainStackInfo>((resolve, reject) => {
-    const fail = (m: string) => (clearTimeout(t), reject(new Error(`${m}\n${stderr}`)));
-    const t = setTimeout(() => (proc.kill('SIGKILL'), fail('Timed out starting stack')), 150_000);
-    const onExit = (c: number | null, s: NodeJS.Signals | null) => fail(`stack exited (${c}/${s})`);
-    proc.once('exit', onExit);
-    proc.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-      if ((stdout += chunk).includes('"stopped":true')) cleanStop = true;
-      const nl = started ? -1 : stdout.indexOf('\n');
-      if (nl < 0) return;
-      [started] = [true];
+    let [stdout, started, settled] = ['', false, false];
+    const fail = (m: string) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(t);
-      proc.off('exit', onExit);
-      try {
-        const p = JSON.parse(stdout.slice(0, nl).trim()) as DataDomainStackInfo;
-        return p.ready && p.apiUrl ? resolve(p) : fail('Unexpected stack line');
-      } catch (e) {
-        return fail(`Bad stack JSON (${String(e)})`);
+      reject(new Error(`${m}\n${stderr}`));
+    };
+    const t = setTimeout(() => {
+      proc.kill('SIGKILL');
+      fail('Timed out starting stack');
+    }, 150_000);
+    void proc.exited.then((code) => {
+      if (!started) fail(`stack exited (${code}/${proc.signalCode})`);
+    });
+    const drainOut = async () => {
+      const reader = proc.stdout.getReader();
+      const dec = new TextDecoder();
+      const onChunk = (chunk: string) => {
+        if ((stdout += chunk).includes('"stopped":true')) cleanStop = true;
+        const nl = started ? -1 : stdout.indexOf('\n');
+        if (nl < 0 || settled) return;
+        started = true;
+        clearTimeout(t);
+        try {
+          const p = JSON.parse(stdout.slice(0, nl).trim()) as DataDomainStackInfo;
+          if (p.ready && p.apiUrl) {
+            settled = true;
+            resolve(p);
+          } else fail('Unexpected stack line');
+        } catch (e) {
+          fail(`Bad stack JSON (${String(e)})`);
+        }
+      };
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        onChunk(dec.decode(value, { stream: true }));
       }
+      onChunk(dec.decode());
+      if (!started) fail(`stack stdout closed (${proc.exitCode}/${proc.signalCode})`);
+    };
+    outDone = drainOut().catch((e: unknown) => {
+      if (!started) fail(`stack stdout error (${String(e)})`);
     });
   });
-  return { proc, info };
+  return { proc, info, outDone };
 }
 
 async function stopStack() {
@@ -72,29 +107,30 @@ async function stopStack() {
     if (redisUrl === undefined) delete process.env.E2E_REDIS_URL;
     else process.env.E2E_REDIS_URL = redisUrl;
   }
-  const [proc, info] = [stackProc, stack];
-  stackProc = undefined;
+  const [proc, info, outDone] = [stackProc, stack, stackOutDone];
+  [stackProc, stackOutDone] = [undefined, undefined];
   if (proc && proc.exitCode === null && proc.signalCode === null) {
     try {
-      proc.stdin.end('stop\n');
+      await proc.stdin.write('stop\n');
+      await proc.stdin.end();
     } catch {
       proc.kill('SIGTERM');
     }
-    const waitExit = (ms: number) =>
-      Promise.race([new Promise<boolean>((r) => proc.once('exit', () => r(true))), B.sleep(ms).then(() => false)]);
+    const waitExit = (ms: number) => Promise.race([proc.exited.then(() => true), B.sleep(ms).then(() => false)]);
     if (!(await waitExit(8_000))) {
       proc.kill('SIGKILL');
       await waitExit(2_000);
     }
   }
+  if (outDone) await Promise.race([outDone, B.sleep(500)]);
   if (!info || cleanStop) return;
   for (const c of [info.wrenContainerName, info.redisContainerName])
-    spawnSync('docker', ['rm', '-f', c], { stdio: 'ignore' });
+    Bun.spawnSync(['docker', 'rm', '-f', c], { stdout: 'ignore', stderr: 'ignore' });
   rmSync(dirname(info.duckdbDir), { recursive: true, force: true });
   if (!/^backend_test_dd_[a-f0-9]+$/.test(info.databaseName)) return;
   const drop = JSON.stringify(`drop database if exists "${info.databaseName}" with (force)`);
   const js = `import { loadTestEnv } from './scripts/test-env.js'; import { createDb } from '@agentport/db'; loadTestEnv('.'); const d = createDb(process.env.DATABASE_URL!, { max: 1, statementTimeout: '0' }); await d.client.unsafe(${drop}); await d.client.close();`;
-  spawnSync('bun', ['-e', js], { cwd: REPO, stdio: 'ignore', timeout: 10_000 });
+  Bun.spawnSync(['bun', '-e', js], { cwd: REPO, stdout: 'ignore', stderr: 'ignore', timeout: 10_000 });
 }
 
 const waitVer = (id: string, vid: string) => {
@@ -174,7 +210,7 @@ async function setupMcp(id: string, tag: string) {
   const serverId = await ddServerId(id);
   const [slug, name] = [`e2e-dd-${tag}-${B.uid()}`.toLowerCase(), `E2E ${tag} ${B.uid()}`];
   const ag = await B.mkAgent(admin, slug, name, { serverIds: [serverId] });
-  const token = randomBytes(24).toString('hex');
+  const token = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString('hex');
   const runArg = { agentId: ag.id, serverId, businessId: 'bootstrap-admin', token };
   const { runId } = await fx('createActiveRunForMcp', runArg);
   const mcp = B.mcpClient(`${stack!.apiUrl}/mcp/${serverId}`, token, { 'x-agentport-run-id': runId });
@@ -200,7 +236,7 @@ describe(SUITE, { parallel: false, timeout: 180_000 }, () => {
   beforeAll(async () => {
     test.setTimeout(180_000);
     const started = await startStack();
-    [stackProc, stack] = [started.proc, started.info];
+    [stackProc, stack, stackOutDone] = [started.proc, started.info, started.outDone];
     prevEnv = [process.env.E2E_DATABASE_URL, process.env.E2E_REDIS_URL];
     [process.env.E2E_DATABASE_URL, process.env.E2E_REDIS_URL] = [stack.databaseUrl, stack.redisUrl];
     adminCookie = await http.login(stack.adminUser, stack.adminPassword);
@@ -453,7 +489,8 @@ describe(SUITE, { parallel: false, timeout: 180_000 }, () => {
     const expRes = await fetch(`${stack!.apiUrl}/api/agents/${agent.id}/export`, { headers: { cookie } });
     expect(expRes.status).toBe(200);
     const zipBytes = new Uint8Array(await expRes.arrayBuffer());
-    const sidecarBytes = unzipSync(zipBytes)['agentport.json'];
+    const sidecarFile = (await new Bun.Archive(zipBytes, { format: 'zip' }).files()).get('agentport.json');
+    const sidecarBytes = sidecarFile ? await sidecarFile.bytes() : undefined;
     expect(sidecarBytes).toBeTruthy();
     type Sidecar = { servers: Array<{ name: string; kind: string; dataDomainSlug?: string; url?: string }> };
     const sidecar = JSON.parse(new TextDecoder().decode(sidecarBytes)) as Sidecar;

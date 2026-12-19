@@ -1,4 +1,3 @@
-import { stat } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 
 import type { Hono } from 'hono';
@@ -61,11 +60,17 @@ const matchesIfNoneMatch = (header: string | undefined, etag: string) =>
   });
 
 async function loadFileMeta(filePath: string): Promise<FileMeta | null> {
-  const st = await stat(filePath).catch(() => null);
+  const st = await Bun.file(filePath)
+    .stat()
+    .catch(() => null);
   if (!st?.isFile()) return null;
   const [brSt, gzSt] = await Promise.all([
-    stat(`${filePath}.br`).catch(() => null),
-    stat(`${filePath}.gz`).catch(() => null),
+    Bun.file(`${filePath}.br`)
+      .stat()
+      .catch(() => null),
+    Bun.file(`${filePath}.gz`)
+      .stat()
+      .catch(() => null),
   ]);
   const tagBase = `${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}`;
   return {

@@ -16,7 +16,7 @@ const coupledCatalogDeps = new Set(coupledCatalogFamilies.flatMap(([, members]) 
 const dockerNodeRe = /^\s*FROM\s+(?:--\S+\s+)*(?:[^\s/]+\/)*node(?::|@|\s|$)/i;
 const depFields = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
 const bannedExact = new Set(
-  'effect @tanstack/react-table ioredis redis @anthropic-ai/sdk vitest playwright @playwright/test sonner framer-motion oxlint oxlint-tsgolint'.split(
+  'effect @tanstack/react-table ioredis redis @anthropic-ai/sdk vitest playwright @playwright/test sonner framer-motion oxlint oxlint-tsgolint fflate mdast-util-from-markdown sharp'.split(
     ' ',
   ),
 );

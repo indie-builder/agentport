@@ -18,6 +18,7 @@ import {
   packBinaryZipVerified,
   packTextZipVerified,
   readZipUpload,
+  zipEntriesAsync,
 } from '../src/lib/package-zip.js';
 import { ensureBootstrap } from '../src/modules/auth/bootstrap.js';
 import { defaultPasswordCrypto, type PasswordCrypto } from '../src/modules/auth/password.js';
@@ -119,6 +120,24 @@ describe('package-zip async boundaries & security limits', () => {
     const uploaded = await readZipUpload(req, 'fallback');
     expect(uploaded.get('CLAUDE.md')?.content).toBe('# 专家提示词\n你好世界');
     expect(uploaded.get('hooks/check.sh')?.executable).toBe(true);
+  });
+
+  test('preserves __proto__ entries and supports store mode (level 0)', async () => {
+    const protoArchive = await encodePackageEntries([
+      { path: '__proto__', content: 'safe-value', executable: false },
+      { path: 'note.txt', content: 'ok', executable: false },
+    ]);
+    const decoded = await decodeZipEntries(protoArchive);
+    expect(decoded.get('__proto__')?.data.toString('utf8')).toBe('safe-value');
+    expect(decoded.get('note.txt')?.data.toString('utf8')).toBe('ok');
+
+    const compressible = new TextEncoder().encode('repeat '.repeat(200));
+    const storeEntries = Object.create(null) as Record<string, Uint8Array>;
+    storeEntries['big.txt'] = compressible;
+    const stored = await zipEntriesAsync(storeEntries, 0);
+    const deflated = await zipEntriesAsync(storeEntries, 6);
+    expect(stored.byteLength).toBeGreaterThan(deflated.byteLength);
+    expect((await decodeZipEntries(stored)).get('big.txt')?.data.equals(compressible)).toBe(true);
   });
 
   test('enforces path traversal, entry count, entry size, total size, content-type, and corrupt data checks', async () => {

@@ -1,6 +1,5 @@
 import { lstat, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { join, sep } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 
 import * as S from '@agentport/shared';
 import * as Bun from 'bun';
@@ -23,7 +22,9 @@ const parseJson = (text: string, phase: string, msg: string): unknown => {
 };
 
 export function resolveNativeCli(): string {
-  const fromSdk = createRequire(createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk'));
+  const sdkDir = dirname(
+    Bun.resolveSync('@anthropic-ai/claude-agent-sdk', dirname(Bun.fileURLToPath(import.meta.url))),
+  );
   const base = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
   const rep = process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined;
   const musl = process.platform === 'linux' && rep?.header?.glibcVersionRuntime === undefined;
@@ -31,7 +32,7 @@ export function resolveNativeCli(): string {
   const exe = process.platform === 'win32' ? '.exe' : '';
   for (const name of names) {
     try {
-      return fromSdk.resolve(`${name}/claude${exe}`);
+      return Bun.resolveSync(`${name}/claude${exe}`, sdkDir);
     } catch {}
   }
   return fail('启动', `沙盒缺少 ${process.platform}-${process.arch} 的官方 CLI 依赖`);
