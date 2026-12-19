@@ -11,7 +11,7 @@ import {
   serializeSupervisorOutputLines,
   wrapRunnerEventLine,
 } from './framing.js';
-import { isEntry, pumpNdjson } from './ndjson.js';
+import { pumpNdjson } from './ndjson.js';
 import type { RunnerSessionHandle, RunnerSessionOptions } from './runner.js';
 
 type StartInput = Extract<S.SupervisorInput, { type: 'start' }>;
@@ -21,7 +21,7 @@ type StartRunnerFn = (opts: RunnerSessionOptions) => RunnerSessionHandle;
 
 export interface RunSupervisorOptions {
   warmRunnerTtlMs?: number;
-  stdin?: AsyncIterable<Uint8Array | string> | ReadableStream<Uint8Array>;
+  stdin?: ReadableStream<Uint8Array>;
   writeStdout?: (chunk: string) => void;
   writeStderr?: (chunk: string) => void;
   startRunner?: StartRunnerFn;
@@ -433,7 +433,7 @@ export async function runSupervisor(signal?: AbortSignal, opts: RunSupervisorOpt
 
   emit({ type: 'ready' });
   if (stopSignal.aborted) return;
-  const stdin = pumpNdjson(opts.stdin ?? process.stdin, {
+  const stdin = pumpNdjson(opts.stdin ?? Bun.stdin.stream(), {
     maxBytes: MAX_BYTES,
     onLine: (line) => {
       if (!stopSignal.aborted) chain = chain.then(() => handleLine(line));
@@ -456,7 +456,7 @@ export async function runSupervisor(signal?: AbortSignal, opts: RunSupervisorOpt
   if (fatalError !== undefined) throw new Error(fatalError);
 }
 
-if (isEntry(import.meta.url)) {
+if (import.meta.main) {
   const ac = new AbortController();
   for (const s of ['SIGTERM', 'SIGINT'] as const) process.once(s, () => ac.abort());
   try {

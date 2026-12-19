@@ -430,6 +430,7 @@ export function OpenUiNumberInput(p: {
       value={Number.isFinite(num) ? num : null}
       format={{ useGrouping: false, maximumFractionDigits: 12 }}
       disabled={p.disabled}
+      cancelInputCommit={false}
       onValueChange={(next, d) => {
         const raw = numRef.current?.value.trim() ?? '';
         if (d.reason === 'input-commit' && raw && Number.isFinite(Number(raw))) return d.cancel();

@@ -67,10 +67,7 @@ const NumberStepperField = <T extends FieldValues>(p: {
         max={p.max}
         step={1}
         value={typeof field.value === 'number' && Number.isFinite(field.value) ? field.value : null}
-        onValueChange={(next, d) => {
-          if (d?.reason === 'input-commit') return d.cancel();
-          field.onChange(p.nullable ? next : (next ?? Number.NaN));
-        }}
+        onValueChange={(next) => field.onChange(p.nullable ? next : (next ?? Number.NaN))}
         disabled={p.disabled}
       >
         <NI.NumberInputGroup>

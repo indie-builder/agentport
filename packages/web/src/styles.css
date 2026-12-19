@@ -87,8 +87,8 @@
 @media (prefers-reduced-motion: reduce) { .badge-swing { animation: none; } }
 
 :root { --hairline: 1px; }
-@media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) { :root { --hairline: 0.5px; } }
-@media (-webkit-min-device-pixel-ratio: 3), (min-resolution: 3dppx) { :root { --hairline: calc(1px / 3); } }
+@media (min-resolution: 2dppx) { :root { --hairline: 0.5px; } }
+@media (min-resolution: 3dppx) { :root { --hairline: calc(1px / 3); } }
 
 @layer base {
   [data-streamdown] {
@@ -177,7 +177,6 @@
   .cds-overlay-enter[data-starting-style], .cds-overlay-enter[data-ending-style] { opacity: 0; transform: scale(.96); }
   .cds-scroll-fade-y {
     --fade-top: 28px; --fade-bottom: 28px;
-    -webkit-mask-image: linear-gradient(to bottom, transparent, #0000000d calc(var(--fade-top) * .15), #00000026 calc(var(--fade-top) * .3), #0000004d calc(var(--fade-top) * .45), #00000080 calc(var(--fade-top) * .6), #000000b3 calc(var(--fade-top) * .75), #000000d9 calc(var(--fade-top) * .87), #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), #000000d9 calc(100% - var(--fade-bottom) * .87), #000000b3 calc(100% - var(--fade-bottom) * .75), #00000080 calc(100% - var(--fade-bottom) * .6), #0000004d calc(100% - var(--fade-bottom) * .45), #00000026 calc(100% - var(--fade-bottom) * .3), #0000000d calc(100% - var(--fade-bottom) * .15), transparent);
     mask-image: linear-gradient(to bottom, transparent, #0000000d calc(var(--fade-top) * .15), #00000026 calc(var(--fade-top) * .3), #0000004d calc(var(--fade-top) * .45), #00000080 calc(var(--fade-top) * .6), #000000b3 calc(var(--fade-top) * .75), #000000d9 calc(var(--fade-top) * .87), #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), #000000d9 calc(100% - var(--fade-bottom) * .87), #000000b3 calc(100% - var(--fade-bottom) * .75), #00000080 calc(100% - var(--fade-bottom) * .6), #0000004d calc(100% - var(--fade-bottom) * .45), #00000026 calc(100% - var(--fade-bottom) * .3), #0000000d calc(100% - var(--fade-bottom) * .15), transparent);
   }
   @keyframes fade-in { 0% { opacity: 0; } 100% { opacity: 1; } }
@@ -193,4 +192,4 @@
 @utility scroll-fade-x { mask-image: linear-gradient(to right, transparent, black 4px, black calc(100% - 4px), transparent); }
 @utility scrollbar-none { scrollbar-width: none; &::-webkit-scrollbar { display: none; } }
 @utility text-subheading { font-size: max(1em, var(--text-base)); line-height: var(--text-base--line-height); }
-@utility mask-fade-v { -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 3rem), transparent); mask-image: linear-gradient(to bottom, black calc(100% - 3rem), transparent); }
+@utility mask-fade-v { mask-image: linear-gradient(to bottom, black calc(100% - 3rem), transparent); }

@@ -13,7 +13,6 @@ const BASE =
 const VARIANTS = {
   plain: 'cursor-pointer bg-transparent',
   default: `${neutral} shadow-2xs focus-visible:ring-offset-2 focus-visible:ring-offset-background`,
-  solid: `${neutral} shadow-2xs focus-visible:ring-offset-2 focus-visible:ring-offset-background`,
   outline: neutral,
   secondary:
     'bg-secondary text-secondary-foreground hover:bg-hover aria-expanded:bg-secondary aria-expanded:text-secondary-foreground',
@@ -46,8 +45,8 @@ type ButtonVariantProps = {
 
 type ClassArg = Parameters<typeof cn>[number];
 
-const buttonVariants = (props?: ButtonVariantProps & { className?: ClassArg; class?: ClassArg }) =>
-  cn(BASE, VARIANTS[props?.variant ?? 'default'], SIZES[props?.size ?? 'default'], props?.class, props?.className);
+const buttonVariants = (props?: ButtonVariantProps & { className?: ClassArg }) =>
+  cn(BASE, VARIANTS[props?.variant ?? 'default'], SIZES[props?.size ?? 'default'], props?.className);
 
 function Button({
   className,

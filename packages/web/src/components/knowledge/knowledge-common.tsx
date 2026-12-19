@@ -360,7 +360,7 @@ export const NumericStepField = (p: {
       value={p.value}
       step={p.step ?? 1}
       className={p.inputClassName}
-      onValueChange={(next, d) => (d.reason === 'input-commit' ? d.cancel() : p.onChange(next))}
+      onValueChange={(next) => p.onChange(next)}
       {...defined({ min: p.min, max: p.max, disabled: p.disabled })}
     >
       <NumberInputGroup>

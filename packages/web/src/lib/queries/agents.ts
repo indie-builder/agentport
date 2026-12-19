@@ -32,8 +32,7 @@ type AG = ApiClient['agents'];
 type AgentRef = Awaited<ReturnType<AG['reference']>>;
 type AgentWriteResult = Awaited<ReturnType<AG['update']>>;
 type AgentMemberList = Awaited<ReturnType<AG['members']>>;
-export type ScopedBeforeInput<K extends string> =
-  string | ({ [P in K]: string } & { before?: string | null | undefined });
+export type ScopedBeforeInput<K extends string> = { [P in K]: string } & { before?: string | null | undefined };
 
 const a = rpc.agents;
 const m = rpc.memory;
@@ -86,8 +85,8 @@ export function buildScopedDeleteParams(
   key: 'name' | 'slug',
   input: ScopedBeforeInput<'name'> | ScopedBeforeInput<'slug'>,
 ): MemoryDeleteParams | RuleDeleteParams {
-  const value = typeof input === 'string' ? input : 'name' in input ? input.name : input.slug;
-  const body = typeof input !== 'string' && input.before !== undefined ? { body: { before: input.before } } : {};
+  const value = 'name' in input ? input.name : input.slug;
+  const body = input.before !== undefined ? { body: { before: input.before } } : {};
   return key === 'name'
     ? { params: { id }, query: { name: value }, ...body }
     : { params: { id, slug: value }, ...body };
@@ -164,7 +163,7 @@ export const useTransferAgent = F.asIdBodyM('agentId', a.transfer, (c, agent) =>
   F.inv(c, AK.all, AK.access(agent.id));
 });
 export const useAgentFiles = (id: string | null, enabled = true) =>
-  F.useQ(AK.files(id ?? ''), ({ signal }) => a.files({ params: { id: id ?? '' }, query: {} }, F.sig(signal)), {
+  F.useQ(AK.files(id ?? ''), ({ signal }) => a.files({ params: { id: id ?? '' } }, F.sig(signal)), {
     enabled: id !== null && enabled,
     staleTime: 0,
   });
@@ -348,8 +347,7 @@ export const useDeleteAgentMemoryFile = (id: string) => {
   return F.useMut<void, ScopedBeforeInput<'name'>>(
     (v) => a.deleteMemory(buildScopedDeleteParams(id, 'name', v)),
     (c, _, v) => {
-      const name = typeof v === 'string' ? v : v.name;
-      c.removeQueries({ queryKey: AM.file(id, name) });
+      c.removeQueries({ queryKey: AM.file(id, v.name) });
       invMem(c, id);
     },
     staleErr(() => invMem(client, id)),

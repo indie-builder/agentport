@@ -499,7 +499,7 @@ export function SqlPlaygroundCard(p: {
                     max={500}
                     step={10}
                     disabled={running}
-                    onValueChange={(v, d) => (d.reason === 'input-commit' ? d.cancel() : setMaxRows(v ?? 100))}
+                    onValueChange={(v) => setMaxRows(v ?? 100)}
                   >
                     <NI.NumberInputGroup>
                       <NI.NumberInputDecrement />

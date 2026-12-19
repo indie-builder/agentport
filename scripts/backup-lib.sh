@@ -16,13 +16,7 @@ compose() { docker compose -f "$ROOT/docker-compose.yml" "$@"; }
 compose_available() { command -v docker >/dev/null 2>&1 && compose version >/dev/null 2>&1; }
 sha256_file() { command -v sha256sum >/dev/null 2>&1 && sha256sum "$1" | cut -d' ' -f1 || { command -v shasum >/dev/null 2>&1 && shasum -a 256 "$1" | cut -d' ' -f1; } || die "need sha256sum or shasum"; }
 dir_metrics() {
-  if command -v bun >/dev/null 2>&1; then
-    DIR="$1" bun -e 'const fs=require("node:fs"),p=require("node:path"),root=process.env.DIR,files=[];let bytes=0n;const walk=(d,pre)=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const rel=pre?`${pre}/${e.name}`:e.name,full=p.join(d,e.name);if(e.isDirectory())walk(full,rel);else if(e.isFile()){files.push(rel);bytes+=BigInt(fs.lstatSync(full).size);}}};walk(root,"");files.sort((a,b)=>Buffer.compare(Buffer.from(a),Buffer.from(b)));const h=new Bun.CryptoHasher("sha256"),buf=Buffer.allocUnsafe(65536);for(const rel of files){h.update(rel);h.update("\0");const fd=fs.openSync(p.join(root,rel),"r");try{for(let n;(n=fs.readSync(fd,buf,0,buf.length,null))>0;)h.update(buf.subarray(0,n));}finally{fs.closeSync(fd);}h.update("\0");}process.stdout.write(`${files.length}\x1f${bytes}\x1f${h.digest("hex")}`);'
-    return
-  fi
-  local tmp sum; tmp="$(mktemp "${TMPDIR:-/tmp}/ws-sha.XXXXXX")"
-  (cd "$1" && LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' f; do printf '%s\0' "${f#./}"; cat "$f"; printf '\0'; done) >"$tmp"
-  sum="$(sha256_file "$tmp")"; rm -f "$tmp"; printf '%s\x1f%s\x1f%s' "$(workspace_file_count "$1")" "$(find "$1" -type f -exec cat {} + 2>/dev/null | wc -c | tr -d ' ')" "$sum"
+  DIR="$1" bun -e 'const fs=require("node:fs"),p=require("node:path"),root=process.env.DIR,files=[];let bytes=0n;const walk=(d,pre)=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const rel=pre?`${pre}/${e.name}`:e.name,full=p.join(d,e.name);if(e.isDirectory())walk(full,rel);else if(e.isFile()){files.push(rel);bytes+=BigInt(fs.lstatSync(full).size);}}};walk(root,"");files.sort((a,b)=>Buffer.compare(Buffer.from(a),Buffer.from(b)));const h=new Bun.CryptoHasher("sha256"),buf=Buffer.allocUnsafe(65536);for(const rel of files){h.update(rel);h.update("\0");const fd=fs.openSync(p.join(root,rel),"r");try{for(let n;(n=fs.readSync(fd,buf,0,buf.length,null))>0;)h.update(buf.subarray(0,n));}finally{fs.closeSync(fd);}h.update("\0");}process.stdout.write(`${files.length}\x1f${bytes}\x1f${h.digest("hex")}`);'
 }
 env_val_from_file() { local raw sq="'"; raw="$(sed -n "s/^$2=//p" "$1" | tail -n 1)"; case "$raw" in \'*\') raw="${raw#\'}"; raw="${raw%\'}"; raw="${raw//\'\\\'\'/$sq}" ;; *) raw="${raw%\"}"; raw="${raw#\"}"; raw="${raw%\'}"; raw="${raw#\'}" ;; esac; printf '%s' "$raw"; }
 load_db_url() {
@@ -132,7 +126,6 @@ pack_archive() {
 validate_archive() {
   local archive="$1" list types man fields
   [ -f "$archive" ] || { log "backup not found: $archive"; return 1; }
-  case "$archive" in *.sql.gz) log "legacy sql.gz backups are not supported; expected $BACKUP_FORMAT@$BACKUP_VERSION"; return 1 ;; esac
   list="$(mktemp "${TMPDIR:-/tmp}/bak-l.XXXXXX")" types="$(mktemp "${TMPDIR:-/tmp}/bak-t.XXXXXX")" man="$(mktemp "${TMPDIR:-/tmp}/bak-m.XXXXXX")"
   tar -tzf "$archive" >"$list" 2>/dev/null || { rm -f "$list" "$types" "$man"; log "not a readable tar.gz archive: $archive"; return 1; }
   tar -tvzf "$archive" 2>/dev/null | cut -c1 >"$types" || true

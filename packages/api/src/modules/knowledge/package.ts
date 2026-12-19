@@ -83,7 +83,7 @@ export async function exportKnowledgePackage(db: Database, dir: string, baseId: 
     Z.assertLimit(n, max, `${label}数量超过 ${max} 个，请拆分知识库后重试`, 'CONFLICT');
 
   const [entries, files, docPkgs, exportedChunks] = [
-    {} as Record<string, Uint8Array>,
+    Object.create(null) as Record<string, Uint8Array>,
     [] as Manifest['files'],
     [] as unknown[],
     new Set<string>(),

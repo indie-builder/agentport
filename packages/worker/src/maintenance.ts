@@ -267,7 +267,7 @@ export async function startMaintenanceWorker(i: {
   return worker;
 }
 
-if (process.argv[1] && import.meta.url === Bun.pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const c = loadConfig();
   const { db, client } = createDb(c.DATABASE_URL, { max: c.DB_POOL_MAX });
   try {

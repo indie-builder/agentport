@@ -30,6 +30,7 @@ import {
 } from '../../../lib/chat-steering.js';
 import { isActivePhase, type QueuedMessage, useChatStore } from '../../../lib/chat-store.js';
 import { cn } from '../../../lib/cn.js';
+import { isImeComposing } from '../../../lib/ime.js';
 import { meQuery } from '../../../lib/queries.js';
 import { toast } from '../../../lib/toast.js';
 import type { useChatStream } from '../../../lib/use-chat-stream.js';
@@ -350,7 +351,7 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
               }
               onPaste={handlePaste}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                if (isImeComposing(e)) return;
                 if (p.onKeyDown?.(e)) return e.preventDefault();
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
@@ -420,7 +421,7 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
                 {running && allowQueue && hasContent && (
                   <IG.InputGroupButton
                     type="submit"
-                    variant="solid"
+                    variant="default"
                     size="icon-sm"
                     disabled={!enabled || !ready || !canSend}
                     aria-label="加入待发队列"
@@ -447,7 +448,7 @@ export const Composer = memo(function Composer({ textareaRef, ...p }: ComposerPr
                   : !(running && allowQueue && hasContent) && (
                       <IG.InputGroupButton
                         type="submit"
-                        variant="solid"
+                        variant="default"
                         size="icon-sm"
                         disabled={!enabled || locked || !hasContent || !ready || !canSend}
                         aria-label={running && allowQueue ? '加入待发队列' : '发送消息'}

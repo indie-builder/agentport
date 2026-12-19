@@ -524,6 +524,45 @@ describe('runner-runtimes createStreamBlockIds', () => {
       blockIndex: 0,
     } as S.ChatEvent) as S.ChatEvent & { streamBlockId?: string };
     expect(parentStop.streamBlockId).toBe(parentStart.streamBlockId);
+
+    const parentFinal = assignId({
+      type: 'assistant_text',
+      blockIndex: 0,
+      text: 'still parent',
+    }) as Extract<S.ChatEvent, { type: 'assistant_text' }>;
+    expect(parentFinal.streamBlockId).toBe(parentStart.streamBlockId);
+
+    const subFinal = assignId({
+      type: 'assistant_text',
+      blockIndex: 0,
+      text: 'sub done',
+      parentToolUseId: 'tu_sub_1',
+    }) as Extract<S.ChatEvent, { type: 'assistant_text' }>;
+    expect(subFinal.streamBlockId).toBe(subStart.streamBlockId);
+  });
+
+  test('reuses streamBlockId across start -> delta -> stop -> assistant_text with non-zero blockIndex', () => {
+    const assignId = createStreamBlockIds();
+    const start = assignId({ type: 'assistant_block_start', blockIndex: 1, kind: 'text' }) as Extract<
+      S.ChatEvent,
+      { type: 'assistant_block_start' }
+    >;
+    const delta = assignId({ type: 'text_delta', blockIndex: 1, text: 'hello' }) as Extract<
+      S.ChatEvent,
+      { type: 'text_delta' }
+    >;
+    const stop = assignId({ type: 'assistant_block_stop', blockIndex: 1 }) as S.ChatEvent & {
+      streamBlockId?: string;
+    };
+    const final = assignId({ type: 'assistant_text', blockIndex: 1, text: 'hello' }) as Extract<
+      S.ChatEvent,
+      { type: 'assistant_text' }
+    >;
+
+    expect(start.streamBlockId).toBeDefined();
+    expect(delta.streamBlockId).toBe(start.streamBlockId);
+    expect(stop.streamBlockId).toBe(start.streamBlockId);
+    expect(final.streamBlockId).toBe(start.streamBlockId);
   });
 });
 
@@ -543,6 +582,9 @@ describe('runner-client wake/cancel cleanup & start race', () => {
         unsubCalls.push({ ch, listener });
       },
       async exists() {
+        return 0;
+      },
+      async publish() {
         return 0;
       },
       async send() {
@@ -590,6 +632,9 @@ describe('runner-client wake/cancel cleanup & start race', () => {
       },
       async unsubscribe() {},
       async exists() {
+        return 0;
+      },
+      async publish() {
         return 0;
       },
       async send() {
@@ -823,6 +868,9 @@ describe('SessionSandboxes write failure recovery & finalizeRun awaiting', () =>
     const fakeRedis = {
       onclose: null,
       onconnect: null,
+      async publish() {
+        return 0;
+      },
       async send() {
         return '1-0';
       },

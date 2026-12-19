@@ -110,7 +110,7 @@ export function SettingsNumDialog<TData, TValues extends FieldValues, TOutput ex
                   <NI.NumberInput
                     name={f.name}
                     value={Number.isFinite(f.value) ? (f.value as number) : null}
-                    onValueChange={(n, d) => (d?.reason === 'input-commit' ? d.cancel() : f.onChange(n ?? Number.NaN))}
+                    onValueChange={(n) => f.onChange(n ?? Number.NaN)}
                     step={step}
                     disabled={off}
                     {...defined({ className: p.inputCls })}

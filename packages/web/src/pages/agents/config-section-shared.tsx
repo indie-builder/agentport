@@ -155,11 +155,7 @@ export const NumberRow = ({
             step={step}
             disabled={disabled}
             className="w-40"
-            onValueChange={(next, d) =>
-              d?.reason === 'input-commit'
-                ? d.cancel()
-                : field.onChange(nullable ? next : next === null ? Number.NaN : next / scale)
-            }
+            onValueChange={(next) => field.onChange(nullable ? next : next === null ? Number.NaN : next / scale)}
           >
             <Num.NumberInputGroup>
               <Num.NumberInputDecrement />

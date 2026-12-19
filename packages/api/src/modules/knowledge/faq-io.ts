@@ -4,7 +4,7 @@ import { fail, isAppError, sha256Hex } from '@agentport/core';
 import type * as S from '@agentport/shared';
 import { FAQ_ANSWER_REQUIRED_MESSAGE } from '@agentport/shared';
 import { parse as parseCsv } from 'csv-parse/sync';
-import type * as OpenCC from 'opencc-js';
+import type * as OpenCC from 'opencc-js/t2cn';
 import type { z } from 'zod';
 
 import * as Z from '../../lib/package-zip.js';
@@ -40,7 +40,7 @@ const HAN_SP = /(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu;
 const requireFromHere = createRequire(import.meta.url);
 let toSimpFn: ((text: string) => string) | undefined;
 const toSimp = (text: string) => {
-  const fn = (toSimpFn ??= (requireFromHere('opencc-js') as typeof OpenCC).Converter({ from: 't', to: 'cn' }));
+  const fn = (toSimpFn ??= (requireFromHere('opencc-js/t2cn') as typeof OpenCC).Converter({ from: 't', to: 'cn' }));
   return fn(text);
 };
 const bad: typeof Z.invalid = Z.invalid;

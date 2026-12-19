@@ -35,10 +35,7 @@ const KX = 'execute';
 const KP = 'publish';
 const KS = 'sources.manage';
 
-const boolStr = (def: 'true' | 'false') =>
-  enm('true false')
-    .default(def)
-    .transform((v) => v === 'true');
+const boolStr = (def: boolean) => z.stringbool().default(def);
 const arrStr = <T extends z.ZodType>(item: T, def: unknown[] = []) =>
   z.preprocess((v) => (v === undefined ? def : Array.isArray(v) ? v : [v]), def.length ? arr(item).min(1) : arr(item));
 const trimTitle = trim(300);
@@ -183,11 +180,11 @@ const searchQ = S.knowledgeSearchQuerySchema.extend({
   folders: arrStr(str),
   tags: arrStr(str),
   limit: B.cInt(1, 50, 10),
-  rerank: boolStr('true'),
-  diagnostics: boolStr('false'),
+  rerank: boolStr(true),
+  diagnostics: boolStr(false),
   minVectorScore: z.coerce.number().min(-1).max(1).default(0.3),
-  onlyRecommended: boolStr('false'),
-  faqPriority: boolStr('false'),
+  onlyRecommended: boolStr(false),
+  faqPriority: boolStr(false),
   faqDirectAnswerThreshold: z.coerce.number().min(-1).max(1).default(0.9),
 });
 const batchB = obj({
@@ -202,9 +199,7 @@ const faqQ = pq.extend({
   q: str.trim().max(200).optional(),
   status: S.knowledgeDocumentStatusSchema.optional(),
   folderId: B.oStr,
-  isRecommended: enm('true false')
-    .transform((v) => v === 'true')
-    .optional(),
+  isRecommended: z.stringbool().optional(),
 });
 const faqCreateB = obj({
   title: trimTitle.optional(),

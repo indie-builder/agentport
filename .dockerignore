@@ -20,8 +20,6 @@ backups
 .e2e
 data
 coverage
-test-results
-playwright-report
 
 **/node_modules
 **/dist

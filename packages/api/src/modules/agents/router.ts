@@ -377,7 +377,7 @@ export const agentsRouter = os.router({
     if (!(await repo.softDeleteAgent(c.db, cur.id))) return notFound('agent');
     await U.auditAgent(c, 'deleted', cur.id);
   }),
-  files: os.files.handler(async ({ context: c, input: { params, query } }) => {
+  files: os.files.handler(async ({ context: c, input: { params } }) => {
     const cur = await authorizedAgent(c, params.id, 'agents.files.read');
     if (cur.hooksEnabled || (await repo.listHookFiles(c.db, cur.id)).length > 0)
       await authorizeObject(
@@ -398,9 +398,7 @@ export const agentsRouter = os.router({
       pluginIds: pBinds.map(({ plugin }) => plugin.id),
       runtimeEnvironmentId: cur.runtimeEnvironmentId ?? undefined,
     });
-    const files = requireFound(await renderAgentWorkspace(c, cur.id), 'agent');
-    if (query.reveal === '1') c.responseHeaders.set('Cache-Control', 'no-store');
-    return files;
+    return requireFound(await renderAgentWorkspace(c, cur.id), 'agent');
   }),
   versions: os.versions.handler(async ({ context: c, input: { params } }) =>
     repo.listAgentVersions(c.db, (await authorizedAgent(c, params.id, 'agents.versions.read')).id),

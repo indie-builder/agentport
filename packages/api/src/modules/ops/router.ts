@@ -34,7 +34,7 @@ const toSch = (r: SchLike, nextDueAt: Date | null = null) => ({
   description: S.describeScheduleCron(r.cron),
   nextDueAt,
 });
-const schQ = (c: Ctx) => getScheduleQueue(c.config.REDIS_URL, c.config.NODE_ENV);
+const schQ = (c: Ctx) => getScheduleQueue(c.config.REDIS_URL);
 const nextOf = async (q: Pick<Queue<S.ScheduleTriggerJob>, 'getJobScheduler'>, id: string) => {
   const e = await q.getJobScheduler(id);
   return e?.next === undefined ? null : new Date(e.next);

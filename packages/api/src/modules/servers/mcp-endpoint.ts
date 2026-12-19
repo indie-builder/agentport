@@ -185,8 +185,7 @@ function handlerFor(app: AppContext, row: repo.servers.ServerRow, runId: string 
       const src = snap ?? row;
       if (src.kind !== 'generated') throw new Error('连接器不是生成式 MCP');
       const cfg = src.config;
-      const baseUrl =
-        snap === null && typeof cfg.url === 'string' ? cfg.url : typeof cfg.baseUrl === 'string' ? cfg.baseUrl : '';
+      const baseUrl = typeof cfg.baseUrl === 'string' ? cfg.baseUrl : '';
       const cacheKey =
         snap !== null && runId !== null ? `${serverId}:run:${runId}` : `${serverId}:${row.updatedAt.toISOString()}`;
       const [headers, compiledTools, agentId] = await Promise.all([

@@ -166,8 +166,7 @@ export async function toApiServer(row: repo.servers.ServerRow, key: string): Pro
     const args = Array.isArray(c.args) ? c.args.filter((x): x is string => typeof x === 'string') : [];
     return { ...base, kind: 'stdio', command: str(c.command), args, env: sec };
   }
-  const url = typeof c.url === 'string' ? c.url : str(c.baseUrl);
   return row.kind === 'http'
-    ? { ...base, kind: 'http', url, headers: sec }
-    : { ...base, kind: 'generated', baseUrl: url, headers: sec };
+    ? { ...base, kind: 'http', url: str(c.url), headers: sec }
+    : { ...base, kind: 'generated', baseUrl: str(c.baseUrl), headers: sec };
 }

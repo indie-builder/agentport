@@ -109,14 +109,11 @@ export class PersistedEventBuffer {
 }
 
 export function takeOutcomeEvents(outcome: SandboxRunOutcome): Iterable<S.ChatEvent> {
-  if (outcome.eventBuffer) return outcome.eventBuffer.drain();
-  const list = outcome.events.splice(0);
-  return list;
+  return outcome.eventBuffer ? outcome.eventBuffer.drain() : [];
 }
 
 export function releaseOutcomeEvents(outcome: SandboxRunOutcome): void {
   outcome.eventBuffer?.clear();
-  outcome.events.length = 0;
 }
 
 export interface SandboxRunOutcome {
@@ -141,7 +138,6 @@ export interface SandboxRunOutcome {
   hasToolActivity?: boolean;
   forkedSessionId?: string;
   eventBuffer?: PersistedEventBuffer;
-  events: S.ChatEvent[];
 }
 export interface RunCancelHandle {
   readonly ready: Promise<void>;
@@ -485,7 +481,6 @@ export async function runInSandbox(input: {
       sandboxId: lease.sandboxId,
       settlement,
       eventBuffer,
-      events: [],
       status,
       ...(eventBuffer.hasToolActivity ? { hasToolActivity: true } : {}),
       ...(eventBuffer.forkedSessionId ? { forkedSessionId: eventBuffer.forkedSessionId } : {}),

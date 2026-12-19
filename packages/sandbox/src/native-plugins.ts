@@ -5,7 +5,7 @@ import { join, sep } from 'node:path';
 import * as S from '@agentport/shared';
 import * as Bun from 'bun';
 
-import { isEntry, readTask, writeJson } from './ndjson.js';
+import { readTask, writeJson } from './ndjson.js';
 
 const TMP_DIR = (Bun.env.TMPDIR || '/tmp').replace(/\/+$/, '');
 const MAX_PLUGIN_OUTPUT_BYTES = S.SUPERVISOR_INPUT_MAX_BYTES - 1;
@@ -202,7 +202,7 @@ export async function runNativePluginAction(action: S.NativePluginAction): Promi
   }
 }
 
-if (isEntry(import.meta.url)) {
+if (import.meta.main) {
   try {
     const act = await readTask('native plugin task', S.nativePluginActionSchema, '原生插件任务格式无效');
     writeJson(await runNativePluginAction(act));

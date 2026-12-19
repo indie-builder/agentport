@@ -226,7 +226,7 @@ export async function deleteRuntimeEnvironment(db: Database, id: string) {
       return true;
     });
   } catch (err) {
-    if (C.isPgCode(err, '23503')) fail('CONFLICT', '运行环境正被智能体绑定，请先解除绑定');
+    if (C.isFkViolation(err)) fail('CONFLICT', '运行环境正被智能体绑定，请先解除绑定');
     throw err;
   }
 }

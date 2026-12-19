@@ -681,7 +681,7 @@ const reviewProtectedMsg = (convCol: AnyColumn | SQL, idCol: AnyColumn | SQL) =>
 
 export async function pruneRuns(db: Database, olderThanDays: number, opts: { retainedMessageIds?: string[] } = {}) {
   const days = positive(olderThanDays, 'olderThanDays');
-  const retained = sql`${msg.id} = any(${sql.param(db.$client.array(opts.retainedMessageIds ?? [], 'TEXT'))}::text[])`;
+  const retained = sql`${msg.id} = any(${C.textArrayParam(opts.retainedMessageIds ?? [])})`;
   const hasAtt = sql`${attLen(msg.content)} > 0`;
   const keepMsg = sql`(${retained} or (${msg.role} = 'user' and ${hasAtt}) or ${reviewProtectedMsg(msg.conversationId, msg.id)})`;
   let runs = 0;
@@ -705,7 +705,7 @@ export async function pruneRuns(db: Database, olderThanDays: number, opts: { ret
 }
 
 export function pruneOrphanMessages(db: Database, olderThanDays: number, opts: { retainedMessageIds?: string[] } = {}) {
-  const retained = sql`${sql.param(db.$client.array(opts.retainedMessageIds ?? [], 'TEXT'))}::text[]`;
+  const retained = C.textArrayParam(opts.retainedMessageIds ?? []);
   return pruneBatchedSql(
     db,
     olderThanDays,

@@ -215,9 +215,7 @@ export function registerOpenApi(
       return c.html(V1_DOCS_HTML);
     },
   );
-  app.on('GET', ['/api/openapi.json', '/api/docs/openapi.json'], access({ kind: 'authenticated' }), (c) =>
-    respondOpenApi(c, getInt),
-  );
+  app.get('/api/openapi.json', access({ kind: 'authenticated' }), (c) => respondOpenApi(c, getInt));
   app.on('GET', ['/api/docs', '/api/docs/'], access({ kind: 'authenticated' }), (c) => {
     requestContext(c).responseHeaders.set('content-security-policy', DOCS_CSP);
     return c.html(docsHtml('/api/openapi.json'));

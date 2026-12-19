@@ -199,7 +199,6 @@ export const api = {
   exportRuns: (q: { agentId?: string; status?: S.RunStatus; trigger?: S.RunTrigger; since?: string }) =>
     nativeRequest<{ format: string; exportedAt: string; items: S.RunListItem[] }>(`/runs/export${qs(q)}`),
   exportRun: (id: string) => nativeRequest<Record<string, unknown>>(`/runs/${id}/export`),
-  runScheduleNow: (id: string) =>
-    nativeRequest<{ runId: string; conversationId: string }>(`/schedules/${enc(id)}/run`, { method: 'POST' }),
+  runScheduleNow: (id: string) => rpc.ops.schedules.runNow({ params: { id } }),
   server: (id: string) => rpc.servers.get({ params: { id } }),
 };

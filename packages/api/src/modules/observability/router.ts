@@ -2,7 +2,6 @@ import { observabilityContract } from '@agentport/contract/observability';
 import { repo } from '@agentport/db';
 import { evaluateSloStatuses, type QueueSnapshot } from '@agentport/shared';
 
-import type { Config } from '../../config.js';
 import { requireUser } from '../../http/access.js';
 import { auditedMutation } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';
@@ -13,10 +12,10 @@ import { jobCounts } from '../../queue/metrics.js';
 const os = routerFor(observabilityContract);
 let queueCache: { at: number; rows: QueueSnapshot[] } | undefined;
 
-async function queueSnapshots(redisUrl: string, nodeEnv: Config['NODE_ENV'], log: RequestContext['log']) {
+async function queueSnapshots(redisUrl: string, log: RequestContext['log']) {
   if (queueCache && Date.now() - queueCache.at < 5000) return queueCache.rows;
   const rows = await Promise.all(
-    getQueues(redisUrl, nodeEnv).map(async (q): Promise<QueueSnapshot> => {
+    getQueues(redisUrl).map(async (q): Promise<QueueSnapshot> => {
       try {
         return { name: q.name, ...(await jobCounts(q)) };
       } catch (err) {
@@ -42,7 +41,7 @@ export const observabilityRouter = os.router({
       const [runs, queues, providerRows, providerStats, slo, openViolations, pendingApprovals, recentOpsAlerts] =
         await Promise.all([
           repo.ops.runWindowStats(c.db, since),
-          queueSnapshots(c.config.REDIS_URL, c.config.NODE_ENV, c.log),
+          queueSnapshots(c.config.REDIS_URL, c.log),
           repo.platform.listModelProviders(c.db),
           repo.ops.providerWindowStats(c.db, since),
           repo.governance.getSloSettings(c.db),

@@ -579,6 +579,11 @@ function hasPgCause(err: unknown, match: (cause: object) => boolean): boolean {
 
 export const isPgCode = (err: unknown, code: string) => hasPgCause(err, (c) => 'errno' in c && c.errno === code);
 
+export const isFkViolation = (err: unknown) => isPgCode(err, '23503') || isPgCode(err, '23001');
+
+export const textArrayParam = (values: readonly string[]): SQL =>
+  sql`${sql.param(Bun.sql.array([...values], 'TEXT'))}::text[]`;
+
 export const isPgConstraint = (err: unknown, codes: string[], constraint: string) =>
   hasPgCause(
     err,
@@ -654,7 +659,7 @@ export async function lockAgentTree(tx: Transaction, agentId: string, subAgentId
     await lockXactShared(tx, keys[0]);
   } else if (keys.length > 1) {
     await tx.execute(
-      sql`select pg_advisory_xact_lock_shared(hashtextextended(k, 0)) from jsonb_array_elements_text(${JSON.stringify(keys)}::text::jsonb) as k`,
+      sql`select pg_advisory_xact_lock_shared(hashtextextended(k, 0)) from unnest(${textArrayParam(keys)}) as k`,
     );
   }
 }

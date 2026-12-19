@@ -46,7 +46,7 @@ const unavailable = (cause: unknown) =>
 const evalRedis = async (url: string, script: LuaScript, key: string, ...args: string[]) =>
   evalLua(await getSharedRedis(url), script, [key], args);
 const logCommitFailure = (ctx: RequestContext, scope: string, err: unknown, msg: string) =>
-  (typeof ctx.log.error === 'function' ? ctx.log.error.bind(ctx.log) : ctx.log.warn.bind(ctx.log))({ err, scope }, msg);
+  ctx.log.error({ err, scope }, msg);
 
 export function readIdempotencyKey(ctx: RequestContext): string | undefined {
   const raw = ctx.request.headers.get('idempotency-key');
