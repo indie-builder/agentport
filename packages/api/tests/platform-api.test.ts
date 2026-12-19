@@ -4,24 +4,33 @@ import { isAppError, sha256Hex } from '@agentport/core';
 import { createServiceLogger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import type { ErrorCode, Principal } from '@agentport/shared';
+import { Hono } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
 
 import type { Config } from '../src/config.js';
 import { authApiToken, ensureTokenKnowledgeBaseAllowed } from '../src/http/api-token.js';
 import type { AuthService } from '../src/http/auth.js';
-import type { RequestContext } from '../src/http/context.js';
+import type { HttpEnv, RequestContext } from '../src/http/context.js';
+import { errorProblem } from '../src/http/errors.js';
+import { createSecurity } from '../src/http/security.js';
 import { formatContextRefsBlock } from '../src/modules/chat/context-refs.js';
 import {
   deriveFollowUpSuggestions,
   exportConversation,
   renderConversationMarkdown,
+  saveChatToKnowledge,
 } from '../src/modules/chat/enhancements.js';
 import {
+  assertEmbedConversationOwnership,
   checkEmbedOrigin,
   checkEmbedRateLimit,
+  extractPublicEmbedCitations,
   normalizeAllowedOrigins,
+  registerEmbedHttp,
 } from '../src/modules/integrations/embed-http.js';
 import { computeProviderFailoverItem, countConsecutiveFailures } from '../src/modules/model-providers/failover.js';
-import { maskEnvVarValue } from '../src/modules/personal/env-vars.js';
+import { maskEnvVarValue, upsertUserEnvVar } from '../src/modules/personal/env-vars.js';
+import { resolveExternalSearchForBase } from '../src/modules/servers/mcp-knowledge.js';
 
 const APP_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url');
 const silentLogger = createServiceLogger({ service: 'api', env: 'test', version: '0.0.0', level: 'silent' });
@@ -102,6 +111,162 @@ describe('embed channel Origin, CSP, and sliding-window rate limit', () => {
 
     const missingOriginBlocked = checkEmbedOrigin(['https://docs.example.com'], null, null);
     expect(missingOriginBlocked.allowed).toBe(false);
+
+    // Same-origin iframe API call is allowed when matching server selfOrigin while CSP stays strict
+    const selfIframeOk = checkEmbedOrigin(['https://docs.example.com'], 'https://agentport.internal', null, [
+      'https://agentport.internal',
+    ]);
+    expect(selfIframeOk.allowed).toBe(true);
+    expect(selfIframeOk.cspHeader).toContain("frame-ancestors 'self' https://docs.example.com");
+
+    // Host+port wildcard matching
+    const portWildOk = checkEmbedOrigin(['*.example.com:8080'], 'https://app.example.com:8080', null);
+    expect(portWildOk.allowed).toBe(true);
+    const portWildWrongPort = checkEmbedOrigin(['*.example.com:8080'], 'https://app.example.com:9090', null);
+    expect(portWildWrongPort.allowed).toBe(false);
+  });
+
+  test('strips internal documentId/chunkId from public embed citations', () => {
+    const cites = extractPublicEmbedCitations(
+      JSON.stringify({
+        hits: [
+          {
+            documentId: 'kdoc_secret',
+            chunkId: 'kchk_secret',
+            title: '产品 FAQ',
+            heading: '计费',
+            quote: '按量计费',
+            sourceUrl: 'https://docs.example.com/billing',
+          },
+        ],
+      }),
+    );
+    expect(cites).toEqual([
+      { title: '产品 FAQ', heading: '计费', quote: '按量计费', sourceUrl: 'https://docs.example.com/billing' },
+    ]);
+    expect('documentId' in (cites[0] ?? {})).toBe(false);
+    expect('chunkId' in (cites[0] ?? {})).toBe(false);
+  });
+
+  test('prevents embed conversation IDOR hijacking across channels and visitors', async () => {
+    const fakeDb = (rows: Array<{ metadata: Record<string, string> }>) =>
+      ({
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              orderBy: () => ({
+                limit: async () => rows,
+              }),
+            }),
+          }),
+        }),
+      }) as unknown as Database;
+
+    await expectAppError(
+      () => assertEmbedConversationOwnership(fakeDb([]), { conversationId: 'conv_internal_1', channelId: 'emb_1' }),
+      'NOT_FOUND',
+    );
+    await expectAppError(
+      () =>
+        assertEmbedConversationOwnership(fakeDb([{ metadata: { embedChannelId: 'emb_1', visitorId: 'vis_a' } }]), {
+          conversationId: 'conv_1',
+          channelId: 'emb_1',
+          visitorId: 'vis_b',
+        }),
+      'FORBIDDEN',
+    );
+    await expect(
+      assertEmbedConversationOwnership(fakeDb([{ metadata: { embedChannelId: 'emb_1', visitorId: 'vis_a' } }]), {
+        conversationId: 'conv_1',
+        channelId: 'emb_1',
+        visitorId: 'vis_a',
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  test('sets dynamic frame-ancestors on GET /embed/:token and bypasses global cors on OPTIONS /api/embed/:token/*', async () => {
+    const findSpy = spyOn(repo.embedChannels, 'findEmbedChannelByPublicToken').mockResolvedValue({
+      id: 'emb_1',
+      agentId: 'agt_1',
+      agentName: '客服专家',
+      name: '官网挂件',
+      publicToken: 'emb_tok_public',
+      createdBy: 'biz_alice',
+      enabled: true,
+      allowedOrigins: ['https://docs.example.com'],
+      welcomeMessage: '你好',
+      theme: 'system',
+      rateLimitPerMinute: 20,
+      rateLimitPerDay: 500,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    try {
+      const app = new Hono<HttpEnv>();
+      const appCtx = {
+        db: {} as Database,
+        client: {} as RequestContext['client'],
+        config: {
+          NODE_ENV: 'test',
+          APP_SECRET_KEY,
+          REDIS_URL: 'redis://127.0.0.1:6379',
+          CORS_ORIGINS: 'http://localhost:5173',
+          SELF_URL: 'http://127.0.0.1:3000',
+        } as Config,
+        log: silentLogger,
+        auth: {} as AuthService,
+        authenticate: async () => undefined,
+        passwordCrypto: {} as RequestContext['passwordCrypto'],
+      };
+      const security = createSecurity(appCtx);
+      app.use('*', async (c, next) => {
+        const req = makeReqContext({
+          request: c.req.raw,
+          config: appCtx.config,
+          responseHeaders: new Headers(),
+        });
+        c.set('context', req);
+        await next();
+        req.responseHeaders.forEach((v, k) => {
+          if (k !== 'set-cookie') c.header(k, v);
+        });
+      });
+      app.onError((error, c) => {
+        const body = errorProblem(c.get('context').requestId, error);
+        return c.body(JSON.stringify(body), body.status as ContentfulStatusCode, {
+          'content-type': 'application/problem+json; charset=utf-8',
+        });
+      });
+      for (const mw of security.middleware) app.use('*', mw);
+      registerEmbedHttp(app, { timeout: () => undefined });
+      app.get('/embed/:token', (c) => c.html('<!doctype html><html><body>embed</body></html>'));
+
+      const pageRes = await app.fetch(new Request('http://127.0.0.1:3000/embed/emb_tok_public'));
+      expect(pageRes.status).toBe(200);
+      expect(pageRes.headers.get('content-security-policy')).toContain(
+        "frame-ancestors 'self' https://docs.example.com",
+      );
+      expect(pageRes.headers.get('x-frame-options')).toBeNull();
+
+      const preflightOk = await app.fetch(
+        new Request('http://127.0.0.1:3000/api/embed/emb_tok_public/chat', {
+          method: 'OPTIONS',
+          headers: { origin: 'https://docs.example.com', 'access-control-request-method': 'POST' },
+        }),
+      );
+      expect(preflightOk.status).toBe(204);
+      expect(preflightOk.headers.get('access-control-allow-origin')).toBe('https://docs.example.com');
+
+      const preflightBlocked = await app.fetch(
+        new Request('http://127.0.0.1:3000/api/embed/emb_tok_public/chat', {
+          method: 'OPTIONS',
+          headers: { origin: 'https://evil.example.org', 'access-control-request-method': 'POST' },
+        }),
+      );
+      expect(preflightBlocked.status).toBe(403);
+    } finally {
+      findSpy.mockRestore();
+    }
   });
 
   test('enforces minute and day sliding-window limits with Retry-After seconds', async () => {
@@ -157,6 +322,77 @@ describe('chat enhancements: exportConversation restricted guard, contextRefs, a
       const ctx = makeReqContext();
       await expectAppError(() => exportConversation(ctx, 'conv_restricted_1'), 'FORBIDDEN');
     } finally {
+      getConvSpy.mockRestore();
+      restrictedSpy.mockRestore();
+    }
+  });
+
+  test('blocks saveChatToKnowledge on restricted conversation even when only sourceMessageId is supplied', async () => {
+    const getBaseSpy = spyOn(repo.knowledge, 'getBase').mockResolvedValue({
+      id: 'kb_01h00000000000000000000001',
+      ownerBusinessId: 'biz_alice',
+      status: 'active',
+      settings: {},
+    } as unknown as Awaited<ReturnType<typeof repo.knowledge.getBase>>);
+    const getConvSpy = spyOn(repo.chat, 'getConversation').mockResolvedValue({
+      id: 'conv_01h00000000000000000000001',
+      agentId: 'agt_1',
+      title: '受限会话',
+      createdBy: 'biz_alice',
+      dataDomainRestricted: true,
+      createdAt: new Date(),
+    } as unknown as Awaited<ReturnType<typeof repo.chat.getConversation>>);
+    const restrictedSpy = spyOn(repo.chat, 'isConversationDataDomainRestricted').mockResolvedValue(true);
+    const fakeDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [{ conversationId: 'conv_01h00000000000000000000001' }],
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    const ctx = makeReqContext({
+      db: fakeDb,
+      principal: {
+        kind: 'user',
+        authUserId: 'usr_1',
+        businessId: 'biz_alice',
+        username: 'alice',
+        name: 'Alice',
+        roles: [],
+        grants: [
+          { permissionId: 'knowledge.content.manage', scope: 'own_data' },
+          { permissionId: 'conversations.read', scope: 'own_data' },
+        ],
+      },
+    });
+    try {
+      await expectAppError(
+        () =>
+          saveChatToKnowledge(ctx, {
+            baseId: 'kb_01h00000000000000000000001',
+            mode: 'document',
+            title: '沉淀笔记',
+            content: '内容',
+            sourceMessageId: 'msg_01h00000000000000000000001',
+          }),
+        'FORBIDDEN',
+      );
+      await expectAppError(
+        () =>
+          saveChatToKnowledge(ctx, {
+            baseId: 'kb_01h00000000000000000000001',
+            mode: 'document',
+            title: '沉淀笔记',
+            content: '内容',
+            sourceConversationId: 'conv_01h00000000000000000000002',
+            sourceMessageId: 'msg_01h00000000000000000000001',
+          }),
+        'INVALID_INPUT',
+      );
+    } finally {
+      getBaseSpy.mockRestore();
       getConvSpy.mockRestore();
       restrictedSpy.mockRestore();
     }
@@ -230,12 +466,64 @@ describe('chat enhancements: exportConversation restricted guard, contextRefs, a
 });
 
 describe('personal env vars masking & model provider failover state', () => {
-  test('masks env var values without ever leaking plaintext', () => {
+  test('masks env var values without ever leaking plaintext and rejects reserved keys on upsert', async () => {
     expect(maskEnvVarValue('')).toBe('••••');
     expect(maskEnvVarValue('abc')).toBe('••••');
     expect(maskEnvVarValue('123456')).toBe('••••');
     expect(maskEnvVarValue('sk-live-secret-9876')).toBe('••••9876');
     expect(maskEnvVarValue('sk-live-secret-9876')).not.toContain('sk-live');
+
+    const ctx = makeReqContext();
+    for (const key of ['NODE_OPTIONS', 'BUN_OPTIONS', 'BASH_ENV', 'GIT_SSH_COMMAND', 'ANTHROPIC_API_KEY']) {
+      await expectAppError(
+        () => upsertUserEnvVar(ctx, { key, value: 'val', scope: 'sandbox', description: null }),
+        'INVALID_INPUT',
+      );
+    }
+  });
+
+  test('inherits knowledge base retrievalDefaults when external search params are omitted', () => {
+    const inherited = resolveExternalSearchForBase(
+      {
+        retrievalDefaults: {
+          topK: 15,
+          rerank: false,
+          kinds: ['faq'],
+          minVectorScore: 0.45,
+          rrfK: 60,
+          onlyRecommended: true,
+          faqPriority: true,
+          faqDirectAnswerThreshold: 0.92,
+          imageVectorMinScore: 0.25,
+        },
+      },
+      { query: '报销流程' },
+    );
+    expect(inherited.limit).toBe(15);
+    expect(inherited.rerank).toBe(false);
+    expect(inherited.kinds).toEqual(['faq']);
+    expect(inherited.minVectorScore).toBe(0.45);
+    expect(inherited.faqPriority).toBe(true);
+
+    const overridden = resolveExternalSearchForBase(
+      {
+        retrievalDefaults: {
+          topK: 15,
+          rerank: false,
+          kinds: ['faq'],
+          minVectorScore: 0.45,
+          rrfK: 60,
+          onlyRecommended: true,
+          faqPriority: true,
+          faqDirectAnswerThreshold: 0.92,
+          imageVectorMinScore: 0.25,
+        },
+      },
+      { query: '报销流程', topK: 5, rerank: true, kinds: ['document'] },
+    );
+    expect(overridden.limit).toBe(5);
+    expect(overridden.rerank).toBe(true);
+    expect(overridden.kinds).toEqual(['document']);
   });
 
   test('computes closed, open (with cooldown), and half_open provider circuit states', () => {

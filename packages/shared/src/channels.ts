@@ -284,10 +284,15 @@ export const externalKnowledgeCreateDocumentInputSchema = TS('title:tne:300,cont
   tags: arr(Z.tne.max(64)).max(50).default([]),
 });
 export type ExternalKnowledgeCreateDocumentInput = Inf<typeof externalKnowledgeCreateDocumentInputSchema>;
-export const externalKnowledgeSearchInputSchema = TS(
-  'query:tne:500,topK:id:1..50=10,rerank:b1,minVectorScore:nd:-1..1=0.3,onlyRecommended:b0,faqPriority:b0,faqDirectAnswerThreshold:nd:-1..1=0.9',
-  { kinds: arr(knowledgeTargetKindSchema).min(1).default(['document', 'faq', 'wiki']) },
-);
+export const externalKnowledgeSearchInputSchema = TS('query:tne:500', {
+  topK: i.min(1).max(50).optional(),
+  kinds: arr(knowledgeTargetKindSchema).min(1).optional(),
+  rerank: Z.b.optional(),
+  minVectorScore: z.number().min(-1).max(1).optional(),
+  onlyRecommended: Z.b.optional(),
+  faqPriority: Z.b.optional(),
+  faqDirectAnswerThreshold: z.number().min(-1).max(1).optional(),
+});
 export type ExternalKnowledgeSearchInput = Inf<typeof externalKnowledgeSearchInputSchema>;
 export const externalKnowledgeSearchAllInputSchema = externalKnowledgeSearchInputSchema.extend({
   baseIds: arr(ne).max(50).optional(),

@@ -1,7 +1,7 @@
 import type * as SH from '@agentport/shared';
 import { eq, getTableColumns, type SQL } from 'drizzle-orm';
 
-import type { Database, DbHandle } from '../client.js';
+import type { DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
 import { ownerScopeWhere } from './access.js';
@@ -60,7 +60,7 @@ export const getEmbedChannel = async (db: DbHandle, id: string, access?: SH.Acce
 export const findEmbedChannelByPublicToken = async (db: DbHandle, publicToken: string) =>
   C.first(await ecQuery(db, eq(ec.publicToken, publicToken), 1));
 
-export const createEmbedChannel = async (db: Database, i: EmbedChannelCreate): Promise<EmbedChannelRow> => {
+export const createEmbedChannel = async (db: DbHandle, i: EmbedChannelCreate): Promise<EmbedChannelRow> => {
   const id = newId('embedChannel');
   await db.insert(ec).values({ id, ...i });
   return C.mustFirst(await ecQuery(db, eq(ec.id, id), 1));

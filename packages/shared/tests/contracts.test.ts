@@ -636,7 +636,7 @@ describe('access contracts & scope invariants', () => {
     ).toBe(true);
     expect(modelProviderDebugInputSchema.safeParse({ prompt: 'ping', maxTokens: 128 }).success).toBe(true);
     expect(multiBaseSearchInputSchema.parse({ query: 'deploy' }).topK).toBe(10);
-    expect(externalKnowledgeSearchAllInputSchema.parse({ query: 'deploy' }).kinds).toEqual(['document', 'faq', 'wiki']);
+    expect(externalKnowledgeSearchAllInputSchema.parse({ query: 'deploy' }).kinds).toBeUndefined();
     expect(externalKnowledgeCreateDocumentInputSchema.safeParse({ title: 'Guide', content: '# Hi' }).success).toBe(
       true,
     );

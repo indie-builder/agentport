@@ -1,4 +1,5 @@
 import { AppError } from '@agentport/core';
+import { repo } from '@agentport/db';
 import { compress } from 'hono/compress';
 import { cors } from 'hono/cors';
 import { secureHeaders } from 'hono/secure-headers';
@@ -7,6 +8,31 @@ import { getTrustedOrigins, isTrustedOrigin, resolveRuntimeFlags } from '../conf
 import { defineLuaScript, evalLua, getSharedRedis } from '../redis/client.js';
 import type { AppContext, HttpContext } from './context.js';
 import { SERVICE_UNAVAILABLE_MESSAGE } from './errors.js';
+
+const EMBED_BASE_CSP =
+  "default-src 'self'; base-uri 'self'; font-src 'self' https: data:; form-action 'self'; img-src 'self' https: data: blob:; frame-src 'self' blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'";
+const EMBED_WILDCARD_ORIGIN_RE = /^(https?):\/\/\*\.([a-z0-9.-]+)(?::(\d+))?$/i;
+const EMBED_HOST_PATTERN_RE =
+  /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::\d+)?$/i;
+const EMBED_PAGE_RE = /^\/embed\/([^/]+)$/;
+
+function toEmbedCspFrameSource(rule: string): string | null {
+  const r = rule.trim().toLowerCase().replace(/\/+$/, '');
+  if (!r || /[\s;,'"\p{Cc}]/u.test(r)) return null;
+  if (r === '*') return '*';
+  if (EMBED_WILDCARD_ORIGIN_RE.test(r) || r.startsWith('http://') || r.startsWith('https://')) return r;
+  if (EMBED_HOST_PATTERN_RE.test(r)) return `https://${r} http://${r}`;
+  return null;
+}
+
+export function buildEmbedCspHeader(allowedOrigins: readonly string[]): string {
+  if (allowedOrigins.length === 0) return `${EMBED_BASE_CSP}; frame-ancestors *`;
+  const cspSources = allowedOrigins.map(toEmbedCspFrameSource).filter((v): v is string => v !== null);
+  const frameAncestors = cspSources.includes('*')
+    ? 'frame-ancestors *'
+    : `frame-ancestors 'self' ${cspSources.join(' ')}`.trim();
+  return `${EMBED_BASE_CSP}; ${frameAncestors}`;
+}
 
 const WINDOW_MS = 60_000;
 const RATE_LIMIT_LUA = defineLuaScript(`local ttl_ms = tonumber(ARGV[1])
@@ -122,10 +148,34 @@ export function createSecurity(context: AppContext, deps?: SecurityDeps) {
     if (buckets.length > 0) await limitBuckets(c, buckets);
   }
 
+  const corsMw = cors({
+    origin: (origin) => (isTrustedOrigin(origin, trustedOrigins) ? origin : ''),
+    credentials: true,
+  });
+
   return {
     limit,
     limitGlobal,
     middleware: [
+      async (c: HttpContext, next: () => Promise<void>) => {
+        await next();
+        if (c.req.method !== 'GET' && c.req.method !== 'HEAD') return;
+        const m = EMBED_PAGE_RE.exec(c.req.path);
+        const token = m?.[1];
+        if (!token) return;
+        let decodedToken: string;
+        try {
+          decodedToken = decodeURIComponent(token);
+        } catch {
+          return;
+        }
+        const channel = await repo.embedChannels
+          .findEmbedChannelByPublicToken(context.db, decodedToken)
+          .catch(() => null);
+        if (!channel?.enabled) return;
+        c.res.headers.set('Content-Security-Policy', buildEmbedCspHeader(channel.allowedOrigins));
+        c.res.headers.delete('X-Frame-Options');
+      },
       secureHeaders({
         contentSecurityPolicy: {
           defaultSrc: ["'self'"],
@@ -140,7 +190,8 @@ export function createSecurity(context: AppContext, deps?: SecurityDeps) {
           styleSrc: ["'self'", "'unsafe-inline'"],
         },
       }),
-      cors({ origin: (origin) => (isTrustedOrigin(origin, trustedOrigins) ? origin : ''), credentials: true }),
+      async (c: HttpContext, next: () => Promise<void>) =>
+        c.req.path.startsWith('/api/embed/') ? next() : corsMw(c, next),
       compress(),
     ],
     close: async () => {

@@ -1,8 +1,8 @@
 import type * as S from '@agentport/shared';
 
 export const FAILOVER_WINDOW_MINUTES = 15;
-export const FAILOVER_OPEN_FAILURE_THRESHOLD = 3;
-export const FAILOVER_COOLDOWN_MS = 5 * 60_000;
+const FAILOVER_OPEN_FAILURE_THRESHOLD = 3;
+const FAILOVER_COOLDOWN_MS = 5 * 60_000;
 
 export interface ProviderFailoverComputeInput {
   providerId: string;

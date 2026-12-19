@@ -1,39 +1,21 @@
 import * as core from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
 import { type createDb, repo } from '@agentport/db';
+import { isReservedSandboxEnvKey } from '@agentport/shared';
 
 type Db = ReturnType<typeof createDb>['db'];
 
-const RESERVED_EXACT_KEYS = new Set([
-  'PATH',
-  'HOME',
-  'USER',
-  'LOGNAME',
-  'SHELL',
-  'TERM',
-  'PWD',
-  'TMPDIR',
-  'LANG',
-  'LC_ALL',
-  'NODE_ENV',
-  'BUN_INSTALL',
-  'SANDBOX_API_URL',
-  'CLAUDE_CONFIG_DIR',
-  'HTTPS_PROXY',
-  'HTTP_PROXY',
-  'NO_PROXY',
-  'https_proxy',
-  'http_proxy',
-  'no_proxy',
-]);
+export { isReservedSandboxEnvKey };
 
-const RESERVED_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_', 'AGENTPORT_', 'LD_', 'DYLD_'] as const;
-
-export function isReservedSandboxEnvKey(key: string): boolean {
-  if (RESERVED_EXACT_KEYS.has(key)) return true;
-  const upper = key.toUpperCase();
-  if (RESERVED_EXACT_KEYS.has(upper)) return true;
-  return RESERVED_PREFIXES.some((prefix) => upper.startsWith(prefix));
+export function shouldInjectPersonalContext(
+  run: { trigger: string; channelId: string | null; metadata?: Record<string, string> | null },
+  subject: { kind: string },
+): boolean {
+  if (subject.kind !== 'user') return false;
+  if (run.channelId !== null) return false;
+  if (run.trigger !== 'chat') return false;
+  if (run.metadata?.embedChannelId) return false;
+  return true;
 }
 
 export function mergeUserSandboxEnv(

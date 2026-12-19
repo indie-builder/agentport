@@ -22,6 +22,26 @@ export interface PlatformKnowledgeMcpAuth {
   tok?: AuthenticatedApiToken | undefined;
 }
 
+export function resolveExternalSearchForBase(
+  settings: Pick<S.KnowledgeBaseSettings, 'retrievalDefaults'> | undefined,
+  query: S.ExternalKnowledgeSearchInput,
+) {
+  const d = settings?.retrievalDefaults;
+  return {
+    q: query.query,
+    limit: query.topK ?? d?.topK ?? 10,
+    kinds: query.kinds ?? d?.kinds ?? (['document', 'faq', 'wiki'] as const),
+    rerank: query.rerank ?? d?.rerank ?? true,
+    minVectorScore: query.minVectorScore ?? d?.minVectorScore ?? 0.3,
+    onlyRecommended: query.onlyRecommended ?? d?.onlyRecommended ?? false,
+    faqPriority: query.faqPriority ?? d?.faqPriority ?? false,
+    faqDirectAnswerThreshold: query.faqDirectAnswerThreshold ?? d?.faqDirectAnswerThreshold ?? 0.9,
+    folders: [] as string[],
+    tags: [] as string[],
+    diagnostics: false as const,
+  };
+}
+
 export async function listScopedKnowledgeBases(
   db: Database,
   opts: {
@@ -64,6 +84,7 @@ export async function listScopedKnowledgeBases(
       name: B.name,
       description: B.description,
       status: B.status,
+      settings: B.settings,
       updatedAt: B.updatedAt,
     })
     .from(B)
@@ -78,7 +99,7 @@ export async function listScopedKnowledgeBases(
 
 export async function searchMultipleBases(
   db: Database,
-  bases: ReadonlyArray<{ id: string; name: string }>,
+  bases: ReadonlyArray<{ id: string; name: string; settings?: S.KnowledgeBaseSettings }>,
   query: S.ExternalKnowledgeSearchInput,
   opts: { secretKey: string; signal?: AbortSignal | undefined },
 ): Promise<S.MultiBaseSearchResult> {
@@ -88,24 +109,10 @@ export async function searchMultipleBases(
     bases.map((base) =>
       limit(async () => {
         try {
-          const res = await searchKnowledge(
-            db,
-            base.id,
-            {
-              q: query.query,
-              limit: query.topK,
-              kinds: query.kinds,
-              rerank: query.rerank,
-              minVectorScore: query.minVectorScore,
-              onlyRecommended: query.onlyRecommended,
-              faqPriority: query.faqPriority,
-              faqDirectAnswerThreshold: query.faqDirectAnswerThreshold,
-              folders: [],
-              tags: [],
-              diagnostics: false,
-            },
-            { secretKey: opts.secretKey, ...(opts.signal !== undefined && { signal: opts.signal }) },
-          );
+          const res = await searchKnowledge(db, base.id, resolveExternalSearchForBase(base.settings, query), {
+            secretKey: opts.secretKey,
+            ...(opts.signal !== undefined && { signal: opts.signal }),
+          });
           return { base, res, error: null as string | null };
         } catch (err) {
           return { base, res: null, error: S.errorText(err) };
@@ -123,6 +130,13 @@ export async function searchMultipleBases(
     seenWarnings.add(key);
     warnings.push(w);
   };
+
+  const scoreKinds = new Set<string>();
+  for (const entry of perBaseResults) {
+    if (!entry.res) continue;
+    for (const hit of entry.res.hits) scoreKinds.add(hit.scoreKind);
+  }
+  const mixedScoreKinds = scoreKinds.size > 1;
   const allHits: S.MultiBaseSearchHit[] = [];
 
   for (const entry of perBaseResults) {
@@ -136,7 +150,8 @@ export async function searchMultipleBases(
     }
     if (entry.res.degraded) degraded = true;
     for (const w of entry.res.warnings) pushWarning({ code: w.code, message: `[${entry.base.name}] ${w.message}` });
-    for (const hit of entry.res.hits) {
+    for (const [rankIdx, hit] of entry.res.hits.entries()) {
+      const normalizedScore = mixedScoreKinds ? Number((1 / (61 + rankIdx)).toFixed(6)) : hit.score;
       allHits.push({
         baseId: entry.base.id,
         baseName: entry.base.name,
@@ -144,7 +159,7 @@ export async function searchMultipleBases(
         documentTitle: hit.title,
         chunkId: hit.chunkId,
         content: hit.quote,
-        score: hit.score,
+        score: normalizedScore,
         locator: hit.locator,
         kind: hit.target.kind,
       });
@@ -154,7 +169,7 @@ export async function searchMultipleBases(
   allHits.sort((a, b) => b.score - a.score || a.baseId.localeCompare(b.baseId) || a.chunkId.localeCompare(b.chunkId));
   return {
     degraded,
-    hits: allHits.slice(0, query.topK),
+    hits: allHits.slice(0, query.topK ?? 10),
     warnings,
   };
 }
@@ -166,10 +181,10 @@ const listBasesInput = z.object({
 const searchInput = z.object({
   baseId: z.string().optional().describe('Optional knowledge base ID; omit to search across all allowed active bases.'),
   query: z.string().trim().min(1).max(500),
-  topK: z.number().int().min(1).max(50).default(10),
-  kinds: z.array(S.knowledgeTargetKindSchema).min(1).default(['document', 'faq', 'wiki']),
-  rerank: z.boolean().default(true),
-  minVectorScore: z.number().min(-1).max(1).default(0.3),
+  topK: z.number().int().min(1).max(50).optional(),
+  kinds: z.array(S.knowledgeTargetKindSchema).min(1).optional(),
+  rerank: z.boolean().optional(),
+  minVectorScore: z.number().min(-1).max(1).optional(),
 });
 
 const readInput = z.object({
@@ -244,7 +259,15 @@ export function registerPlatformKnowledgeMcpTools(
           activeOnly: true,
           limit: parsed.limit,
         });
-        return M.jsonContent({ bases: page?.items ?? [] });
+        const bases = (page?.items ?? []).map(({ id, slug, name, description, status, updatedAt }) => ({
+          id,
+          slug,
+          name,
+          description,
+          status,
+          updatedAt,
+        }));
+        return M.jsonContent({ bases });
       }),
   );
 
@@ -256,23 +279,24 @@ export function registerPlatformKnowledgeMcpTools(
     (args, rCtx) =>
       M.guardTool(async () => {
         const parsed = searchInput.parse(args);
+        const searchOpts: S.ExternalKnowledgeSearchInput = {
+          query: parsed.query,
+          ...(parsed.topK !== undefined && { topK: parsed.topK }),
+          ...(parsed.kinds !== undefined && { kinds: parsed.kinds }),
+          ...(parsed.rerank !== undefined && { rerank: parsed.rerank }),
+          ...(parsed.minVectorScore !== undefined && { minVectorScore: parsed.minVectorScore }),
+        };
         if (parsed.baseId !== undefined) {
           const base = await resolveAllowedBase(ctx, auth, parsed.baseId);
           if (base.status !== 'active') throw new M.ToolCallError('BASE_DISABLED', KNOWLEDGE_BASE_DISABLED_MESSAGE);
           const result = await searchKnowledge(
             ctx.db,
             base.id,
+            resolveExternalSearchForBase(base.settings, searchOpts),
             {
-              q: parsed.query,
-              limit: parsed.topK,
-              kinds: parsed.kinds,
-              rerank: parsed.rerank,
-              minVectorScore: parsed.minVectorScore,
-              folders: [],
-              tags: [],
-              diagnostics: false,
+              secretKey: ctx.config.APP_SECRET_KEY,
+              signal: rCtx.mcpReq.signal,
             },
-            { secretKey: ctx.config.APP_SECRET_KEY, signal: rCtx.mcpReq.signal },
           );
           return M.jsonContent({
             baseId: base.id,
@@ -290,21 +314,10 @@ export function registerPlatformKnowledgeMcpTools(
           activeOnly: true,
           limit: MAX_MULTI_SEARCH_BASES,
         });
-        const result = await searchMultipleBases(
-          ctx.db,
-          page?.items ?? [],
-          {
-            query: parsed.query,
-            topK: parsed.topK,
-            kinds: parsed.kinds,
-            rerank: parsed.rerank,
-            minVectorScore: parsed.minVectorScore,
-            onlyRecommended: false,
-            faqPriority: false,
-            faqDirectAnswerThreshold: 0.9,
-          },
-          { secretKey: ctx.config.APP_SECRET_KEY, signal: rCtx.mcpReq.signal },
-        );
+        const result = await searchMultipleBases(ctx.db, page?.items ?? [], searchOpts, {
+          secretKey: ctx.config.APP_SECRET_KEY,
+          signal: rCtx.mcpReq.signal,
+        });
         return M.jsonContent(result);
       }),
   );

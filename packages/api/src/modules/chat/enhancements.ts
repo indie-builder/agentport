@@ -43,8 +43,22 @@ export async function saveChatToKnowledge(c: Ctx, body: SaveToKnowledgeInput) {
   if (base.status !== 'active') fail('CONFLICT', '知识库已禁用，启用后再保存内容');
   if (body.folderId) await M.assertFolderInBase(c.db, base.id, body.folderId);
 
-  if (body.sourceConversationId !== undefined) {
-    const conv = await A.loadReadableConversation(c, body.sourceConversationId);
+  let sourceConversationId = body.sourceConversationId;
+  if (body.sourceMessageId !== undefined) {
+    const [srcMsg] = await c.db
+      .select({ conversationId: schema.messages.conversationId })
+      .from(schema.messages)
+      .where(eq(schema.messages.id, body.sourceMessageId))
+      .limit(1);
+    if (!srcMsg) fail('NOT_FOUND', '来源消息不存在');
+    if (sourceConversationId !== undefined && srcMsg.conversationId !== sourceConversationId) {
+      fail('INVALID_INPUT', '来源消息不属于指定的会话', { path: '/body/sourceMessageId' });
+    }
+    sourceConversationId = srcMsg.conversationId;
+  }
+
+  if (sourceConversationId !== undefined) {
+    const conv = await A.loadReadableConversation(c, sourceConversationId);
     if (conv.dataDomainRestricted || (await repo.chat.isConversationDataDomainRestricted(c.db, conv.id))) {
       fail('FORBIDDEN', RESTRICTED_SAVE_MESSAGE);
     }

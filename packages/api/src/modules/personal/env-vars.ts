@@ -1,6 +1,6 @@
-import { decryptSecrets, encryptSecrets } from '@agentport/core';
+import { decryptSecrets, encryptSecrets, fail } from '@agentport/core';
 import { repo } from '@agentport/db';
-import type * as S from '@agentport/shared';
+import * as S from '@agentport/shared';
 
 import { requireUser } from '../../http/access.js';
 import { auditedMutation } from '../../http/audit.js';
@@ -47,6 +47,9 @@ export async function listUserEnvVars(
 
 export async function upsertUserEnvVar(c: RequestContext, body: S.UserEnvVarUpsertInput): Promise<S.UserEnvVar> {
   const user = requireUser(c);
+  if (S.isReservedSandboxEnvKey(body.key)) {
+    fail('INVALID_INPUT', `环境变量 ${body.key} 为系统保留键，禁止自定义`, { path: '/body/key' });
+  }
   const encryptedValue = await encryptSecrets({ value: body.value }, c.config.APP_SECRET_KEY);
   const row = await auditedMutation<repo.userEnvVars.UserEnvVarRow>(
     c,
