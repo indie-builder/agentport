@@ -20,6 +20,7 @@ import { sendOutputDownload } from '../chat/access.js';
 import { openSse, sseUnavail, streamRunSse } from '../runs/stream.js';
 import { authApiToken, authorizeExternalRun, loadPrincipal, submitExternalRun } from './auth.js';
 import { registerEmbedHttp } from './embed-http.js';
+import { registerImHttp } from './im-http.js';
 
 const bodyLimit = requestBodyLimit(1_048_576);
 const svc = (boundary: 'api-token' | 'webhook', reason: string) => access({ kind: 'service', boundary, reason });
@@ -59,6 +60,7 @@ export function registerIntegrationsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHtt
   const liveStreamSvc = svc('api-token', 'live webhook stream authenticates via API token or session cookie');
 
   registerEmbedHttp(app, deps);
+  registerImHttp(app);
 
   app.get('/api/v1/runs/:id/events', apiRunsRead, async (c) => {
     const ctx = H.requestContext(c);

@@ -191,7 +191,7 @@ export function createSecurity(context: AppContext, deps?: SecurityDeps) {
         },
       }),
       async (c: HttpContext, next: () => Promise<void>) =>
-        c.req.path.startsWith('/api/embed/') ? next() : corsMw(c, next),
+        c.req.path.startsWith('/api/embed/') || c.req.path.startsWith('/api/im/callback/') ? next() : corsMw(c, next),
       compress(),
     ],
     close: async () => {
