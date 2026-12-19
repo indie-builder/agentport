@@ -31,7 +31,11 @@ const SCOPE_TONE: Record<UserEnvVarScope, 'default' | 'brand' | 'success'> = {
 };
 
 const SCOPE_OPTS = toOpts(SCOPE_LABEL) as { value: UserEnvVarScope; label: string }[];
-const FILTER_SCOPE_OPTS = toOpts(SCOPE_LABEL, '全部范围');
+const ANY_SCOPE = '__any__' as const;
+const FILTER_SCOPE_OPTS: Array<{ value: typeof ANY_SCOPE | UserEnvVarScope; label: string }> = [
+  { value: ANY_SCOPE, label: '全部范围' },
+  ...SCOPE_OPTS,
+];
 
 type UpsertValues = z.input<typeof userEnvVarUpsertInputSchema>;
 
@@ -137,14 +141,14 @@ function EnvVarDialog(p: { editing: UserEnvVar | null; onClose: () => void }) {
 
 export function PersonalEnvVarsSection() {
   const qc = useQueryClient();
-  const [scopeFilter, setScopeFilter] = useState<'all_filter' | UserEnvVarScope>('all_filter');
+  const [scopeFilter, setScopeFilter] = useState<typeof ANY_SCOPE | UserEnvVarScope>(ANY_SCOPE);
   const [dialogTarget, setDialogTarget] = useState<'create' | UserEnvVar | null>(null);
   const [deleting, setDeleting] = useState<UserEnvVar | null>(null);
 
   const query = useQuery({
     queryKey: [...ENV_VARS_KEY, scopeFilter],
     queryFn: ({ signal }) =>
-      rpc.personal.listEnvVars({ query: scopeFilter === 'all_filter' ? {} : { scope: scopeFilter } }, { signal }),
+      rpc.personal.listEnvVars({ query: scopeFilter === ANY_SCOPE ? {} : { scope: scopeFilter } }, { signal }),
   });
 
   const remove = useMutation({
@@ -160,8 +164,8 @@ export function PersonalEnvVarsSection() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <FilterSelect
-            value={scopeFilter === 'all_filter' ? 'all' : scopeFilter}
-            onValueChange={(v) => setScopeFilter(v === 'all' ? 'all_filter' : (v as UserEnvVarScope))}
+            value={scopeFilter}
+            onValueChange={(v) => setScopeFilter(v === ANY_SCOPE ? ANY_SCOPE : (v as UserEnvVarScope))}
             options={FILTER_SCOPE_OPTS}
             label="按生效范围筛选"
             className="w-36"
@@ -179,22 +183,22 @@ export function PersonalEnvVarsSection() {
         <ErrorState error={query.error} onRetry={() => void query.refetch()} />
       ) : items.length === 0 ? (
         <EmptyState
-          variant={scopeFilter === 'all_filter' ? 'stage' : 'filter'}
+          variant={scopeFilter === ANY_SCOPE ? 'stage' : 'filter'}
           scale="section"
           icon={<KeyRound className="size-5" aria-hidden="true" />}
-          title={scopeFilter === 'all_filter' ? '还没有个人环境变量' : '当前范围下没有变量'}
+          title={scopeFilter === ANY_SCOPE ? '还没有个人环境变量' : '当前范围下没有变量'}
           description={
-            scopeFilter === 'all_filter'
+            scopeFilter === ANY_SCOPE
               ? '保存个人 API Key 或密钥，在运行沙箱与个人 MCP 调用时按范围安全注入。'
               : '切换筛选范围或新建变量。'
           }
           action={
-            scopeFilter === 'all_filter' ? (
+            scopeFilter === ANY_SCOPE ? (
               <Button variant="outline" size="sm" onClick={() => setDialogTarget('create')}>
                 <Plus data-icon="inline-start" aria-hidden="true" /> 添加变量
               </Button>
             ) : (
-              <Button variant="outline" size="sm" onClick={() => setScopeFilter('all_filter')}>
+              <Button variant="outline" size="sm" onClick={() => setScopeFilter(ANY_SCOPE)}>
                 查看全部范围
               </Button>
             )

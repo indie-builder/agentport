@@ -36,7 +36,7 @@ export function QuestionMinimap(p: {
                 >
                   <span
                     className={cn(
-                      'block h-0.5 rounded-pill transition-all duration-150 ease-out-soft',
+                      'block h-0.5 rounded-pill transition-[width,background-color,opacity] duration-150 ease-out-soft',
                       active ? 'w-5 bg-fg' : 'w-2.5 bg-line-strong group-hover:w-4 group-hover:bg-muted-foreground',
                     )}
                   />
