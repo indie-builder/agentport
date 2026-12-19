@@ -35,8 +35,6 @@ const SORT_OPTS = [
 const STATUS_OPTS = CC.toOpts(Kc.documentStatusLabel, '全部状态');
 
 export function DocumentsToolbar(p: {
-  sidebarCollapsed: boolean;
-  onToggleSidebar: () => void;
   queryDraft: string;
   onQueryDraftChange: (next: string) => void;
   onCompositionStart: () => void;
@@ -81,17 +79,6 @@ export function DocumentsToolbar(p: {
 
   return (
     <div className="flex min-w-0 flex-nowrap items-center gap-2">
-      <Button
-        type="button"
-        variant="outline"
-        size="icon"
-        aria-label={p.sidebarCollapsed ? '展开文件夹栏' : '收起文件夹栏'}
-        title={p.sidebarCollapsed ? '展开文件夹栏' : '收起文件夹栏'}
-        onClick={p.onToggleSidebar}
-        className="shrink-0"
-      >
-        {p.sidebarCollapsed ? <L.PanelLeftOpen aria-hidden="true" /> : <L.PanelLeftClose aria-hidden="true" />}
-      </Button>
       <div
         className="min-w-36 max-w-56 flex-1"
         onCompositionStart={p.onCompositionStart}

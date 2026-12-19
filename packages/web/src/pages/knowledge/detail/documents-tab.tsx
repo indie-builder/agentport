@@ -323,8 +323,6 @@ export function DocumentsTab(p: {
           )}
 
           <DocumentsToolbar
-            sidebarCollapsed={sidebarCollapsed}
-            onToggleSidebar={toggleSidebar}
             queryDraft={queryDraft}
             onQueryDraftChange={setQueryDraft}
             onCompositionStart={() => setComposing(true)}
