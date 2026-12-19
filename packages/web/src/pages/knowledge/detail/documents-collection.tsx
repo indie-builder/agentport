@@ -54,6 +54,7 @@ export function DocumentsToolbar(p: {
   onClearAllFilters: () => void;
   viewMode: ListView;
   onViewModeChange: (next: ListView) => void;
+  statusText: string;
   canManage: boolean;
   uploading: { done: number; total: number; failed: number } | null;
   uploadCtrl: ReturnType<typeof createFileInputController>;
@@ -209,6 +210,10 @@ export function DocumentsToolbar(p: {
       <div className="shrink-0">
         <ViewToggle value={p.viewMode} onChange={p.onViewModeChange} />
       </div>
+
+      <span role="status" className="hidden shrink-0 text-xs tabular-nums text-muted-foreground xl:inline">
+        {p.statusText}
+      </span>
 
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {p.canManage && (

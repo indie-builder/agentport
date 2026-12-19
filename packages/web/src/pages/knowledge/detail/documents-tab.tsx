@@ -1,6 +1,5 @@
 import type { KnowledgeDocument } from '@agentport/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { useLocation } from '@tanstack/react-router';
 import * as L from 'lucide-react';
 import { type CSSProperties, type DragEvent, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 
@@ -8,13 +7,12 @@ import { ConfirmDialog } from '../../../components/confirm-dialog.js';
 import * as CC from '../../../components/crud-collection.js';
 import { CursorListFooter } from '../../../components/cursor-list-footer.js';
 import * as Kc from '../../../components/knowledge/knowledge-common.js';
-import { ImagesTab } from '../../../components/knowledge/knowledge-overview.js';
 import { useMarqueeSelect } from '../../../components/knowledge/use-marquee-select.js';
 import { PageNote } from '../../../components/page.js';
 import * as St from '../../../components/states.js';
 import { Button } from '../../../components/ui/button.js';
 import { createFileInputController } from '../../../components/ui/file-input.js';
-import { type ListView, SegmentedToggle } from '../../../components/view-toggle.js';
+import type { ListView } from '../../../components/view-toggle.js';
 import { downloadBlob } from '../../../lib/browser-files.js';
 import { cn } from '../../../lib/cn.js';
 import { useTriggerFocus } from '../../../lib/dialog-guard.js';
@@ -34,7 +32,6 @@ import { DocumentsCardView, DocumentsTableView, DocumentsToolbar } from './docum
 import { UploadConfirmDialog, useDocumentUploadQueue } from './upload-confirm-dialog.js';
 
 type DocSort = 'updated' | 'created' | 'title';
-type SubView = 'documents' | 'images';
 type DocSearchPatch = {
   q?: string | undefined;
   status?: KnowledgeDocument['status'] | undefined;
@@ -47,10 +44,6 @@ type DocModal =
   | { kind: 'batch'; action: Dlg.BatchAction; moveScope?: 'folder' | 'base' }
   | { kind: 'tags' | 'manual' | 'url' };
 
-const SUB_VIEW_OPTS = [
-  { value: 'documents', label: '文档', icon: L.FileText },
-  { value: 'images', label: '图片画廊', icon: L.Image },
-] as const;
 const VIEW_STORAGE_KEY = 'kb.documents.view';
 const SIDEBAR_STORAGE_KEY = 'kb.documents.sidebarCollapsed';
 
@@ -75,10 +68,6 @@ export function DocumentsTab(p: {
   onSearchChange: (patch: DocSearchPatch, replace?: boolean) => void;
   onViewJobs: (documentId: string) => void;
 }) {
-  const location = useLocation();
-  const initialSubView: SubView =
-    new URLSearchParams(location.searchStr).get('panel') === 'images' ? 'images' : 'documents';
-  const [subView, setSubView] = useState<SubView>(initialSubView);
   const [viewMode, setViewMode] = useState<ListView>(readInitialView);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readStorage(SIDEBAR_STORAGE_KEY) === '1');
 
@@ -297,284 +286,266 @@ export function DocumentsTab(p: {
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex items-center justify-between gap-3">
-        <SegmentedToggle label="切换文档与图片画廊" value={subView} options={SUB_VIEW_OPTS} onChange={setSubView} />
-        {subView === 'documents' && (
-          <span role="status" className="text-xs tabular-nums text-muted-foreground">
-            {documents.isPending ? '加载中…' : `${documents.hasNextPage ? '已加载' : '共'} ${docItems.length} 个文档`}
-          </span>
+      <div
+        className={cn(
+          'grid min-w-0 gap-4 md:items-start',
+          sidebarCollapsed ? 'md:grid-cols-[44px_minmax(0,1fr)]' : 'md:grid-cols-[220px_minmax(0,1fr)]',
         )}
-      </div>
-
-      {subView === 'images' ? (
-        <ImagesTab
+      >
+        <FolderSidebar
           baseId={p.baseId}
+          folders={folderList}
+          folderCounts={folderCounts}
+          collapsed={sidebarCollapsed}
+          onToggleCollapsed={toggleSidebar}
+          isPending={folders.isPending}
+          isError={folders.isError}
+          onRetry={() => void folders.refetch()}
+          folderId={p.folderId}
+          onFolderChange={p.onFolderChange}
+          onDropDocuments={handleDropToFolder}
           canManage={p.caps.content}
-          canExecute={p.caps.execute}
-          onOpenDocument={(docId) => {
-            setSubView('documents');
-            p.onDocumentChange(docId);
-          }}
         />
-      ) : (
         <div
-          className={cn(
-            'grid min-w-0 gap-4 md:items-start',
-            sidebarCollapsed ? 'md:grid-cols-[44px_minmax(0,1fr)]' : 'md:grid-cols-[220px_minmax(0,1fr)]',
-          )}
+          className="relative flex min-w-0 flex-col gap-3"
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
         >
-          <FolderSidebar
-            baseId={p.baseId}
+          {dragging && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-card border-2 border-dashed border-line-strong bg-surface/90 text-sm font-medium text-fg"
+            >
+              松开鼠标上传文件到当前文件夹
+            </div>
+          )}
+
+          <DocumentsToolbar
+            sidebarCollapsed={sidebarCollapsed}
+            onToggleSidebar={toggleSidebar}
+            queryDraft={queryDraft}
+            onQueryDraftChange={setQueryDraft}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            status={p.status}
+            tag={p.tag}
+            tagNames={tagNames}
+            sort={p.sort}
+            metadataFilter={metadataFilter}
+            onStatusChange={(status) => p.onSearchChange({ status }, true)}
+            onTagChange={(tag) => p.onSearchChange({ tag }, true)}
+            onSortChange={(sort) => p.onSearchChange({ sort }, true)}
+            onMetadataFilterChange={setMetadataFilter}
+            filtersActive={filtersActive}
+            onClearAllFilters={() => clearSearch(true)}
+            viewMode={viewMode}
+            onViewModeChange={toggleView}
+            statusText={
+              documents.isPending ? '加载中…' : `${documents.hasNextPage ? '已加载' : '共'} ${docItems.length} 个文档`
+            }
+            canManage={p.caps.content}
+            uploading={uploading}
+            uploadCtrl={uploadCtrl}
+            folderCtrl={folderCtrl}
+            onFiles={onFiles}
+            onOpenUrl={() => setModal({ kind: 'url' })}
+            onOpenManual={() => setModal({ kind: 'manual' })}
+            onOpenTags={() => setModal({ kind: 'tags' })}
+          />
+
+          {activeFilters.length > 0 && (
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <St.ActiveFilterChips filters={activeFilters} />
+              <Button type="button" variant="ghost" size="xs" onClick={() => clearSearch(true)}>
+                清除全部
+              </Button>
+            </div>
+          )}
+
+          <FolderBreadcrumbBar
             folders={folderList}
-            folderCounts={folderCounts}
-            collapsed={sidebarCollapsed}
-            onToggleCollapsed={toggleSidebar}
-            isPending={folders.isPending}
-            isError={folders.isError}
-            onRetry={() => void folders.refetch()}
             folderId={p.folderId}
+            folderCounts={folderCounts}
+            canManage={p.caps.content}
             onFolderChange={p.onFolderChange}
             onDropDocuments={handleDropToFolder}
-            canManage={p.caps.content}
           />
-          <div
-            className="relative flex min-w-0 flex-col gap-3"
-            onDragEnter={handleDragEnter}
-            onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
-            onDrop={handleDrop}
-          >
-            {dragging && (
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-card border-2 border-dashed border-line-strong bg-surface/90 text-sm font-medium text-fg"
-              >
-                松开鼠标上传文件到当前文件夹
+
+          {uploading && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex flex-col gap-1.5 rounded-card border border-line bg-surface px-3 py-2 text-xs text-fg"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium">
+                  正在上传 {uploading.done}/{uploading.total} 个文件
+                  {uploading.failed > 0 ? `（失败 ${uploading.failed}）` : ''}
+                </span>
+                <span className="font-mono tabular-nums text-muted-foreground">
+                  {Math.round((uploading.done / Math.max(1, uploading.total)) * 100)}%
+                </span>
               </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-sunken">
+                <div
+                  className="h-full w-(--upload-pct) rounded-full bg-primary transition-[width] duration-150 ease-out-soft"
+                  style={
+                    {
+                      '--upload-pct': `${Math.round((uploading.done / Math.max(1, uploading.total)) * 100)}%`,
+                    } as CSSProperties
+                  }
+                />
+              </div>
+            </div>
+          )}
+
+          {docItems.some((d) => d.status === 'pending' || d.status === 'processing') &&
+            !Q.knowledgeShouldPoll(docItems) && (
+              <PageNote
+                title="已停止自动刷新"
+                description="解析已超过 30 分钟仍未结束，可能已经卡住；刷新查看状态，或在任务页取消后重试。"
+                action={
+                  <Button variant="outline" size="sm" onClick={() => void documents.refetch()}>
+                    刷新
+                  </Button>
+                }
+              />
             )}
 
-            <DocumentsToolbar
-              sidebarCollapsed={sidebarCollapsed}
-              onToggleSidebar={toggleSidebar}
-              queryDraft={queryDraft}
-              onQueryDraftChange={setQueryDraft}
-              onCompositionStart={() => setComposing(true)}
-              onCompositionEnd={() => setComposing(false)}
-              status={p.status}
-              tag={p.tag}
-              tagNames={tagNames}
-              sort={p.sort}
-              metadataFilter={metadataFilter}
-              onStatusChange={(status) => p.onSearchChange({ status }, true)}
-              onTagChange={(tag) => p.onSearchChange({ tag }, true)}
-              onSortChange={(sort) => p.onSearchChange({ sort }, true)}
-              onMetadataFilterChange={setMetadataFilter}
-              filtersActive={filtersActive}
-              onClearAllFilters={() => clearSearch(true)}
-              viewMode={viewMode}
-              onViewModeChange={toggleView}
-              canManage={p.caps.content}
-              uploading={uploading}
-              uploadCtrl={uploadCtrl}
-              folderCtrl={folderCtrl}
-              onFiles={onFiles}
-              onOpenUrl={() => setModal({ kind: 'url' })}
-              onOpenManual={() => setModal({ kind: 'manual' })}
-              onOpenTags={() => setModal({ kind: 'tags' })}
-            />
-
-            {activeFilters.length > 0 && (
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <St.ActiveFilterChips filters={activeFilters} />
-                <Button type="button" variant="ghost" size="xs" onClick={() => clearSearch(true)}>
-                  清除全部
-                </Button>
-              </div>
-            )}
-
-            <FolderBreadcrumbBar
-              folders={folderList}
-              folderId={p.folderId}
-              folderCounts={folderCounts}
-              canManage={p.caps.content}
-              onFolderChange={p.onFolderChange}
-              onDropDocuments={handleDropToFolder}
-            />
-
-            {uploading && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="flex flex-col gap-1.5 rounded-card border border-line bg-surface px-3 py-2 text-xs text-fg"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium">
-                    正在上传 {uploading.done}/{uploading.total} 个文件
-                    {uploading.failed > 0 ? `（失败 ${uploading.failed}）` : ''}
-                  </span>
-                  <span className="font-mono tabular-nums text-muted-foreground">
-                    {Math.round((uploading.done / Math.max(1, uploading.total)) * 100)}%
-                  </span>
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-sunken">
-                  <div
-                    className="h-full w-(--upload-pct) rounded-full bg-primary transition-[width] duration-150 ease-out-soft"
-                    style={
-                      {
-                        '--upload-pct': `${Math.round((uploading.done / Math.max(1, uploading.total)) * 100)}%`,
-                      } as CSSProperties
-                    }
-                  />
-                </div>
-              </div>
-            )}
-
-            {docItems.some((d) => d.status === 'pending' || d.status === 'processing') &&
-              !Q.knowledgeShouldPoll(docItems) && (
-                <PageNote
-                  title="已停止自动刷新"
-                  description="解析已超过 30 分钟仍未结束，可能已经卡住；刷新查看状态，或在任务页取消后重试。"
-                  action={
-                    <Button variant="outline" size="sm" onClick={() => void documents.refetch()}>
-                      刷新
+          {documents.isPending ? (
+            <St.LoadingState rows={4} layout={viewMode === 'cards' ? 'cards' : 'rows'} />
+          ) : documents.isError && !documents.isFetchNextPageError ? (
+            <St.ErrorState error={documents.error} onRetry={() => void documents.refetch()} />
+          ) : !docItems.length ? (
+            filtersActive ? (
+              <St.EmptyState
+                variant="filter"
+                scale="section"
+                title="没有匹配的文档"
+                activeFilters={activeFilters}
+                action={
+                  <Button variant="outline" size="sm" onClick={() => clearSearch(true)}>
+                    清除全部筛选
+                  </Button>
+                }
+              />
+            ) : (
+              <St.EmptyState
+                variant="stage"
+                scale="section"
+                specimen="documents"
+                title="上传你的第一份文档"
+                description="支持拖拽文件到此区域、文件夹导入、手工文档或抓取网页。"
+                action={
+                  p.caps.content ? (
+                    <Button onClick={() => uploadCtrl.open()}>
+                      <L.Upload data-icon="inline-start" aria-hidden="true" /> 上传文件
                     </Button>
+                  ) : undefined
+                }
+                secondaryAction={
+                  p.caps.content ? (
+                    <Button variant="outline" onClick={() => setModal({ kind: 'manual' })}>
+                      手工文档
+                    </Button>
+                  ) : undefined
+                }
+                footer={p.caps.content ? undefined : '当前账户没有上传文档的权限。'}
+              />
+            )
+          ) : (
+            <div
+              ref={marqueeContainerRef}
+              onPointerDown={handleMarqueePointerDown}
+              className={cn('relative min-w-0', marqueeDragging && 'select-none')}
+            >
+              {marqueeRect && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-(--mq-top) left-(--mq-left) z-30 h-(--mq-h) w-(--mq-w) rounded-tag border border-line-strong bg-selected/45"
+                  style={
+                    {
+                      '--mq-left': `${marqueeRect.left}px`,
+                      '--mq-top': `${marqueeRect.top}px`,
+                      '--mq-w': `${marqueeRect.width}px`,
+                      '--mq-h': `${marqueeRect.height}px`,
+                    } as CSSProperties
                   }
                 />
               )}
-
-            {documents.isPending ? (
-              <St.LoadingState rows={4} layout={viewMode === 'cards' ? 'cards' : 'rows'} />
-            ) : documents.isError && !documents.isFetchNextPageError ? (
-              <St.ErrorState error={documents.error} onRetry={() => void documents.refetch()} />
-            ) : !docItems.length ? (
-              filtersActive ? (
-                <St.EmptyState
-                  variant="filter"
-                  scale="section"
-                  title="没有匹配的文档"
-                  activeFilters={activeFilters}
-                  action={
-                    <Button variant="outline" size="sm" onClick={() => clearSearch(true)}>
-                      清除全部筛选
-                    </Button>
-                  }
-                />
+              {viewMode === 'table' ? (
+                <DocumentsTableView {...collectionProps} />
               ) : (
-                <St.EmptyState
-                  variant="stage"
-                  scale="section"
-                  specimen="documents"
-                  title="上传你的第一份文档"
-                  description="支持拖拽文件到此区域、文件夹导入、手工文档或抓取网页。"
-                  action={
-                    p.caps.content ? (
-                      <Button onClick={() => uploadCtrl.open()}>
-                        <L.Upload data-icon="inline-start" aria-hidden="true" /> 上传文件
-                      </Button>
-                    ) : undefined
-                  }
-                  secondaryAction={
-                    p.caps.content ? (
-                      <Button variant="outline" onClick={() => setModal({ kind: 'manual' })}>
-                        手工文档
-                      </Button>
-                    ) : undefined
-                  }
-                  footer={p.caps.content ? undefined : '当前账户没有上传文档的权限。'}
-                />
-              )
-            ) : (
-              <div
-                ref={marqueeContainerRef}
-                onPointerDown={handleMarqueePointerDown}
-                className={cn('relative min-w-0', marqueeDragging && 'select-none')}
-              >
-                {marqueeRect && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-(--mq-top) left-(--mq-left) z-30 h-(--mq-h) w-(--mq-w) rounded-tag border border-line-strong bg-selected/45"
-                    style={
-                      {
-                        '--mq-left': `${marqueeRect.left}px`,
-                        '--mq-top': `${marqueeRect.top}px`,
-                        '--mq-w': `${marqueeRect.width}px`,
-                        '--mq-h': `${marqueeRect.height}px`,
-                      } as CSSProperties
-                    }
-                  />
-                )}
-                {viewMode === 'table' ? (
-                  <DocumentsTableView {...collectionProps} />
-                ) : (
-                  <DocumentsCardView {...collectionProps} />
-                )}
-              </div>
-            )}
+                <DocumentsCardView {...collectionProps} />
+              )}
+            </div>
+          )}
 
-            <CursorListFooter
-              query={documents}
-              label="文档"
-              errorTitle="更多文档没有加载出来"
-              className="justify-start"
+          <CursorListFooter
+            query={documents}
+            label="文档"
+            errorTitle="更多文档没有加载出来"
+            className="justify-start"
+          />
+
+          {canSelect && sel.selected.length > 0 && (
+            <Kc.BatchBar
+              floating
+              label="批量操作"
+              count={sel.selected.length}
+              onClear={sel.clear}
+              actions={[
+                {
+                  label: '移动',
+                  icon: L.FolderOpen,
+                  show: p.caps.content,
+                  onClick: () => setModal({ kind: 'batch', action: 'move', moveScope: 'folder' }),
+                },
+                {
+                  label: '跨库移动',
+                  icon: L.ArrowRightLeft,
+                  show: p.caps.content,
+                  onClick: () => setModal({ kind: 'batch', action: 'move', moveScope: 'base' }),
+                },
+                {
+                  label: '打标',
+                  icon: L.Tags,
+                  show: p.caps.content,
+                  onClick: () => setModal({ kind: 'batch', action: 'tag' }),
+                },
+                {
+                  label: '重解析',
+                  icon: L.RefreshCw,
+                  show: p.caps.execute,
+                  onClick: () => setModal({ kind: 'batch', action: 'reprocess' }),
+                },
+                {
+                  label: downloadDocs.isPending ? '打包中…' : '下载 ZIP',
+                  icon: L.Download,
+                  disabled: downloadDocs.isPending || sel.selected.length > 200,
+                  busy: downloadDocs.isPending,
+                  title: sel.selected.length > 200 ? '一次最多下载 200 个文档' : undefined,
+                  onClick: () =>
+                    void downloadDocs.mutateAsync(sel.selected.map((d) => d.id)).then((blob) => {
+                      downloadBlob(blob, p.baseSlug ? `${p.baseSlug}-documents.zip` : 'documents.zip');
+                      toastSuccess('已开始下载文档 ZIP');
+                      sel.clear();
+                    }, toastError),
+                },
+                {
+                  label: '删除',
+                  icon: L.Trash2,
+                  variant: 'destructive',
+                  show: p.caps.content,
+                  onClick: () => setModal({ kind: 'batch', action: 'delete' }),
+                },
+              ]}
             />
-
-            {canSelect && sel.selected.length > 0 && (
-              <Kc.BatchBar
-                floating
-                label="批量操作"
-                count={sel.selected.length}
-                onClear={sel.clear}
-                actions={[
-                  {
-                    label: '移动',
-                    icon: L.FolderOpen,
-                    show: p.caps.content,
-                    onClick: () => setModal({ kind: 'batch', action: 'move', moveScope: 'folder' }),
-                  },
-                  {
-                    label: '跨库移动',
-                    icon: L.ArrowRightLeft,
-                    show: p.caps.content,
-                    onClick: () => setModal({ kind: 'batch', action: 'move', moveScope: 'base' }),
-                  },
-                  {
-                    label: '打标',
-                    icon: L.Tags,
-                    show: p.caps.content,
-                    onClick: () => setModal({ kind: 'batch', action: 'tag' }),
-                  },
-                  {
-                    label: '重解析',
-                    icon: L.RefreshCw,
-                    show: p.caps.execute,
-                    onClick: () => setModal({ kind: 'batch', action: 'reprocess' }),
-                  },
-                  {
-                    label: downloadDocs.isPending ? '打包中…' : '下载 ZIP',
-                    icon: L.Download,
-                    disabled: downloadDocs.isPending || sel.selected.length > 200,
-                    busy: downloadDocs.isPending,
-                    title: sel.selected.length > 200 ? '一次最多下载 200 个文档' : undefined,
-                    onClick: () =>
-                      void downloadDocs.mutateAsync(sel.selected.map((d) => d.id)).then((blob) => {
-                        downloadBlob(blob, p.baseSlug ? `${p.baseSlug}-documents.zip` : 'documents.zip');
-                        toastSuccess('已开始下载文档 ZIP');
-                        sel.clear();
-                      }, toastError),
-                  },
-                  {
-                    label: '删除',
-                    icon: L.Trash2,
-                    variant: 'destructive',
-                    show: p.caps.content,
-                    onClick: () => setModal({ kind: 'batch', action: 'delete' }),
-                  },
-                ]}
-              />
-            )}
-          </div>
+          )}
         </div>
-      )}
+      </div>
 
       {modal?.kind === 'reprocess' && (
         <UploadConfirmDialog
