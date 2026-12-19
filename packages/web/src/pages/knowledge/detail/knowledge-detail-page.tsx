@@ -1,7 +1,7 @@
 import type { KnowledgeJob } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { ArrowLeft, EllipsisVertical } from 'lucide-react';
+import { ArrowLeft, EllipsisVertical, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { CursorListFooter } from '../../../components/cursor-list-footer.js';
@@ -14,6 +14,7 @@ import {
   toastMut,
 } from '../../../components/knowledge/knowledge-common.js';
 import { FaqTab } from '../../../components/knowledge/knowledge-faq.js';
+import { KnowledgeMembersDialog } from '../../../components/knowledge/knowledge-members-dialog.js';
 import { ImagesTab, KnowledgeOverview } from '../../../components/knowledge/knowledge-overview.js';
 import { KnowledgeEvaluations, SearchTab } from '../../../components/knowledge/knowledge-search.js';
 import { BaseInfoDialog, KnowledgeSettingsDialog } from '../../../components/knowledge/knowledge-settings.js';
@@ -68,7 +69,9 @@ export function KnowledgeDetailPage() {
     export: can(me.data, 'knowledge.export'),
   };
   const canReadAgents = can(me.data, 'agents.read');
-  const [modal, setModal] = useState<'edit' | 'settings' | null>(null);
+  const canReadGrants = can(me.data, 'governance.read');
+  const canManageGrants = can(me.data, 'governance.manage');
+  const [modal, setModal] = useState<'edit' | 'settings' | 'members' | null>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
   const modalFocus = useTriggerFocus(moreRef);
 
@@ -136,8 +139,19 @@ export function KnowledgeDetailPage() {
               ) : undefined
             }
             actions={
-              base.data && (caps.update || canReadAgents) ? (
+              base.data && (caps.update || canReadAgents || canReadGrants) ? (
                 <>
+                  {canReadGrants && (
+                    <Button
+                      variant="outline"
+                      onClick={(e) => {
+                        modalFocus.capture(e.currentTarget);
+                        setModal('members');
+                      }}
+                    >
+                      <Users data-icon="inline-start" aria-hidden="true" /> 共享权限
+                    </Button>
+                  )}
                   {caps.update && (
                     <Button
                       onClick={(e) => {
@@ -212,15 +226,19 @@ export function KnowledgeDetailPage() {
                   canCreate={can(me.data, 'knowledge.create')}
                   canUpload={caps.content}
                   canReadAgents={canReadAgents}
+                  canExecute={caps.execute}
+                  canUpdate={caps.update}
                   onOpenJobs={() => go({ panel: 'jobs', document: undefined })}
                   onOpenDocuments={() => go({ panel: 'documents' })}
                   onOpenSearch={() => go({ panel: 'search', q: undefined })}
+                  onSearchQuestion={(q) => void go({ panel: 'search', q })}
                   onDuplicated={(id) => void navigate({ to: '/knowledge/$baseId', params: { baseId: id }, search: {} })}
                 />
               </TabsContent>
               <TabsContent value="documents">
                 <DocumentsTab
                   baseId={baseId}
+                  baseName={base.data.name}
                   baseSlug={base.data.slug}
                   caps={caps}
                   asrEnabled={base.data.asrProfileId != null}
@@ -237,7 +255,7 @@ export function KnowledgeDetailPage() {
                 />
               </TabsContent>
               <TabsContent value="images">
-                <ImagesTab baseId={baseId} onOpenDocument={openDoc} />
+                <ImagesTab baseId={baseId} canManage={caps.content} onOpenDocument={openDoc} />
               </TabsContent>
               <TabsContent value="sources">
                 <SourcesTab
@@ -288,6 +306,15 @@ export function KnowledgeDetailPage() {
         )}
         {base.data && modal === 'settings' && (
           <KnowledgeSettingsDialog base={base.data} finalFocus={modalFocus.finalFocus} onClose={() => setModal(null)} />
+        )}
+        {base.data && modal === 'members' && (
+          <KnowledgeMembersDialog
+            baseId={base.data.id}
+            baseName={base.data.name}
+            canManage={canManageGrants}
+            finalFocus={modalFocus.finalFocus}
+            onClose={() => setModal(null)}
+          />
         )}
       </Page>
     </Tabs>

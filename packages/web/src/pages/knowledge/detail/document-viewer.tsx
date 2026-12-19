@@ -1,4 +1,5 @@
 import { knowledgeAudioMetadataSchema, type KnowledgeDocument } from '@agentport/shared';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { FileText, GitCompare, Image, Layers, PanelLeftDashed, Pencil, Plus, Tags, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
@@ -17,19 +18,24 @@ import {
   versionLabel,
 } from '../../../components/knowledge/knowledge-common.js';
 import { Markdown } from '../../../components/markdown.js';
+import { BlobPdf } from '../../../components/media/blob-pdf.js';
 import { PageSection } from '../../../components/page.js';
 import { ReaderToolbar } from '../../../components/reader-toolbar.js';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/states.js';
 import { StatusBadge } from '../../../components/status-badge.js';
 import { Button } from '../../../components/ui/button.js';
 import { Dialog } from '../../../components/ui/dialog.js';
+import { Textarea } from '../../../components/ui/textarea.js';
+import { ToggleGroup, ToggleGroupItem } from '../../../components/ui/toggle-group.js';
 import { api, type KnowledgeChunk } from '../../../lib/api.js';
 import { cn } from '../../../lib/cn.js';
 import { focusOf, guardedOpenChange, useDialogClose } from '../../../lib/dialog-guard.js';
 import { formatRelative } from '../../../lib/format.js';
 import { knowledgeJobErrorText } from '../../../lib/knowledge-errors.js';
+import { rpc } from '../../../lib/orpc.js';
 import {
   isTerminalKnowledgeJob,
+  knowledgeKeys,
   useDeleteKnowledgeChunk,
   useGenerateKnowledgeDocumentSummary,
   useGenerateKnowledgeDocumentTags,
@@ -37,12 +43,14 @@ import {
   useKnowledgeDocumentJob,
   useKnowledgeDocumentVersions,
   useKnowledgeMarkdown,
+  useKnowledgeOriginalBlob,
   useKnowledgeVersionDetails,
   usePublishKnowledgeDocumentVersion,
   useRollbackKnowledgeDocument,
   useUpdateKnowledgeChunk,
 } from '../../../lib/queries.js';
 import { toastError, toastSuccess } from '../../../lib/toast.js';
+import { ChunkQuestionsEditor } from './chunk-questions.js';
 import { ChunkDialog, DocumentDiffDialog, ManualDraftDialog, versionOptions } from './document-viewer-dialogs.js';
 
 const IMG_ROLE = { ocr: 'OCR', caption: '图片描述', vector: '图片向量' } as const;
@@ -68,13 +76,33 @@ export function DocumentViewer(p: {
   const selVer = versions.find((v) => v.id === verId);
   const isCurrent = verId !== null && verId === curVerId;
 
+  const queryClient = useQueryClient();
   const markdown = useKnowledgeMarkdown(verId);
   const details = useKnowledgeVersionDetails(verId);
+  const isPdf = (details.data?.mimeType ?? doc.mimeType) === 'application/pdf';
+  const [pdfViewMode, setPdfViewMode] = useState<'pdf' | 'read' | 'source'>('pdf');
+  const [mode, setMode] = useState<'read' | 'source'>('read');
+  const effectiveMode = isPdf ? pdfViewMode : mode;
+  const origPdf = useKnowledgeOriginalBlob(verId ?? '', Boolean(verId && isPdf && effectiveMode === 'pdf'));
+
   const images = details.data?.images ?? [];
   const chunks = useKnowledgeDocumentChunks(doc.id, verId);
   const rollback = useRollbackKnowledgeDocument(doc.baseId);
   const publish = usePublishKnowledgeDocumentVersion(doc.baseId);
   const genSummary = useGenerateKnowledgeDocumentSummary(doc.baseId);
+  const updateSummary = useMutation({
+    mutationFn: (summary: string) =>
+      rpc.knowledge.documents.updateSummary({ params: { documentId: doc.id }, body: { summary } }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['knowledge', 'document', doc.id], updated);
+      void queryClient.invalidateQueries({ queryKey: knowledgeKeys.documents(doc.baseId) });
+      setEditingSummary(false);
+      toastSuccess('摘要已保存');
+    },
+    onError: toastError,
+  });
+  const [editingSummary, setEditingSummary] = useState(false);
+  const [summaryDraft, setSummaryDraft] = useState('');
   const genTags = useGenerateKnowledgeDocumentTags(doc.baseId);
   const [tagJobId, setTagJobId] = useState<string | null>(null);
   const toastedTagJobRef = useRef<string | null>(null);
@@ -83,7 +111,6 @@ export function DocumentViewer(p: {
   const toggle = useUpdateKnowledgeChunk(doc.baseId, doc.id, verId);
   const remove = useDeleteKnowledgeChunk(doc.baseId, doc.id, verId);
 
-  const [mode, setMode] = useState<'read' | 'source'>('read');
   const [sidebar, setSidebar] = useState(true);
   const [sub, setSub] = useState<
     | { kind: 'chunk'; chunk?: KnowledgeChunk }
@@ -179,7 +206,7 @@ export function DocumentViewer(p: {
                         <span>{formatRelative(doc.updatedAt)}</span>
                       </>
                     }
-                    {...(verId && markdown.data !== undefined ? { mode, onModeChange: setMode } : {})}
+                    {...(!isPdf && verId && markdown.data !== undefined ? { mode, onModeChange: setMode } : {})}
                     {...(markdown.data !== undefined
                       ? { copy: { value: markdown.data, label: `复制 ${doc.title}` } }
                       : {})}
@@ -194,6 +221,23 @@ export function DocumentViewer(p: {
                       : {})}
                     actions={
                       <>
+                        {isPdf && verId && (
+                          <ToggleGroup
+                            aria-label="查看方式"
+                            multiple={false}
+                            value={[pdfViewMode]}
+                            onValueChange={(vals) => {
+                              const next = vals[0];
+                              if (next === 'pdf' || next === 'read' || next === 'source') setPdfViewMode(next);
+                            }}
+                            variant="outline"
+                            size="sm"
+                          >
+                            <ToggleGroupItem value="pdf">原件预览</ToggleGroupItem>
+                            <ToggleGroupItem value="read">Markdown</ToggleGroupItem>
+                            <ToggleGroupItem value="source">源码</ToggleGroupItem>
+                          </ToggleGroup>
+                        )}
                         {versions.length > 0 && (
                           <FilterSelect
                             label="选择文档版本"
@@ -292,48 +336,96 @@ export function DocumentViewer(p: {
               </PageSection>
               {isCurrent && verId && verId === doc.currentVersionId && (
                 <PageSection title="摘要">
-                  {sumBusy && <LoadingState rows={2} />}
-                  {doc.summary && <p className="whitespace-pre-wrap text-sm">{doc.summary}</p>}
-                  {doc.summaryStatus === 'failed' && (
-                    <p role="alert" className="text-sm text-danger">
-                      {doc.summaryError ?? '摘要生成失败'}
-                    </p>
+                  {editingSummary ? (
+                    <div className="flex flex-col gap-2">
+                      <Textarea
+                        value={summaryDraft}
+                        rows={4}
+                        maxLength={20000}
+                        disabled={updateSummary.isPending}
+                        aria-label="编辑文档摘要"
+                        placeholder="输入文档摘要内容…"
+                        onChange={(e) => setSummaryDraft(e.target.value)}
+                      />
+                      <div className="flex items-center gap-2">
+                        <Button
+                          size="sm"
+                          disabled={updateSummary.isPending}
+                          aria-busy={updateSummary.isPending}
+                          onClick={() => updateSummary.mutate(summaryDraft)}
+                        >
+                          {updateSummary.isPending ? '保存中…' : '保存摘要'}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={updateSummary.isPending}
+                          onClick={() => setEditingSummary(false)}
+                        >
+                          取消
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {sumBusy && <LoadingState rows={2} />}
+                      {doc.summary && <p className="whitespace-pre-wrap text-sm">{doc.summary}</p>}
+                      {doc.summaryStatus === 'failed' && (
+                        <p role="alert" className="text-sm text-danger">
+                          {doc.summaryError ?? '摘要生成失败'}
+                        </p>
+                      )}
+                      {!doc.summary && !sumBusy && doc.summaryStatus !== 'failed' && (
+                        <EmptyState
+                          variant="idle"
+                          scale="inline"
+                          icon={<FileText aria-hidden="true" />}
+                          title="尚未生成摘要"
+                        />
+                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {p.canManage && doc.status !== 'disabled' && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={genSummary.isPending || sumBusy}
+                            aria-busy={genSummary.isPending || sumBusy}
+                            onClick={() => genSummary.mutate(doc.id, toastMut('已提交摘要生成'))}
+                          >
+                            {sumBusy
+                              ? '生成中…'
+                              : doc.summaryStatus === 'ready'
+                                ? '重新生成'
+                                : doc.summaryStatus === 'failed'
+                                  ? '重试'
+                                  : 'AI 生成摘要'}
+                          </Button>
+                        )}
+                        {p.canManage && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={sumBusy}
+                            onClick={() => {
+                              setSummaryDraft(doc.summary ?? '');
+                              setEditingSummary(true);
+                            }}
+                          >
+                            <Pencil data-icon="inline-start" aria-hidden="true" />
+                            编辑摘要
+                          </Button>
+                        )}
+                        {doc.summaryGeneratedAt && (
+                          <span className="text-xs text-muted-foreground">
+                            更新于 {formatRelative(doc.summaryGeneratedAt)}
+                          </span>
+                        )}
+                      </div>
+                    </>
                   )}
-                  {!doc.summary && !sumBusy && doc.summaryStatus !== 'failed' && (
-                    <EmptyState
-                      variant="idle"
-                      scale="inline"
-                      icon={<FileText aria-hidden="true" />}
-                      title="尚未生成摘要"
-                    />
-                  )}
-                  <div className="flex flex-wrap items-center gap-3">
-                    {p.canManage && doc.status !== 'disabled' && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={genSummary.isPending || sumBusy}
-                        aria-busy={genSummary.isPending || sumBusy}
-                        onClick={() => genSummary.mutate(doc.id, toastMut('已提交摘要生成'))}
-                      >
-                        {sumBusy
-                          ? '生成中…'
-                          : doc.summaryStatus === 'ready'
-                            ? '重新生成'
-                            : doc.summaryStatus === 'failed'
-                              ? '重试'
-                              : '生成摘要'}
-                      </Button>
-                    )}
-                    {doc.summaryGeneratedAt && (
-                      <span className="text-xs text-muted-foreground">
-                        生成于 {formatRelative(doc.summaryGeneratedAt)}
-                      </span>
-                    )}
-                  </div>
                 </PageSection>
               )}
-              <PageSection title="解析正文" divided={false}>
+              <PageSection title={effectiveMode === 'pdf' ? '原件预览' : '解析正文'} divided={false}>
                 {!verId ? (
                   <EmptyState
                     variant="idle"
@@ -341,12 +433,28 @@ export function DocumentViewer(p: {
                     icon={<FileText aria-hidden="true" />}
                     title="尚未完成解析"
                   />
+                ) : effectiveMode === 'pdf' ? (
+                  origPdf.isPending ? (
+                    <LoadingState rows={3} />
+                  ) : origPdf.isError ? (
+                    <ErrorState
+                      error={origPdf.error}
+                      title="PDF 原件没有加载出来"
+                      onRetry={() => void origPdf.refetch()}
+                    />
+                  ) : (
+                    <BlobPdf
+                      blob={origPdf.data}
+                      title={doc.title}
+                      className="h-[64vh] w-full rounded-card border border-line"
+                    />
+                  )
                 ) : markdown.isPending ? (
                   <LoadingState rows={3} />
                 ) : markdown.isError ? (
                   <ErrorState error={markdown.error} onRetry={() => void markdown.refetch()} />
                 ) : markdown.data ? (
-                  mode === 'read' ? (
+                  effectiveMode === 'read' ? (
                     <Markdown text={stripImageReferences(markdown.data)} />
                   ) : (
                     <CodeBlock code={markdown.data} lineNumbers maxHeight="60vh" copyable={false} />
@@ -426,6 +534,11 @@ export function DocumentViewer(p: {
                               <span className="text-2xs text-muted-foreground">{loc ? `${lbl} · ${loc}` : lbl}</span>
                             </div>
                             <p className="line-clamp-3 text-sm text-muted-foreground">{c.content}</p>
+                            <ChunkQuestionsEditor
+                              documentId={doc.id}
+                              chunk={c}
+                              canEdit={Boolean(p.canManage && isCurrent)}
+                            />
                           </div>
                           {p.canManage && (
                             <div className="flex shrink-0 items-center gap-1">

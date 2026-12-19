@@ -17,14 +17,18 @@ import { Checkbox } from '../../../components/ui/checkbox.js';
 import * as DM from '../../../components/ui/dropdown-menu.js';
 import { createFileInputController, FileInput, relativePath } from '../../../components/ui/file-input.js';
 import * as T from '../../../components/ui/table.js';
+import { errorMessage } from '../../../lib/api.js';
 import { downloadBlob, readFileBase64 } from '../../../lib/browser-files.js';
 import { useTriggerFocus } from '../../../lib/dialog-guard.js';
 import { formatDateTime, formatRelative } from '../../../lib/format.js';
+import { rpc } from '../../../lib/orpc.js';
 import * as Q from '../../../lib/queries.js';
 import { toastError, toastSuccess } from '../../../lib/toast.js';
+import { useUploadTasksStore } from '../../../stores/upload-tasks.js';
 import * as Dlg from './document-dialogs.js';
 import { FolderSidebar, TagDialog } from './document-taxonomy.js';
 import { DocumentViewer } from './document-viewer.js';
+import { UploadConfirmDialog } from './upload-confirm-dialog.js';
 
 type DocSort = 'updated' | 'created' | 'title';
 type DocSearchPatch = {
@@ -35,7 +39,7 @@ type DocSearchPatch = {
   folder?: string | undefined;
 };
 type DocModal =
-  | { kind: 'reprocess' | 'delete' | 'edit'; doc: KnowledgeDocument }
+  | { kind: 'reprocess' | 'delete' | 'edit' | 'moveSingle'; doc: KnowledgeDocument }
   | { kind: 'batch'; action: Dlg.BatchAction }
   | { kind: 'tags' | 'manual' | 'url' };
 
@@ -49,6 +53,7 @@ const UPLOAD_CONCURRENCY = 4;
 
 export function DocumentsTab(p: {
   baseId: string;
+  baseName: string;
   baseSlug: string | undefined;
   caps: Kc.KnowledgeCaps;
   asrEnabled: boolean;
@@ -106,11 +111,15 @@ export function DocumentsTab(p: {
   const selectedDoc = Q.useKnowledgeDocument(p.documentId ?? null, known === undefined);
 
   const [uploading, setUploading] = useState<{ done: number; total: number; failed: number } | null>(null);
+  const [pendingUploadFiles, setPendingUploadFiles] = useState<File[] | null>(null);
   const [dragging, setDragging] = useState(false);
   const mountedRef = useRef(true);
   const dragDepthRef = useRef(0);
-  const uploadQueueRef = useRef<Array<{ file: File; folderId: string | null }>>([]);
+  const uploadQueueRef = useRef<Array<{ taskId: string; file: File; folderId: string | null; tags: string[] }>>([]);
   const uploadBatchRef = useRef({ total: 0, done: 0, failed: [] as string[], active: 0 });
+  const enqueueTasks = useUploadTasksStore((s) => s.enqueueTasks);
+  const updateTask = useUploadTasksStore((s) => s.updateTask);
+  const setPanelExpanded = useUploadTasksStore((s) => s.setExpanded);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -141,35 +150,57 @@ export function DocumentsTab(p: {
     );
   };
 
+  const uploadSingleEntry = async (entry: { taskId: string; file: File; folderId: string | null; tags: string[] }) => {
+    const { taskId, file, folderId, tags: batchTags } = entry;
+    const over =
+      Kc.isAudioUpload(file) && file.size > Kc.AUDIO_MAX_BYTES
+        ? '音频超过 25 MB'
+        : file.size > KNOWLEDGE_DOCUMENT_MAX_BYTES
+          ? '超过 32 MB'
+          : null;
+    if (over) {
+      updateTask(taskId, { phase: 'failed', error: over });
+      return { ok: false as const, label: `${file.name}（${over}）` };
+    }
+    updateTask(taskId, { phase: 'uploading', progress: 15, error: undefined });
+    try {
+      const path = relativePath(file);
+      const dataBase64 = await readFileBase64(file);
+      updateTask(taskId, { progress: 45 });
+      const res = await upload.mutateAsync({
+        filename: path,
+        mimeType: file.type || 'application/octet-stream',
+        dataBase64,
+        folderId,
+        ...(path !== file.name ? { relativePath: path } : {}),
+      });
+      if (batchTags.length > 0) {
+        await rpc.knowledge.documents
+          .update({ params: { documentId: res.documentId }, body: { tags: batchTags } })
+          .catch(() => undefined);
+      }
+      updateTask(taskId, {
+        phase: 'processing',
+        progress: 60,
+        documentId: res.documentId,
+        jobId: res.jobId,
+        step: '排队解析',
+      });
+      return { ok: true as const };
+    } catch (err) {
+      updateTask(taskId, { phase: 'failed', error: errorMessage(err) });
+      return { ok: false as const, label: file.name };
+    }
+  };
+
   const pumpUploadQueue = () => {
     const batch = uploadBatchRef.current;
     const runNext = async () => {
       while (uploadQueueRef.current.length > 0) {
         const entry = uploadQueueRef.current.shift();
         if (!entry) break;
-        const { file, folderId } = entry;
-        const over =
-          Kc.isAudioUpload(file) && file.size > Kc.AUDIO_MAX_BYTES
-            ? '音频超过 25 MB'
-            : file.size > KNOWLEDGE_DOCUMENT_MAX_BYTES
-              ? '超过 32 MB'
-              : null;
-        if (over) {
-          batch.failed.push(`${file.name}（${over}）`);
-        } else {
-          try {
-            const path = relativePath(file);
-            await upload.mutateAsync({
-              filename: path,
-              mimeType: file.type || 'application/octet-stream',
-              dataBase64: await readFileBase64(file),
-              folderId,
-              ...(path !== file.name ? { relativePath: path } : {}),
-            });
-          } catch {
-            batch.failed.push(file.name);
-          }
-        }
+        const outcome = await uploadSingleEntry(entry);
+        if (!outcome.ok) batch.failed.push(outcome.label);
         batch.done += 1;
         syncUploadState();
       }
@@ -180,7 +211,7 @@ export function DocumentsTab(p: {
         batch.done = 0;
         batch.failed = [];
         if (mountedRef.current) setUploading(null);
-        if (total > failed.length) toastSuccess(`已上传 ${total - failed.length} 个文件，正在解析`);
+        if (total > failed.length) toastSuccess(`已上传 ${total - failed.length} 个文件，正在后台解析`);
         if (failed.length) toastError(new Error(`${failed.length} 个文件未上传：${failed.join('、')}`));
       }
     };
@@ -193,8 +224,38 @@ export function DocumentsTab(p: {
 
   const onFiles = (files: File[]) => {
     if (!files.length) return;
-    for (const file of files) uploadQueueRef.current.push({ file, folderId: targetFolderId });
-    uploadBatchRef.current.total += files.length;
+    setPendingUploadFiles(files);
+  };
+
+  const startConfirmedUpload = (payload: { files: File[]; folderId: string | null; tags: string[] }) => {
+    if (!payload.files.length) return;
+    const taskIds = enqueueTasks(
+      payload.files.map((file) => {
+        const id = `ut_${crypto.randomUUID()}`;
+        return {
+          id,
+          baseId: p.baseId,
+          baseName: p.baseName,
+          filename: relativePath(file),
+          sizeBytes: file.size,
+          folderId: payload.folderId,
+          tags: payload.tags,
+          phase: 'queued' as const,
+          progress: 0,
+          retryUpload: async () => {
+            await uploadSingleEntry({ taskId: id, file, folderId: payload.folderId, tags: payload.tags });
+          },
+        };
+      }),
+    );
+    setPanelExpanded(true);
+    payload.files.forEach((file, i) => {
+      const taskId = taskIds[i];
+      if (taskId) {
+        uploadQueueRef.current.push({ taskId, file, folderId: payload.folderId, tags: payload.tags });
+      }
+    });
+    uploadBatchRef.current.total += payload.files.length;
     pumpUploadQueue();
   };
 
@@ -637,6 +698,27 @@ export function DocumentsTab(p: {
             onClose={() => (closeModal(), sel.clear())}
           />
         )}
+        {modal?.kind === 'moveSingle' && (
+          <Dlg.BatchActionDialog
+            baseId={p.baseId}
+            action="move"
+            documentIds={[modal.doc.id]}
+            titles={{ [modal.doc.id]: modal.doc.title }}
+            folders={folderList}
+            initialMoveScope="base"
+            onClose={closeModal}
+          />
+        )}
+        {pendingUploadFiles && (
+          <UploadConfirmDialog
+            files={pendingUploadFiles}
+            folders={folderList}
+            existingTags={(tags.data ?? []).map((t) => t.name)}
+            defaultFolderId={targetFolderId}
+            onConfirm={startConfirmedUpload}
+            onClose={() => setPendingUploadFiles(null)}
+          />
+        )}
         {modal?.kind === 'tags' && <TagDialog baseId={p.baseId} onClose={closeModal} />}
         {modal?.kind === 'manual' && <Dlg.ManualDocumentDialog {...sharedAddProps} />}
         {modal?.kind === 'url' && <Dlg.UrlImportDialog {...sharedAddProps} />}
@@ -647,6 +729,11 @@ export function DocumentsTab(p: {
               label: '移动 / 标注',
               icon: L.FolderOpen,
               onSelect: () => setModal({ kind: 'edit', doc }),
+            },
+            p.caps.content && {
+              label: '移动到其他知识库',
+              icon: L.ArrowRightLeft,
+              onSelect: () => setModal({ kind: 'moveSingle', doc }),
             },
             p.caps.execute &&
               !doc.disabledReason &&

@@ -5,7 +5,6 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { KnowledgeContentKind, KnowledgeSearchHit, KnowledgeSearchResponse } from '../../lib/api.js';
 import { isHitInEvalCases, selectKnowledgeEvalBase, useKnowledgeEvalStore } from '../../lib/knowledge-eval.js';
 import * as Q from '../../lib/queries.js';
-import { readStorage, writeStorage } from '../../lib/storage.js';
 import { toast, toastError, toastSuccess } from '../../lib/toast.js';
 import { PageNote } from '../page.js';
 import { SearchInput } from '../search-input.js';
@@ -377,7 +376,6 @@ export function KnowledgeSearchResults({
   );
 }
 
-const KB_SEARCH_DEFAULTS_PREFIX = 'agentport:kb-search-defaults:';
 const TUNED_KEYS = [
   'kinds',
   'rerank',
@@ -389,36 +387,19 @@ const TUNED_KEYS = [
 
 type KnowledgeSearchDefaults = Pick<KnowledgeSearchState, (typeof TUNED_KEYS)[number]>;
 
-function readSavedSearchDefaults(baseId: string): KnowledgeSearchDefaults | null {
-  const raw = readStorage(`${KB_SEARCH_DEFAULTS_PREFIX}${baseId}`);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object') return null;
-    const out: KnowledgeSearchDefaults = {};
-    if (Array.isArray(parsed.kinds)) {
-      const valid = parsed.kinds.filter((k): k is KnowledgeContentKind =>
-        ALL_KINDS.includes(k as KnowledgeContentKind),
-      );
-      if (valid.length > 0 && valid.length < ALL_KINDS.length) out.kinds = valid;
-    }
-    if (typeof parsed.rerank === 'boolean') out.rerank = parsed.rerank;
-    if (typeof parsed.minVectorScore === 'number' && parsed.minVectorScore >= -1 && parsed.minVectorScore <= 1) {
-      out.minVectorScore = parsed.minVectorScore;
-    }
-    if (typeof parsed.onlyRecommended === 'boolean') out.onlyRecommended = parsed.onlyRecommended;
-    if (typeof parsed.faqPriority === 'boolean') out.faqPriority = parsed.faqPriority;
-    if (
-      typeof parsed.faqDirectAnswerThreshold === 'number' &&
-      parsed.faqDirectAnswerThreshold >= -1 &&
-      parsed.faqDirectAnswerThreshold <= 1
-    ) {
-      out.faqDirectAnswerThreshold = parsed.faqDirectAnswerThreshold;
-    }
-    return Object.keys(out).length > 0 ? out : null;
-  } catch {
-    return null;
+function defaultsFromBase(base: KnowledgeBase): KnowledgeSearchDefaults | null {
+  const rd = base.settings.retrievalDefaults;
+  if (!rd) return null;
+  const out: KnowledgeSearchDefaults = {};
+  if (rd.kinds && rd.kinds.length > 0 && rd.kinds.length < ALL_KINDS.length) {
+    out.kinds = rd.kinds;
   }
+  if (rd.rerank !== undefined) out.rerank = rd.rerank;
+  if (rd.minVectorScore !== undefined) out.minVectorScore = rd.minVectorScore;
+  if (rd.onlyRecommended !== undefined) out.onlyRecommended = rd.onlyRecommended;
+  if (rd.faqPriority !== undefined) out.faqPriority = rd.faqPriority;
+  if (rd.faqDirectAnswerThreshold !== undefined) out.faqDirectAnswerThreshold = rd.faqDirectAnswerThreshold;
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 export function SearchTab({
@@ -445,11 +426,32 @@ export function SearchTab({
     setPrevQ(q);
     setDraft(q);
   }
+  const rd = base?.settings.retrievalDefaults;
+  const [tuning, setTuning] = useState<{
+    baseId: string;
+    topK?: number;
+    rrfK?: number;
+    imageVectorMinScore?: number;
+  } | null>(null);
+  const curTuning = tuning?.baseId === baseId ? tuning : null;
+  const topK = curTuning?.topK ?? rd?.topK ?? 10;
+  const rrfK = curTuning?.rrfK ?? rd?.rrfK ?? 60;
+  const imageVectorMinScore =
+    curTuning?.imageVectorMinScore ??
+    rd?.imageVectorMinScore ??
+    base?.settings.imageProcessing.imageVectorMinScore ??
+    0.3;
+  const setTopK = (next: number) =>
+    setTuning((prev) => ({ ...(prev?.baseId === baseId ? prev : {}), baseId, topK: next }));
+  const setRrfK = (next: number) =>
+    setTuning((prev) => ({ ...(prev?.baseId === baseId ? prev : {}), baseId, rrfK: next }));
+  const setImageVectorMinScore = (next: number) =>
+    setTuning((prev) => ({ ...(prev?.baseId === baseId ? prev : {}), baseId, imageVectorMinScore: next }));
   const updateBase = Q.useUpdateKnowledgeBase();
   const hydratedRef = useRef<string | null>(null);
   const [folders, tags] = [Q.useKnowledgeFolders(baseId), Q.useKnowledgeTags(baseId)];
   const terms = state.q ?? '';
-  const result = Q.useKnowledgeSearch(baseId, { ...defined(state), q: terms });
+  const result = Q.useKnowledgeSearch(baseId, { ...defined(state), limit: topK, q: terms });
   const ensureEvalBase = useKnowledgeEvalStore((s) => s.ensureBase);
   const addEvalHit = useKnowledgeEvalStore((s) => s.addHit);
   const evalCases = useKnowledgeEvalStore((s) => selectKnowledgeEvalBase(s, baseId).cases);
@@ -459,43 +461,42 @@ export function SearchTab({
   }, [baseId, ensureEvalBase]);
 
   useEffect(() => {
-    if (hydratedRef.current === baseId) return;
-    hydratedRef.current = baseId;
+    if (!base || hydratedRef.current === base.id) return;
+    hydratedRef.current = base.id;
     const hasExplicitTuning = TUNED_KEYS.some((k) => state[k] !== undefined);
     if (hasExplicitTuning) return;
-    const saved = readSavedSearchDefaults(baseId);
+    const saved = defaultsFromBase(base);
     if (saved) onChange(saved, true);
-  }, [baseId, onChange, state]);
+  }, [base, onChange, state]);
 
   const applyAsDefaults = async () => {
-    const preset: KnowledgeSearchDefaults = {
-      ...(state.kinds ? { kinds: state.kinds } : {}),
-      ...(state.rerank === false ? { rerank: false } : {}),
-      ...(state.minVectorScore !== undefined ? { minVectorScore: state.minVectorScore } : {}),
-      ...(state.onlyRecommended ? { onlyRecommended: true } : {}),
-      ...(state.faqPriority ? { faqPriority: true } : {}),
-      ...(state.faqDirectAnswerThreshold !== undefined
-        ? { faqDirectAnswerThreshold: state.faqDirectAnswerThreshold }
-        : {}),
-    };
-    const nextVectorScore = state.minVectorScore ?? 0.3;
+    if (!base || !canUpdate) return;
+    const minVec = state.minVectorScore ?? 0.3;
     try {
-      if (base && canUpdate) {
-        await updateBase.mutateAsync({
-          baseId,
-          patch: {
-            settings: {
-              ...base.settings,
-              imageProcessing: {
-                ...base.settings.imageProcessing,
-                imageVectorMinScore: nextVectorScore,
-              },
+      await updateBase.mutateAsync({
+        baseId,
+        patch: {
+          settings: {
+            ...base.settings,
+            retrievalDefaults: {
+              kinds: state.kinds ?? ALL_KINDS,
+              rerank: state.rerank ?? true,
+              topK,
+              rrfK,
+              minVectorScore: minVec,
+              onlyRecommended: state.onlyRecommended ?? false,
+              faqPriority: state.faqPriority ?? false,
+              faqDirectAnswerThreshold: state.faqDirectAnswerThreshold ?? 0.9,
+              imageVectorMinScore,
+            },
+            imageProcessing: {
+              ...base.settings.imageProcessing,
+              imageVectorMinScore,
             },
           },
-        });
-      }
-      writeStorage(`${KB_SEARCH_DEFAULTS_PREFIX}${baseId}`, JSON.stringify(preset));
-      toastSuccess('已应用为本库默认检索配置');
+        },
+      });
+      toastSuccess('已保存为本库默认检索配置');
     } catch (err) {
       toastError(err);
     }
@@ -562,8 +563,31 @@ export function SearchTab({
           checked={state.rerank ?? true}
           onChange={(c) => onChange({ rerank: c ? undefined : false })}
         />
+        <C.NumericStepField
+          id="knowledge-top-k"
+          label="Top K"
+          value={topK}
+          min={1}
+          max={50}
+          step={1}
+          className="w-28"
+          onChange={(n) => setTopK(n && n >= 1 && n <= 50 ? Math.round(n) : 10)}
+        />
+        <C.NumericStepField
+          id="knowledge-rrf-k"
+          label="RRF K"
+          value={rrfK}
+          min={1}
+          max={500}
+          step={5}
+          className="w-28"
+          onChange={(n) => setRrfK(n && n >= 1 && n <= 500 ? Math.round(n) : 60)}
+        />
         {scoreStep('knowledge-min-vector', '向量门槛', state.minVectorScore ?? 0.3, (n) =>
           onChange({ minVectorScore: n ?? undefined }),
+        )}
+        {scoreStep('knowledge-img-min-vector', '图片向量门槛', imageVectorMinScore, (n) =>
+          setImageVectorMinScore(n ?? 0.3),
         )}
         <FaqRetrievalControls idPrefix="knowledge-search" value={state} onChange={(p) => onChange(p)} />
         <span className="flex items-center gap-2 text-xs text-muted-foreground">

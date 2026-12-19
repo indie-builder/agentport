@@ -3,10 +3,10 @@ import type { KnowledgeBase } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { Copy, Image, Users } from 'lucide-react';
+import { Copy, Image, Pencil, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
-import { useDialogClose, useTriggerFocus } from '../../lib/dialog-guard.js';
+import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import { formatDateTime, formatRelative } from '../../lib/format.js';
 import {
   agentsQuery,
@@ -17,15 +17,15 @@ import {
 } from '../../lib/queries.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 import { CursorListFooter } from '../cursor-list-footer.js';
-import { DialogShell } from '../dialog-shell.js';
 import { PageSection, PageToolbar } from '../page.js';
 import { SearchInput } from '../search-input.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { StatusBadge } from '../status-badge.js';
 import { Button, buttonVariants } from '../ui/button.js';
-import { Dialog } from '../ui/dialog.js';
+import { ImageEvidenceDialog } from './image-evidence-dialog.js';
 import { KnowledgeImage } from './knowledge-citations.js';
 import { jobStatusLabel, jobStatusTone, jobTypeLabel } from './knowledge-common.js';
+import { KnowledgeProfileSection } from './knowledge-profile-section.js';
 import { DuplicateBaseDialog } from './knowledge-settings.js';
 
 const ACTION_LABELS: Record<string, string> = {
@@ -109,17 +109,23 @@ export function KnowledgeOverview({
   canCreate,
   canUpload,
   canReadAgents,
+  canExecute = false,
+  canUpdate = false,
   onOpenJobs,
   onOpenDocuments,
+  onSearchQuestion,
   onDuplicated,
 }: {
   base: KnowledgeBase;
   canCreate: boolean;
   canUpload: boolean;
   canReadAgents: boolean;
+  canExecute?: boolean;
+  canUpdate?: boolean;
   onOpenJobs: () => void;
   onOpenDocuments: () => void;
   onOpenSearch?: () => void;
+  onSearchQuestion?: (q: string) => void;
   onDuplicated: (baseId: string) => void;
 }) {
   const summary = useKnowledgeBaseSummary(base.id);
@@ -156,6 +162,12 @@ export function KnowledgeOverview({
   return (
     <div className="flex min-w-0 flex-col gap-6">
       {base.description && <p className="min-w-0 break-words text-sm leading-relaxed text-fg">{base.description}</p>}
+      <KnowledgeProfileSection
+        base={base}
+        canExecute={canExecute}
+        canUpdate={canUpdate}
+        onSearchQuestion={onSearchQuestion}
+      />
       <PageSection
         title="配置"
         divided={false}
@@ -328,9 +340,11 @@ function LazyImg(p: { versionId: string; name: string; alt: string; className: s
 
 export function ImagesTab({
   baseId,
+  canManage = false,
   onOpenDocument,
 }: {
   baseId: string;
+  canManage?: boolean;
   onOpenDocument?: (documentId: string) => void;
 }) {
   const [query, setQuery] = useState('');
@@ -341,9 +355,8 @@ export function ImagesTab({
       (images.data?.pages.flatMap((p) => p.items) ?? []).map((a) => [`${a.versionId}:${a.name}`, a] as const),
     ).values(),
   );
-  const [active, setActive] = useState<KnowledgeImageAsset | null>(null);
+  const [active, setActive] = useState<{ asset: KnowledgeImageAsset; editing: boolean } | null>(null);
   const trigger = useTriggerFocus();
-  const dialog = useDialogClose(() => setActive(null), active !== null);
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -396,7 +409,7 @@ export function ImagesTab({
             <li key={`${a.versionId}:${a.name}`}>
               <div
                 data-hover="lift"
-                className="cds-card-surface relative flex flex-col overflow-hidden rounded-card bg-card"
+                className="cds-card-surface group relative flex flex-col overflow-hidden rounded-card bg-card"
               >
                 <div className="h-36 overflow-hidden bg-sunken">
                   <LazyImg
@@ -420,10 +433,28 @@ export function ImagesTab({
                   aria-label={`查看 ${a.documentTitle}${imgPage(a)} 的图片：${a.name}`}
                   onClick={(e) => {
                     trigger.track(e);
-                    setActive(a);
+                    setActive({ asset: a, editing: false });
                   }}
                   className="absolute inset-0 rounded-card outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 />
+                {canManage && (
+                  <div className="absolute top-2 right-2 z-10 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon-xs"
+                      aria-label={`编辑标注：${a.name}`}
+                      title="编辑标注"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        trigger.track(e);
+                        setActive({ asset: a, editing: true });
+                      }}
+                    >
+                      <Pencil className="size-3" aria-hidden="true" />
+                    </Button>
+                  </div>
+                )}
               </div>
             </li>
           ))}
@@ -431,50 +462,17 @@ export function ImagesTab({
       )}
       <CursorListFooter query={images} label="图片" errorTitle="更多图片没有加载出来" className="justify-start" />
       {active && (
-        <Dialog
-          open={dialog.open}
-          onOpenChange={(n) => !n && dialog.close()}
-          onOpenChangeComplete={dialog.onOpenChangeComplete}
-        >
-          <DialogShell title={active.documentTitle} className="max-w-215 sm:max-w-215" finalFocus={trigger.finalFocus}>
-            <div className="flex min-w-0 flex-col gap-4">
-              <KnowledgeImage
-                versionId={active.versionId}
-                name={active.name}
-                alt={imgAlt(active)}
-                className="max-h-[60vh] w-full rounded-card border border-line object-contain"
-              />
-              <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                {active.page !== null && <span>第 {active.page} 页</span>}
-                <span>{active.mimeType}</span>
-                <span>{formatRelative(active.createdAt)}</span>
-              </div>
-              {active.caption && <p className="text-sm text-fg">{active.caption}</p>}
-              {active.ocrText && (
-                <div className="flex min-w-0 flex-col gap-1">
-                  <span className="text-xs font-medium text-fg">OCR 文本</span>
-                  <p className="max-h-48 overflow-y-auto break-words whitespace-pre-wrap text-sm text-muted-foreground">
-                    {active.ocrText}
-                  </p>
-                </div>
-              )}
-              {onOpenDocument && (
-                <div className="flex justify-end">
-                  <Button
-                    onClick={() =>
-                      dialog.finish(() => {
-                        setActive(null);
-                        onOpenDocument(active.documentId);
-                      })
-                    }
-                  >
-                    查看文档
-                  </Button>
-                </div>
-              )}
-            </div>
-          </DialogShell>
-        </Dialog>
+        <ImageEvidenceDialog
+          key={`${active.asset.versionId}:${active.asset.name}`}
+          baseId={baseId}
+          asset={active.asset}
+          canManage={canManage}
+          initialEditing={active.editing}
+          finalFocus={trigger.finalFocus}
+          onClose={() => setActive(null)}
+          onUpdated={(next) => setActive((cur) => (cur ? { ...cur, asset: next, editing: false } : null))}
+          onOpenDocument={onOpenDocument}
+        />
       )}
     </div>
   );

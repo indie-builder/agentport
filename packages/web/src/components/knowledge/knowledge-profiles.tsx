@@ -232,7 +232,7 @@ const profileMeta = (p: KnowledgeModelProfile) =>
       ? `维度固定 ${DIM} · ${p.embeddingProtocol === knowledgeEmbeddingProtocolSchema.enum.cohere_v2 ? 'Cohere v2' : 'OpenAI'}`
       : p.kind === 'rerank'
         ? '无维度'
-        : 'OpenAI 转录（段级时间） · 请通过上传音频验证',
+        : 'OpenAI 转录（段级时间）',
     p.hasSecret ? '已保存密钥' : '无密钥',
     p.kind === 'embedding' && p.imageInputEnabled ? '支持图片输入' : null,
     p.enabled ? null : '已停用',
@@ -240,13 +240,15 @@ const profileMeta = (p: KnowledgeModelProfile) =>
     .filter(Boolean)
     .join(' · ');
 
-export function KnowledgeProfilesDialog({
-  onClose,
-  finalFocus,
+export function KnowledgeProfilesManager({
+  onDirtyChange,
+  onPendingChange,
+  showCreateButton = true,
 }: {
-  onClose: () => void;
-  finalFocus: () => HTMLElement | null;
-}) {
+  onDirtyChange?: (dirty: boolean) => void;
+  onPendingChange?: (pending: boolean) => void;
+  showCreateButton?: boolean;
+} = {}) {
   const profiles = Q.useKnowledgeModelProfiles();
   const [deleteProfile, testProfile] = [Q.useDeleteKnowledgeModelProfile(), Q.useTestKnowledgeModelProfile()];
   const [editing, setEditing] = useState<KnowledgeModelProfile | 'new' | null>(null);
@@ -255,15 +257,26 @@ export function KnowledgeProfilesDialog({
   const [formDirty, setFormDirty] = useState(false);
   const [formPending, setFormPending] = useState(false);
   const [confirmSwitch, setConfirmSwitch] = useState<(() => void) | null>(null);
-  const dialog = useDialogClose(onClose);
-  const guard = useDraftGuard(formDirty, formPending, dialog.close);
+
+  const handleDirty = (d: boolean) => {
+    setFormDirty(d);
+    onDirtyChange?.(d);
+  };
+  const handlePending = (p: boolean) => {
+    setFormPending(p);
+    onPendingChange?.(p);
+  };
 
   const requestEdit = (next: KnowledgeModelProfile | 'new' | null) => {
     if (formPending) return;
-    const apply = () => (setFormDirty(false), setEditing(next));
+    const apply = () => {
+      handleDirty(false);
+      setEditing(next);
+    };
     if (formDirty) setConfirmSwitch(() => apply);
     else apply();
   };
+
   const test = (p: KnowledgeModelProfile) => {
     setResults((prev) => ({ ...prev, [p.id]: '测试中…' }));
     testProfile.mutate(p.id, {
@@ -279,93 +292,78 @@ export function KnowledgeProfilesDialog({
 
   return (
     <>
-      <Dialog
-        open={dialog.open}
-        onOpenChangeComplete={dialog.onOpenChangeComplete}
-        onOpenChange={guardedOpenChange(formPending, guard.close)}
-      >
-        <DialogShell
-          title="模型配置"
-          description="知识库的 embedding、重排与音频转录 profile；凭证只写不回显。"
-          closeDisabled={formPending}
-          finalFocus={finalFocus}
-        >
-          <div className="flex flex-col gap-4">
-            {editing === null ? (
-              <div className="flex justify-end">
-                <Button size="sm" disabled={formPending} onClick={() => requestEdit('new')}>
-                  新增 profile
-                </Button>
-              </div>
-            ) : (
-              <ProfileForm
-                key={editing === 'new' ? 'new' : editing.id}
-                profile={editing === 'new' ? null : editing}
-                onCancel={() => requestEdit(null)}
-                onSaved={() => (setFormPending(false), setFormDirty(false), setEditing(null))}
-                onDirtyChange={setFormDirty}
-                onPendingChange={setFormPending}
-              />
-            )}
-            {profiles.isPending ? (
-              <St.LoadingState rows={2} />
-            ) : profiles.isError ? (
-              <St.ErrorState
-                error={profiles.error}
-                title="模型 profile 没有加载出来"
-                onRetry={() => void profiles.refetch()}
-              />
-            ) : !rows.length ? (
-              <St.EmptyState
-                variant="idle"
-                scale="inline"
-                icon={<Cpu aria-hidden="true" />}
-                title="还没有模型 Profile"
-                description="新增 Embedding、重排或 ASR Profile 后可供知识库使用。"
-              />
-            ) : (
-              <ul className="flex flex-col gap-2">
-                {rows.map((p) => (
-                  <li key={p.id} className="flex flex-col gap-2 rounded-item border border-line p-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">
-                          {p.name}
-                          <span className="ml-2 text-xs text-muted-foreground">{KIND_LABEL[p.kind]}</span>
-                        </p>
-                        <p className="truncate font-mono text-xs text-muted-foreground">
-                          {p.model} · {p.endpointUrl}
-                        </p>
-                        <p className="text-xs text-muted-foreground">{profileMeta(p)}</p>
-                      </div>
-                      <div className="flex shrink-0 gap-1">
-                        {p.kind !== 'asr' && (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => test(p)}
-                            disabled={results[p.id] === '测试中…'}
-                          >
-                            测试
-                          </Button>
-                        )}
-                        <Button variant="ghost" size="sm" disabled={formPending} onClick={() => requestEdit(p)}>
-                          编辑
-                        </Button>
-                        <Button variant="destructive" size="sm" disabled={formPending} onClick={() => setDeleting(p)}>
-                          删除
-                        </Button>
-                      </div>
-                    </div>
-                    {results[p.id] && <p className="text-xs text-muted-foreground">{results[p.id]}</p>}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </DialogShell>
-      </Dialog>
-      <DraftGuardDialogs guard={guard} draft="模型 profile 草稿会丢失。" pending={formPending} />
+      <div className="flex flex-col gap-4">
+        {editing === null ? (
+          showCreateButton && (
+            <div className="flex justify-end">
+              <Button size="sm" disabled={formPending} onClick={() => requestEdit('new')}>
+                新增 profile
+              </Button>
+            </div>
+          )
+        ) : (
+          <ProfileForm
+            key={editing === 'new' ? 'new' : editing.id}
+            profile={editing === 'new' ? null : editing}
+            onCancel={() => requestEdit(null)}
+            onSaved={() => {
+              handlePending(false);
+              handleDirty(false);
+              setEditing(null);
+            }}
+            onDirtyChange={handleDirty}
+            onPendingChange={handlePending}
+          />
+        )}
+        {profiles.isPending ? (
+          <St.LoadingState rows={2} />
+        ) : profiles.isError ? (
+          <St.ErrorState
+            error={profiles.error}
+            title="模型 profile 没有加载出来"
+            onRetry={() => void profiles.refetch()}
+          />
+        ) : !rows.length ? (
+          <St.EmptyState
+            variant="idle"
+            scale="inline"
+            icon={<Cpu aria-hidden="true" />}
+            title="还没有模型 Profile"
+            description="新增 Embedding、重排或 ASR Profile 后可供知识库使用。"
+          />
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {rows.map((p) => (
+              <li key={p.id} className="flex flex-col gap-2 rounded-item border border-line bg-surface p-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">
+                      {p.name}
+                      <span className="ml-2 text-xs text-muted-foreground">{KIND_LABEL[p.kind]}</span>
+                    </p>
+                    <p className="truncate font-mono text-xs text-muted-foreground">
+                      {p.model} · {p.endpointUrl}
+                    </p>
+                    <p className="text-xs text-muted-foreground">{profileMeta(p)}</p>
+                  </div>
+                  <div className="flex shrink-0 gap-1">
+                    <Button variant="outline" size="sm" onClick={() => test(p)} disabled={results[p.id] === '测试中…'}>
+                      测试
+                    </Button>
+                    <Button variant="ghost" size="sm" disabled={formPending} onClick={() => requestEdit(p)}>
+                      编辑
+                    </Button>
+                    <Button variant="destructive" size="sm" disabled={formPending} onClick={() => setDeleting(p)}>
+                      删除
+                    </Button>
+                  </div>
+                </div>
+                {results[p.id] && <p className="text-xs text-muted-foreground">{results[p.id]}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
       <ConfirmDialog
         open={confirmSwitch !== null}
         title="放弃未保存的更改？"
@@ -392,6 +390,39 @@ export function KnowledgeProfilesDialog({
           }}
         />
       )}
+    </>
+  );
+}
+
+export function KnowledgeProfilesDialog({
+  onClose,
+  finalFocus,
+}: {
+  onClose: () => void;
+  finalFocus: () => HTMLElement | null;
+}) {
+  const [formDirty, setFormDirty] = useState(false);
+  const [formPending, setFormPending] = useState(false);
+  const dialog = useDialogClose(onClose);
+  const guard = useDraftGuard(formDirty, formPending, dialog.close);
+
+  return (
+    <>
+      <Dialog
+        open={dialog.open}
+        onOpenChangeComplete={dialog.onOpenChangeComplete}
+        onOpenChange={guardedOpenChange(formPending, guard.close)}
+      >
+        <DialogShell
+          title="模型配置"
+          description="知识库的 embedding、重排与音频转录 profile；凭证只写不回显。"
+          closeDisabled={formPending}
+          finalFocus={finalFocus}
+        >
+          <KnowledgeProfilesManager onDirtyChange={setFormDirty} onPendingChange={setFormPending} />
+        </DialogShell>
+      </Dialog>
+      <DraftGuardDialogs guard={guard} draft="模型 profile 草稿会丢失。" pending={formPending} />
     </>
   );
 }
