@@ -59,6 +59,23 @@ export async function inspectKnowledgeAudio(input: {
   return { format, mimeType: AUDIO_MIMES[format][0] };
 }
 
+const IMAGE_SEARCH_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+export async function inspectKnowledgeImage(
+  data: Uint8Array,
+  maxBytes = 10 * 1024 * 1024,
+): Promise<{ mimeType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'; ext: string }> {
+  if (!data.length) fail('INVALID_INPUT', '图片文件为空');
+  if (data.length > maxBytes) fail('PAYLOAD_TOO_LARGE', `图片文件超过 ${Math.round(maxBytes / (1024 * 1024))}MiB 上限`);
+  const detected = await fileTypeFromBuffer(data);
+  if (!detected || !IMAGE_SEARCH_MIMES.has(detected.mime))
+    fail('INVALID_INPUT', '图片内容无法识别或不受支持，仅支持 PNG、JPEG、GIF、WebP');
+  return {
+    mimeType: detected.mime as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp',
+    ext: detected.ext,
+  };
+}
+
 /** endpointUrl 是完整最终 URL（ASR）或基础端点 URL（embedding/rerank）。 */
 export interface AsrProfile {
   endpointUrl: string;

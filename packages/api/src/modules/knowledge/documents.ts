@@ -181,13 +181,25 @@ export async function deleteDocument(c: Ctx, documentId: string) {
   return { wikiPagesMarkedStale: res.wikiPagesMarkedStale };
 }
 
-export async function reprocessDocument(c: Ctx, documentId: string, confirmOverwrite: boolean) {
+export async function reprocessDocument(
+  c: Ctx,
+  documentId: string,
+  confirmOverwrite: boolean,
+  overrides?: S.KnowledgeProcessOverrides,
+) {
   const [D, B] = [schema.knowledgeDocuments, schema.knowledgeBases];
+  const cleanOverrides = overrides && Object.keys(overrides).length ? overrides : undefined;
   const job = await c.db.transaction(async (tx) => {
     const [init] = await tx.select({ baseId: D.baseId }).from(D).where(eq(D.id, documentId)).limit(1);
     if (!init) M.notFound('文档');
-    const [base] = await tx.select({ id: B.id }).from(B).where(eq(B.id, init.baseId)).limit(1).for('key share');
+    const [base] = await tx
+      .select({ id: B.id, settings: B.settings })
+      .from(B)
+      .where(eq(B.id, init.baseId))
+      .limit(1)
+      .for('key share');
     if (!base) M.notFound('文档');
+    M.assertEffectiveChunkSettings(base, cleanOverrides);
     const [row] = await tx.select().from(D).where(eq(D.id, documentId)).limit(1).for('update');
     if (!row) M.notFound('文档');
     if (row.status === 'disabled' || row.disabledReason !== null)
@@ -201,6 +213,9 @@ export async function reprocessDocument(c: Ctx, documentId: string, confirmOverw
     }
     const firstManual = row.sourceType === 'manual' && row.contentKind === 'document' && row.currentVersionId === null;
     if (firstManual && row.status !== 'failed') M.conf('文档正在首次入库，请稍后重试');
+    if (cleanOverrides) {
+      await K.updateDocument(tx, row.id, { metadata: { ...row.metadata, processOverrides: cleanOverrides } });
+    }
     let payload: S.KnowledgeJobPayload;
     if (firstManual) {
       const p = S.knowledgeIngestInputSnapshotSchema.safeParse({
@@ -210,7 +225,13 @@ export async function reprocessDocument(c: Ctx, documentId: string, confirmOverw
         expectedCurrentVersionId: null,
       });
       if (!p.success) M.conf('文档缺少原始内容，无法重解析；请删除后重新上传');
-      payload = { type: 'ingest', documentId: row.id, publish: 'draft', input: p.data };
+      payload = {
+        type: 'ingest',
+        documentId: row.id,
+        publish: 'draft',
+        input: p.data,
+        ...(cleanOverrides && { overrides: cleanOverrides }),
+      };
     } else
       payload = {
         type: 'reindex',
@@ -218,13 +239,78 @@ export async function reprocessDocument(c: Ctx, documentId: string, confirmOverw
         documentIds: [row.id],
         chunksOnly: false,
         confirmOverwriteManualChunks: confirmOverwrite,
+        ...(cleanOverrides && { overrides: cleanOverrides }),
       };
     const created = await M.createJob(tx, payload, row.baseId, row.id);
-    await M.writeAuditTx(tx, c, 'knowledge.document.reprocessed', row.id, { baseId: row.baseId });
+    await M.writeAuditTx(tx, c, 'knowledge.document.reprocessed', row.id, {
+      baseId: row.baseId,
+      ...(cleanOverrides && { overrides: cleanOverrides }),
+    });
     return created;
   });
   await M.enqueueAfterCommit(c.log, job);
   return { jobId: job.id };
+}
+
+export async function uploadDocumentBytes(
+  c: Ctx,
+  base: M.BaseRow,
+  input: {
+    filename: string;
+    mimeType: string;
+    data: Uint8Array;
+    title?: string | undefined;
+    folderId: string | null;
+    relativePath?: string | undefined;
+    overrides?: S.KnowledgeProcessOverrides | undefined;
+  },
+) {
+  M.assertEffectiveChunkSettings(base, input.overrides);
+  const audio = await C.inspectKnowledgeAudio({
+    data: input.data,
+    filename: input.filename,
+    mimeType: input.mimeType,
+  });
+  if (audio) {
+    if (base.status !== 'active') M.conf('知识库未启用，不能上传音频');
+    if (!base.asrProfileId) M.conf('知识库未绑定音频转录模型，不能上传音频');
+    const asr = await K.getModelProfileWithSecret(c.db, base.asrProfileId);
+    if (asr?.kind !== 'asr' || !asr.enabled) M.conf('知识库绑定的音频转录模型不存在或已禁用');
+  }
+  if (input.folderId) await M.assertFolderInBase(c.db, base.id, input.folderId);
+  let [folderId, title] = [input.folderId, input.title ?? M.fileTitle(input.filename)];
+  if (input.relativePath !== undefined) {
+    const [raw, parts] = [input.relativePath, input.relativePath.split('/')];
+    if (
+      raw.includes('\\') ||
+      raw.startsWith('/') ||
+      /^[A-Za-z]:/.test(raw) ||
+      hasControlChar(raw) ||
+      parts.some((p) => !p || p === '.' || p === '..')
+    )
+      M.bad('relativePath 必须是安全的相对路径（不能是绝对路径、.. 或空段）');
+    folderId =
+      parts.length > 1 ? await folderForPath(c.db, base.id, input.folderId, parts.slice(0, -1)) : input.folderId;
+    title = input.title ?? M.fileTitle(parts.at(-1) ?? M.bad('relativePath 缺少文件名'));
+  }
+  return M.ingestNewDocument(c, {
+    baseId: base.id,
+    folderId,
+    title,
+    sourceType: 'upload',
+    mimeType: audio?.mimeType ?? input.mimeType,
+    originalFilename: input.filename,
+    ...(input.relativePath !== undefined && { relativePath: input.relativePath }),
+    ...(input.overrides !== undefined && { overrides: input.overrides }),
+    data: input.data,
+    withInput: false,
+    auditAction: 'knowledge.document.uploaded',
+    auditInput: {
+      filename: input.filename,
+      sizeBytes: input.data.length,
+      ...(input.overrides && Object.keys(input.overrides).length ? { overrides: input.overrides } : {}),
+    },
+  });
 }
 
 const b64Sextet = (code: number): number => {
@@ -251,12 +337,21 @@ function isCanonicalBase64(input: string): number {
 export const baseDocHandlers = {
   documents: H.bases.documents.handler(async ({ input: { params, query }, context: c }) => {
     await M.authBase(c, params.id);
-    const { folderId, tag, status, q, sort, order, ...rest } = query;
+    const { folderId, tag, metadataKey, metadataValue, status, q, sort, order, ...rest } = query;
     const opts = {
       ...pageOptions(rest),
       baseId: params.id,
       contentKind: 'document' as const,
-      ...M.defined({ folderId: folderId === 'null' ? null : folderId, tag, status, q, sort, order }),
+      ...M.defined({
+        folderId: folderId === 'null' ? null : folderId,
+        tag,
+        metadataKey,
+        metadataValue,
+        status,
+        q,
+        sort,
+        order,
+      }),
     };
     const page = requireCursorPage(await K.listDocuments(c.db, opts));
     const tags = await K.getDocumentTagNames(
@@ -316,45 +411,20 @@ export const baseDocHandlers = {
       folderId: b.folderId,
       title: b.title ?? null,
       relativePath: b.relativePath ?? null,
+      ...(b.overrides !== undefined && { overrides: b.overrides }),
       contentHash: C.sha256Hex(data),
     };
-    return withIdempotency(c, { scope: 'knowledge.upload', actor: actorOf(c), payload }, async () => {
-      const audio = await C.inspectKnowledgeAudio({ data, filename: b.filename, mimeType: b.mimeType });
-      if (audio) {
-        if (base.status !== 'active') M.conf('知识库未启用，不能上传音频');
-        if (!base.asrProfileId) M.conf('知识库未绑定音频转录模型，不能上传音频');
-        const asr = await K.getModelProfileWithSecret(c.db, base.asrProfileId);
-        if (asr?.kind !== 'asr' || !asr.enabled) M.conf('知识库绑定的音频转录模型不存在或已禁用');
-      }
-      if (b.folderId) await M.assertFolderInBase(c.db, base.id, b.folderId);
-      let [folderId, title] = [b.folderId, b.title ?? M.fileTitle(b.filename)];
-      if (b.relativePath !== undefined) {
-        const [raw, parts] = [b.relativePath, b.relativePath.split('/')];
-        if (
-          raw.includes('\\') ||
-          raw.startsWith('/') ||
-          /^[A-Za-z]:/.test(raw) ||
-          hasControlChar(raw) ||
-          parts.some((p) => !p || p === '.' || p === '..')
-        )
-          M.bad('relativePath 必须是安全的相对路径（不能是绝对路径、.. 或空段）');
-        folderId = parts.length > 1 ? await folderForPath(c.db, base.id, b.folderId, parts.slice(0, -1)) : b.folderId;
-        title = b.title ?? M.fileTitle(parts.at(-1) ?? M.bad('relativePath 缺少文件名'));
-      }
-      return M.ingestNewDocument(c, {
-        baseId: base.id,
-        folderId,
-        title,
-        sourceType: 'upload',
-        mimeType: audio?.mimeType ?? b.mimeType,
-        originalFilename: b.filename,
-        ...(b.relativePath !== undefined && { relativePath: b.relativePath }),
+    return withIdempotency(c, { scope: 'knowledge.upload', actor: actorOf(c), payload }, () =>
+      uploadDocumentBytes(c, base, {
+        filename: b.filename,
+        mimeType: b.mimeType,
         data,
-        withInput: false,
-        auditAction: 'knowledge.document.uploaded',
-        auditInput: { filename: b.filename, sizeBytes: data.length },
-      });
-    });
+        title: b.title,
+        folderId: b.folderId,
+        relativePath: b.relativePath,
+        overrides: b.overrides,
+      }),
+    );
   }),
 };
 
@@ -374,10 +444,24 @@ export const documentHandlers = {
       deleteDocument(c, params.documentId)
     ),
   ),
+  updateMetadata: H.documents.updateMetadata.handler(async ({ input: { params, body }, context: c }) => {
+    const cur = await M.authDoc(c, params.documentId, 'knowledge.content.manage');
+    const updated =
+      (await K.updateDocumentCustomMetadata(
+        c.db,
+        cur.id,
+        body.metadata,
+        M.auditEntry(c, 'knowledge.document.metadata_updated', cur.id, {
+          baseId: cur.baseId,
+          keys: Object.keys(body.metadata),
+        }),
+      )) ?? M.notFound('文档');
+    return M.documentWithTags(c.db, updated);
+  }),
   reprocess: H.documents.reprocess.handler(
     async ({ input: { params, body }, context: c }) => (
       await M.authDoc(c, params.documentId, 'knowledge.execute'),
-      reprocessDocument(c, params.documentId, body.confirmOverwriteManualChunks)
+      reprocessDocument(c, params.documentId, body.confirmOverwriteManualChunks, body.overrides)
     ),
   ),
   summary: H.documents.summary.handler(async ({ input: { params }, context: c }) => {

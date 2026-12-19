@@ -27,6 +27,7 @@ const toJob = (r: JobRow | JobListRow) => ({
   baseName: 'baseName' in r ? r.baseName : null,
   documentTitle: 'documentTitle' in r ? r.documentTitle : null,
   sourceName: 'sourceName' in r ? r.sourceName : null,
+  spans: Array.isArray(r.spans) ? r.spans : [],
 });
 const supportsImg = (p: ImgCap) =>
   S.supportsKnowledgeImageVectors({

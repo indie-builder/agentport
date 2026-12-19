@@ -22,6 +22,7 @@ import {
   runKnowledgeTagging,
   runWikiGenerate,
 } from './sdk-jobs.js';
+import { createJobSpanRecorder } from './spans.js';
 import { runKnowledgeJob } from './sync-jobs.js';
 
 interface KnowledgeWorkerConfig {
@@ -194,11 +195,15 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
           await cancelWatch.ready.catch(() => undefined);
           if (closing || (await scanner().exists(cancelKey)) || ac.signal.aborted) throw new KnowledgeCancelled();
           const sdk = row.type in sdkHandlers ? sdkHandlers[row.type as keyof typeof sdkHandlers] : undefined;
+          const runNonSdk = () =>
+            row.type === 'ingest' || row.type === 'reindex'
+              ? runKnowledgeJob(deps, row, ac.signal)
+              : createJobSpanRecorder(db, row.id).recordSpan(row.type, () => runKnowledgeJob(deps, row, ac.signal));
           const result = sdk
             ? await sdk(row, { db, config: sdkCfg, decrypt: config.decrypt, logger, signal: ac.signal }).then(
                 () => undefined,
               )
-            : await runKnowledgeJob(deps, row, ac.signal);
+            : await runNonSdk();
           if ((await scanner().exists(cancelKey)) || ac.signal.aborted) throw new KnowledgeCancelled();
           terminal = await finish(row.id, { status: 'succeeded', ...result });
         } catch (err) {

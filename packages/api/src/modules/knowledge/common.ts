@@ -9,6 +9,7 @@ import {
   KNOWLEDGE_EMBEDDING_DIMENSIONS,
   knowledgeEnqueueOptions,
   type KnowledgeJobPayload,
+  type KnowledgeProcessOverrides,
   type PermissionId,
   type ResourceAccessLevel,
 } from '@agentport/shared';
@@ -124,9 +125,24 @@ export async function authJob(c: Ctx, id: string, perm: PermissionId = 'knowledg
   return job;
 }
 
-export const documentWire = (r: DocumentRow, tags: string[]) => ({ ...r, ...C.visibleDocumentSummary(r), tags });
+export const documentWire = (r: DocumentRow, tags: string[]) => ({
+  ...r,
+  ...C.visibleDocumentSummary(r),
+  customMetadata: r.customMetadata ?? {},
+  tags,
+});
 export const documentWithTags = async (db: Database, row: DocumentRow) =>
   documentWire(row, (await K.getDocumentTagNames(db, [row.id])).get(row.id) ?? []);
+
+export function assertEffectiveChunkSettings(
+  base: Pick<BaseRow, 'settings'>,
+  overrides?: KnowledgeProcessOverrides,
+): void {
+  if (!overrides) return;
+  const chunkTokens = overrides.chunkTokens ?? base.settings.chunkTokens;
+  const chunkOverlap = overrides.chunkOverlap ?? base.settings.chunkOverlap;
+  if (chunkOverlap >= chunkTokens) bad(CHUNK_OVERLAP_INVALID_MESSAGE);
+}
 
 export async function enqueueAfterCommit(log: Pick<Logger, 'warn'>, jobs: { id: string } | { id: string }[]) {
   const list = Array.isArray(jobs) ? jobs : [jobs];
@@ -221,6 +237,7 @@ export async function ingestNewDocument(
     relativePath?: string;
     data: Uint8Array;
     tags?: string[];
+    overrides?: KnowledgeProcessOverrides | undefined;
     publish?: 'draft' | 'automatic';
     withInput: boolean;
     auditAction: string;
@@ -229,6 +246,7 @@ export async function ingestNewDocument(
 ) {
   await repo.governance.assertKnowledgeDocumentQuota(c.db, i.baseId);
   const sha = await storeBlob(c.config.KNOWLEDGE_DIR, i.data);
+  const overrides = i.overrides && Object.keys(i.overrides).length ? i.overrides : undefined;
   const { doc, job } = await c.db.transaction(async (tx) => {
     await lockBaseForQuotaTx(tx, i.baseId);
     await repo.governance.assertKnowledgeDocumentQuota(tx, i.baseId);
@@ -244,6 +262,7 @@ export async function ingestNewDocument(
       metadata: {
         originalFilename: i.originalFilename,
         ...(i.relativePath !== undefined && { relativePath: i.relativePath }),
+        ...(overrides !== undefined && { processOverrides: overrides }),
       },
     });
     if (i.tags?.length)
@@ -260,7 +279,13 @@ export async function ingestNewDocument(
     };
     const job = await createJob(
       tx,
-      { type: 'ingest', documentId: doc.id, publish: i.publish ?? 'automatic', ...(i.withInput && { input }) },
+      {
+        type: 'ingest',
+        documentId: doc.id,
+        publish: i.publish ?? 'automatic',
+        ...(i.withInput && { input }),
+        ...(overrides !== undefined && { overrides }),
+      },
       i.baseId,
       doc.id,
     );
