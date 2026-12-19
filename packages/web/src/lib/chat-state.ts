@@ -92,19 +92,14 @@ const REPLAY_TEXT: Record<string, string> = {
 const REPLAY_SET = new Set(Object.values(REPLAY_TEXT));
 const isReplayNotice = (i: ChatItem) => i.kind === 'notice' && REPLAY_SET.has(i.text);
 
-function findStreamIdx(items: ChatItem[], sid: string | undefined, bi: number | undefined, parent: string | undefined) {
-  if (sid !== undefined) {
-    const start = runStart(items);
-    for (let i = items.length - 1; i >= start; i--) {
-      const it = items[i];
-      if (it?.kind === 'text' && it.streamBlockId === sid && it.parentToolUseId === parent) return i;
-    }
-    return -1;
+function findStreamIdx(items: ChatItem[], sid: string | undefined, parent: string | undefined) {
+  if (sid === undefined) return -1;
+  const start = runStart(items);
+  for (let i = items.length - 1; i >= start; i--) {
+    const it = items[i];
+    if (it?.kind === 'text' && it.streamBlockId === sid && it.parentToolUseId === parent) return i;
   }
-  const last = items.at(-1);
-  return last?.kind === 'text' && last.closed !== true && last.blockIndex === bi && last.parentToolUseId === parent
-    ? items.length - 1
-    : -1;
+  return -1;
 }
 
 function findToolIdx(items: ChatItem[], toolUseId: string): number {
@@ -141,7 +136,7 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
   switch (ev.type) {
     case 'text_delta':
     case 'assistant_text': {
-      const idx = findStreamIdx(items, sid, ev.blockIndex, ev.parentToolUseId);
+      const idx = findStreamIdx(items, sid, ev.parentToolUseId);
       const prev = idx >= 0 ? items[idx] : undefined;
       if (ev.type === 'text_delta') {
         if (prev?.kind === 'text') return prev.closed ? items : items.with(idx, { ...prev, text: prev.text + ev.text });
@@ -149,12 +144,6 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
       }
       const next = mkText(ev, ev.text, sid, true);
       return prev?.kind === 'text' ? items.with(idx, { ...prev, ...next }) : [...items, next];
-    }
-    case 'assistant_block_start': {
-      const last = sid === undefined ? items.at(-1) : undefined;
-      return last?.kind === 'text' && last.blockIndex === ev.blockIndex
-        ? items.with(-1, { ...last, closed: true })
-        : items;
     }
     case 'tool_start':
       return [
@@ -213,6 +202,7 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
       const notice = items.slice(start).findLast(isReplayNotice);
       return notice ? [...items.slice(0, start), notice] : items.slice(0, start);
     }
+    case 'assistant_block_start':
     case 'assistant_block_stop':
     case 'question_closed':
     case 'question_requested':
@@ -231,12 +221,7 @@ export function applyTextDeltas(items: ChatItem[], deltas: readonly TextDeltaEve
     let text = first.text;
     while (i + 1 < deltas.length) {
       const peek = deltas[i + 1] as TextDeltaEvent;
-      if (
-        streamBlockIdOf(peek) !== sid ||
-        peek.blockIndex !== first.blockIndex ||
-        peek.parentToolUseId !== first.parentToolUseId
-      )
-        break;
+      if (sid === undefined || streamBlockIdOf(peek) !== sid || peek.parentToolUseId !== first.parentToolUseId) break;
       text += peek.text;
       i += 1;
     }
@@ -439,7 +424,7 @@ export function historyToItems(messages: ConversationMessage[]): ChatItem[] {
       const q = questionFromContent(r);
       const extra = { ...(pId ? { parentToolUseId: pId } : {}), ...(q ? { question: q } : {}) };
       if (r.type === 'tool_use' && (typeof r.name === 'string' || r.id)) {
-        const tid = asStr(r.id) ?? asStr(r.toolUseId) ?? crypto.randomUUID();
+        const tid = asStr(r.id) ?? crypto.randomUUID();
         if (!toolIdx.has(tid)) toolIdx.set(tid, items.length);
         items.push({
           id,
@@ -451,7 +436,7 @@ export function historyToItems(messages: ConversationMessage[]): ChatItem[] {
           ...extra,
         });
       } else if (r.type === 'tool_result') {
-        const tid = asStr(r.toolUseId) ?? asStr(r.tool_use_id) ?? '';
+        const tid = asStr(r.toolUseId) ?? '';
         const result = blockText(r.content) ?? '';
         const todos = r.todos === undefined ? undefined : parseProgressTodos(r.todos);
         const todoProps = todos !== undefined ? { todos, todoSeq: ++todoSeq } : {};
@@ -552,9 +537,6 @@ export function reconcileFinishedItems(
   if (ui < 0) return prev;
   const used = new Set<number>();
   const matched = new Map<number, PersistedBlock>();
-  const queues = new Map<string, PersistedBlock[]>();
-  const live = new Map<string, number[]>();
-  const add = <T>(m: Map<string, T[]>, k: string, v: T) => m.set(k, [...(m.get(k) ?? []), v]);
   for (const [i, it] of prev.entries()) {
     if (i <= ui || it.kind !== 'text' || it.streamBlockId === undefined) continue;
     const f = blocks.findIndex(
@@ -564,15 +546,6 @@ export function reconcileFinishedItems(
       used.add(f);
       matched.set(i, blocks[f] as PersistedBlock);
     }
-  }
-  for (const [i, b] of blocks.entries())
-    if (!used.has(i) && b.streamBlockId === undefined) add(queues, `${b.blockIndex}|${b.parentToolUseId ?? ''}`, b);
-  for (const [i, it] of prev.entries())
-    if (i > ui && it.kind === 'text' && it.streamBlockId === undefined && !matched.has(i))
-      add(live, `${it.blockIndex ?? 0}|${it.parentToolUseId ?? ''}`, i);
-  for (const [k, idxs] of live) {
-    const q = queues.get(k);
-    if (q?.length === idxs.length) for (const [p, idx] of idxs.entries()) matched.set(idx, q[p] as PersistedBlock);
   }
   const qs = new Map(questions.map((q) => [q.toolUseId, q]));
   return prev.map((it, idx) => {

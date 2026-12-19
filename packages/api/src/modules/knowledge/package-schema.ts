@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import * as Z from '../../lib/package-zip.js';
 
-export const PKG_FMT = 'pace/knowledge@1';
+export const PKG_FMT = 'agentport/knowledge@1';
 export const MAX_ORIG = 32 * 1024 * 1024;
 const [MAX_IMG, MAX_VER_IMG] = [16 * 1024 * 1024, 64 * 1024 * 1024];
 const bad: typeof Z.invalid = Z.invalid;

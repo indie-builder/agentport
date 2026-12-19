@@ -290,7 +290,7 @@ describe('session-supervisor in-process runner & two-tier idle eviction', () => 
     expect((caught as Error).message).toContain('orphan pid 999 alive');
   });
 
-  test('enforces 8 MiB frame limit and preserves standalone dist/runner.js and dist/session-supervisor.js entry contracts', async () => {
+  test('enforces 8 MiB frame limit and preserves dist/session-supervisor.js entry contract', async () => {
     const h = createHarness();
     // 用超大 runId（超出 16 KiB 信封预留）叠加接近 RUNNER_OUTPUT_MAX_BYTES 的事件体，触发 wrapRunnerEventLine 8 MiB 上限
     const hugeRunId = 'r'.repeat(20 * 1024);
@@ -332,16 +332,6 @@ describe('session-supervisor in-process runner & two-tier idle eviction', () => 
     });
     expect(sup.exitCode).toBe(0);
     expect(sup.stdout.toString('utf8')).toContain('"type":"ready"');
-
-    const runner = Bun.spawnSync([process.execPath, join(distDir, 'runner.js')], {
-      stdin: new Uint8Array(),
-      stdout: 'pipe',
-      stderr: 'pipe',
-      timeout: 10_000,
-    });
-    expect(runner.stdout.toString('utf8') + runner.stderr.toString('utf8')).toContain(
-      'stdin closed before task JSON arrived',
-    );
   });
 
   test('startRunnerSession preserves streamed text blockIndex on assistant_text after content_block_stop and message_stop', async () => {

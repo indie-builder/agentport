@@ -60,7 +60,7 @@ const verDetail = obj({
   version: z.number(),
   snapshot: agS,
   definition: S.agentDefinitionSchema.nullable(),
-  definitionState: enm('available forbidden legacy'),
+  definitionState: enm('available forbidden'),
   createdAt: str,
 });
 const favObj = obj({ favorite: bool });

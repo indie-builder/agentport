@@ -154,8 +154,6 @@ export const branchConversation = (
     if (copy.length > 0 && !copy.every((r) => r.sdkMessageUuid !== null))
       fail('CONFLICT', '该会话的历史消息没有 SDK 会话记录（来自旧版本或 SDK 会话已丢失），无法按历史点分支');
     const last = copy.at(-1);
-    const dest =
-      src.providerDestination ?? (await SEC.getApprovedPolicyApprovalForConversation(tx, src.id))?.destination ?? null;
     const conversation = await cvCrud.insert(tx, {
       id: i.id,
       agentId: src.agentId,
@@ -165,7 +163,7 @@ export const branchConversation = (
       sdkSessionId: src.sdkSessionId,
       forkFromSdkMessageUuid: last?.sdkMessageUuid ?? null,
       dataDomainRestricted: src.dataDomainRestricted || (await isConversationDataDomainRestricted(tx, src.id)),
-      providerDestination: dest,
+      providerDestination: src.providerDestination,
       ...convSubj(i.subject),
     });
     const messageIds: Record<string, string> = {};
@@ -383,8 +381,12 @@ export async function admitChatRun(db: Database, i: AdmitInput): Promise<AdmitRe
     if (i.maxConcurrentRuns != null && initiatedBy !== null)
       await EXT.assertOwnerConcurrencyLimit(tx, initiatedBy, i.maxConcurrentRuns);
 
-    const loadDef = () => (i.agentVersion !== undefined ? getAgentVersion(tx, i.agentId, i.agentVersion) : null);
-    const def = i.definitionSnapshot ?? (await loadDef())?.definition ?? null;
+    let def = i.definitionSnapshot ?? null;
+    if (def === null && i.agentVersion !== undefined) {
+      const ver = await getAgentVersion(tx, i.agentId, i.agentVersion);
+      if (!ver) fail('CONFLICT', '智能体发布版本不存在，请重新发布后再试');
+      def = ver.definition;
+    }
     await C.lockRunResources(tx, i.agentId, def?.agent.subAgentIds);
     const owner = await lockAgent(tx, i.agentId);
     if (!owner) notFound('agent');

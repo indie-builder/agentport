@@ -56,7 +56,7 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
     });
     const { businessId } = requireUser(ctx);
     await authorize(ctx, 'agents.create', { createdBy: businessId });
-    const srvNames = [...new Set(parsed.servers.filter((e) => !P.isDataDomainPackageServer(e)).map((e) => e.name))];
+    const srvNames = [...new Set(parsed.servers.filter((e) => e.kind !== 'data_domain').map((e) => e.name))];
     if (
       srvNames.length &&
       (

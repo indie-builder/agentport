@@ -13,7 +13,7 @@ import { consumeInstructionPolicyApproval } from './runs-policy.js';
 import { enqueueWebhookEvent } from './security.js';
 
 const { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, or, sql } = D;
-const { agentRuns: ar, agentServers: asv, agents: ag, agentVersions: av, approvalRequests: apr, channelWakes: cw } = S;
+const { agentRuns: ar, agents: ag, agentVersions: av, approvalRequests: apr, channelWakes: cw } = S;
 const { conversations: cv, messages: msg, runFeedback: rf, runInstructions: ri, runQuestions: rq, servers: sv } = S;
 
 const arCrud = C.entityCrud(ar);
@@ -148,8 +148,7 @@ export async function personalUsageSummary(db: Database, o: { businessId: string
   return { ...r, costMissingRuns: r.runCount - r.costRecordedRuns };
 }
 
-const runServerScope = (serverId: string) =>
-  sql`((${ar.serverIds} is not null and ${ar.serverIds} @> ${JSON.stringify([serverId])}::text::jsonb) or (${ar.serverIds} is null and exists (select 1 from ${asv} where ${asv.serverId} = ${serverId} and (${asv.agentId} = ${ar.agentId} or exists (select 1 from ${ag} child where child.id = ${asv.agentId} and child.parent_id = ${ar.agentId} and child.enabled)))))`;
+const runServerScope = (serverId: string) => sql`${ar.serverIds} @> ${JSON.stringify([serverId])}::text::jsonb`;
 
 export async function getRunServerSnapshot(
   db: DbHandle,
@@ -163,7 +162,7 @@ export async function getRunServerSnapshot(
     run.definitionSnapshot === null && run.agentVersion !== null
       ? await getAgentVersion(db, run.agentId, run.agentVersion)
       : null;
-  if (run.definitionSnapshot === null && run.agentVersion !== null && !ver?.definition)
+  if (run.definitionSnapshot === null && run.agentVersion !== null && !ver)
     fail('FORBIDDEN', '主智能体发布版本不存在，无法确认工具定义');
   const def = run.definitionSnapshot ?? ver?.definition ?? null;
   const agCols = C.pickCols(ag, 'id', 'publishedVersion', 'publishedAt', 'enabled');
@@ -392,7 +391,7 @@ export const lockRunForApproval = arCrud.lock;
 
 export async function supersedeMismatchedApprovals(db: Transaction, i: RunToolKey & { decisionHash: string | null }) {
   const mismatch = i.decisionHash === null ? undefined : ne(apr.decisionHash, i.decisionHash);
-  const where = and(aprKey(i), isNull(apr.supersededAt), isNotNull(apr.decisionHash), mismatch);
+  const where = and(aprKey(i), isNull(apr.supersededAt), mismatch);
   await markRead(db, await db.update(apr).set({ supersededAt: nowSql }).where(where).returning(aprRet));
 }
 
@@ -448,7 +447,7 @@ export async function listApprovalRequests(db: Database, runId: string) {
     .select(cols)
     .from(apr)
     .leftJoin(sv, eq(sv.id, apr.serverId))
-    .where(and(eq(apr.runId, runId), isNull(apr.supersededAt), isNotNull(apr.decisionHash)))
+    .where(and(eq(apr.runId, runId), isNull(apr.supersededAt)))
     .orderBy(...C.orderPair(apr.createdAt, apr.id, 'asc'));
   return rows.map((r) => ({ ...r, runId }));
 }
@@ -457,7 +456,7 @@ export async function applyApprovalDecision(
   tx: Transaction,
   i: RunToolKey & {
     approvalId: string;
-    decisionHash: string | null;
+    decisionHash: string;
     supersededAt: Date | null;
     approvedAt?: Date | null;
     decision: 'approve' | 'deny';
@@ -466,10 +465,7 @@ export async function applyApprovalDecision(
   },
   recheck: RecheckApproval,
 ) {
-  const current =
-    i.decisionHash === null || i.supersededAt !== null
-      ? null
-      : await recheck(tx, C.pickCols(i, 'runId', 'serverId', 'toolName'));
+  const current = i.supersededAt !== null ? null : await recheck(tx, C.pickCols(i, 'runId', 'serverId', 'toolName'));
   if (current === null || current !== i.decisionHash) return { kind: 'decision_changed' as const };
   if (i.decision === 'approve' && i.approvedAt != null) return { kind: 'already_approved' as const };
   const patch =
@@ -510,7 +506,7 @@ export const decideToolApproval = (
 
 export async function getRunPendingAction(db: DbHandle, runId: string): Promise<SH.RunPendingAction | null> {
   const now = new Date();
-  const aprConds = [eq(apr.runId, runId), isNotNull(apr.decisionHash), isNull(apr.expiredAt), ...activeAprWhere(now)];
+  const aprConds = [eq(apr.runId, runId), isNull(apr.expiredAt), ...activeAprWhere(now)];
   const [a, q] = await Promise.all([
     C.countWhere(db, apr, ...aprConds),
     C.countWhere(db, rq, eq(rq.runId, runId), eq(rq.status, 'pending'), gt(rq.expiresAt, now)),

@@ -596,7 +596,6 @@ export class SessionSandboxes {
       this.handleExit(
         e,
         `session supervisor exited with code ${String(code)}${child.signalCode ? ` (${child.signalCode})` : ''}`,
-        code,
       );
     });
   }
@@ -650,12 +649,11 @@ export class SessionSandboxes {
     resolveDone(settlement);
   }
 
-  private handleExit(e: SessionEntry, message: string, exitCode: number | null = null) {
+  private handleExit(e: SessionEntry, message: string) {
     if (e.destroying) return;
     e.alive = false;
     if (e.readyWait) {
-      const stale = `运行环境「${e.runtimeEnvironment?.environmentName ?? '未知'}」的线上镜像已过期（缺少 bun 或与当前沙盒协议不兼容），平台正在自动重建或请在「运维 → 运行环境」中重建上线`;
-      e.readyWait.reject(exitCode === 127 ? new RunFailure('sandbox', stale) : new Error(message));
+      e.readyWait.reject(new Error(message));
       e.readyWait = null;
     }
     if (e.active) this.settle(e, e.active, unconfirmed(message));

@@ -33,7 +33,7 @@
 
 - **`.env` 单一来源**：主 checkout 根 `.env` 是默认来源（`bun --env-file=../../.env` 显式读取），用户最新明确决定优先于磁盘残留。启动只记四件事：代码根、commit、`.env` 路径、访问 URL；日志不输出明文密码。
 - **登录态不动**：`platform_bootstrap` 只初始化一次管理员，`ADMIN_PASSWORD` 不覆盖已有账户；调试/验收不改用户登录态。
-- **本地 web 走 portless**：`bun run dev` 或 `bun run --filter @agentport/web dev` 访问 portless 输出地址（api 固定 3000）；仅 `scripts/visual-shots.mjs`、E2E（`e2e.config.ts`）与显式 `PORTLESS=0` 例外。
+- **本地 web 走 portless**：`bun run dev` 或 `bun run --filter @agentport/web dev` 访问 portless 输出地址（api 固定 3000）；仅 `scripts/visual-shots.ts`、E2E（`e2e.config.ts`）与显式 `PORTLESS=0` 例外。
 - **撤销与恢复**：对照 `git status`/`git diff` 只撤自己改动，不用裸 `git stash`（跨 worktree 共享），需要时 `git stash push -u -m <tag>` 并记 SHA。会话重开指代不明先确认目标。
 
 ## 3. 任务跟踪与按需恢复
@@ -68,21 +68,21 @@
 
 | 规则 / 错误类别 | 层级 | 唯一执行入口 |
 |---|---|---|
-| 10 包单向 DAG、零文件/模块/子域循环 | 架构 + CI | `scripts/check-project-contract.mjs`（`bun run lint:contract`） |
+| 10 包单向 DAG、零文件/模块/子域循环 | 架构 + CI | `scripts/check-project-contract.ts`（`bun run lint:contract`） |
 | Bun 原生 API 优先（`bun-native-apis`，禁 `node:child_process`/`node:http`/`node:https`/`createHash`）、`core` 禁读 `process.env`（`core-no-process-env`）、`core` 仅 `safe-fs`/`outputs`/`attachments` 调 `node:fs`（`core-fs-boundary`）、浏览器安全含传递导入（`core-browser-node`）、`sandbox` 禁 `Bun.serve`（`sandbox-no-bun-serve`）且 SDK 仅在 `runner.ts`（`sandbox-sdk-only-in-runner`） | 架构 + Lint + CI | `scripts/contract/rules-boundaries.ts`（`bun run lint:contract`） |
 | API 内部单向分层、禁散落 `process.env` / 裸 `bodyLimit`、`Bun.serve` `idleTimeout: 0`、契约路径禁 `/api` 前缀、禁 `safeParse`、禁直接抛 `ORPCError`/`ZodError`、禁直写 Drizzle DML / `sql`、不引 SDK/不消费队列（`api-no-sdk-or-worker-queue`）、禁 `X-Idempotency-Key`（`api-no-x-idempotency-key`）、队列名取自 `@agentport/shared`（`queue-name-from-shared`）、日志走 `@agentport/core/logger` | 架构 + Lint + CI | `scripts/contract/rules-api.ts`（`bun run lint:contract`） |
 | Worker 禁散落 `process.env`（`worker-no-process-env`）、单组合根、仅 `model-proxy` 调 `Bun.serve`（`worker-bun-serve-only-model-proxy`）、禁 `setInterval`/手写 single-flight、日志走 `@agentport/core/logger` | 架构 + Lint + CI | `scripts/contract/rules-worker.ts`（`bun run lint:contract`） |
 | DB 层禁读 `process.env`（连接与 `max` 由 `createDb(url, { max })` 传入）、`schema` 汇总同步（`db-schema-index-sync`）、`typeid-js` 单点来源（`db-typeid-single-source`）、`LIKE`/`ILIKE` 转义、DB 枚举与 `CHECK` 派生自 shared | 架构 + Lint + CI | `scripts/contract/rules-db.ts`（`bun run lint:contract`） |
 | UI 原语只用 `@ui-sdk/react` + shadcn/ui（禁 Radix/Base UI/@openuidev/react-ui）、`@ui-sdk/react` 子路径直连（`web-ui-sdk-subpath-only`）、禁硬编码 hex/颜色函数/`dark:`/`transition-all`/逐个传 `strokeWidth`、令牌作用域（`badge-accent`/`chart-runs`）、CSS `@layer ui-sdk` 顺序与 `prefers-reduced-motion`、统一 `storage.ts`、`useZodForm`（`web-use-zod-form`）、禁 `<form>` 嵌套（`web-no-nested-form`）、Zustand 传 selector（`web-zustand-selector-required`）、受保护扇形入口（`web-protected-create-fan`）、Markdown ID 前缀隔离（`web-markdown-clobber-prefix`） | 架构 + Lint + CI | `scripts/contract/rules-web.ts`（`bun run lint:contract`） |
 | 多包共享依赖走 `workspaces.catalog`、`@ui-sdk/*` 单包精确 pin（`ui-sdk-exact-catalog-pin`）、禁装已退役/禁用依赖（`no-banned-dependencies`：`effect`/`@tanstack/react-table`/`ioredis`/`@radix-ui`/`@base-ui`/`@anthropic-ai/sdk`/`vitest`/`playwright`/`oxlint`/`oxlint-tsgolint` 等）、禁 npm/pnpm/yarn 锁文件与阻塞 hook（`no-other-lockfiles-or-hooks`）、单元测试仅允许 `packages/<pkg>/tests/**/*.test.{ts,tsx}` 且根 `tests/` 仅放 `*.e2e.ts`（`bun-unit-test-layout`，禁 `packages/*/test/`、`*.spec.*` 及 `src/`/`scripts/` 测试文件）、`skills-lock.json` ↔ `.agents/skills/` ↔ `.claude/skills/` 软链同步（`skills-lock-sync`）、Node 24.x 锁定、`trustedDependencies` 白名单、`Dockerfile` 与工作区同步、Compose `127.0.0.1` 绑定与 Redis `--requirepass`、Wren 严格只读（`wren-strict-readonly`：`strict_mode=True`/`fallback=False`/`read_only=True`） | 架构 + Lint + CI | `scripts/contract/rules-manifests.ts`（`bun run lint:contract`） |
-| 焦点与边框单层契约（禁叠环、`outline-none`、slider 焦点态） | Lint + CI | `scripts/check-focus-contract.mjs`（`bun run lint:focus`） |
+| 焦点与边框单层契约（禁叠环、`outline-none`、slider 焦点态） | Lint + CI | `scripts/check-focus-contract.ts`（`bun run lint:focus`） |
 | Tailwind 令牌、未知类、内联样式与 `no-restyle` 棘轮 | Lint + CI | `packages/web/.oxlintrc.json`（`bun run lint:design`） |
 | 每条 oRPC 过程声明 `access` 并统一鉴权 | 架构 + 运行时 | `packages/api/src/http/orpc.ts` + `packages/api/src/http/middleware.ts` |
-| 单文件行数上限（src 800 / test 1500 + `file-lines.json` 棘轮 + 3000 硬顶）与抑制注释棘轮 | Lint + CI | `scripts/check-file-lines.mjs`、`scripts/check-ratchets.mjs`（`bun run ratchet:tighten`） |
+| 单文件行数上限（src 800 / test 1500 + `file-lines.json` 棘轮 + 3000 硬顶）与抑制注释棘轮 | Lint + CI | `scripts/check-file-lines.ts`、`scripts/check-ratchets.ts`（`bun run ratchet:tighten`） |
 | 零死代码 / 未使用导出与依赖（Knip） | Lint + CI | `knip.json`（`bun run lint:deadcode`） |
-| 校验前 `dist` 含量哈希过期预检（覆盖全部 9 个后端包与 `dist/.emit-manifest.json`）、OpenUI spec 同步、DB Schema ↔ Migration 一致性 | CI | `scripts/check-dist-fresh.ts`、`scripts/check-openui.mjs`、`scripts/check-db-migrations.ts` |
+| 校验前 `dist` 含量哈希过期预检（覆盖全部 9 个后端包与 `dist/.emit-manifest.json`）、OpenUI spec 同步、DB Schema ↔ Migration 一致性 | CI | `scripts/check-dist-fresh.ts`、`scripts/check-openui.ts`、`scripts/check-db-migrations.ts` |
 | 单元测试类型检查（`typecheck:unit`）与运行（`test:unit`） | 类型 + 测试 + CI | `tsconfig.unit.json`、`bun test packages` |
-| `CLAUDE.md` 软链唯一真源、根 `AGENTS.md` 模块表全覆盖、文档链接/锚点/`docs/`/`formal/` 行内路径校验、禁 `pnpm`/`npm`、`PITFALLS` 1:1 索引、`AGENTS.md` 字节上限、项目技能、`.agents/playbooks/*.md` 链接与包管理命令校验、`docs/README.md` 索引覆盖 | Lint + CI | `scripts/check-docs.mjs`（`bun run lint:docs`） |
+| `CLAUDE.md` 软链唯一真源、根 `AGENTS.md` 模块表全覆盖、文档链接/锚点/`docs/`/`formal/` 行内路径校验、禁 `pnpm`/`npm`、`PITFALLS` 1:1 索引、`AGENTS.md` 字节上限、项目技能、`.agents/playbooks/*.md` 链接与包管理命令校验、`docs/README.md` 索引覆盖 | Lint + CI | `scripts/check-docs.ts`（`bun run lint:docs`） |
 | 禁显式 `any`、`eval`/`new Function`、`no-console`（`api`/`worker` 禁 `console.*`，`sandbox` 仅允许 `error`/`warn` 保护 stdout NDJSON）、零警告契约、格式与全仓类型检查 | 类型 + Lint + CI | `bunfig.toml` + `.oxlintrc.json`（`bun lint`） + `tsconfig*.json` + `bun check` |
 | 并发/重放状态机不变量（Agent Run 生命周期、调度器 sync 单飞） | 形式化 + CI | `formal/agent-run-lifecycle/AgentRunLifecycle.tla`、`formal/scheduler-sync/SchedulerSync.tla`（`bun run verify:formal`） |
 | 高危依赖安全审计（按需联网） | 安全 + CI | `bun run audit:high` / `bun run ci:security` |

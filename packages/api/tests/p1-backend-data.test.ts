@@ -19,8 +19,12 @@ import {
   packTextZipVerified,
   readZipUpload,
 } from '../src/lib/package-zip.js';
+import { ensureBootstrap } from '../src/modules/auth/bootstrap.js';
+import { defaultPasswordCrypto, type PasswordCrypto } from '../src/modules/auth/password.js';
 import { registerAuthRoutes } from '../src/modules/auth/routes.js';
+import { openUiActionContent } from '../src/modules/chat/openui.js';
 import { normalizeFaqQuestion } from '../src/modules/knowledge/faq-io.js';
+import { manifestSchema, PKG_FMT } from '../src/modules/knowledge/package-schema.js';
 import { invalidateGeneratedToolsCache, serverMcpResponse } from '../src/modules/servers/mcp-endpoint.js';
 
 const APP_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url');
@@ -58,7 +62,6 @@ function makeTestConfig(overrides: Partial<Config> = {}): Config {
     WEBHOOK_PRIVATE_HOST_ALLOWLIST: '',
     WREN_RUNTIME_URL: '',
     DB_PREPARE: true,
-    FAST_TEST_PASSWORD_HASH: true,
     ...overrides,
   };
 }
@@ -413,5 +416,55 @@ describe('mcp-endpoint compiled tool cache & lazy faq-io opencc', () => {
 
   test('lazily initializes opencc-js in normalizeFaqQuestion', () => {
     expect(normalizeFaqQuestion('  繁體中文 測試 https://example.com/a ？ ')).toBe('繁体中文测试');
+  });
+
+  test('production password crypto has no fast$ fallback and bootstrap accepts injected PasswordCrypto', async () => {
+    const hash = await defaultPasswordCrypto.hash('secret-password-123');
+    expect(hash.startsWith('fast$')).toBe(false);
+    expect(await defaultPasswordCrypto.verify({ hash, password: 'secret-password-123' })).toBe(true);
+    await expect(
+      defaultPasswordCrypto.verify({
+        hash: `fast$${'a'.repeat(32)}$${'b'.repeat(64)}`,
+        password: 'secret-password-123',
+      }),
+    ).rejects.toThrow('Invalid password hash');
+
+    let capturedHash = '';
+    spies.push(
+      spyOn(repo.access, 'ensureBootstrap').mockImplementation(async (_db, opts) => {
+        capturedHash = await opts.createPasswordHash();
+      }),
+    );
+    const customCrypto: PasswordCrypto = {
+      hash: async (pw) => `injected:${pw}`,
+      verify: async ({ hash: h, password: pw }) => h === `injected:${pw}`,
+    };
+    await ensureBootstrap({} as Database, makeTestConfig(), customCrypto);
+    expect(capturedHash).toBe('injected:test-admin-password-123');
+  });
+
+  test('openUiActionContent preserves top-level context only and never promotes params.context', () => {
+    const nested = openUiActionContent({
+      type: 'continue_conversation',
+      message: 'go',
+      params: { context: { fromParams: true }, step: 1 },
+    });
+    expect(nested[1].context).toBeUndefined();
+    expect(nested[1].params).toEqual({ context: { fromParams: true }, step: 1 });
+
+    const top = openUiActionContent({
+      type: 'continue_conversation',
+      message: 'go',
+      params: { step: 2 },
+      context: { fromTop: true },
+    });
+    expect(top[1].context).toEqual({ fromTop: true });
+    expect(top[1].params).toEqual({ step: 2 });
+  });
+
+  test('knowledge package format uses agentport/knowledge@1 and rejects legacy pace/knowledge@1', () => {
+    expect(PKG_FMT).toBe('agentport/knowledge@1');
+    expect(manifestSchema.shape.format.safeParse('agentport/knowledge@1').success).toBe(true);
+    expect(manifestSchema.shape.format.safeParse('pace/knowledge@1').success).toBe(false);
   });
 });

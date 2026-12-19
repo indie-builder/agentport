@@ -122,16 +122,7 @@ export const getApprovedPolicyApprovalForRun = async (db: DbHandle, runId: strin
 
 export async function getApprovedPolicyApprovalForConversation(db: DbHandle, convId: string) {
   const destination = await C.val(db, cv, cv.providerDestination, eq(cv.id, convId));
-  if (destination != null) return { destination };
-  return C.first(
-    await db
-      .select({ destination: pa.destination })
-      .from(pa)
-      .innerJoin(ar, eq(ar.id, pa.runId))
-      .where(and(eq(ar.conversationId, convId), eq(pa.status, 'approved'), isNotNull(pa.consumedAt)))
-      .orderBy(...C.orderPair(pa.consumedAt, pa.id))
-      .limit(1),
-  );
+  return destination === null ? undefined : { destination };
 }
 
 export async function findOrCreatePolicyApproval(

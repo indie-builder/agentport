@@ -173,7 +173,7 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
     const defRef = { agentId, agentVersion: run.agentVersion ?? null, definitionSnapshot: snap };
     const [[agent], def] = await Promise.all([
       db.select().from(AG).where(eq(AG.id, agentId)).limit(1),
-      H.resolveAgentVersionSnapshot(db, defRef, { requireVersion: true, logger: runLog }),
+      H.resolveAgentVersionSnapshot(db, defRef),
     ]);
     if (!agent) throw new Error(`agent ${agentId} not found`);
     if (subject.kind !== 'user') memoryBusinessId = agent.ownerBusinessId;

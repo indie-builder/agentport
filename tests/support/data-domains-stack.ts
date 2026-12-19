@@ -86,7 +86,7 @@ try {
   [isoDb, isoRedis] = [db, redis];
   const secretKey = S.randSecret();
   const base = { dbUrl: db.url, redisUrl: redis.url, appSecret: secretKey, workspacesDir, knowledgeDir };
-  const aEnv: NodeJS.ProcessEnv = { ALLOW_WEAK_ADMIN_PASSWORD: 'true', AGENTPORT_BACKEND_TEST: '1' };
+  const aEnv: NodeJS.ProcessEnv = { ALLOW_WEAK_ADMIN_PASSWORD: 'true' };
   Object.assign(aEnv, { SANDBOX_IMAGE: SBX, WREN_RUNTIME_URL: wrenUrl, GENERATED_PRIVATE_HOST_ALLOWLIST: '' });
   const aOpts = { ...base, port: portApi, adminUser: ADMIN_USER, adminPassword: ADMIN_PASSWORD, extraEnv: aEnv };
   const apiSrv = await S.startApi(aOpts);

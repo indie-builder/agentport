@@ -41,7 +41,7 @@ export interface WorkspaceInput<
   TEntry extends S.McpJsonArtifactEntry | S.PreviewMcpJsonArtifactEntry = S.McpJsonArtifactEntry,
 > {
   agent: WorkspaceAgent;
-  servers: Array<{ name: string; kind?: string; entry: TEntry }>;
+  servers: Array<{ name: string; kind: string; entry: TEntry }>;
   skills?: WorkspaceSkill[];
   subAgents?: WorkspaceAgent[];
   workflows?: Array<{ slug: string; content: string }>;
@@ -130,9 +130,7 @@ function renderClaudeMd<TEntry extends S.McpJsonArtifactEntry | S.PreviewMcpJson
   const { agent, skills = [], subAgents = [], toolsDeny = [] } = input;
   const bound = agent.serverNames;
   const servers = bound === undefined ? input.servers : input.servers.filter((s) => bound.includes(s.name));
-  const hasDataDomain = servers.some(
-    (s) => s.kind === 'data_domain' || (s.kind === undefined && s.name.startsWith('dd-')),
-  );
+  const hasDataDomain = servers.some((s) => s.kind === 'data_domain');
   const bashCap = toolsDeny.includes('Bash')
     ? null
     : toolsDeny.some((t) => t.startsWith('Bash('))
@@ -221,7 +219,7 @@ function renderAgentMd<TEntry extends S.McpJsonArtifactEntry | S.PreviewMcpJsonA
 
 export function renderSubAgentMd(input: {
   agent: WorkspaceAgent;
-  servers: Array<{ name: string; entry: S.McpJsonArtifactEntry | S.PreviewMcpJsonArtifactEntry }>;
+  servers: Array<{ name: string; kind: string; entry: S.McpJsonArtifactEntry | S.PreviewMcpJsonArtifactEntry }>;
   skills?: WorkspaceSkill[];
 }): string {
   assertDisplayName(input.agent.name);

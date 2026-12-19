@@ -1,3 +1,4 @@
+import { fail } from '@agentport/core';
 import * as SH from '@agentport/shared';
 import { and, asc, eq, exists, getTableColumns, gte, or, type SQL, sql } from 'drizzle-orm';
 
@@ -117,10 +118,9 @@ export async function createReviewWithRun(
   return db.transaction(async (tx) => {
     const model = await C.val(tx, ag, ag.model, eq(ag.id, input.modelAgentId));
     if (model === null) throw new Error('memory review model agent not found');
-    const def =
-      input.agentVersion === null
-        ? null
-        : ((await getAgentVersion(tx, input.modelAgentId, input.agentVersion))?.definition ?? null);
+    const ver = input.agentVersion === null ? null : await getAgentVersion(tx, input.modelAgentId, input.agentVersion);
+    if (input.agentVersion !== null && !ver) fail('CONFLICT', '智能体发布版本不存在，请重新发布后再试');
+    const def = ver?.definition ?? null;
     const runId = newId('run');
     await tx.insert(ar).values({
       id: runId,
@@ -133,6 +133,7 @@ export async function createReviewWithRun(
       agentVersion: input.agentVersion,
       model: def?.agent.model ?? model,
       departmentId: await getDepartmentIdForBusinessId(tx, input.businessId),
+      serverIds: [],
     });
     const { agentVersion: _, ...review } = input;
     return C.insertOne(tx, mr, { ...review, runId });

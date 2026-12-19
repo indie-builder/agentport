@@ -233,10 +233,10 @@ export function CapabilitySection(p: {
 
   const previewServers = [
     ...(perms.srv ? (servers.data ?? []).filter((s) => idSet.has(s.id)).map(previewServerEntry) : []),
-    ...cat.kbOpts.filter((o) => idSet.has(o.id)).map((o) => previewVirtualServer(`kb-${o.hint}`, o.id)),
+    ...cat.kbOpts.filter((o) => idSet.has(o.id)).map((o) => previewVirtualServer(`kb-${o.hint}`, o.id, 'knowledge')),
     ...(perms.srv
       ? []
-      : cat.ddOpts.filter((o) => idSet.has(o.id)).map((o) => previewVirtualServer(`dd-${o.slug}`, o.id))),
+      : cat.ddOpts.filter((o) => idSet.has(o.id)).map((o) => previewVirtualServer(o.serverName, o.id, 'data_domain'))),
   ];
   const boundSkills = cat.skillCat.filter((s) => skillIds.includes(s.id));
   const plainBound = (perms.srv ? (servers.data ?? []) : []).filter(

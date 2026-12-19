@@ -575,9 +575,7 @@ export function useChatStream({
         { kind: 'user', text: body, ...(optAtts.length ? { attachments: optAtts } : {}) },
       ]);
       try {
-        const { attachmentIds, attachments } = atts.length
-          ? await resolveChatAttachmentsPayload(atts)
-          : { attachmentIds: [], attachments: [] };
+        const { attachmentIds } = atts.length ? await resolveChatAttachmentsPayload(atts) : { attachmentIds: [] };
         if (!isGen(gen)) return;
         const acc = await api.sendChat({
           ...(agentId === null ? {} : { agentId }),
@@ -585,7 +583,6 @@ export function useChatStream({
           ...(cid ? { conversationId: cid } : {}),
           ...(action ? { openuiAction: action } : {}),
           ...(attachmentIds.length ? { attachmentIds } : {}),
-          ...(attachments.length ? { attachments } : {}),
           ...(outputRef ? { output: outputRef } : {}),
         });
         if (!isGen(gen)) return;

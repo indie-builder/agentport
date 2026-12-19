@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, resolve } from 'node:path';
 
@@ -99,11 +98,8 @@ async function main() {
     const t0 = performance.now();
     const fresh = distChecked && p.stage === 'openui:check' ? { AGENTPORT_DIST_FRESH_CHECKED: '1' } : undefined;
     const env = p.exec?.env || fresh ? { ...process.env, ...p.exec?.env, ...fresh } : process.env;
-    const bin = p.exec?.bin ? resolve(ROOT, p.exec.bin) : null;
-    const useBin = Boolean(bin && existsSync(bin));
-    const ex = p.exec && (!bin || useBin) ? p.exec : null;
-    const cmd = ex ? [useBin && bin ? bin : process.execPath, ...ex.args] : [process.execPath, ...p.args];
-    const cwd = ex?.cwd ? resolve(ROOT, ex.cwd) : ROOT;
+    const cmd = [process.execPath, ...(p.exec ? p.exec.args : p.args)];
+    const cwd = p.exec?.cwd ? resolve(ROOT, p.exec.cwd) : ROOT;
     let [status, output]: ['PASS' | 'FAIL', string] = ['FAIL', ''];
     try {
       const io = verbose ? 'inherit' : 'pipe';

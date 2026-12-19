@@ -478,28 +478,26 @@ export type EvalCaseSnapshot = Record<'id' | 'name' | 'prompt' | 'expectation', 
 export type EvalComparisonRow = S.EvalComparison['rows'][number];
 export type EvalComparisonStatus = EvalComparisonRow['status'];
 export type EvalResultRow = NonNullable<EvalComparisonRow['base']>;
-export type StoredEvalResult = EvalResultRow & { id: string; caseSnapshot: EvalCaseSnapshot | null };
+export type StoredEvalResult = EvalResultRow & { id: string; caseSnapshot: EvalCaseSnapshot };
 export const toPublicResult = ({ id: _id, caseSnapshot: _snap, ...rest }: StoredEvalResult): EvalResultRow => rest;
 
-const snapKey = (s: EvalCaseSnapshot | null) =>
-  s &&
+const snapKey = (s: EvalCaseSnapshot) =>
   JSON.stringify({
     prompt: s.prompt,
     expectation: s.expectation,
-    judgeMode: s.judgeMode ?? 'contains',
+    judgeMode: s.judgeMode,
     expectedTools: [...new Set(s.expectedTools ?? [])].sort(),
     forbiddenTools: [...new Set(s.forbiddenTools ?? [])].sort(),
   });
 
 export function compareResults(baseRows: StoredEvalResult[], headRows: StoredEvalResult[]): EvalComparisonRow[] {
   const group = (rows: StoredEvalResult[]) => {
-    const [map, loose] = [new Map<string, StoredEvalResult[]>(), [] as StoredEvalResult[]];
+    const map = new Map<string, StoredEvalResult[]>();
     for (const r of rows) {
-      const k = r.caseSnapshot?.id ?? r.caseId;
-      if (k === null) loose.push(r);
-      else (map.get(k) ?? map.set(k, []).get(k))?.push(r);
+      const k = r.caseSnapshot.id;
+      (map.get(k) ?? map.set(k, []).get(k))?.push(r);
     }
-    return { map, loose };
+    return map;
   };
   const [base, head] = [group(baseRows), group(headRows)];
   const out: EvalComparisonRow[] = [];
@@ -510,9 +508,8 @@ export function compareResults(baseRows: StoredEvalResult[], headRows: StoredEva
       base: side === 'base' ? toPublicResult(r) : null,
       head: side === 'head' ? toPublicResult(r) : null,
     });
-  for (const r of base.loose) solo('base', r, 'unverified');
-  for (const [k, bg] of base.map) {
-    const hg = head.map.get(k) ?? [];
+  for (const [k, bg] of base) {
+    const hg = head.get(k) ?? [];
     if (bg.length > 1 || hg.length > 1) {
       for (const r of bg) solo('base', r, 'unverified');
       for (const r of hg) solo('head', r, 'unverified');
@@ -524,21 +521,12 @@ export function compareResults(baseRows: StoredEvalResult[], headRows: StoredEva
       }
       const [bi, hi] = [snapKey(b.caseSnapshot), snapKey(h.caseSnapshot)];
       const status: EvalComparisonStatus =
-        !bi || !hi
-          ? 'unverified'
-          : bi !== hi
-            ? 'changed_inputs'
-            : b.passed === h.passed
-              ? 'unchanged'
-              : h.passed
-                ? 'improved'
-                : 'regressed';
+        bi !== hi ? 'changed_inputs' : b.passed === h.passed ? 'unchanged' : h.passed ? 'improved' : 'regressed';
       out.push({ key: k, status, base: toPublicResult(b), head: toPublicResult(h) });
     }
   }
-  for (const r of head.loose) solo('head', r, 'unverified');
-  for (const [k, hg] of head.map) {
-    if (!base.map.has(k))
+  for (const [k, hg] of head) {
+    if (!base.has(k))
       for (const r of hg)
         solo('head', r, hg.length > 1 ? 'unverified' : 'head_only', hg.length > 1 ? `head:${r.id}` : k);
   }

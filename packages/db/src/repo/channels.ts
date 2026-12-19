@@ -9,7 +9,7 @@ import { activeAgentWhere } from './agents.js';
 import * as C from './crud.js';
 import { applyApprovalDecision, lockRunForApproval, type RecheckApproval } from './runs.js';
 
-const { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lt, or, sql } = D;
+const { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, lt, or, sql } = D;
 const { channels: ch, channelMembers: cm, channelMessages: chm, channelAgentBindings: cab, channelWakes: cw } = S;
 const { agentRuns: ar, agents: ag, approvalRequests: apr, authUsers: au, messages: msg, servers: sv } = S;
 const chCrud = C.entityCrud(ch);
@@ -542,7 +542,6 @@ export async function listChannelApprovals(db: Database, i: { channelId: string;
         isNull(apr.approvedAt),
         isNull(apr.deniedAt),
         isNull(apr.supersededAt),
-        isNotNull(apr.decisionHash),
         or(isNull(apr.expiresAt), gt(apr.expiresAt, new Date())),
       ),
     )

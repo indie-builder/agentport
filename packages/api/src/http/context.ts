@@ -5,7 +5,7 @@ import type { Context } from 'hono';
 import type { z } from 'zod';
 
 import type { Config } from '../config.js';
-import type { AuthService } from './auth.js';
+import type { AuthService, PasswordCrypto } from './auth.js';
 
 export type AppContext = {
   db: Database;
@@ -14,6 +14,7 @@ export type AppContext = {
   log: Logger;
   auth: AuthService;
   authenticate: (context: RequestContext) => Promise<void>;
+  passwordCrypto?: PasswordCrypto | undefined;
 };
 
 export type NativeHttpDependencies = { timeout: (request: Request, seconds: number) => void };

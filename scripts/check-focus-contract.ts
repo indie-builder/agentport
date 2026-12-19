@@ -5,7 +5,7 @@ const INPUT_RE =
   /^components\/ui\/(?:input|textarea|radio-group|select|combobox|input-group|number-input|autocomplete|date-input|time-input)\.tsx$/;
 const SLIDER = 'components/ui/slider.tsx';
 
-const violations = [];
+const violations: string[] = [];
 for (const rel of new Bun.Glob('**/*.tsx').scanSync({ cwd: WEB_SRC })) {
   const p = rel.replaceAll('\\', '/');
   for (const [i, line] of (await Bun.file(join(WEB_SRC, p)).text()).split('\n').entries()) {
@@ -17,7 +17,7 @@ for (const rel of new Bun.Glob('**/*.tsx').scanSync({ cwd: WEB_SRC })) {
   }
 }
 
-const errC = (msg) => violations.push(`[focus-contract] packages/web/src/${SLIDER}: ${msg}（规则 C）`);
+const errC = (msg: string) => violations.push(`[focus-contract] packages/web/src/${SLIDER}: ${msg}（规则 C）`);
 const sliderText = await Bun.file(join(WEB_SRC, SLIDER)).text();
 const at = sliderText.indexOf('<SliderThumb');
 const cls = at < 0 ? null : sliderText.slice(at, sliderText.indexOf('>', at)).match(/className="([^"]+)"/)?.[1];
@@ -28,7 +28,7 @@ else {
     ['hover', 'hover 态必须且只能用 ring-2', 'hover 态'],
     ['data-dragging', 'data-dragging 态必须且只能用 ring-2', 'data-dragging 态'],
     ['has-[:focus-visible]', '焦点态必须用 has-[:focus-visible]:ring-2', '焦态'],
-  ]) {
+  ] as const) {
     const rings = list.filter((t) => t.startsWith(`${st}:ring-`) && /:ring-\d+$/.test(t));
     if (rings.length !== 1 || rings[0] !== `${st}:ring-2`) errC(`slider 手柄${rMsg}`);
     if (!tokens.has(`${st}:border-transparent`)) errC(`slider 手柄 ${bLbl}环出现时边框须透明`);

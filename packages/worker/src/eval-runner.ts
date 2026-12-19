@@ -13,7 +13,7 @@ import { resolveAgentVersionSnapshot } from './handlers.js';
 import { MESSAGES_NOT_SAVED_ERROR, MESSAGES_NOT_SAVED_MARKER } from './messages.js';
 import { type OneShotQueryFn, runStructuredSdkQuery } from './one-shot-sdk.js';
 import { createBullConnection, getSharedQueueConnection } from './queue-worker.js';
-import { loadUserAgentAccess } from './runs/run-access.js';
+import { checkUserAgentAccess } from './runs/run-access.js';
 
 export type EvalJudgeConfig = {
   evalJudgeModel?: string | undefined;
@@ -268,7 +268,7 @@ async function executeEvalRun(input: {
   const stillRunning = async () => (await E.getEvalRun(db, evalRunId))?.status === 'running';
   if (!(await stillRunning())) return;
 
-  const { denial, grants } = await loadUserAgentAccess(db, {
+  const denial = await checkUserAgentAccess(db, {
     businessId: evalRun.createdBy,
     agentId: evalRun.agentId,
     permissions: ['agents.use', 'eval.execute'],
@@ -285,9 +285,7 @@ async function executeEvalRun(input: {
     });
     return;
   }
-  const scopes = [...new Set(grants.filter((g) => g.permissionId === 'eval.read').map((g) => g.scope))];
-  const cases =
-    evalRun.caseSnapshot ?? (await E.listAllCases(db, { businessId: evalRun.createdBy, scopes }, evalRun.agentId));
+  const cases = evalRun.caseSnapshot;
   const hasOutboundPolicy = cases.some((c) => c.judgeMode === 'llm')
     ? (await repo.security.listEnabledContentPolicies(db, evalRun.agentId)).some((p) => p.direction === 'outbound')
     : false;

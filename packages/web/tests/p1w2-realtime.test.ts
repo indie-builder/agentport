@@ -355,7 +355,7 @@ describe('P1W2 background runs 4-slot LRU & multiplexed user SSE bus', () => {
   });
 });
 
-describe('P1W2 multipart attachment pre-upload & 404 fallback', () => {
+describe('P1W2 multipart attachment single-track upload', () => {
   test('uploadChatAttachment posts multipart FormData field "file" and parses 201 payload', async () => {
     const file = new File(['hello binary'], 'report.txt', { type: 'text/plain' });
     let capturedUrl = '';
@@ -384,7 +384,7 @@ describe('P1W2 multipart attachment pre-upload & 404 fallback', () => {
     });
   });
 
-  test('preuploadChatAttachments transitions uploading -> done and resolveChatAttachmentsPayload sends attachmentIds without Base64', async () => {
+  test('preuploadChatAttachments transitions uploading -> done and resolveChatAttachmentsPayload returns attachmentIds only', async () => {
     const file = new File(['preuploaded'], 'spec.md', { type: 'text/markdown' });
     let resolveFetch!: (res: Response) => void;
     const deferredFetch = () =>
@@ -405,29 +405,21 @@ describe('P1W2 multipart attachment pre-upload & 404 fallback', () => {
       ),
     );
 
-    let readBase64Calls = 0;
-    const resolved = await resolveChatAttachmentsPayload([file], {
-      readBase64: async () => {
-        readBase64Calls += 1;
-        return 'SHOULD_NOT_BE_CALLED';
-      },
-    });
+    const resolved = await resolveChatAttachmentsPayload([file]);
     unsubscribe();
 
     expect(getAttachmentUploadStatus(file)).toBe('done');
     expect(versions.length).toBeGreaterThanOrEqual(2);
-    expect(readBase64Calls).toBe(0);
-    expect(resolved).toEqual({
-      attachmentIds: ['att_pre_1'],
-      attachments: [],
-    });
+    expect(resolved).toEqual({ attachmentIds: ['att_pre_1'] });
   });
 
-  test('gracefully falls back to Base64 when /api/chat/attachments returns 404 or fails', async () => {
-    const f404 = new File(['fallback-content'], 'notes.txt', { type: 'text/plain' });
+  test('surfaces explicit error state on upload failure without base64 fallback and retries cleanly on next submit', async () => {
+    const fFail = new File(['fail-content'], 'notes.txt', { type: 'text/plain' });
     const fOk = new File(['fast-content'], 'fast.txt', { type: 'text/plain' });
+    const errors: string[] = [];
+    let shouldFail = true;
 
-    const mixedFetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const flakyFetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
       const form = init?.body as FormData;
       const entry = form.get('file') as File;
       if (entry.name === 'fast.txt') {
@@ -436,22 +428,34 @@ describe('P1W2 multipart attachment pre-upload & 404 fallback', () => {
           { status: 201, headers: { 'content-type': 'application/json' } },
         );
       }
-      return new Response('Not Found', { status: 404 });
+      if (shouldFail) {
+        return new Response(JSON.stringify({ message: '附件超过大小限制' }), {
+          status: 413,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({ attachmentId: 'att_retry_ok', name: 'notes.txt', mediaType: 'text/plain', size: entry.size }),
+        { status: 201, headers: { 'content-type': 'application/json' } },
+      );
     };
 
-    preuploadChatAttachments([f404, fOk], { fetchImpl: mixedFetch });
-
-    const resolved = await resolveChatAttachmentsPayload([f404, fOk], {
-      fetchImpl: mixedFetch,
-      readBase64: async (f) => Buffer.from(await f.arrayBuffer()).toString('base64'),
+    preuploadChatAttachments([fFail, fOk], {
+      fetchImpl: flakyFetch,
+      onError: (err) => errors.push(err.message),
     });
 
-    expect(getAttachmentUploadStatus(f404)).toBe('fallback');
+    await expect(resolveChatAttachmentsPayload([fFail, fOk], { fetchImpl: flakyFetch })).rejects.toThrow(
+      '上传「notes.txt」失败：附件超过大小限制',
+    );
+    expect(getAttachmentUploadStatus(fFail)).toBe('error');
     expect(getAttachmentUploadStatus(fOk)).toBe('done');
-    expect(resolved.attachmentIds).toEqual(['att_fast']);
-    expect(resolved.attachments).toEqual([
-      { filename: 'notes.txt', dataBase64: Buffer.from('fallback-content').toString('base64') },
-    ]);
+    expect(errors).toEqual(['上传「notes.txt」失败：附件超过大小限制']);
+
+    shouldFail = false;
+    const retried = await resolveChatAttachmentsPayload([fFail, fOk], { fetchImpl: flakyFetch });
+    expect(getAttachmentUploadStatus(fFail)).toBe('done');
+    expect(retried).toEqual({ attachmentIds: ['att_retry_ok', 'att_fast'] });
   });
 });
 

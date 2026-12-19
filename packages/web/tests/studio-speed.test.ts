@@ -94,7 +94,7 @@ describe('agent templates and publish diff snapshot', () => {
   test('formatAgentDiffSnapshot surfaces prompt and config changes for LineDiff', () => {
     const base = {
       name: '数据分析师',
-      role: '数据分析师',
+      role: '数据分析师' as const,
       description: '旧简介',
       model: 'group/flash',
       effort: undefined,

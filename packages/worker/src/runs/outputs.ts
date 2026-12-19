@@ -50,21 +50,18 @@ export function promptWithOpenUiAction(content: unknown, fallback: string): stri
   const textPart = (isArr ? content : [content]).find(
     (p): p is { text: string } => isRecord(p) && p.type === 'text' && typeof p.text === 'string',
   );
-  // 校验后保留原始对象，避免 zod strip 契约外字段（如 params）丢上下文
-  const action = isArr
-    ? content.find(
-        (p): p is Record<string, unknown> =>
-          isRecord(p) && p.type === 'openui_action' && S.openUiActionPartSchema.safeParse(p).success,
-      )
-    : undefined;
   const base = textPart?.text ?? fallback;
-  if (!action) return base;
-  let params = action.params;
-  const { context, formState, formName } = action;
-  if (context !== undefined && isRecord(params) && 'context' in params && Bun.deepEquals(params.context, context)) {
-    const { context: _dup, ...rest } = params;
-    params = Object.keys(rest).length ? rest : undefined;
+  if (!isArr) return base;
+  let action: S.OpenUiActionPart | undefined;
+  for (const p of content) {
+    const parsed = S.openUiActionPartSchema.safeParse(p);
+    if (parsed.success) {
+      action = parsed.data;
+      break;
+    }
   }
+  if (!action) return base;
+  const { params, context, formState, formName } = action;
   const payload = JSON.stringify({ params, context, formState, formName });
   return payload === '{}' ? base : `${base}\n\n[openui_action] ${payload}`;
 }

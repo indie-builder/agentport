@@ -1,25 +1,25 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { parseSync, Visitor } from 'oxc-parser';
+import { type Node as AstNode, parseSync, Visitor } from 'oxc-parser';
 
 const DIRECT = new Set(['report', 'flag', 'checkEnv']);
 const TABLES = new Set(['importRules', 'regexRules']);
-const propOf = (n) =>
+const propOf = (n: AstNode | null | undefined) =>
   n?.type === 'MemberExpression' && !n.computed && n.property.type === 'Identifier' ? n.property.name : undefined;
 
 if (process.argv[2] === '--rule-ids') {
-  const ids = new Set();
+  const ids = new Set<string>();
   const dir = join(dirname(import.meta.path), 'contract');
   const files = existsSync(dir)
     ? readdirSync(dir).flatMap((f) => (/^rules-.*\.ts$/.test(f) ? [join(dir, f)] : []))
     : [];
   for (const file of [import.meta.path, ...files]) {
     const src = readFileSync(file, 'utf8');
-    const fail = (msg, off) => {
+    function fail(msg: string, off: number): never {
       throw new Error(`${msg}（第 ${src.slice(0, off).split('\n').length} 行）`);
-    };
-    const addId = (node, label, off) => {
+    }
+    const addId = (node: AstNode | null | undefined, label: string, off: number) => {
       if (node?.type !== 'Literal' || typeof node.value !== 'string') fail(`${label} 缺少静态规则 ID`, off);
       ids.add(node.value);
     };
@@ -37,7 +37,8 @@ if (process.argv[2] === '--rule-ids') {
           }
         } else if (
           prop === 'push' &&
-          ((c.object?.type === 'Identifier' && c.object.name === 'problems') || propOf(c.object) === 'problems')
+          c.type === 'MemberExpression' &&
+          ((c.object.type === 'Identifier' && c.object.name === 'problems') || propOf(c.object) === 'problems')
         )
           fail('请通过 report 添加诊断', n.start);
       },
@@ -46,5 +47,5 @@ if (process.argv[2] === '--rule-ids') {
   console.log(JSON.stringify([...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))));
   process.exit(0);
 }
-const { runContractCli } = await import('./contract/index.ts');
+const { runContractCli } = await import('./contract/index.js');
 process.exit(runContractCli(process.argv.slice(2)));

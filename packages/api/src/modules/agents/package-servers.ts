@@ -4,7 +4,6 @@ import type { Database } from '@agentport/db';
 import { type apiTools, dataDomains, repo, servers } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, eq, inArray } from 'drizzle-orm';
-import { z } from 'zod';
 
 export type ServerRow = typeof servers.$inferSelect;
 export type ToolRow = typeof apiTools.$inferSelect;
@@ -16,25 +15,6 @@ export interface PackageResourceAuthorization {
 export type PkgAuth = { authorizeResource?: (r: PackageResourceAuthorization) => Promise<void> };
 
 const ddToken = (n: string) => `DATA_DOMAIN_${n.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_TOKEN`;
-const ddSlugOf = (e: ExportedPackageServer) =>
-  e.kind === 'data_domain' ? e.dataDomainSlug : e.name.replace(/^dd-/, '');
-const ddPackageServerSchema = z.strictObject({
-  name: S.slugSchema,
-  description: z.string().max(500).default(''),
-  secretKeys: z.array(z.string()).max(50).default([]),
-  kind: z.literal('data_domain'),
-  dataDomainSlug: S.slugSchema,
-});
-export const packageSidecarSchema = S.agentPackageSidecarSchema.extend({
-  servers: z
-    .array(z.union([S.agentPackageSidecarSchema.shape.servers.unwrap().element, ddPackageServerSchema]))
-    .max(S.AGENT_PACKAGE_LIMITS.servers)
-    .default([]),
-});
-export type PackageSidecar = z.infer<typeof packageSidecarSchema>;
-export type ExportedPackageServer = PackageSidecar['servers'][number];
-export const isDataDomainPackageServer = (e: ExportedPackageServer) =>
-  e.kind === 'data_domain' || (e.kind === 'http' && e.secretKeys.includes(ddToken(e.name)));
 
 const strArgs = (a: unknown) => (Array.isArray(a) ? a.filter((v): v is string => typeof v === 'string') : []);
 const strVal = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -68,15 +48,17 @@ export async function toExportedServer(
   tools: ToolRow[] | undefined,
   selfUrl: string,
   ddSlug?: string,
-): Promise<ExportedPackageServer> {
-  if (r.kind === 'data_domain')
+): Promise<S.ExportedPackageServer> {
+  if (r.kind === 'data_domain') {
+    if (!ddSlug) C.fail('CONFLICT', '该专家绑定的数据域已不存在，无法导出；请重新选择数据域');
     return {
       name: r.name,
       description: r.description,
       secretKeys: [],
       kind: 'data_domain',
-      dataDomainSlug: ddSlug ?? r.name.replace(/^dd-/, ''),
+      dataDomainSlug: ddSlug,
     };
+  }
   if (r.kind === 'knowledge') return managedEntry(r, selfUrl).server;
   const secretKeys = r.secretsEncrypted ? Object.keys(await C.decryptSecrets(r.secretsEncrypted, key)).sort() : [];
   const base = { name: r.name, description: r.description, secretKeys };
@@ -130,13 +112,13 @@ export async function authExportedServers(db: Database, allServers: readonly Ser
 
 export async function resolveImportedServers(
   db: Database,
-  pkgServers: readonly ExportedPackageServer[],
+  pkgServers: readonly S.ExportedPackageServer[],
   opts: { nodeEnv: string; selfUrl: string; privateHostAllowlist?: string | undefined },
   auth?: PkgAuth,
 ) {
   const [preAuthorizedServers, ddEntries, ddResolved] = [
     new Set<string>(),
-    pkgServers.filter(isDataDomainPackageServer),
+    pkgServers.filter((e) => e.kind === 'data_domain'),
     new Map<string, ServerRow>(),
   ];
   if (ddEntries.length) {
@@ -144,7 +126,7 @@ export async function resolveImportedServers(
       db
         .select()
         .from(dataDomains)
-        .where(inArray(dataDomains.slug, [...new Set(ddEntries.map(ddSlugOf))])),
+        .where(inArray(dataDomains.slug, [...new Set(ddEntries.map((e) => e.dataDomainSlug))])),
       db
         .select()
         .from(servers)
@@ -155,7 +137,7 @@ export async function resolveImportedServers(
       new Map(ddSrvRows.map((s) => [s.name, s])),
     ];
     for (const e of ddEntries) {
-      const slug = ddSlugOf(e);
+      const slug = e.dataDomainSlug;
       const [dom, srv] = [domBySlug.get(slug), srvByName.get(e.name)];
       if (!dom || !srv || srv.config.dataDomainId !== dom.id)
         C.fail('INVALID_REFERENCE', `目标环境缺少对应数据域：${slug}，请先创建对应数据域后再导入`);

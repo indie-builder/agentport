@@ -4,8 +4,8 @@
 
 ## 职责与协议
 
-- 仅承载容器内入口：`session-supervisor` 常驻接收 `start`/`input`/`cancel` 每轮起 `runner`；`probe` 做 stdio MCP 试连；`native-plugins` 调官方 CLI 管理插件（不管理空闲回收；协议只用 `@agentport/shared` schema）。
-- 握手顺序：发 `ready` → 收到 `start` spawn runner 写任务后发 `started`（单活 run）→ 退出后等进程组停稳、排空 stdout 再发 `settled`（`stopped: false` 时宿主必须销毁容器不可复用）。协议帧走 stdout NDJSON（不向 stdout 写非 NDJSON 日志），单行上限 `SUPERVISOR_INPUT_MAX_BYTES`（8 MiB），超限显式失败。
+- 仅承载容器内入口：`session-supervisor.js` 是唯一容器执行入口，常驻接收 `start`/`input`/`cancel` 并在进程内调用 `runner.ts`（`startRunnerSession`，不提供独立 `runner.js` CLI 入口）；`probe` 做 stdio MCP 试连；`native-plugins` 调官方 CLI 管理插件（宿主负责容器空闲回收；协议只用 `@agentport/shared` schema）。
+- 握手顺序：发 `ready` → 收到 `start` 启动/复用进程内 `startRunnerSession` 后发 `started`（单活 run）→ 轮次结束或退出后确认无残留子进程再发 `settled`（`stopped: false` 时宿主必须销毁容器不可复用）。协议帧走 stdout NDJSON（不向 stdout 写非 NDJSON 日志），单行上限 `SUPERVISOR_INPUT_MAX_BYTES`（8 MiB），超限显式失败。
 
 ## SDK 与权限边界
 

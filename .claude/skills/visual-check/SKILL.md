@@ -8,7 +8,7 @@ description: >
 
 # visual-check
 
-把「开发完生成 UI 截图看效果」固化成 `scripts/visual-shots.mjs`。默认起**隔离临时 PG 库、
+把「开发完生成 UI 截图看效果」固化成 `scripts/visual-shots.ts`。默认起**隔离临时 PG 库、
 独享 Redis 容器与 API/Web**，不写真实开发库；`--base-url` 可复用已获授权的测试栈，且不创建或销毁
 PG/Redis/应用服务、不把业务栈作为默认验收对象。
 
@@ -22,7 +22,7 @@ PG/Redis/应用服务、不把业务栈作为默认验收对象。
 
 - 仓库根有 `.env`（`ADMIN_USER`、`ADMIN_PASSWORD`，隔离模式还需 `DATABASE_URL`，用于派生临时库连接）。
 - PostgreSQL 已运行（`bun run infra:up` 或 `docker compose ps` 能看到 `postgres`）。
-- 本机已有 `scripts/visual-shots.mjs` 钉住的 Redis 镜像：脚本用 `--pull=never`，不会自动拉取。
+- 本机已有 `scripts/visual-shots.ts` 钉住的 Redis 镜像：脚本用 `--pull=never`，不会自动拉取。
 - 首次或依赖改动后先构建 api 所需包：
   `bun run emit:dist`
 - 隔离模式默认占用 3000 / 5173 端口，要求空闲；可用环境变量 `VISUAL_API_PORT` / `VISUAL_WEB_PORT` 覆盖这两个端口（脚本不支持随机端口）。被占用时不得停其他会话或用户的服务，可复用已获授权的测试栈（`--base-url`）、换端口或另行隔离启动；脚本不会杀别人的进程。
@@ -32,11 +32,11 @@ PG/Redis/应用服务、不把业务栈作为默认验收对象。
 ```bash
 bun run visual:shots --route /agents
 bun run visual:shots --route /agents --route /channels --viewports 1440x900,1200x900
-bun scripts/visual-shots.mjs --route '/agents?q=x' --no-open
-bun scripts/visual-shots.mjs --route /agents --base-url http://localhost:5173
+bun scripts/visual-shots.ts --route '/agents?q=x' --no-open
+bun scripts/visual-shots.ts --route /agents --base-url http://localhost:5173
 ```
 
-`bun run visual:shots` 等价于 `bun scripts/visual-shots.mjs`，完整参数与默认值见 `bun scripts/visual-shots.mjs --help`。
+`bun run visual:shots` 等价于 `bun scripts/visual-shots.ts`，完整参数与默认值见 `bun scripts/visual-shots.ts --help`。
 
 ## 流程
 

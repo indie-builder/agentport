@@ -4,7 +4,8 @@ export const isSafeOpenUrl = (url: string): boolean => {
   const p = Z.parseUrl(url);
   return p !== null && (p.protocol === 'http:' || p.protocol === 'https:');
 };
-export const openUiActionPartSchema = Z.T('type:l:openui_action,context:uo,formState:ro,formName:so');
+export const openUiActionPartSchema = Z.T('type:l:openui_action,params:ro,context:uo,formState:ro,formName:so');
+export type OpenUiActionPart = Z.Inf<typeof openUiActionPartSchema>;
 export const openUiStateEnvelopeSchema = Z.T('version:ln:1,blocks:r');
 export const OPENUI_STATE_MAX_BYTES = 64 * 1024;
 export const OPENUI_STATE_TOTAL_MAX_BYTES = 256 * 1024;
@@ -41,7 +42,7 @@ function scanOpenUiQuote(line: string, quote: '"' | "'" | null): '"' | "'" | nul
   return quote;
 }
 
-export function segmentOpenUi(text: string, _streaming = false): OpenUiSegment[] {
+export function segmentOpenUi(text: string): OpenUiSegment[] {
   const lines = Array.from(text.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/g))
     .filter((m) => m[0].length > 0)
     .map((m) => ({ body: m[0].replace(/\r?\n$|\r$/, ''), width: m[0].length, start: m.index }));

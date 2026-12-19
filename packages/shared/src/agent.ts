@@ -56,11 +56,10 @@ export function disallowedToolsFor(input: {
 export const AGENT_ROLES = L(
   '通用助手,前端工程师,后端工程师,测试工程师,产品经理,数据分析师,UI 设计师,内容运营专员,DevOps 工程师,项目管理员,群聊答疑专员,运维工程师,数字分身',
 );
-const agentRoleSchema = tr
-  .transform((role) => role || AGENT_ROLES[0])
-  .pipe(en(AGENT_ROLES, { error: `请选择支持的角色：${AGENT_ROLES.join('、')}` }))
-  .transform((role): string => role)
-  .default(AGENT_ROLES[0]);
+export const agentRoleSchema = en(AGENT_ROLES, {
+  error: `请选择支持的角色：${AGENT_ROLES.join('、')}`,
+}).default(AGENT_ROLES[0]);
+export type AgentRole = Inf<typeof agentRoleSchema>;
 export const effortSchema = E('low,medium,high,xhigh,max');
 export const uiFormatSchema = E('markdown,openui');
 export const agentVisibilitySchema = E('private,organization');
@@ -84,13 +83,11 @@ export const agentInputSchema = T(
 );
 export type AgentInput = Inf<typeof agentInputSchema>;
 export type AgentPatch = Omit<Partial<AgentInput>, 'effort'> & { effort?: AgentInput['effort'] | null };
-export const agentSchema = agentInputSchema
-  .extend({ role: s.default('通用助手') })
-  .and(
-    T(
-      'id,createdAt,updatedAt,createdBy,ownerBusinessId,parentId:sn,isDefault:b,publishedVersion:nno,publishedAt:sno,hasDraft:bo,archivedAt:sno,deletedAt:sno',
-    ),
-  );
+export const agentSchema = agentInputSchema.and(
+  T(
+    'id,createdAt,updatedAt,createdBy,ownerBusinessId,parentId:sn,isDefault:b,publishedVersion:nno,publishedAt:sno,hasDraft:bo,archivedAt:sno,deletedAt:sno',
+  ),
+);
 export type Agent = Inf<typeof agentSchema>;
 export const agentBudgetStatusSchema = T(
   'monthlyBudgetUsd:nn,budgetAlertRatio:n,periodStart,spentUsd:n,ratio:nn,state:e:unlimited|ok|alert|exceeded',
@@ -100,7 +97,7 @@ export const agentSummarySchema = T(
 );
 export type AgentSummary = Inf<typeof agentSummarySchema>;
 export const agentOptionsSchema = obj({
-  servers: arr(T('id,name,kind')),
+  servers: arr(T('id,name,kind,dataDomainId:sno')),
   skills: arr(T('id,slug,name,description')),
   plugins: arr(T('id,slug,name')),
   runtimeEnvironments: arr(T('id,name,hasOnlineVersion:b')),
@@ -468,7 +465,12 @@ export const agentDefinitionSchema = obj({
 });
 export type AgentDefinition = Inf<typeof agentDefinitionSchema>;
 
-const packageServerSchema = du('kind', [
+export const ddPackageServerSchema = TS('description:d:500,kind:l:data_domain', {
+  name: slugSchema,
+  secretKeys: arr(s).max(50).default([]),
+  dataDomainSlug: slugSchema,
+});
+export const packageServerSchema = du('kind', [
   TS('description:d:500,secretKeys:sa0,kind:l:stdio,command:ne,args:sa0', { name: slugSchema }),
   TS('description:d:500,secretKeys:sa0,kind:l:http', { name: slugSchema, url: httpUrlSchema }),
   TS('description:d:500,secretKeys:sa0,kind:l:generated', {
@@ -489,7 +491,9 @@ const packageServerSchema = du('kind', [
       seen.add(tool.name);
     }
   }),
+  ddPackageServerSchema,
 ]);
+export type ExportedPackageServer = Inf<typeof packageServerSchema>;
 const packageSubAgentSchema = TS(
   'enabled:b1,allowedTools:sa0,disallowedTools:sa0,permissionMode:e=default:default|acceptEdits|plan|dontAsk',
   {
@@ -527,6 +531,7 @@ export const agentPackageSidecarSchema = TS('version:ln:1', {
   servers: arr(packageServerSchema).max(AGENT_PACKAGE_LIMITS.servers).default([]),
   subAgents: arr(packageSubAgentSchema).max(AGENT_PACKAGE_LIMITS.subAgents).default([]),
 });
+export type AgentPackageSidecar = Inf<typeof agentPackageSidecarSchema>;
 
 export const providerErrorKindSchema = E('network,timeout,rate_limit,auth,upstream,content_blocked');
 export type ProviderErrorKind = Inf<typeof providerErrorKindSchema>;

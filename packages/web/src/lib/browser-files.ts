@@ -31,12 +31,13 @@ interface UploadedChatAttachment {
   size: number;
 }
 
-type AttachmentUploadStatus = 'uploading' | 'done' | 'fallback';
+type AttachmentUploadStatus = 'uploading' | 'done' | 'error';
 
 interface AttachmentUploadEntry {
   status: AttachmentUploadStatus;
   uploaded?: UploadedChatAttachment;
-  promise: Promise<UploadedChatAttachment | null>;
+  error?: string;
+  promise: Promise<UploadedChatAttachment>;
 }
 
 const uploadEntries = new WeakMap<File, AttachmentUploadEntry>();
@@ -83,83 +84,98 @@ function parseUploadedAttachment(data: unknown): UploadedChatAttachment | null {
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
+async function readUploadError(file: File, res: Response): Promise<string> {
+  const body: unknown = await res.json().catch(() => null);
+  const msg =
+    typeof body === 'object' &&
+    body !== null &&
+    'message' in body &&
+    typeof body.message === 'string' &&
+    body.message.trim()
+      ? body.message.trim()
+      : null;
+  return msg ? `上传「${file.name}」失败：${msg}` : `上传「${file.name}」失败（HTTP ${res.status}）`;
+}
+
 export async function uploadChatAttachment(
   file: File,
   opts?: { fetchImpl?: FetchLike; signal?: AbortSignal },
-): Promise<UploadedChatAttachment | null> {
+): Promise<UploadedChatAttachment> {
   const fetchImpl = opts?.fetchImpl ?? globalThis.fetch;
-  if (typeof fetchImpl !== 'function') return null;
+  if (typeof fetchImpl !== 'function') throw new Error(`上传「${file.name}」失败：当前环境不支持文件上传`);
   const form = new FormData();
   form.append('file', file, file.name);
+  let res: Response;
   try {
-    const res = await fetchImpl('/api/chat/attachments', {
+    res = await fetchImpl('/api/chat/attachments', {
       method: 'POST',
       credentials: 'include',
       body: form,
       ...(opts?.signal ? { signal: opts.signal } : {}),
     });
-    if (!res.ok) return null;
-    const json: unknown = await res.json().catch(() => null);
-    return parseUploadedAttachment(json);
-  } catch {
-    return null;
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? err.message : '网络异常';
+    throw new Error(`上传「${file.name}」失败：${detail}`, { cause: err });
   }
+  if (!res.ok) throw new Error(await readUploadError(file, res));
+  const json: unknown = await res.json().catch(() => null);
+  const uploaded = parseUploadedAttachment(json);
+  if (!uploaded) throw new Error(`上传「${file.name}」失败：服务端返回格式无效`);
+  return uploaded;
 }
 
-export function preuploadChatAttachments(files: readonly File[], opts?: { fetchImpl?: FetchLike }): void {
-  for (const file of files) {
-    if (uploadEntries.has(file)) continue;
-    const entry: AttachmentUploadEntry = {
-      status: 'uploading',
-      promise: Promise.resolve(null),
-    };
-    const promise = uploadChatAttachment(file, opts).then((uploaded) => {
-      if (uploaded) {
-        entry.status = 'done';
-        entry.uploaded = uploaded;
-      } else {
-        entry.status = 'fallback';
-      }
+function startAttachmentUpload(
+  file: File,
+  opts?: { fetchImpl?: FetchLike; signal?: AbortSignal; onError?: (error: Error, file: File) => void },
+): AttachmentUploadEntry {
+  let entry!: AttachmentUploadEntry;
+  const promise = uploadChatAttachment(file, opts).then(
+    (uploaded) => {
+      entry.status = 'done';
+      entry.uploaded = uploaded;
+      delete entry.error;
       notifyUploadChange();
       return uploaded;
-    });
-    entry.promise = promise;
-    uploadEntries.set(file, entry);
-    notifyUploadChange();
+    },
+    (err: unknown) => {
+      const error = err instanceof Error ? err : new Error(`上传「${file.name}」失败`);
+      entry.status = 'error';
+      entry.error = error.message;
+      notifyUploadChange();
+      opts?.onError?.(error, file);
+      throw error;
+    },
+  );
+  // Pre-upload rejects before submit awaits `entry.promise`; attach noop catch to avoid unhandled rejection.
+  void promise.catch(() => {});
+  entry = { status: 'uploading', promise };
+  uploadEntries.set(file, entry);
+  notifyUploadChange();
+  return entry;
+}
+
+export function preuploadChatAttachments(
+  files: readonly File[],
+  opts?: { fetchImpl?: FetchLike; onError?: (error: Error, file: File) => void },
+): void {
+  for (const file of files) {
+    const existing = uploadEntries.get(file);
+    if (existing && existing.status !== 'error') continue;
+    startAttachmentUpload(file, opts);
   }
 }
 
 export async function resolveChatAttachmentsPayload(
   files: readonly File[],
-  opts?: {
-    fetchImpl?: FetchLike;
-    readBase64?: (file: File) => Promise<string>;
-  },
-): Promise<{
-  attachmentIds: string[];
-  attachments: { filename: string; dataBase64: string }[];
-}> {
-  if (!files.length) return { attachmentIds: [], attachments: [] };
-  const readBase64 = opts?.readBase64 ?? readFileBase64;
-  const attachmentIds: string[] = [];
-  const attachments: { filename: string; dataBase64: string }[] = [];
-
-  const resolved = await Promise.all(
-    files.map(async (file) => {
+  opts?: { fetchImpl?: FetchLike; signal?: AbortSignal },
+): Promise<{ attachmentIds: string[] }> {
+  if (!files.length) return { attachmentIds: [] };
+  const uploaded = await Promise.all(
+    files.map((file) => {
       const existing = uploadEntries.get(file);
-      const uploaded = existing ? await existing.promise : await uploadChatAttachment(file, opts);
-      if (uploaded) return { kind: 'id' as const, attachmentId: uploaded.attachmentId };
-      return {
-        kind: 'base64' as const,
-        filename: file.name,
-        dataBase64: await readBase64(file),
-      };
+      if (existing && existing.status !== 'error') return existing.promise;
+      return startAttachmentUpload(file, opts).promise;
     }),
   );
-
-  for (const item of resolved) {
-    if (item.kind === 'id') attachmentIds.push(item.attachmentId);
-    else attachments.push({ filename: item.filename, dataBase64: item.dataBase64 });
-  }
-  return { attachmentIds, attachments };
+  return { attachmentIds: uploaded.map((item) => item.attachmentId) };
 }

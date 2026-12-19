@@ -24,7 +24,6 @@ const optStr = z.string().optional();
 export const openUiActionContentSchema = z.tuple([
   z.object({ type: z.literal('text'), text: z.string(), output: S.outputRefSchema.optional() }),
   S.openUiActionPartSchema.extend({
-    params: z.record(z.string(), z.unknown()).optional(),
     messageId: optStr,
     blockKey: optStr,
   }),
@@ -38,8 +37,11 @@ const loadServer = async (db: Database, id: string, key: string) => {
 };
 
 export function openUiActionContent(a: S.OpenUiAction): z.infer<typeof openUiActionContentSchema> {
-  const ctx = a.context !== undefined ? a.context : 'context' in a.params ? a.params.context : undefined;
-  const p: ActionPart = { type: 'openui_action', params: a.params, ...(ctx !== undefined && { context: ctx }) };
+  const p: ActionPart = {
+    type: 'openui_action',
+    params: a.params,
+    ...(a.context !== undefined && { context: a.context }),
+  };
   for (const k of ['formState', 'formName', 'messageId', 'blockKey'] as const)
     if (a[k] !== undefined) Object.assign(p, { [k]: a[k] });
   return [{ type: 'text', text: a.message }, p];

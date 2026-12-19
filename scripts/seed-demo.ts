@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 
 import * as C from '@agentport/core';
 import { createDb, type DbHandle, newId, repo as R, schema as S, type Transaction } from '@agentport/db';
-import { knowledgeBaseSettingsSchema } from '@agentport/shared';
+import { type AgentRole, knowledgeBaseSettingsSchema } from '@agentport/shared';
 import { and, asc, eq, isNotNull, type SQL } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 
@@ -24,11 +24,48 @@ type AgentKey = 'analyst' | 'support' | 'compliance' | 'engineer';
 type NotifKind = 'budget_alert' | 'run_failed' | 'policy_violation' | 'ops_alert';
 type RowOf<T extends PgTable> = T['$inferSelect'];
 type Bad<T extends PgTable> = (r: RowOf<T>) => string | false;
-const AGENTS =
-  rows(`analyst|demo-product-analyst|演示·产品分析师|产品分析师|梳理产品指标与异常改进建议|你是产品分析师，先给结论再列依据与下一步动作（中文）。|产品|1
-support|demo-support-lead|演示·客服主管|客服主管|汇总客户问题与升级交接记录|你是客服主管，语气克制，明确状态、责任人与下一步（中文）。|客服|
-compliance|demo-compliance-reviewer|演示·合规审查员|合规审查员|检查退款与隐私政策合规|你是合规审查员，指出风险条款并给出处理建议（中文）。|合规|
-engineer|demo-frontend-engineer|演示·前端工程师|前端工程师|负责前端性能与可访问性改造|你是前端工程师，给出可落地的实现与验证方案（中文）。|前端|`);
+const AGENTS: readonly (readonly [AgentKey, string, string, AgentRole, string, string, string, boolean])[] = [
+  [
+    'analyst',
+    'demo-product-analyst',
+    '演示·产品分析师',
+    '数据分析师',
+    '梳理产品指标与异常改进建议',
+    '你是产品分析师，先给结论再列依据与下一步动作（中文）。',
+    '产品',
+    true,
+  ],
+  [
+    'support',
+    'demo-support-lead',
+    '演示·客服主管',
+    '群聊答疑专员',
+    '汇总客户问题与升级交接记录',
+    '你是客服主管，语气克制，明确状态、责任人与下一步（中文）。',
+    '客服',
+    false,
+  ],
+  [
+    'compliance',
+    'demo-compliance-reviewer',
+    '演示·合规审查员',
+    '项目管理员',
+    '检查退款与隐私政策合规',
+    '你是合规审查员，指出风险条款并给出处理建议（中文）。',
+    '合规',
+    false,
+  ],
+  [
+    'engineer',
+    'demo-frontend-engineer',
+    '演示·前端工程师',
+    '前端工程师',
+    '负责前端性能与可访问性改造',
+    '你是前端工程师，给出可落地的实现与验证方案（中文）。',
+    '前端',
+    false,
+  ],
+];
 const KB = { slug: 'demo-handbook', name: '演示·业务手册', desc: '演示用业务知识库：员工手册、采购流程与客服话术。' };
 const EP = 'http://127.0.0.1:9/v1';
 const PROF = { kind: 'embedding' as const, name: '演示·本地向量', model: 'demo-embedding', endpointUrl: EP };
@@ -93,13 +130,12 @@ try {
   const a2 = { uiFormat: 'markdown' as const, effort: null, enabled: true, visibility: 'organization' as const };
   const a3 = { maxTurns: 20, maxBudgetUsd: '2', monthlyBudgetUsd: null, budgetAlertRatio: '0.800', timeoutMs: 600_000 };
   const agBase = { ...a1, ...a2, ...a3, model, createdBy: bid, ownerBusinessId: bid, runtimeEnvironmentId: null };
-  for (const r of AGENTS) {
-    const [key, slug = '', name = '', role = '', description = '', systemPromptMd = '', tag = '', ws = ''] = r;
+  for (const [key, slug, name, role, description, systemPromptMd, tag, ws] of AGENTS) {
     const inp = { ...agBase, slug, name, role, description, systemPromptMd, tags: ['演示', tag] };
     const mk = () => R.agents.createAgent(db, inp, ws ? [srv.id] : [], [], []);
     const bad: Bad<typeof ags> = (ex) => (ex.name !== name || !ex.tags.includes('演示')) && `专家「${slug}」已被占用`;
     const { row } = await ensureRow(ags, eq(ags.slug, slug), mk, bad);
-    am[key as AgentKey] = { id: row.id, slug: row.slug, name: row.name };
+    am[key] = { id: row.id, slug: row.slug, name: row.name };
   }
   const kbDir = dir('KNOWLEDGE_DIR', './data/knowledge');
   const exProf = await one(db, kmp, and(eq(kmp.kind, 'embedding'), eq(kmp.name, PROF.name)));

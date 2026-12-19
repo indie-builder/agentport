@@ -46,7 +46,6 @@ function makeTestConfig(overrides: Partial<Config> = {}): Config {
     WEBHOOK_PRIVATE_HOST_ALLOWLIST: '',
     WREN_RUNTIME_URL: '',
     DB_PREPARE: true,
-    FAST_TEST_PASSWORD_HASH: true,
     ...overrides,
   };
 }

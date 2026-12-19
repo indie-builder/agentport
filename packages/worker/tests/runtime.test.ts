@@ -12,6 +12,7 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { Config } from '../src/config.js';
+import { loadChildren, resolveAgentVersionSnapshot } from '../src/handlers.js';
 import { assertUsableImage } from '../src/knowledge/sdk-jobs.js';
 import { startWorkerModelProxy } from '../src/model-proxy.js';
 import { configureOneShotConcurrency, runOneShotSdkQuery } from '../src/one-shot-sdk.js';
@@ -24,6 +25,7 @@ import {
   runInSandbox,
 } from '../src/runner-client.js';
 import { createStreamBlockIds } from '../src/runner-runtimes.js';
+import { promptWithOpenUiAction } from '../src/runs/outputs.js';
 import type { Sandbox, SandboxChild, SandboxProvider } from '../src/sandbox/docker.js';
 import { SessionSandboxes } from '../src/sandbox/sessions.js';
 import { sweepStaleWorkspaces, syncWorkspaceToSession } from '../src/session-workspace.js';
@@ -153,6 +155,7 @@ function makeFakeDb(state: FakeProxyDbState): Database {
 
   const makeExec = () => ({
     select: () => selectChain(),
+    selectDistinct: () => selectChain(),
     execute: async () => [],
     insert: (table: unknown) => ({
       values: (vals: Record<string, unknown> | Array<Record<string, unknown>>) => {
@@ -1047,5 +1050,74 @@ describe('P0 memory hardening (sharp stats, one-shot semaphore, workspace fast-p
     const h3 = await syncWorkspaceToSession(root, wsFiles, { omitMcpJson: true });
     expect(h3).toBe(h1);
     expect(existsSync(join(root, 'CLAUDE.md'))).toBe(true);
+  });
+});
+
+describe('Wave 2 single-track contracts (agent versions & OpenUI action)', () => {
+  test('resolveAgentVersionSnapshot fails closed on missing published version and preserves unpublished draft runs', async () => {
+    const emptyDb = makeFakeDb({
+      activeRuns: [],
+      providers: [],
+      providerRequestLogs: [],
+      notifications: [],
+      audits: [],
+    });
+
+    expect(
+      await resolveAgentVersionSnapshot(emptyDb, { agentId: 'agt_1', agentVersion: null, definitionSnapshot: null }),
+    ).toBeNull();
+
+    await expect(
+      resolveAgentVersionSnapshot(emptyDb, { agentId: 'agt_1', agentVersion: 3, definitionSnapshot: null }),
+    ).rejects.toThrow('agent agt_1 version 3 not found');
+  });
+
+  test('loadChildren fails closed when published sub-agent version is missing', async () => {
+    const childRow = {
+      id: 'agt_child_1',
+      parentId: 'agt_parent',
+      enabled: true,
+      publishedVersion: 2,
+    };
+    const db = {
+      select: () => {
+        let table: unknown;
+        const run = async () => (table === schema.agents ? [childRow] : []);
+        const chain = Object.assign(
+          Promise.resolve().then(() => run()),
+          {
+            from: (t: unknown) => ((table = t), chain),
+            where: () => chain,
+            orderBy: () => chain,
+            limit: () => run(),
+          },
+        );
+        return chain;
+      },
+    } as unknown as Database;
+
+    await expect(loadChildren(db, 'agt_parent', null)).rejects.toThrow('agent agt_child_1 version 2 not found');
+  });
+
+  test('promptWithOpenUiAction parses openUiActionPartSchema directly preserving params and context', () => {
+    const prompt = promptWithOpenUiAction(
+      [
+        { type: 'text', text: '提交筛选条件' },
+        {
+          type: 'openui_action',
+          params: { region: 'cn' },
+          context: { tab: 'sales' },
+          formState: { range: '7d' },
+          formName: 'filter',
+        },
+      ],
+      'fallback',
+    );
+    expect(prompt).toBe(
+      '提交筛选条件\n\n[openui_action] {"params":{"region":"cn"},"context":{"tab":"sales"},"formState":{"range":"7d"},"formName":"filter"}',
+    );
+    expect(promptWithOpenUiAction([{ type: 'text', text: '纯文本' }, { type: 'openui_action' }], 'fallback')).toBe(
+      '纯文本',
+    );
   });
 });

@@ -590,4 +590,34 @@ describe('executeMemoryReview parent-conversation support & outbound policy scop
     expect(prompts[0]).not.toContain('TOKEN_CONV');
     expect(prompts[0]).not.toContain('来源会话来自父专家与该子智能体的协作过程');
   });
+
+  test('fails closed when published agentVersion is missing instead of falling back to live agent row', async () => {
+    const logger = makeLogger();
+    setupFakeRunnerRedis(logger);
+    const agentId = newId('agent');
+    const state = makeReviewState({
+      runAgentId: agentId,
+      targetAgentId: agentId,
+      convAgentId: agentId,
+      msgText: '记住规则',
+      target: { kind: 'agent_rule', agentId, slug: 'rules' },
+      before: { content: null, globs: null, index: null },
+    });
+    state.run.agentVersion = 4;
+    const prompts: string[] = [];
+
+    await executeMemoryReview(
+      makeReviewDb(state),
+      { runId: state.run.id, redisUrl: 'redis://127.0.0.1:6379', signal: new AbortController().signal },
+      {
+        config: makeTestConfig(),
+        logger,
+        queryFn: makeProposalQueryFn({ proposedContent: null, summary: 'unused', evidence: [] }, prompts),
+      },
+    );
+
+    expect(prompts).toHaveLength(0);
+    expect(state.terminalUpdate?.status).toBe('failed');
+    expect(state.terminalUpdate?.error).toContain(`agent ${agentId} version 4 not found`);
+  });
 });

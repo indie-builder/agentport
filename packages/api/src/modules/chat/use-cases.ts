@@ -161,14 +161,13 @@ type StartOpts = {
 };
 export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: StartOpts) {
   if (opts?.recovery) return recoverAdmittedRun(u, c, opts.recovery);
-  const { openuiAction: act, attachments: atts, attachmentIds: attIds, output: out, conversationId: cid } = body;
+  const { openuiAction: act, attachmentIds: attIds, output: out, conversationId: cid } = body;
   const uniqueAttIds = attIds ? [...new Set(attIds)] : [];
-  const totalAttachmentCount = (atts?.length ?? 0) + uniqueAttIds.length;
   const msg = body.message ?? '';
-  if (totalAttachmentCount > 0 && act !== undefined)
+  if (uniqueAttIds.length > 0 && act !== undefined)
     fail('INVALID_INPUT', '附件与生成式 UI 动作不能同时发送，请只保留一种');
-  if (totalAttachmentCount > S.ATTACHMENT_LIMITS.count)
-    C.assertAttachmentSetLimits(Array.from({ length: totalAttachmentCount }, () => ({ size: 0 })));
+  if (uniqueAttIds.length > S.ATTACHMENT_LIMITS.count)
+    C.assertAttachmentSetLimits(Array.from({ length: uniqueAttIds.length }, () => ({ size: 0 })));
   const pairing = act ? UI.sourcePairingProblem(act) : null;
   if (pairing !== null) fail('INVALID_INPUT', pairing);
   if (act?.type === 'open_url') return null;
@@ -214,16 +213,10 @@ export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: Star
       C.readStagedAttachment({ root: c.config.WORKSPACES_DIR, businessId: uid, attachmentId }),
     ),
   );
-  const uploads: Array<{ a: C.CommitAttachmentItem; text: string }> = [
-    ...(atts ?? []).map(C.decodeAttachmentInput).map((a) => ({
-      a,
-      text: S.isTextAttachment(a.mimeType) ? a.data.toString('utf8') : '',
-    })),
-    ...stagedAtts.map((a) => ({
-      a,
-      text: S.isTextAttachment(a.mimeType) ? a.data.toString('utf8') : '',
-    })),
-  ];
+  const uploads: Array<{ a: C.CommitAttachmentItem; text: string }> = stagedAtts.map((a) => ({
+    a,
+    text: S.isTextAttachment(a.mimeType) ? a.data.toString('utf8') : '',
+  }));
   C.assertAttachmentSetLimits(uploads.map((x) => x.a));
   const actPol = origParts ? UI.openUiActionPolicyInputs(origParts[1]) : undefined;
   const valN = actPol?.values.length ?? 0;

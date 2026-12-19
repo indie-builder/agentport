@@ -39,7 +39,6 @@ export function registerChatHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDepende
   const readConv = access({ kind: 'permission', permissionId: 'conversations.read' });
   const createConv = access({ kind: 'permission', permissionId: 'conversations.create' });
   const readRuns = access({ kind: 'permission', permissionId: 'runs.read' });
-  app.on('POST', '/api/chat', requestBodyLimit(S.ATTACHMENT_LIMITS.bodyBytes));
   app.on('POST', '/api/chat/attachments', requestBodyLimit(S.ATTACHMENT_LIMITS.bodyBytes));
   app.post('/api/chat/attachments', createConv, async (c) => {
     const ctx = H.requestContext(c);
