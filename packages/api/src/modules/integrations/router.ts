@@ -31,6 +31,14 @@ function cleanSecretEntries(secrets: S.ImChannelSecretsInput | undefined): Recor
 }
 
 function toWireImChannel(row: repo.imChannels.ImChannelRow): S.ImChannel {
+  const { appId, corpId, agentId, botUserId, baseUrl } = row.config;
+  const publicConfig: S.ImChannelConfig = {
+    ...(appId !== undefined && { appId }),
+    ...(corpId !== undefined && { corpId }),
+    ...(agentId !== undefined && { agentId }),
+    ...(botUserId !== undefined && { botUserId }),
+    ...(baseUrl !== undefined && { baseUrl }),
+  };
   return {
     id: row.id,
     agentId: row.agentId,
@@ -39,7 +47,7 @@ function toWireImChannel(row: repo.imChannels.ImChannelRow): S.ImChannel {
     name: row.name,
     enabled: row.enabled,
     sessionMode: row.sessionMode,
-    config: row.config,
+    config: publicConfig,
     hasSecrets: Boolean(row.encryptedSecrets),
     callbackPath: `/api/im/callback/${row.id}`,
     welcomeMessage: row.welcomeMessage,

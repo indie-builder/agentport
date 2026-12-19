@@ -173,6 +173,11 @@ export async function setDepartmentMembers(db: DbHandle, id: string, i: SH.Depar
   return toDept(row, await deptMembersFor(db, [id]));
 }
 
+export async function addDepartmentMember(db: DbHandle, departmentId: string, businessId: string): Promise<boolean> {
+  const inserted = await C.insertIgnore(db, dm, { departmentId, businessId, isManager: false });
+  return inserted !== null;
+}
+
 export const getDepartmentIdForBusinessId = (db: DbHandle, biz: string) =>
   C.val(db, dm, dm.departmentId, eq(dm.businessId, biz));
 

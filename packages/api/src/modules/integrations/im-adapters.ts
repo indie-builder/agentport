@@ -48,7 +48,8 @@ const WECOM_DEFAULT_BASE = 'https://qyapi.weixin.qq.com';
 const SLACK_DEFAULT_BASE = 'https://slack.com';
 const DINGTALK_MAX_SKEW_MS = 3_600_000;
 const SLACK_MAX_SKEW_SEC = 300;
-const FEISHU_MAX_SKEW_SEC = 3_600;
+const WECOM_MAX_SKEW_SEC = 300;
+const FEISHU_MAX_SKEW_SEC = 300;
 const OUTBOUND_TIMEOUT_MS = 10_000;
 
 function safeEqualUtf8(a: string, b: string): boolean {
@@ -148,21 +149,25 @@ export function decryptFeishuPayload(encryptKey: string, encryptedBase64: string
   }
 }
 
-function handleFeishuInbound(config: S.ImChannelConfig, req: ImInboundRequest): ImInboundResult {
+function handleFeishuInbound(secrets: ImChannelSecrets, req: ImInboundRequest): ImInboundResult {
   if (req.method !== 'POST') fail('INVALID_INPUT', '飞书回调仅支持 POST 请求');
-  const encryptKey = config.encryptKey?.trim();
-  const verificationToken = config.verificationToken?.trim();
+  const encryptKey = secrets.encryptKey?.trim();
+  const verificationToken = secrets.verificationToken?.trim();
   if (!encryptKey && !verificationToken) {
     fail('UNAUTHORIZED', '飞书渠道未配置加密密钥或校验令牌，拒绝处理未签名回调');
   }
 
   let bodyObj = parseJsonObject(req.rawBody);
+  let signatureVerified = false;
   if (encryptKey) {
     const sig = headerCI(req.headers, 'x-lark-signature');
     const ts = headerCI(req.headers, 'x-lark-request-timestamp');
     const nonce = headerCI(req.headers, 'x-lark-request-nonce');
-    if (sig && ts && nonce) {
+    if (sig || ts || nonce) {
       if (
+        !sig ||
+        !ts ||
+        !nonce ||
         !verifyFeishuSignature({
           timestamp: ts,
           nonce,
@@ -174,6 +179,7 @@ function handleFeishuInbound(config: S.ImChannelConfig, req: ImInboundRequest): 
       ) {
         fail('UNAUTHORIZED', '飞书回调签名校验失败');
       }
+      signatureVerified = true;
     } else if (typeof bodyObj.encrypt !== 'string') {
       fail('UNAUTHORIZED', '缺少飞书回调签名头');
     }
@@ -182,13 +188,18 @@ function handleFeishuInbound(config: S.ImChannelConfig, req: ImInboundRequest): 
     }
   }
 
+  const isChallenge = readString(bodyObj, 'type') === 'url_verification';
+  if (encryptKey && !isChallenge && !signatureVerified) {
+    fail('UNAUTHORIZED', '缺少飞书回调签名头');
+  }
+
   const headerObj = readNestedRecord(bodyObj, 'header');
   const payloadToken = readString(bodyObj, 'token') ?? (headerObj ? readString(headerObj, 'token') : undefined);
   if (verificationToken && (!payloadToken || !safeEqualUtf8(payloadToken, verificationToken))) {
     fail('UNAUTHORIZED', '飞书回调校验令牌不匹配');
   }
 
-  if (readString(bodyObj, 'type') === 'url_verification') {
+  if (isChallenge) {
     const challenge = readString(bodyObj, 'challenge') ?? '';
     return {
       kind: 'challenge',
@@ -243,7 +254,12 @@ export function verifyWecomSignature(input: {
   nonce: string;
   encrypted: string;
   msgSignature: string;
+  nowMs?: number | undefined;
 }): boolean {
+  const tsNum = Number(input.timestamp);
+  if (!Number.isFinite(tsNum) || !Number.isInteger(tsNum)) return false;
+  const nowSec = Math.floor((input.nowMs ?? Date.now()) / 1000);
+  if (Math.abs(nowSec - tsNum) > WECOM_MAX_SKEW_SEC) return false;
   const joined = [input.token, input.timestamp, input.nonce, input.encrypted].sort().join('');
   const expected = new Bun.CryptoHasher('sha1').update(joined).digest('hex');
   return safeEqualUtf8(expected, input.msgSignature);
@@ -322,7 +338,7 @@ function handleWecomInbound(
   if (req.method === 'GET') {
     const echostr = req.query.echostr ?? '';
     if (!echostr) fail('INVALID_INPUT', '企业微信校验请求缺少 echostr 参数');
-    if (!verifyWecomSignature({ token, timestamp, nonce, encrypted: echostr, msgSignature })) {
+    if (!verifyWecomSignature({ token, timestamp, nonce, encrypted: echostr, msgSignature, nowMs: req.nowMs })) {
       fail('UNAUTHORIZED', '企业微信 URL 校验签名失败');
     }
     const plain = decryptWecomPayload(encodingAesKey, echostr, config.corpId?.trim());
@@ -331,7 +347,7 @@ function handleWecomInbound(
 
   const encrypted = extractXmlTag(req.rawBody, 'Encrypt');
   if (!encrypted) fail('INVALID_INPUT', '企业微信 XML 回调缺少 Encrypt 节点');
-  if (!verifyWecomSignature({ token, timestamp, nonce, encrypted, msgSignature })) {
+  if (!verifyWecomSignature({ token, timestamp, nonce, encrypted, msgSignature, nowMs: req.nowMs })) {
     fail('UNAUTHORIZED', '企业微信消息签名校验失败');
   }
   const plainXml = decryptWecomPayload(encodingAesKey, encrypted, config.corpId?.trim());
@@ -503,7 +519,7 @@ export function parseImInboundRequest(
 ): ImInboundResult {
   switch (platform) {
     case 'feishu':
-      return handleFeishuInbound(config, req);
+      return handleFeishuInbound(secrets, req);
     case 'wecom':
       return handleWecomInbound(config, secrets, req);
     case 'dingtalk':
@@ -526,7 +542,7 @@ async function guardedFetch(url: string, init: RequestInit, guard: ImEndpointGua
     });
   }
   const fn = guard.fetchImpl ?? fetch;
-  return fn(url, { ...init, signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS) });
+  return fn(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS) });
 }
 
 export async function sendImReply(input: {
