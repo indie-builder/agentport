@@ -171,7 +171,7 @@ describe('retrievalDefaults merging & multi-base aggregation', () => {
           result: {
             degraded: true,
             warnings: [
-              { code: 'rerank_unavailable', message: 'r2' },
+              { code: 'rerank_unavailable', message: 'r1' },
               { code: 'embedding_unavailable', message: 'e1' },
             ],
             directAnswer: null,
@@ -224,6 +224,71 @@ describe('retrievalDefaults merging & multi-base aggregation', () => {
       { secretKey: APP_SECRET_KEY },
     );
     expect(empty).toEqual({ degraded: false, hits: [], warnings: [] });
+  });
+
+  test('searchMultiBase isolates per-base search failures into warnings without aborting sibling bases', async () => {
+    const now = new Date();
+    const mkBase = (id: string, name: string) => ({
+      id,
+      slug: id,
+      name,
+      description: '',
+      serverId: `srv_${id}`,
+      ownerBusinessId: 'biz_1',
+      embeddingProfileId: 'kmp_1',
+      rerankProfileId: null,
+      asrProfileId: null,
+      status: 'active' as const,
+      settings: baseSettings(),
+      createdAt: now,
+      updatedAt: now,
+    });
+    const fakeDb = {
+      select: () => {
+        const chain = Object.assign(Promise.resolve([]), {
+          from: () => chain,
+          where: () => chain,
+          limit: () => chain,
+        });
+        return chain;
+      },
+      execute: async (q: unknown) => {
+        const str = JSON.stringify(q);
+        if (str.includes('kb_bad')) throw new Error('simulated pg error');
+        if (str.includes('count(*)')) return [{ count: 0 }];
+        return [
+          {
+            chunk_id: 'kchk_ok',
+            document_id: 'kdoc_ok',
+            version_id: 'kver_ok',
+            heading: null,
+            content: 'Healthy KB hit',
+            page_from: null,
+            page_to: null,
+            title: 'Healthy Doc',
+            source_url: null,
+            metadata: {},
+            content_kind: 'document',
+            locator: null,
+            parent_ordinal: null,
+            wiki_page_id: null,
+            wiki_version_id: null,
+            rank: 0.9,
+          },
+        ];
+      },
+    } as unknown as Database;
+
+    const res = await searchMultiBase(
+      fakeDb,
+      { query: 'hello', topK: 5, rerank: false, kinds: ['document'] },
+      { secretKey: APP_SECRET_KEY, bases: [mkBase('kb_bad', 'Broken KB'), mkBase('kb_ok', 'Healthy KB')] },
+    );
+    expect(res.degraded).toBe(true);
+    expect(res.hits.map((h) => ({ baseId: h.baseId, chunkId: h.chunkId }))).toEqual([
+      { baseId: 'kb_ok', chunkId: 'kchk_ok' },
+    ]);
+    expect(res.warnings.some((w) => w.message.includes('Broken KB'))).toBe(true);
   });
 });
 
@@ -507,5 +572,100 @@ describe('knowledge document summary, chunk questions, ASR test, and wecom_drive
         { context: makeContext(fakeDb) },
       ),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+  });
+
+  test('documentHandlers.moveToBase rejects same base and enforces locked transactional quota check', async () => {
+    const [srcId, dstId, docId] = [newId('knowledgeBase'), newId('knowledgeBase'), newId('knowledgeDocument')];
+    const now = new Date();
+    let inTx = false;
+    let lockedTargetInTx = false;
+    let baseSelects = 0;
+
+    const dbObj: object = {
+      select: () => {
+        let table: unknown = null;
+        let usedForUpdate = false;
+        let usedGroupBy = false;
+        const run = async (): Promise<Array<Record<string, unknown>>> => {
+          if (table === schema.knowledgeBases) {
+            baseSelects += 1;
+            if (inTx && usedForUpdate) lockedTargetInTx = true;
+            const id = baseSelects === 1 ? srcId : dstId;
+            return [
+              {
+                id,
+                slug: id === srcId ? 'src' : 'dst',
+                name: id === srcId ? 'Source' : 'Target',
+                description: '',
+                serverId: `srv_${id}`,
+                ownerBusinessId: 'biz_1',
+                embeddingProfileId: 'kmp_1',
+                rerankProfileId: null,
+                asrProfileId: null,
+                status: 'active',
+                settings: baseSettings(),
+                createdAt: now,
+                updatedAt: now,
+              },
+            ];
+          }
+          if (table === schema.knowledgeDocuments) {
+            if (usedGroupBy) return [{ id: dstId, used: inTx ? 1 : 0 }];
+            return [
+              {
+                id: docId,
+                baseId: srcId,
+                contentKind: 'document',
+                currentVersionId: null,
+              },
+            ];
+          }
+          if (table === schema.budgetLimits) {
+            return [
+              { scopeKind: 'knowledge_base', scopeId: dstId, metric: 'documents', limitValue: '1', enabled: true },
+            ];
+          }
+          return [];
+        };
+        const chain = Object.assign(
+          Promise.resolve().then(() => run()),
+          {
+            from: (t: unknown) => ((table = t), chain),
+            where: () => chain,
+            orderBy: () => chain,
+            groupBy: () => ((usedGroupBy = true), run()),
+            for: () => ((usedForUpdate = true), chain),
+            limit: () => chain,
+          },
+        );
+        return chain;
+      },
+      transaction: async <T>(fn: (tx: Database) => Promise<T>): Promise<T> => {
+        inTx = true;
+        try {
+          return await fn(fakeDb);
+        } finally {
+          inTx = false;
+        }
+      },
+    };
+    const fakeDb = dbObj as Database;
+
+    await expect(
+      call(
+        documentHandlers.moveToBase,
+        { body: { sourceBaseId: srcId, targetBaseId: srcId, documentIds: [docId] } },
+        { context: makeContext(fakeDb) },
+      ),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      call(
+        documentHandlers.moveToBase,
+        { body: { sourceBaseId: srcId, targetBaseId: dstId, documentIds: [docId] } },
+        { context: makeContext(fakeDb) },
+      ),
+    ).rejects.toMatchObject({ code: 'BUDGET_EXCEEDED' });
+    expect(lockedTargetInTx).toBe(true);
   });
 });

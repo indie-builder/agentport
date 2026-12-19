@@ -365,8 +365,6 @@ export function listJobs(db: Database, f: ListJobsFilter = {}) {
   });
 }
 
-export const listAllJobs = listJobs;
-
 async function updateActiveSyncRunTx(tx: Transaction, job: JobRow, set: Parameters<typeof syncRuns.update>[2]) {
   const p = job.payload;
   if (p.type !== 'sync' || typeof p.syncRunId !== 'string' || !p.syncRunId)

@@ -432,6 +432,7 @@ export const documentHandlers = {
     return M.documentWithTags(c.db, updated);
   }),
   moveToBase: H.documents.moveToBase.handler(async ({ input: { body }, context: c }) => {
+    if (body.sourceBaseId === body.targetBaseId) M.bad('源知识库与目标知识库不能相同');
     const [sourceBase, targetBase] = await Promise.all([
       M.authBase(c, body.sourceBaseId, 'knowledge.content.manage'),
       M.authBase(c, body.targetBaseId, 'knowledge.content.manage'),
@@ -451,16 +452,19 @@ export const documentHandlers = {
       sourceBase.embeddingProfileId !== targetBase.embeddingProfileId ||
       verIds.some((vid) => vers.get(vid)?.embeddingProfileId !== targetBase.embeddingProfileId);
 
-    const { movedDocumentIds } = await K.moveDocumentsToBase(c.db, {
-      sourceBaseId: sourceBase.id,
-      targetBaseId: targetBase.id,
-      documentIds: body.documentIds,
-      targetFolderId: body.targetFolderId ?? null,
-      audit: M.auditEntry(c, 'knowledge.documents.moved_to_base', targetBase.id, {
+    const { movedDocumentIds } = await c.db.transaction(async (tx) => {
+      await M.lockBaseForQuotaTx(tx, targetBase.id);
+      return K.moveDocumentsToBase(tx, {
         sourceBaseId: sourceBase.id,
         targetBaseId: targetBase.id,
         documentIds: body.documentIds,
-      }),
+        targetFolderId: body.targetFolderId ?? null,
+        audit: M.auditEntry(c, 'knowledge.documents.moved_to_base', targetBase.id, {
+          sourceBaseId: sourceBase.id,
+          targetBaseId: targetBase.id,
+          documentIds: body.documentIds,
+        }),
+      });
     });
     let reindexJobId: string | null = null;
     if (movedDocumentIds.length && needsReindex) {

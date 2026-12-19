@@ -13,8 +13,8 @@ import { listEmbedChannels } from '../src/repo/embed-channels.js';
 import { assertRunBudget, getAgentBudgetStatus, listBudgetStatuses } from '../src/repo/governance.js';
 import { touchApiToken } from '../src/repo/integrations.js';
 import { updateChunkQuestions } from '../src/repo/knowledge-chunks.js';
-import { listDocuments, listFaqDocuments } from '../src/repo/knowledge-docs.js';
-import { listAllJobs } from '../src/repo/knowledge-sync.js';
+import { listDocuments, listFaqDocuments, moveDocumentsToBase } from '../src/repo/knowledge-docs.js';
+import { listJobs } from '../src/repo/knowledge-sync.js';
 import { chainHash, detailValue, verifyAuditChain, writeAuditInTx } from '../src/repo/ops-audit.js';
 import { claimScheduleTrigger, pruneOrphanMessages, pruneRuns } from '../src/repo/ops.js';
 import { deleteRuntimeEnvironment, listHistoricalProviderDestinations } from '../src/repo/platform.js';
@@ -724,7 +724,7 @@ describe('integrations touchApiToken & ops guards', () => {
     expect(listWhereSql[0]).toContain('"budget_limits"."scope_id" = $2');
   });
 
-  test('WeKnora foundation repos: embedChannels, userEnvVars, updateChunkQuestions, and listAllJobs kind filter', async () => {
+  test('WeKnora foundation repos: embedChannels, userEnvVars, updateChunkQuestions, listJobs kind filter, and moveDocumentsToBase guards', async () => {
     // 1. listEmbedChannels applies agentId and own_data AccessFilter
     const embSql: string[] = [];
     const embDb = {
@@ -784,7 +784,7 @@ describe('integrations touchApiToken & ops guards', () => {
     expect(updatedChunk?.generatedQuestions).toEqual(['Q1?']);
     expect(updatedSets[0]?.generatedQuestions).toEqual(['Q1?']);
 
-    // 4. listAllJobs filters by kind, status, and baseId
+    // 4. listJobs filters by kind, status, and baseId
     const jobSql: Array<{ sql: string; params: unknown[] }> = [];
     const jobDb = {
       select: () => ({
@@ -802,10 +802,79 @@ describe('integrations touchApiToken & ops guards', () => {
         }),
       }),
     } as unknown as Database;
-    expect(
-      await listAllJobs(jobDb, { baseId: 'kb_1', status: 'running', kind: 'question_generate', limit: 20 }),
-    ).toEqual({ items: [], nextCursor: null });
+    expect(await listJobs(jobDb, { baseId: 'kb_1', status: 'running', kind: 'question_generate', limit: 20 })).toEqual({
+      items: [],
+      nextCursor: null,
+    });
     expect(jobSql[0]!.sql).toContain('"knowledge_jobs"."type" = $3');
     expect(jobSql[0]!.params).toEqual(['kb_1', 'running', 'question_generate']);
+
+    // 5. moveDocumentsToBase rejects same source/target base before opening tx, and locks target base + checks quota inside tx
+    expect(() =>
+      moveDocumentsToBase({} as Database, {
+        sourceBaseId: 'kb_same',
+        targetBaseId: 'kb_same',
+        documentIds: ['kdoc_1'],
+      }),
+    ).toThrow(/不能与源知识库相同/);
+
+    let lockedBaseInTx = false;
+    let inTx = false;
+    const quotaMoveDb: object = {
+      select: () => {
+        let table: unknown = null;
+        let usedForUpdate = false;
+        let usedGroupBy = false;
+        const run = async (): Promise<Array<Record<string, unknown>>> => {
+          if (table === S.knowledgeBases) {
+            if (inTx && usedForUpdate) lockedBaseInTx = true;
+            return [{ id: 'kb_target' }];
+          }
+          if (table === S.knowledgeDocuments) {
+            return usedGroupBy ? [{ id: 'kb_target', used: 1 }] : [{ id: 'kdoc_1' }];
+          }
+          if (table === S.budgetLimits) {
+            return [
+              {
+                scopeKind: 'knowledge_base',
+                scopeId: 'kb_target',
+                metric: 'documents',
+                limitValue: '1',
+                enabled: true,
+              },
+            ];
+          }
+          return [];
+        };
+        const chain = Object.assign(
+          Promise.resolve().then(() => run()),
+          {
+            from: (t: unknown) => ((table = t), chain),
+            where: () => chain,
+            orderBy: () => chain,
+            groupBy: () => ((usedGroupBy = true), run()),
+            for: () => ((usedForUpdate = true), chain),
+            limit: () => chain,
+          },
+        );
+        return chain;
+      },
+      transaction: async <T>(fn: (tx: Database) => Promise<T>): Promise<T> => {
+        inTx = true;
+        try {
+          return await fn(quotaMoveDb as Database);
+        } finally {
+          inTx = false;
+        }
+      },
+    };
+    await expect(
+      moveDocumentsToBase(quotaMoveDb as Database, {
+        sourceBaseId: 'kb_src',
+        targetBaseId: 'kb_target',
+        documentIds: ['kdoc_1'],
+      }),
+    ).rejects.toMatchObject({ code: 'BUDGET_EXCEEDED' });
+    expect(lockedBaseInTx).toBe(true);
   });
 });
