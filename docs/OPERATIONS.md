@@ -38,8 +38,8 @@ bun run dev                                 # 打开 Portless 输出地址（默
 
 ## 3. 备份、恢复与维护
 
-- 备份：`bun run backup`（`scripts/backup.sh`）：打包一致性 `pg_dump` + `WORKSPACES_DIR` + `KNOWLEDGE_DIR` + `.env` + `manifest.json` 到 `backups/<timestamp>.tar.gz`，自动保留最近 7 份（可选 restic 异地推送）。宿主机建议用 cron 定时调用。
-- 恢复：`bun run restore <backup-file>`（`scripts/restore.sh`）：先留恢复前安全副本 → 单事务整库替换并补迁移 → 文件先暂存再换入。
+- 备份：`bun run backup`（`scripts/backup.ts`）：打包一致性 `pg_dump` + `WORKSPACES_DIR` + `KNOWLEDGE_DIR` + `.env` + `manifest.json` 到 `backups/<timestamp>.tar.gz`，自动保留最近 7 份（可选 restic 异地推送）。宿主机建议用 cron 定时调用。
+- 恢复：`bun run restore <backup-file>`（`scripts/restore.ts`）：先留恢复前安全副本 → 单事务整库替换并补迁移 → 文件先暂存再换入。
 - 维护任务：worker 每日自动按 `platform_settings` 清理过期终态 run/孤立与频道消息/超额版本（保护线上版、`audit_log`、`eval_results`、带附件消息与会话成果）；手动触发 `bun run --filter @agentport/worker maintenance`。孤儿 run 与卡死构建/提案每 5 分钟对账收敛。
 
 ## 4. 观测与日志契约
