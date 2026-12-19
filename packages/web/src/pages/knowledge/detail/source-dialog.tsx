@@ -25,6 +25,7 @@ import { useZodForm } from '../../../lib/use-zod-form.js';
 import {
   buildConfig,
   buildConnectionConfig,
+  computeSelectedResourceKeys,
   credOf,
   type FieldKey,
   isReq,
@@ -33,9 +34,9 @@ import {
   provOf,
   RANGE_META,
   type RangeKind,
-  type RangeRow,
   type SourceForm,
   type SourceType,
+  togglePickedResourceInRanges,
   toRangeInput,
   visFields,
 } from './source-connectors.js';
@@ -424,29 +425,11 @@ function SourceWizardBody({
     return { [cred.key]: secret };
   }, [cred, secret]);
 
-  const selectedKeys = useMemo(
-    () => new Set(ranges.filter((r) => r.externalId.trim()).map((r) => `${r.kind}:${r.externalId.trim()}`)),
-    [ranges],
-  );
+  const selectedKeys = useMemo(() => computeSelectedResourceKeys(ranges), [ranges]);
 
   const handleToggleResource = (res: PickedSourceResource, checked: boolean) => {
-    const cur = form.getValues('ranges');
-    const nonEmpty = cur.filter((r) => r.externalId.trim().length > 0);
-    if (checked) {
-      if (nonEmpty.some((r) => r.kind === res.kind && r.externalId.trim() === res.externalId)) return;
-      const added: RangeRow = {
-        kind: res.kind,
-        externalId: res.externalId,
-        ref: type === 'gitlab' ? 'main' : '',
-        pathsText: res.kind === 'seafile_repo' ? '/' : '',
-        enabled: true,
-        label: res.label,
-      };
-      form.setValue('ranges', [...nonEmpty, added], { shouldDirty: true, shouldValidate: true });
-    } else {
-      const next = nonEmpty.filter((r) => !(r.kind === res.kind && r.externalId.trim() === res.externalId));
-      form.setValue('ranges', next, { shouldDirty: true, shouldValidate: true });
-    }
+    const next = togglePickedResourceInRanges(form.getValues('ranges'), type, res, checked);
+    form.setValue('ranges', next, { shouldDirty: true, shouldValidate: true });
     form.clearErrors('ranges');
   };
 

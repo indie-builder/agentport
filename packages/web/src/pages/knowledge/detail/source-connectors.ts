@@ -336,3 +336,93 @@ export function buildConfig(
   if (type === 'gitlab') cfg.ref = norm.find((r) => r.ref)?.ref ?? '';
   return cfg;
 }
+
+const trimSlashes = (p: string) => p.replace(/^\/+|\/+$/g, '');
+
+function parseGitResourceId(kind: RangeKind, externalId: string): { repoId: string; subPath: string | null } {
+  if (kind !== 'github_repo' && kind !== 'gitlab_project') return { repoId: externalId, subPath: null };
+  const idx = externalId.indexOf(':');
+  if (idx <= 0) return { repoId: externalId, subPath: null };
+  const subPath = trimSlashes(externalId.slice(idx + 1).trim());
+  return { repoId: externalId.slice(0, idx).trim(), subPath: subPath || null };
+}
+
+export function computeSelectedResourceKeys(ranges: readonly RangeRow[]): Set<string> {
+  const keys = new Set<string>();
+  for (const r of ranges) {
+    const extId = r.externalId.trim();
+    if (!extId) continue;
+    if (r.kind === 'github_repo' || r.kind === 'gitlab_project') {
+      const paths = splitCsv(r.pathsText).map(trimSlashes).filter(Boolean);
+      if (paths.length > 0) {
+        for (const p of paths) keys.add(`${r.kind}:${extId}:${p}`);
+        continue;
+      }
+    }
+    keys.add(`${r.kind}:${extId}`);
+  }
+  return keys;
+}
+
+export function togglePickedResourceInRanges(
+  current: readonly RangeRow[],
+  type: SourceType,
+  res: { kind: RangeKind; externalId: string; label: string },
+  checked: boolean,
+): RangeRow[] {
+  const nonEmpty = current.filter((r) => r.externalId.trim().length > 0);
+  const { repoId, subPath } = parseGitResourceId(res.kind, res.externalId);
+  const matchIdx = nonEmpty.findIndex((r) => r.kind === res.kind && r.externalId.trim() === repoId);
+
+  if (subPath !== null) {
+    if (checked) {
+      if (matchIdx >= 0) {
+        const existing = nonEmpty[matchIdx];
+        if (!existing) return nonEmpty;
+        const curPaths = splitCsv(existing.pathsText).map(trimSlashes).filter(Boolean);
+        if (curPaths.includes(subPath)) return nonEmpty;
+        return nonEmpty.map((r, i) => (i === matchIdx ? { ...r, pathsText: [...curPaths, subPath].join(', ') } : r));
+      }
+      return [
+        ...nonEmpty,
+        {
+          kind: res.kind,
+          externalId: repoId,
+          ref: type === 'gitlab' ? 'main' : '',
+          pathsText: subPath,
+          enabled: true,
+          label: repoId,
+        },
+      ];
+    }
+    if (matchIdx < 0) return nonEmpty;
+    const existing = nonEmpty[matchIdx];
+    if (!existing) return nonEmpty;
+    const remaining = splitCsv(existing.pathsText)
+      .map(trimSlashes)
+      .filter((p) => p && p !== subPath);
+    return remaining.length > 0
+      ? nonEmpty.map((r, i) => (i === matchIdx ? { ...r, pathsText: remaining.join(', ') } : r))
+      : nonEmpty.filter((_, i) => i !== matchIdx);
+  }
+
+  if (checked) {
+    if (matchIdx >= 0) {
+      return res.kind === 'github_repo' || res.kind === 'gitlab_project'
+        ? nonEmpty.map((r, i) => (i === matchIdx ? { ...r, pathsText: '', label: res.label } : r))
+        : nonEmpty;
+    }
+    return [
+      ...nonEmpty,
+      {
+        kind: res.kind,
+        externalId: repoId,
+        ref: type === 'gitlab' ? 'main' : '',
+        pathsText: res.kind === 'seafile_repo' ? '/' : '',
+        enabled: true,
+        label: res.label,
+      },
+    ];
+  }
+  return nonEmpty.filter((_, i) => i !== matchIdx);
+}

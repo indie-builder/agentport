@@ -8,6 +8,7 @@ import { ArrowUpRight, ImagePlus, Search, X } from 'lucide-react';
 import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { KnowledgeSearchDiagnostics, KnowledgeSearchHit } from '../../lib/api.js';
+import { cn } from '../../lib/cn.js';
 import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
 import { formatBytes } from '../../lib/format.js';
 import { authenticatedFetch, responseApiError } from '../../lib/orpc.js';
@@ -47,6 +48,43 @@ export function HighlightedText({ text, query }: { text: string; query?: string 
     ) : (
       e.line
     ),
+  );
+}
+
+export function HitFaqBlock({
+  faq,
+  query,
+  full,
+}: {
+  faq: NonNullable<KnowledgeSearchHit['faq']>;
+  query?: string | undefined;
+  full?: boolean;
+}) {
+  return (
+    <div
+      className={cn(
+        'flex flex-col gap-1 rounded-item text-xs',
+        full ? 'border border-line p-3' : 'bg-sunken/60 px-2.5 py-2',
+      )}
+    >
+      <span className={full ? 'font-medium text-fg' : 'text-muted-foreground'}>
+        {faq.questionKind === 'similar' ? '相似问' : '标准问'}：
+        <HighlightedText text={faq.matchedQuestion} query={query} />
+      </span>
+      {full && (
+        <span className="text-muted-foreground">
+          {faq.answerStrategy === 'random' ? '随机答案 · 本次 1 条' : `全部答案 · ${faq.answers.length} 条`}
+          {faq.isRecommended ? ' · 推荐' : ''}
+        </span>
+      )}
+      <ol className="flex list-decimal flex-col gap-0.5 pl-4 text-fg">
+        {keyedEntries(faq.answers, full ? 'pa' : 'a').map((e) => (
+          <li key={e.key} className={full ? undefined : 'line-clamp-2'}>
+            {e.line}
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }
 

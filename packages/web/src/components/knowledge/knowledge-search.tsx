@@ -30,12 +30,16 @@ import { defined } from '../ui/part-class.js';
 import * as Pop from '../ui/popover.js';
 import { Switch } from '../ui/switch.js';
 import { SegmentedToggle } from '../view-toggle.js';
-import { HighlightedText, ImageSearchPanel, ScoreDetails, SearchDiagnosticsDisclosure } from './image-search-panel.js';
+import {
+  HighlightedText,
+  HitFaqBlock,
+  ImageSearchPanel,
+  ScoreDetails,
+  SearchDiagnosticsDisclosure,
+} from './image-search-panel.js';
 import * as Cit from './knowledge-citations.js';
 import * as C from './knowledge-common.js';
 import { KnowledgeEvaluations } from './knowledge-eval-panel.js';
-
-export { KnowledgeEvaluations } from './knowledge-eval-panel.js';
 
 type FaqRetrievalOptions = {
   onlyRecommended?: boolean | undefined;
@@ -183,43 +187,6 @@ function MultiFilter<T extends string>(p: {
         )}
       </Pop.PopoverContent>
     </Pop.Popover>
-  );
-}
-
-function HitFaqBlock({
-  faq,
-  query,
-  full,
-}: {
-  faq: NonNullable<KnowledgeSearchHit['faq']>;
-  query?: string | undefined;
-  full?: boolean;
-}) {
-  return (
-    <div
-      className={cn(
-        'flex flex-col gap-1 rounded-item text-xs',
-        full ? 'border border-line p-3' : 'bg-sunken/60 px-2.5 py-2',
-      )}
-    >
-      <span className={full ? 'font-medium text-fg' : 'text-muted-foreground'}>
-        {faq.questionKind === 'similar' ? '相似问' : '标准问'}：
-        <HighlightedText text={faq.matchedQuestion} query={query} />
-      </span>
-      {full && (
-        <span className="text-muted-foreground">
-          {faq.answerStrategy === 'random' ? '随机答案 · 本次 1 条' : `全部答案 · ${faq.answers.length} 条`}
-          {faq.isRecommended ? ' · 推荐' : ''}
-        </span>
-      )}
-      <ol className="flex list-decimal flex-col gap-0.5 pl-4 text-fg">
-        {C.keyedEntries(faq.answers, full ? 'pa' : 'a').map((e) => (
-          <li key={e.key} className={full ? undefined : 'line-clamp-2'}>
-            {e.line}
-          </li>
-        ))}
-      </ol>
-    </div>
   );
 }
 
@@ -508,11 +475,28 @@ export function SearchTab({
   canUpdate?: boolean;
   initialMode?: SearchWorkbenchMode | undefined;
   state: KnowledgeSearchState & { panel?: string | undefined };
-  onChange: (patch: Partial<KnowledgeSearchState>, replace?: boolean) => void;
+  onChange: (
+    patch: Partial<KnowledgeSearchState & { panel?: 'search' | 'evaluations' | undefined }>,
+    replace?: boolean,
+  ) => void;
   onOpenDocument?: ((documentId: string) => void) | undefined;
   onOpenEvaluations?: () => void;
 }) {
   const [mode, setMode] = useState<SearchWorkbenchMode>(() => resolveMode(initialMode, state.panel));
+  const [prevPanel, setPrevPanel] = useState(state.panel);
+  if (state.panel !== prevPanel) {
+    setPrevPanel(state.panel);
+    if (state.panel === 'evaluations') setMode('eval');
+    else if (state.panel === 'search' && mode === 'eval') setMode('search');
+  }
+  const handleModeChange = (next: SearchWorkbenchMode) => {
+    setMode(next);
+    if (next === 'eval') {
+      if (state.panel !== 'evaluations') onChange({ panel: 'evaluations', q: undefined }, true);
+    } else if (state.panel === 'evaluations') {
+      onChange({ panel: 'search' }, true);
+    }
+  };
   const [paramsOpen, setParamsOpen] = useState(true);
   const [selectedChunkId, setSelectedChunkId] = useState<string | null>(null);
   const q = state.q ?? '';
@@ -541,7 +525,8 @@ export function SearchTab({
   const hydratedRef = useRef<string | null>(null);
   const [folders, tags] = [Q.useKnowledgeFolders(baseId), Q.useKnowledgeTags(baseId)];
   const terms = state.q ?? '';
-  const result = Q.useKnowledgeSearch(baseId, { ...defined(state), limit: topK, q: terms });
+  const { panel: _panel, ...searchState } = state;
+  const result = Q.useKnowledgeSearch(baseId, { ...defined(searchState), limit: topK, q: terms });
   const ensureEvalBase = useKnowledgeEvalStore((s) => s.ensureBase);
   const addEvalHit = useKnowledgeEvalStore((s) => s.addHit);
   const evalCases = useKnowledgeEvalStore((s) => selectKnowledgeEvalBase(s, baseId).cases);
@@ -606,7 +591,7 @@ export function SearchTab({
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SegmentedToggle label="检索与评估模式" value={mode} options={WORKBENCH_MODES} onChange={setMode} />
+        <SegmentedToggle label="检索与评估模式" value={mode} options={WORKBENCH_MODES} onChange={handleModeChange} />
         {mode === 'search' && (
           <Button
             type="button"
@@ -689,7 +674,7 @@ export function SearchTab({
                         duration: 5000,
                         action: {
                           label: '去批量评估',
-                          onAction: () => (onOpenEvaluations ? onOpenEvaluations() : setMode('eval')),
+                          onAction: () => (onOpenEvaluations ? onOpenEvaluations() : handleModeChange('eval')),
                         },
                       },
                     );
