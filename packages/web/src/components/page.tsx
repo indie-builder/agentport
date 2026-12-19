@@ -18,7 +18,10 @@ export const PageTopbar = ({ children, className }: { children: ReactNode; class
 export const PageBody = ({ children, className }: { children: ReactNode; className?: string }) => (
   <div
     data-slot="page-body"
-    className={cn('flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-y-auto [&>*]:shrink-0', className)}
+    className={cn(
+      'flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-x-hidden overflow-y-auto [&>*]:shrink-0',
+      className,
+    )}
   >
     {children}
   </div>

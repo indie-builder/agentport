@@ -14,9 +14,22 @@ import { EmptyState, LoadingState } from '../states.js';
 import { StatusBadge } from '../status-badge.js';
 import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
-import { contentKindLabel, InlineSwitch, locatorLabel, NumericStepField } from './knowledge-common.js';
+import {
+  NumberInput,
+  NumberInputControl,
+  NumberInputDecrement,
+  NumberInputGroup,
+  NumberInputIncrement,
+} from '../ui/number-input.js';
+import { SegmentedToggle } from '../view-toggle.js';
+import { contentKindLabel, InlineSwitch, locatorLabel } from './knowledge-common.js';
 
 const ALL_KINDS: KnowledgeContentKind[] = ['document', 'faq', 'wiki'];
+type SearchScope = 'all' | 'selected';
+const SCOPE_OPTIONS: ReadonlyArray<{ value: SearchScope; label: string }> = [
+  { value: 'all', label: '全部启用库' },
+  { value: 'selected', label: '指定知识库' },
+];
 
 export function MultiBaseSearchDrawer({
   open,
@@ -31,18 +44,23 @@ export function MultiBaseSearchDrawer({
 }) {
   const navigate = useNavigate();
   const activeBases = bases.filter((b) => b.status === 'active');
+  const activeIdSet = new Set(activeBases.map((b) => b.id));
   const [query, setQuery] = useState('');
+  const [scope, setScope] = useState<SearchScope>('all');
   const [selectedBaseIds, setSelectedBaseIds] = useState<string[]>([]);
   const [kinds, setKinds] = useState<KnowledgeContentKind[]>(ALL_KINDS);
   const [topK, setTopK] = useState(10);
   const [rerank, setRerank] = useState(true);
+
+  const validSelectedIds = selectedBaseIds.filter((id) => activeIdSet.has(id));
+  const missingTarget = scope === 'selected' && validSelectedIds.length === 0;
 
   const searchMutation = useMutation({
     mutationFn: (q: string) =>
       rpc.knowledge.bases.searchMultiBase({
         body: {
           query: q,
-          ...(selectedBaseIds.length > 0 ? { baseIds: selectedBaseIds } : {}),
+          ...(scope === 'selected' ? { baseIds: validSelectedIds } : {}),
           topK,
           rerank,
           kinds,
@@ -50,6 +68,13 @@ export function MultiBaseSearchDrawer({
       }),
     onError: toastError,
   });
+
+  const handleScopeChange = (next: SearchScope) => {
+    setScope(next);
+    if (next === 'selected' && validSelectedIds.length === 0 && activeBases.length > 0) {
+      setSelectedBaseIds(activeBases.map((b) => b.id));
+    }
+  };
 
   const toggleBase = (id: string) => {
     setSelectedBaseIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -66,7 +91,7 @@ export function MultiBaseSearchDrawer({
 
   const submitSearch = () => {
     const trimmed = query.trim();
-    if (!trimmed) return;
+    if (!trimmed || missingTarget || activeBases.length === 0) return;
     searchMutation.mutate(trimmed);
   };
 
@@ -115,7 +140,7 @@ export function MultiBaseSearchDrawer({
           />
           <Button
             type="submit"
-            disabled={!query.trim() || searchMutation.isPending}
+            disabled={!query.trim() || missingTarget || activeBases.length === 0 || searchMutation.isPending}
             aria-busy={searchMutation.isPending}
           >
             <Search data-icon="inline-start" aria-hidden="true" />
@@ -125,38 +150,69 @@ export function MultiBaseSearchDrawer({
 
         <div className="flex flex-col gap-3 rounded-item border border-line p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-fg">
-              检索范围（
-              {selectedBaseIds.length === 0
-                ? `全部启用库 · ${activeBases.length} 个`
-                : `已选 ${selectedBaseIds.length} 个`}
-              ）
-            </span>
-            {selectedBaseIds.length > 0 && (
-              <Button variant="link" size="xs" onClick={() => setSelectedBaseIds([])}>
-                恢复全部
-              </Button>
-            )}
-          </div>
-          {activeBases.length > 0 ? (
-            <div className="flex max-h-28 flex-wrap gap-x-3 gap-y-1.5 overflow-y-auto">
-              {activeBases.map((b) => {
-                const checked = selectedBaseIds.includes(b.id);
-                return (
-                  <label key={b.id} className="flex cursor-pointer items-center gap-1.5 text-xs text-fg">
-                    <Checkbox checked={checked} onCheckedChange={() => toggleBase(b.id)} />
-                    <span className="max-w-[180px] truncate" title={b.name}>
-                      {b.name}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">当前没有启用中的知识库</p>
-          )}
-          <div className="flex flex-wrap items-center gap-3 border-t border-line pt-2.5">
             <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-fg">检索范围</span>
+              <SegmentedToggle
+                label="选择检索范围"
+                value={scope}
+                options={SCOPE_OPTIONS}
+                onChange={handleScopeChange}
+              />
+            </div>
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {scope === 'all'
+                ? `全部 ${activeBases.length} 个启用库`
+                : `已选 ${validSelectedIds.length} / ${activeBases.length} 个`}
+            </span>
+          </div>
+
+          {activeBases.length === 0 ? (
+            <p className="text-xs text-muted-foreground">当前没有启用中的知识库</p>
+          ) : scope === 'selected' ? (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {missingTarget ? '请至少勾选 1 个知识库' : '勾选参与本次检索的知识库'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="xs"
+                    disabled={validSelectedIds.length === activeBases.length}
+                    onClick={() => setSelectedBaseIds(activeBases.map((b) => b.id))}
+                  >
+                    全选
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="xs"
+                    disabled={validSelectedIds.length === 0}
+                    onClick={() => setSelectedBaseIds([])}
+                  >
+                    清空
+                  </Button>
+                </div>
+              </div>
+              <div className="flex max-h-28 flex-wrap gap-x-3 gap-y-1.5 overflow-y-auto rounded-item bg-sunken/70 p-2">
+                {activeBases.map((b) => {
+                  const checked = validSelectedIds.includes(b.id);
+                  return (
+                    <label key={b.id} className="flex cursor-pointer items-center gap-1.5 text-xs text-fg">
+                      <Checkbox checked={checked} onCheckedChange={() => toggleBase(b.id)} />
+                      <span className="max-w-[180px] truncate" title={b.name}>
+                        {b.name}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-2.5">
+            <div className="flex items-center gap-2.5">
               {ALL_KINDS.map((k) => (
                 <label key={k} className="flex cursor-pointer items-center gap-1.5 text-xs text-fg">
                   <Checkbox checked={kinds.includes(k)} onCheckedChange={() => toggleKind(k)} />
@@ -165,16 +221,25 @@ export function MultiBaseSearchDrawer({
               ))}
             </div>
             <InlineSwitch label="重排" checked={rerank} onChange={setRerank} />
-            <NumericStepField
-              id="multi-kb-top-k"
-              label="Top K"
-              value={topK}
-              min={1}
-              max={50}
-              step={1}
-              className="w-24"
-              onChange={(n) => setTopK(n && n >= 1 && n <= 50 ? Math.round(n) : 10)}
-            />
+            <div className="ml-auto flex items-center gap-1.5">
+              <label htmlFor="multi-kb-top-k" className="shrink-0 text-xs text-muted-foreground">
+                Top K
+              </label>
+              <NumberInput
+                value={topK}
+                min={1}
+                max={50}
+                step={1}
+                className="w-24"
+                onValueChange={(n) => setTopK(n && n >= 1 && n <= 50 ? Math.round(n) : 10)}
+              >
+                <NumberInputGroup>
+                  <NumberInputDecrement />
+                  <NumberInputControl id="multi-kb-top-k" inputMode="numeric" />
+                  <NumberInputIncrement />
+                </NumberInputGroup>
+              </NumberInput>
+            </div>
           </div>
         </div>
 
@@ -186,7 +251,7 @@ export function MultiBaseSearchDrawer({
             scale="section"
             icon={<Search aria-hidden="true" />}
             title="输入问题跨库检索"
-            description="默认并行检索所有启用中的知识库并融合排序。"
+            description="并行检索所选知识库并融合排序。"
           />
         ) : (
           <div className="flex min-w-0 flex-col gap-3">
