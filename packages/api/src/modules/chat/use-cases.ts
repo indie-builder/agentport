@@ -289,13 +289,18 @@ export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: Star
   };
   const userContent = (actParts && (out ? [{ ...actParts[0], output: out }, actParts[1]] : actParts)) ?? tContent;
   let admitted: Awaited<ReturnType<typeof chat.admitChatRun>>;
+  const mergedMetadata: Record<string, string> = {
+    ...opts?.metadata,
+    ...(body.modelOverride !== undefined && { modelOverride: body.modelOverride }),
+    ...(body.effortOverride !== undefined && { effortOverride: body.effortOverride }),
+  };
   try {
     const base = { agentId, message, subject, trigger: opts?.trigger ?? 'chat', userContent, ...admitMeta(agent, pol) };
     const opt = {
       ...(reqCid && { conversationId: reqCid }),
       ...(extReq && { externalRequest: extReq }),
       ...(opts?.maxConcurrentRuns !== undefined && { maxConcurrentRuns: opts.maxConcurrentRuns }),
-      ...(opts?.metadata !== undefined && { metadata: opts.metadata }),
+      ...(Object.keys(mergedMetadata).length > 0 && { metadata: mergedMetadata }),
     };
     admitted = await chat.admitChatRun(c.db, { ...base, ...opt });
   } catch (err) {
@@ -324,8 +329,12 @@ export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: Star
         ...(act.blockKey && { openuiBlockKey: act.blockKey }),
       }
     : {};
+  const runtimeOverrides = {
+    ...(body.modelOverride !== undefined && { modelOverride: body.modelOverride }),
+    ...(body.effortOverride !== undefined && { effortOverride: body.effortOverride }),
+  };
   const runPrompt = promptPrefix ? `${promptPrefix}\n\n${message}` : message;
-  const audIn = opts?.auditInput ?? { agentId, prompt: message, ...attA, ...ctxA, ...actA };
+  const audIn = opts?.auditInput ?? { agentId, prompt: message, ...attA, ...ctxA, ...actA, ...runtimeOverrides };
   await opts?.onAdmitted?.({
     runId: run.id,
     conversationId,
