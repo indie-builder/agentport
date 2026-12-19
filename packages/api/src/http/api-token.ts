@@ -36,6 +36,14 @@ export function ensureTokenAgentAllowed(tok: Pick<AuthenticatedApiToken, 'allowe
     fail('FORBIDDEN', 'API token 未授权访问该智能体');
 }
 
+export function ensureTokenKnowledgeBaseAllowed(
+  tok: Pick<AuthenticatedApiToken, 'allowedKnowledgeBaseIds'>,
+  baseId: string,
+): void {
+  if (tok.allowedKnowledgeBaseIds !== null && !tok.allowedKnowledgeBaseIds.includes(baseId))
+    fail('FORBIDDEN', 'API token 未授权访问该知识库');
+}
+
 export async function loadPrincipal(ctx: Ctx, uid: string, msg: string) {
   const u = await repo.access.getAuthUserForPrincipal(ctx.db, uid);
   if (!u || u.disabled) fail('UNAUTHORIZED', msg);
@@ -45,7 +53,7 @@ export async function loadPrincipal(ctx: Ctx, uid: string, msg: string) {
 export async function authApiToken(
   ctx: Ctx,
   scope: S.IntegrationScope | readonly S.IntegrationScope[],
-  opts?: { agentId?: string; skipRateLimit?: boolean; rateLimitBucket?: string },
+  opts?: { agentId?: string; baseId?: string; skipRateLimit?: boolean; rateLimitBucket?: string },
 ): Promise<AuthenticatedApiToken> {
   try {
     const tok = bearerToken(ctx.request.headers.get('authorization') ?? undefined);
@@ -58,10 +66,12 @@ export async function authApiToken(
     const accepted = Array.isArray(scope) ? scope : [scope];
     if (!accepted.some((s) => r.scopes.includes(s))) fail('FORBIDDEN', `API token 缺少 ${accepted.join(' 或 ')} 权限`);
     if (opts?.agentId !== undefined) ensureTokenAgentAllowed(r, opts.agentId);
+    if (opts?.baseId !== undefined) ensureTokenKnowledgeBaseAllowed(r, opts.baseId);
     if (!opts?.skipRateLimit) {
       const primary = accepted[0] ?? 'runs.read';
+      const writeScope = primary === 'runs.create' || primary === 'knowledge.write';
       await ctx.limitGlobal({
-        max: primary === 'runs.create' ? 60 : 120,
+        max: writeScope ? 60 : 120,
         bucket: opts?.rateLimitBucket ?? `v1.${primary}`,
       });
     }

@@ -22,6 +22,7 @@ import * as AP from '../runs/approval-policy.js';
 import { requireRunQueueCapacity } from '../runs/capacity.js';
 import { cancelAgentRun, enqueueRunOrRollback } from '../runs/enqueue.js';
 import { requestToolApproval, serverMcpResponse, validRunToken } from './mcp-endpoint.js';
+import { registerPlatformKnowledgeMcpTools } from './mcp-knowledge.js';
 
 const APPROVAL_STALE_MESSAGE = '工具审批已失效，调用未执行';
 const [PROGRESS_KEEPALIVE_MS, RESUBSCRIBE_BACKOFF_MS, MAX_CONCURRENT_INVOKES] = [12_000, 2_000, 4];
@@ -271,6 +272,8 @@ async function resolvePlatformMcpAuth(c: RequestContext, expected: string | null
       rows,
       principal: undefined as UserPrincipal | undefined,
       tok: undefined as AuthenticatedApiToken | undefined,
+      canReadKnowledge: true,
+      isPlatformToken: true,
     };
   }
   if (rawToken === undefined) {
@@ -281,7 +284,7 @@ async function resolvePlatformMcpAuth(c: RequestContext, expected: string | null
   }
   let tok: AuthenticatedApiToken;
   try {
-    tok = await authApiToken(c, 'mcp.invoke');
+    tok = await authApiToken(c, ['mcp.invoke', 'knowledge.read']);
     await c.limit(60, 'mcp:platform');
   } catch (err) {
     await c.limitGlobal();
@@ -291,24 +294,27 @@ async function resolvePlatformMcpAuth(c: RequestContext, expected: string | null
     throw err;
   }
   const principal = requireUser(c);
-  const access = accessFilter(c, 'agents.use');
-  const list =
-    tok.allowedAgentIds?.length === 0
+  const canInvokeAgents = tok.scopes.includes('mcp.invoke');
+  const canReadKnowledge = tok.scopes.includes('knowledge.read');
+  const rows =
+    !canInvokeAgents || tok.allowedAgentIds?.length === 0
       ? []
-      : await collectPages(async ({ cursor, limit = 200 }) => {
-          const anchor = cursor === undefined ? undefined : S.decodeCursor(cursor, 2);
-          if (cursor !== undefined && !anchor?.[1]) return null;
-          return repo.agents.listAgents(c.db, {
-            access,
-            enabled: true,
-            sort: 'name',
-            limit,
-            allowedAgentIds: tok.allowedAgentIds,
-            ...(anchor?.[1] ? { cursor: anchor[1], cursorSort: anchor[0] } : {}),
-          });
-        });
-  const rows = list.map(({ slug, name, description }) => ({ slug, name, description }));
-  return { rows, principal, tok };
+      : (
+          await collectPages(async ({ cursor, limit = 200 }) => {
+            const access = accessFilter(c, 'agents.use');
+            const anchor = cursor === undefined ? undefined : S.decodeCursor(cursor, 2);
+            if (cursor !== undefined && !anchor?.[1]) return null;
+            return repo.agents.listAgents(c.db, {
+              access,
+              enabled: true,
+              sort: 'name',
+              limit,
+              allowedAgentIds: tok.allowedAgentIds,
+              ...(anchor?.[1] ? { cursor: anchor[1], cursorSort: anchor[0] } : {}),
+            });
+          })
+        ).map(({ slug, name, description }) => ({ slug, name, description }));
+  return { rows, principal, tok, canReadKnowledge, isPlatformToken: false };
 }
 
 async function handleToolApproval(c: Context<HttpEnv>) {
@@ -463,6 +469,12 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: AppContext & { inv
               } catch (err) {
                 return errText(S.errorText(err));
               }
+            });
+          }
+          if (auth.canReadKnowledge) {
+            registerPlatformKnowledgeMcpTools(server, ctx, {
+              isPlatformToken: auth.isPlatformToken,
+              ...(auth.tok !== undefined && { tok: auth.tok }),
             });
           }
         },

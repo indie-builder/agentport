@@ -4,13 +4,20 @@ import {
   type CursorPage,
   type ErrorCode,
   type ExternalAgent,
+  type ExternalKnowledgeBase,
+  type ExternalKnowledgeCreateDocumentInput,
+  type ExternalKnowledgeDocument,
+  type ExternalKnowledgeSearchAllInput,
+  type ExternalKnowledgeSearchInput,
   type ExternalRunAccepted,
   type ExternalRunCancelResult,
   type ExternalRunInput,
   type ExternalRunInstructionResult,
   type ExternalRunStatus,
   isTerminalRunStatus,
+  type KnowledgeSearchResult,
   liveWebhookEventSchema,
+  type MultiBaseSearchResult,
   parseDispositionFilename,
   parseRetryAfterMs,
   type Problem,
@@ -76,6 +83,19 @@ export type RunListQueryOptions = PageQueryOptions & {
   conversationId?: string | undefined;
   status?: RunStatus | undefined;
 };
+export type KnowledgeDocumentListQueryOptions = PageQueryOptions & {
+  q?: string | undefined;
+  status?: ExternalKnowledgeDocument['status'] | undefined;
+};
+export type KnowledgeSearchRequest = Partial<Omit<ExternalKnowledgeSearchInput, 'query'>> & { query: string };
+export type KnowledgeSearchAllRequest = Partial<Omit<ExternalKnowledgeSearchAllInput, 'query'>> & { query: string };
+export type KnowledgeCreateDocumentRequest = {
+  title: string;
+  content: string;
+  folderId?: string | null | undefined;
+  tags?: string[] | undefined;
+};
+export type KnowledgeCreateDocumentResult = { documentId: string; jobId: string };
 
 type SchemaLike<T> = { safeParse: (v: unknown) => { success: true; data: T } | { success: false } };
 type ReqInit = RequestOptions & {
@@ -118,6 +138,7 @@ const retryDelayMs = (attempt: number, maxRetryAfterMs: number, retryAfterMs?: n
     ? Math.min(maxRetryAfterMs, Math.max(0, retryAfterMs))
     : Math.round(Math.min(10_000, 250 * 2 ** attempt) * (0.75 + Math.random() * 0.5));
 const runPath = (id: string, sub = '') => `/api/v1/runs/${encodeURIComponent(id)}${sub}`;
+const kbPath = (baseId: string, sub = '') => `/api/v1/knowledge-bases/${encodeURIComponent(baseId)}${sub}`;
 const csvOpt = (items?: readonly string[]) => (items?.length ? items.join(',') : undefined);
 
 function queryStr(params?: Record<string, string | number | undefined>): string {
@@ -174,6 +195,30 @@ export class AgentportClient {
       this.json<CursorPage<ExternalAgent>>('GET', `/api/v1/agents${queryStr(query)}`, opts),
     listAutoPaging: (query?: PageQueryOptions, opts?: RequestOptions) =>
       this.autoPage((cursor) => this.agents.list({ ...query, cursor }, opts), query?.cursor),
+  };
+
+  readonly knowledge = {
+    listBases: (query?: PageQueryOptions, opts?: RequestOptions) =>
+      this.json<CursorPage<ExternalKnowledgeBase>>('GET', `/api/v1/knowledge-bases${queryStr(query)}`, opts),
+    listBasesAutoPaging: (query?: PageQueryOptions, opts?: RequestOptions) =>
+      this.autoPage((cursor) => this.knowledge.listBases({ ...query, cursor }, opts), query?.cursor),
+    search: (baseId: string, input: KnowledgeSearchRequest, opts?: RequestOptions) =>
+      this.json<KnowledgeSearchResult>('POST', kbPath(baseId, '/search'), { ...opts, json: input }),
+    searchAll: (input: KnowledgeSearchAllRequest, opts?: RequestOptions) =>
+      this.json<MultiBaseSearchResult>('POST', '/api/v1/knowledge/search', { ...opts, json: input }),
+    listDocuments: (baseId: string, query?: KnowledgeDocumentListQueryOptions, opts?: RequestOptions) =>
+      this.json<CursorPage<ExternalKnowledgeDocument>>(
+        'GET',
+        `${kbPath(baseId, '/documents')}${queryStr(query)}`,
+        opts,
+      ),
+    listDocumentsAutoPaging: (baseId: string, query?: KnowledgeDocumentListQueryOptions, opts?: RequestOptions) =>
+      this.autoPage((cursor) => this.knowledge.listDocuments(baseId, { ...query, cursor }, opts), query?.cursor),
+    createDocument: (
+      baseId: string,
+      input: KnowledgeCreateDocumentRequest | ExternalKnowledgeCreateDocumentInput,
+      opts?: RequestOptions,
+    ) => this.json<KnowledgeCreateDocumentResult>('POST', kbPath(baseId, '/documents'), { ...opts, json: input }),
   };
 
   readonly runs = {

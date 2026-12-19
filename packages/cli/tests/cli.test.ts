@@ -717,3 +717,154 @@ describe('developer workflow commands: agents trial, runs watch, runs instruct &
     expect(received[1]?.body).toEqual({ content: '从 stdin 管道追加结论\n' });
   });
 });
+
+describe('agentport kb commands', () => {
+  it('supports kb list, kb search (single & multi-base), kb docs, and kb ingest in --json and TTY modes', async () => {
+    const ingested: unknown[] = [];
+    const baseUrl = startMockServer((req, url, bodyText) => {
+      if (req.method === 'GET' && url.pathname === '/api/v1/knowledge-bases') {
+        return Response.json({
+          items: [
+            {
+              id: 'kb_alpha',
+              slug: 'alpha',
+              name: '研发手册',
+              description: '架构文档',
+              status: 'active',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+          nextCursor: null,
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/knowledge/search') {
+        return Response.json({
+          degraded: false,
+          warnings: [],
+          hits: [
+            {
+              baseId: 'kb_alpha',
+              baseName: '研发手册',
+              documentId: 'kdoc_1',
+              documentTitle: '部署指南',
+              chunkId: 'kchk_1',
+              content: '运行 bun run up 启动服务',
+              score: 0.88,
+              locator: null,
+              kind: 'document',
+            },
+          ],
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/knowledge-bases/kb_alpha/search') {
+        return Response.json({
+          degraded: false,
+          warnings: [],
+          directAnswer: null,
+          hits: [
+            {
+              chunkId: 'kchk_1',
+              documentId: 'kdoc_1',
+              versionId: 'kver_1',
+              target: { kind: 'document', id: 'kdoc_1' },
+              targetVersionId: 'kver_1',
+              title: '部署指南',
+              heading: '启动',
+              quote: '运行 bun run up 启动服务',
+              pageFrom: null,
+              pageTo: null,
+              locator: null,
+              parentContent: null,
+              sourceUrl: null,
+              score: 0.95,
+              scoreKind: 'rrf',
+              scores: { keyword: 0.9, vector: 0.95, rrf: 0.95, rerank: null },
+              image: null,
+              faq: null,
+            },
+          ],
+        });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/knowledge-bases/kb_alpha/documents') {
+        return Response.json({
+          items: [
+            {
+              id: 'kdoc_1',
+              baseId: 'kb_alpha',
+              folderId: null,
+              title: '部署指南',
+              contentKind: 'document',
+              status: 'ready',
+              tags: ['ops'],
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+          nextCursor: null,
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/knowledge-bases/kb_alpha/documents') {
+        ingested.push(JSON.parse(bodyText));
+        return Response.json({ documentId: 'kdoc_created', jobId: 'kjob_created' }, { status: 202 });
+      }
+      return Response.json({ status: 404, code: 'NOT_FOUND', message: 'not found', requestId: 'r1' }, { status: 404 });
+    });
+
+    const dir = mkTempDir();
+    const docPath = join(dir, 'guide.md');
+    writeFileSync(docPath, '# 发布清单\n\n步骤一：运行测试。\n');
+    const env = { AGENTPORT_CONFIG_PATH: join(dir, 'config.json') };
+    const authFlags = ['--url', baseUrl, '--token', 'atk_kb_test'];
+
+    const listRes = await runSubprocess(['kb', 'list', ...authFlags, '--json'], env);
+    expect(listRes.exitCode).toBe(0);
+    expect(listRes.stderr).toBe('');
+    expect(JSON.parse(listRes.stdout).items[0]?.id).toBe('kb_alpha');
+
+    const searchAllRes = await runSubprocess(['kb', 'search', '如何启动', '--top-k', '5', ...authFlags, '--json'], env);
+    expect(searchAllRes.exitCode).toBe(0);
+    expect(JSON.parse(searchAllRes.stdout).hits[0]?.baseName).toBe('研发手册');
+
+    const searchBaseRes = await runSubprocess(
+      ['kb', 'search', '如何启动', '--base', 'kb_alpha', '--top-k', '3', ...authFlags, '--json'],
+      env,
+    );
+    expect(searchBaseRes.exitCode).toBe(0);
+    expect(JSON.parse(searchBaseRes.stdout).hits[0]?.title).toBe('部署指南');
+
+    const docsRes = await runSubprocess(['kb', 'docs', 'kb_alpha', '--status', 'ready', ...authFlags, '--json'], env);
+    expect(docsRes.exitCode).toBe(0);
+    expect(JSON.parse(docsRes.stdout).items[0]?.tags).toEqual(['ops']);
+
+    const ingestRes = await runSubprocess(
+      [
+        'kb',
+        'ingest',
+        'kb_alpha',
+        '--title',
+        '发布清单',
+        '--file',
+        docPath,
+        '--tag',
+        'release',
+        ...authFlags,
+        '--json',
+      ],
+      env,
+    );
+    expect(ingestRes.exitCode).toBe(0);
+    expect(JSON.parse(ingestRes.stdout)).toEqual({ documentId: 'kdoc_created', jobId: 'kjob_created' });
+    expect(ingested[0]).toEqual({
+      title: '发布清单',
+      content: '# 发布清单\n\n步骤一：运行测试。\n',
+      tags: ['release'],
+    });
+
+    const ttySearch = await withCapturedTty(() =>
+      runCli(['kb', 'search', '如何启动', '--url', baseUrl, '--token', 'atk_kb_test']),
+    );
+    expect(ttySearch.code).toBe(0);
+    expect(ttySearch.stdout).toContain('研发手册');
+    expect(ttySearch.stdout).toContain('部署指南');
+  });
+});

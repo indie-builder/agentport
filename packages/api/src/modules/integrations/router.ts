@@ -4,16 +4,19 @@ import { assertServerEndpoint } from '@agentport/core/net-guard';
 import { newId, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 
-import { authorizeObject, requireUser } from '../../http/access.js';
-import { domainAudit } from '../../http/audit.js';
+import { accessFilter, authorizeObject, requireResource, requireUser } from '../../http/access.js';
+import { auditedMutation, domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
+import { normalizeAllowedOrigins } from './embed-http.js';
 
 const os = routerFor(integrationsContract);
 const sec = repo.security;
+const emb = repo.embedChannels;
 const audit = domainAudit('integration');
 const WEBHOOK_MISSING_MESSAGE = 'Webhook 端点不存在';
+const EMBED_MISSING_MESSAGE = '嵌入渠道不存在';
 const randSec = (pfx: string) =>
   `${pfx}_${crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true })}`;
 const graceExpiry = (hours: number) => (hours > 0 ? new Date(Date.now() + hours * 3_600_000) : null);
@@ -44,16 +47,45 @@ export const integrationsRouter = os.router({
           fail('INVALID_INPUT', 'allowedAgentIds 必须为合法的专家 ID', { path: '/body/allowedAgentIds' });
         await authorizeObject(c, 'agents.use', { agentId }, AGENT_SELECTION_MISSING_MESSAGE);
       }
+      const allowedKnowledgeBaseIds = b.allowedKnowledgeBaseIds ?? null;
+      for (const baseId of allowedKnowledgeBaseIds ?? []) {
+        if (!S.isTypeId('knowledgeBase', baseId))
+          fail('INVALID_INPUT', 'allowedKnowledgeBaseIds 必须为合法的知识库 ID', {
+            path: '/body/allowedKnowledgeBaseIds',
+          });
+        await requireResource(
+          c,
+          await repo.knowledge.getBase(c.db, baseId),
+          'knowledge.read',
+          'knowledge_base',
+          'read',
+          '允许访问的知识库不存在或无权访问',
+        );
+      }
       const token = randSec('atk');
       const [tokenHash, tokenPrefix] = [sha256Hex(token), token.slice(0, 8)];
       const [expiresAt, maxConcurrentRuns] = [
         b.expiresAt === undefined ? null : new Date(b.expiresAt),
         b.maxConcurrentRuns ?? null,
       ];
-      const t1 = { name: b.name, tokenHash, tokenPrefix, scopes: b.scopes, allowedAgentIds, maxConcurrentRuns };
+      const t1 = {
+        name: b.name,
+        tokenHash,
+        tokenPrefix,
+        scopes: b.scopes,
+        allowedAgentIds,
+        allowedKnowledgeBaseIds,
+        maxConcurrentRuns,
+      };
       const r = await sec.createApiToken(c.db, { ...t1, authUserId, ownerBusinessId, expiresAt });
-      const { name, scopes, allowedAgentIds: ids, maxConcurrentRuns: mcr } = r;
-      await audit(c, 'token.created', r.id, { name, scopes, allowedAgentIds: ids, maxConcurrentRuns: mcr });
+      const { name, scopes, allowedAgentIds: ids, allowedKnowledgeBaseIds: kbIds, maxConcurrentRuns: mcr } = r;
+      await audit(c, 'token.created', r.id, {
+        name,
+        scopes,
+        allowedAgentIds: ids,
+        allowedKnowledgeBaseIds: kbIds,
+        maxConcurrentRuns: mcr,
+      });
       return { ...r, token };
     }),
     rotate: os.tokens.rotate.handler(async ({ input: { params, body }, context: c }) => {
@@ -77,6 +109,95 @@ export const integrationsRouter = os.router({
     revoke: os.tokens.revoke.handler(async ({ input: i, context: c }) => {
       if (await sec.revokeApiToken(c.db, requireUser(c).businessId, i.params.id))
         await audit(c, 'token.revoked', i.params.id);
+    }),
+  },
+  embedChannels: {
+    list: os.embedChannels.list.handler(async ({ input: { query: q }, context: c }) =>
+      requireCursorPage(
+        await emb.listEmbedChannels(c.db, {
+          ...(q.agentId !== undefined && { agentId: q.agentId }),
+          access: accessFilter(c, 'integrations.read'),
+          limit: q.limit,
+          ...cursorOption(q.cursor),
+        }),
+      ),
+    ),
+    create: os.embedChannels.create.handler(async ({ input: { body: b }, context: c }) => {
+      const { businessId: createdBy } = requireUser(c);
+      if (!S.isTypeId('agent', b.agentId))
+        fail('INVALID_INPUT', 'agentId 必须为合法的专家 ID', { path: '/body/agentId' });
+      await authorizeObject(c, 'agents.use', { agentId: b.agentId }, AGENT_SELECTION_MISSING_MESSAGE);
+      const allowedOrigins = normalizeAllowedOrigins(b.allowedOrigins);
+      const publicToken = randSec('emb');
+      return auditedMutation<repo.embedChannels.EmbedChannelRow>(
+        c,
+        {
+          domain: 'integration',
+          action: 'embed_channel.created',
+          target: (r) => r.id,
+          input: {
+            agentId: b.agentId,
+            name: b.name,
+            enabled: b.enabled,
+            allowedOrigins,
+            theme: b.theme,
+            rateLimitPerMinute: b.rateLimitPerMinute,
+            rateLimitPerDay: b.rateLimitPerDay,
+          },
+        },
+        (tx) =>
+          emb.createEmbedChannel(tx as unknown as Parameters<typeof emb.createEmbedChannel>[0], {
+            agentId: b.agentId,
+            name: b.name,
+            publicToken,
+            createdBy,
+            enabled: b.enabled,
+            allowedOrigins,
+            welcomeMessage: b.welcomeMessage,
+            theme: b.theme,
+            rateLimitPerMinute: b.rateLimitPerMinute,
+            rateLimitPerDay: b.rateLimitPerDay,
+          }),
+      );
+    }),
+    update: os.embedChannels.update.handler(async ({ input: { params, body: b }, context: c }) => {
+      const access = accessFilter(c, 'integrations.manage');
+      const patch = {
+        ...b,
+        ...(b.allowedOrigins !== undefined && { allowedOrigins: normalizeAllowedOrigins(b.allowedOrigins) }),
+      };
+      return auditedMutation(
+        c,
+        { domain: 'integration', action: 'embed_channel.updated', target: params.id, input: patch },
+        async (tx) =>
+          (await emb.updateEmbedChannel(tx, params.id, patch, access)) ?? fail('NOT_FOUND', EMBED_MISSING_MESSAGE),
+      );
+    }),
+    rotateToken: os.embedChannels.rotateToken.handler(async ({ input: { params }, context: c }) => {
+      const access = accessFilter(c, 'integrations.manage');
+      const publicToken = randSec('emb');
+      return auditedMutation(
+        c,
+        { domain: 'integration', action: 'embed_channel.token_rotated', target: params.id },
+        async (tx) =>
+          (await emb.rotateEmbedChannelToken(tx, params.id, publicToken, access)) ??
+          fail('NOT_FOUND', EMBED_MISSING_MESSAGE),
+      );
+    }),
+    remove: os.embedChannels.remove.handler(async ({ input: { params }, context: c }) => {
+      const access = accessFilter(c, 'integrations.manage');
+      await c.db.transaction(async (tx) => {
+        const deleted = await emb.deleteEmbedChannel(tx, params.id, access);
+        if (deleted) {
+          await repo.audit.writeAuditInTx(tx, {
+            actor: requireUser(c).businessId,
+            action: 'integration.embed_channel.deleted',
+            target: params.id,
+            status: 'ok',
+            requestId: c.requestId,
+          });
+        }
+      });
     }),
   },
   webhooks: {

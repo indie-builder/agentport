@@ -26,6 +26,7 @@ import { memoryMountFor, type SessionSandboxes, type SessionSandboxLease } from 
 import * as WS from '../session-workspace.js';
 import * as Out from './outputs.js';
 import { checkQueuedAgentActive, checkQueuedRunAccess, runExecutionSubject } from './run-access.js';
+import { loadUserSandboxEnv, mergeUserSandboxEnv } from './user-env.js';
 
 type Db = ReturnType<typeof createDb>['db'];
 type FinFields = Partial<
@@ -360,8 +361,18 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         dynamicMcpServers: _d,
         ...stableTask
       } = baseTask;
+      const userEnv =
+        subject.kind === 'user' ? await loadUserSandboxEnv(db, subject.businessId, secretKey, runLog) : {};
+      const userEnvHash = Object.keys(userEnv).length ? core.sha256Hex(core.canonicalJson(userEnv)) : undefined;
       const persistentKey = dynMcp.eligible
-        ? core.sha256Hex(JSON.stringify({ task: stableTask, wsTreeHash, mcpTopology: dynMcp.topology }))
+        ? core.sha256Hex(
+            JSON.stringify({
+              task: stableTask,
+              wsTreeHash,
+              mcpTopology: dynMcp.topology,
+              ...(userEnvHash !== undefined && { userEnvHash }),
+            }),
+          )
         : undefined;
       const task: S.SandboxTaskInput = persistentKey ? { ...baseTask, persistentKey } : baseTask;
       let authToken = l.sessionToken;
@@ -372,7 +383,7 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         runTokensWritten = true;
         await R.setRunModelTokenHash(db, runId, core.hashMcpToken(authToken));
       }
-      const env = H.buildSandboxEnv(config, modelProxy, apiUrl, authToken);
+      const env = mergeUserSandboxEnv(H.buildSandboxEnv(config, modelProxy, apiUrl, authToken), userEnv);
       if (S.memoryWritable(memoryPolicy)) {
         nativeMemoryTargets = [{ agentId, slug }, ...effChildren.map((r) => ({ agentId: r.id, slug: r.slug }))];
         beforeMemoryCapture = await captureNativeMemorySnapshots(workspacesDir, nativeMemoryTargets, runLog);

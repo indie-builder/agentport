@@ -206,4 +206,28 @@ export const overviewRouter = os.router({
       }));
     },
   ),
+
+  onboardingStatus: os.onboardingStatus.handler(async ({ context: c }) => {
+    const access = accessFilter(c, 'overview.read');
+    const own = !access.scopes.includes('platform');
+    const convFilter = own ? sql`where created_by = ${access.businessId}` : sql``;
+    const rows = (await c.db.execute(sql`
+      select
+        exists(select 1 from model_providers where enabled = true) as "hasModelProvider",
+        exists(select 1 from knowledge_model_profiles where enabled = true) as "hasKnowledgeProfile",
+        exists(select 1 from knowledge_bases where status = 'active') as "hasKnowledgeBase",
+        exists(select 1 from knowledge_documents where status = 'ready' and current_version_id is not null) as "hasIndexedDocument",
+        exists(select 1 from agents where published_version is not null and enabled = true and archived_at is null and deleted_at is null and is_default = false) as "hasPublishedAgent",
+        exists(select 1 from conversations ${convFilter}) as "hasConversation"
+    `)) as Array<Record<string, unknown>>;
+    const row = rows[0] ?? {};
+    return {
+      hasModelProvider: Boolean(row.hasModelProvider),
+      hasKnowledgeProfile: Boolean(row.hasKnowledgeProfile),
+      hasKnowledgeBase: Boolean(row.hasKnowledgeBase),
+      hasIndexedDocument: Boolean(row.hasIndexedDocument),
+      hasPublishedAgent: Boolean(row.hasPublishedAgent),
+      hasConversation: Boolean(row.hasConversation),
+    };
+  }),
 });
