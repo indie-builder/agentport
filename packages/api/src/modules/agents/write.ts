@@ -18,14 +18,12 @@ export function unsupportedAllowedTool(tools: string[]): string | undefined {
 type AgentConfig = Omit<AgentInput, 'slug' | 'serverIds' | 'skillIds' | 'subAgentIds' | 'pluginBindings'>;
 
 export function toAgentConfigValues(input: AgentConfig) {
-  const { systemPrompt, effort, maxBudgetUsd, monthlyBudgetUsd, budgetAlertRatio, ...rest } = input;
+  const { systemPrompt, effort, maxBudgetUsd, ...rest } = input;
   return {
     ...rest,
     systemPromptMd: systemPrompt,
     effort: effort ?? null,
     maxBudgetUsd: String(maxBudgetUsd),
-    monthlyBudgetUsd: monthlyBudgetUsd === null ? null : String(monthlyBudgetUsd),
-    budgetAlertRatio: String(budgetAlertRatio),
   };
 }
 
@@ -37,14 +35,11 @@ const PATCH_KEYS =
 export function toAgentPatch(input: {
   [K in keyof AgentPatch]?: AgentPatch[K] | undefined;
 }): Partial<repo.agents.AgentWrite> {
-  const { systemPrompt, maxBudgetUsd, monthlyBudgetUsd, budgetAlertRatio } = input;
+  const { systemPrompt, maxBudgetUsd } = input;
   const patch: Record<string, unknown> = Object.fromEntries(
     PATCH_KEYS.flatMap((k) => (input[k] === undefined ? [] : [[k, input[k]]])),
   );
   if (systemPrompt !== undefined) patch.systemPromptMd = systemPrompt;
   if (maxBudgetUsd !== undefined) patch.maxBudgetUsd = String(maxBudgetUsd);
-  if (monthlyBudgetUsd !== undefined)
-    patch.monthlyBudgetUsd = monthlyBudgetUsd === null ? null : String(monthlyBudgetUsd);
-  if (budgetAlertRatio !== undefined) patch.budgetAlertRatio = String(budgetAlertRatio);
   return patch as Partial<repo.agents.AgentWrite>;
 }

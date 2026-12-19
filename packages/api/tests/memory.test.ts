@@ -125,8 +125,6 @@ function makeAgentRow(id: string, slug: string): AgentRow {
     publishedVersion: null,
     maxTurns: 20,
     maxBudgetUsd: '2.0000',
-    monthlyBudgetUsd: null,
-    budgetAlertRatio: '0.800',
     timeoutMs: 600_000,
     isDefault: false,
     hooksEnabled: false,
@@ -584,7 +582,6 @@ describe('memoryReviews subagent parent-conversation source access', () => {
             if (cols.v === schema.agents.slug) return [{ v: matched.slug }];
             if (cols.v === schema.agents.memoryPolicy) return [{ v: matched.memoryPolicy }];
             if (cols.v === schema.agents.model) return [{ v: matched.model }];
-            if (cols.v === schema.agents.monthlyBudgetUsd) return [{ v: matched.monthlyBudgetUsd }];
             return [{ v: null }];
           }
           return [matched];

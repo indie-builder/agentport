@@ -17,6 +17,7 @@ import {
 } from '../src/access.js';
 import {
   AGENT_ROLES,
+  agentBudgetStatusSchema,
   agentInputSchema,
   agentOptionsSchema,
   agentPackageSidecarSchema,
@@ -407,5 +408,45 @@ describe('access contracts & scope invariants', () => {
       servers: [ddSrv],
     });
     expect(sidecar.servers[0]?.kind).toBe('data_domain');
+  });
+
+  test('Wave 3 single-track contracts: agent budget unified onto budget_limits', () => {
+    expect('monthlyBudgetUsd' in agentInputSchema.shape).toBe(false);
+    expect('budgetAlertRatio' in agentInputSchema.shape).toBe(false);
+    expect(
+      agentPackageSidecarSchema.safeParse({
+        version: 1,
+        agent: { slug: 'demo', name: 'Demo', monthlyBudgetUsd: 10 },
+      }).success,
+    ).toBe(false);
+    expect(
+      agentPackageSidecarSchema.safeParse({
+        version: 1,
+        agent: { slug: 'demo', name: 'Demo', budgetAlertRatio: 0.8 },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      agentBudgetStatusSchema.parse({
+        budgetLimitId: null,
+        limitUsd: null,
+        alertRatio: null,
+        periodStart: '2026-01-01T00:00:00.000Z',
+        spentUsd: 0,
+        ratio: null,
+        state: 'unlimited',
+      }),
+    ).toMatchObject({ state: 'unlimited', budgetLimitId: null, limitUsd: null, alertRatio: null });
+    expect(
+      agentBudgetStatusSchema.parse({
+        budgetLimitId: `bl_${VALID_SUFFIX}`,
+        limitUsd: 50,
+        alertRatio: 0.8,
+        periodStart: '2026-01-01T00:00:00.000Z',
+        spentUsd: 42,
+        ratio: 0.84,
+        state: 'alert',
+      }),
+    ).toMatchObject({ state: 'alert', limitUsd: 50, alertRatio: 0.8 });
   });
 });

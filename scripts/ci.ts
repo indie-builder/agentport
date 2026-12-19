@@ -72,7 +72,6 @@ async function main() {
   const [verbose, cacheRead] = [options.verbose && !options.json, !options.noCache && process.env.CI_NO_CACHE !== '1'];
   const cache = plan.stages.some((s) => s.enabled && s.cacheMatch) ? await createCiCache(ROOT) : null;
   const byName = new Map(plan.stages.map((s) => [s.stage, s]));
-  const distChecked = Boolean(byName.get('emit:dist')?.enabled);
   const envC = Number(process.env.CI_SIDECAR_CONCURRENCY?.trim() || Number.NaN);
   const limit = Number.isSafeInteger(envC) && envC > 0 ? envC : Math.max(4, Math.min(6, availableParallelism() >> 1));
   let active = 0;
@@ -96,8 +95,7 @@ async function main() {
 
   const runSpawn = async (p: PlannedStage): Promise<StageResult> => {
     const t0 = performance.now();
-    const fresh = distChecked && p.stage === 'openui:check' ? { AGENTPORT_DIST_FRESH_CHECKED: '1' } : undefined;
-    const env = p.exec?.env || fresh ? { ...process.env, ...p.exec?.env, ...fresh } : process.env;
+    const env = p.exec?.env ? { ...process.env, ...p.exec.env } : process.env;
     const cmd = [process.execPath, ...(p.exec ? p.exec.args : p.args)];
     const cwd = p.exec?.cwd ? resolve(ROOT, p.exec.cwd) : ROOT;
     let [status, output]: ['PASS' | 'FAIL', string] = ['FAIL', ''];

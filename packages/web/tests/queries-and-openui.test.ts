@@ -36,7 +36,8 @@ const {
 } = await import('../src/lib/queries/agents.js');
 const { isAuthAgentBackfill, mergeReconciledHistoryPrefix } = await import('../src/lib/use-chat-stream.js');
 const { previewVirtualServer } = await import('../src/pages/agents/agent-workspace-preview.js');
-const { buildCatalog, configDrainFlags } = await import('../src/pages/agents/shared.js');
+const { agentFormSchema, buildCatalog, configDrainFlags, configKeys, emptyInput, limitSpecsFor } =
+  await import('../src/pages/agents/shared.js');
 const {
   belongsTo,
   deepEqual,
@@ -556,5 +557,16 @@ describe('agent data-domain binding catalog & workspace preview', () => {
       name: 'custom-orders-mcp',
       kind: 'data_domain',
     });
+  });
+
+  test('agent form limits omit legacy monthly budget fields managed in governance', () => {
+    expect(Object.keys(agentFormSchema.shape)).not.toContain('monthlyBudgetUsd');
+    expect(Object.keys(agentFormSchema.shape)).not.toContain('budgetAlertRatio');
+    expect(Object.keys(emptyInput)).not.toContain('monthlyBudgetUsd');
+    expect(Object.keys(emptyInput)).not.toContain('budgetAlertRatio');
+    expect(configKeys).not.toContain('monthlyBudgetUsd' as never);
+    expect(configKeys).not.toContain('budgetAlertRatio' as never);
+    expect(limitSpecsFor(false).map((s) => s[0])).toEqual(['maxTurns', 'maxBudgetUsd', 'timeoutMs']);
+    expect(limitSpecsFor(true).map((s) => s[0])).toEqual(['maxTurns', 'maxBudgetUsd', 'timeoutMs']);
   });
 });

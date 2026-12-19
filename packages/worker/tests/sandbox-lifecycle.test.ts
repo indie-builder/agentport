@@ -404,7 +404,7 @@ describe('DockerSandboxProvider Unix Socket engine API (eliminates per-container
       env: { AGENTPORT_WARM_RUNNER_TTL_MS: '15000' },
       name: 'mock-1',
       entrypoint: 'bun',
-      command: ['dist/session-supervisor.js'],
+      command: ['packages/sandbox/src/session-supervisor.ts'],
       init: true,
     });
 

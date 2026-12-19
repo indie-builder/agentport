@@ -1,9 +1,11 @@
 import { type Agent, BUILTIN_TOOLS } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useWatch } from 'react-hook-form';
 
 import { FormField, SelectField, TextareaField } from '../../components/form-dialog.js';
 import * as St from '../../components/states.js';
+import { buttonVariants } from '../../components/ui/button.js';
 import * as F from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
 import { Toggle } from '../../components/ui/toggle.js';
@@ -158,20 +160,19 @@ function RuntimeEnvironmentField(p: {
   set: <K extends keyof Sh.AgentDraft>(key: K, value: Sh.AgentDraft[K]) => void;
   disabled: boolean;
   canManageBindings: boolean;
+  canReadRuntime: boolean;
 }) {
-  const me = useQuery(Q.meQuery);
-  const canReadRuntime = can(me.data, 'runtime_environments.read');
-  const options = Q.useAgentOptions(p.canManageBindings && !canReadRuntime);
-  const runtimeEnvs = Q.useRuntimeEnvironments(canReadRuntime);
-  Q.useDrainPages(runtimeEnvs, canReadRuntime);
+  const options = Q.useAgentOptions(p.canManageBindings && !p.canReadRuntime);
+  const runtimeEnvs = Q.useRuntimeEnvironments(p.canReadRuntime);
+  Q.useDrainPages(runtimeEnvs, p.canReadRuntime);
 
   const runtimeEnvVal = useWatch({ control: p.control, name: 'runtimeEnvironmentId' });
-  const runtimeCat = canReadRuntime
+  const runtimeCat = p.canReadRuntime
     ? (runtimeEnvs.data ?? []).map(({ id, name, isDefault }) => ({ id, name, isDefault }))
     : (options.data?.runtimeEnvironments ?? []).map(({ id, name }) => ({ id, name, isDefault: false }));
   const defaultEnv = runtimeCat.find((e) => e.isDefault);
   const resolvedEnv = runtimeEnvVal === null || runtimeEnvVal === defaultEnv?.id ? 'default' : runtimeEnvVal;
-  const runtimeState = canReadRuntime ? runtimeEnvs : options;
+  const runtimeState = p.canReadRuntime ? runtimeEnvs : options;
 
   return (
     <>
@@ -196,6 +197,11 @@ export function LimitsSection(p: {
   disabled: boolean;
   canManageBindings: boolean;
 }) {
+  const me = useQuery(Q.meQuery);
+  const canReadRuntime = can(me.data, 'runtime_environments.read');
+  const canReadGovernance = can(me.data, 'governance.read');
+  const canManageGovernance = can(me.data, 'governance.manage');
+
   return (
     <ConfigSection id="limits" title="运行限制">
       <F.FieldGroup className="gap-5">
@@ -205,6 +211,7 @@ export function LimitsSection(p: {
             set={p.set}
             disabled={p.disabled}
             canManageBindings={p.canManageBindings}
+            canReadRuntime={canReadRuntime}
           />
         )}
         {Sh.limitSpecsFor(p.isSubAgent).map((spec) => (
@@ -219,6 +226,18 @@ export function LimitsSection(p: {
           disabled={p.disabled}
         />
       </F.FieldGroup>
+      {!p.isSubAgent && canReadGovernance && (
+        <div className="flex items-center justify-between gap-3 border-t pt-4">
+          <span className="text-sm font-medium text-fg">月度预算</span>
+          <Link
+            to="/governance"
+            search={{ tab: 'budgets' }}
+            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+          >
+            {canManageGovernance ? '在治理中配置' : '查看预算'}
+          </Link>
+        </div>
+      )}
     </ConfigSection>
   );
 }

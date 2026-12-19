@@ -29,8 +29,6 @@ export function applyAgentDef(d: S.AgentDefinition): typeof schema.agents.$infer
     createdAt: new Date(a.createdAt),
     updatedAt: new Date(a.updatedAt),
     maxBudgetUsd: String(a.maxBudgetUsd),
-    monthlyBudgetUsd: a.monthlyBudgetUsd === null ? null : String(a.monthlyBudgetUsd),
-    budgetAlertRatio: String(a.budgetAlertRatio),
     memoryPolicy: d.memoryPolicy,
     hooksEnabled: d.hooks.enabled,
     hooksConfig: d.hooks.config,

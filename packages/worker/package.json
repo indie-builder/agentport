@@ -5,8 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun --watch --watch-kill-signal=SIGTERM --env-file=../../.env src/index.ts",
-    "build": "bun ../../scripts/emit-backend-dist.ts --packages=shared,core,db,worker",
-    "start": "bun dist/index.js",
+    "start": "bun src/index.ts",
     "maintenance": "bun --env-file=../../.env src/maintenance.ts",
     "typecheck": "bun check"
   },

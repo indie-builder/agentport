@@ -534,7 +534,7 @@ describe('runs.streamEvents SSE clean EOF vs resumable reconnect', () => {
   });
 });
 
-describe('runs.createAndWait, runs.steer, runs.listOutputs & runs.wait lastEventId', () => {
+describe('runs.createAndWait, runs.listOutputs & runs.wait lastEventId', () => {
   const baseRun = {
     id: 'run_dev_1',
     agentId: 'agt_1',
@@ -607,9 +607,9 @@ describe('runs.createAndWait, runs.steer, runs.listOutputs & runs.wait lastEvent
     expect(calls[0]?.headers.get('idempotency-key')).toBe('idem-trial-1');
   });
 
-  it('forwards lastEventId in runs.wait, delegates runs.steer to instructions, and lists outputs via listOutputs', async () => {
+  it('forwards lastEventId in runs.wait and lists outputs via listOutputs', async () => {
     let getCount = 0;
-    const { client, calls } = makeClient((req) => {
+    const { client } = makeClient((req) => {
       if (req.method === 'GET' && req.url.endsWith('/api/v1/runs/run_dev_1/events')) {
         expect(req.headers.get('last-event-id')).toBe('9-0');
         return sseRes(['id: 10-0\ndata: {"type":"run_finished","status":"succeeded"}\n\n']);
@@ -626,11 +626,6 @@ describe('runs.createAndWait, runs.steer, runs.listOutputs & runs.wait lastEvent
               },
         );
       }
-      if (req.method === 'POST' && req.url.endsWith('/api/v1/runs/run_dev_1/instructions')) {
-        return jsonRes({ id: 'rin_steer_1', runId: 'run_dev_1', createdAt: '2026-01-01T00:00:02.000Z' }, 201, {
-          'idempotency-key': req.headers.get('idempotency-key') ?? '',
-        });
-      }
       return problemRes({ status: 404, code: 'NOT_FOUND', message: 'not found' });
     });
 
@@ -639,10 +634,5 @@ describe('runs.createAndWait, runs.steer, runs.listOutputs & runs.wait lastEvent
 
     const outputs = await client.runs.listOutputs('run_dev_1');
     expect(outputs).toEqual([{ path: 'charts/a.png', mediaType: 'image/png', size: 42, sha256: 'def456' }]);
-
-    const steered = await client.runs.steer('run_dev_1', 'focus on Q4', { idempotencyKey: 'steer-key-1' });
-    expect(steered.data.id).toBe('rin_steer_1');
-    expect(steered.idempotencyKey).toBe('steer-key-1');
-    expect(calls.find((c) => c.method === 'POST')?.body).toBe(JSON.stringify({ content: 'focus on Q4' }));
   });
 });

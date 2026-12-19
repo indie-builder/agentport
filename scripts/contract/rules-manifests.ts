@@ -14,7 +14,6 @@ const coupledCatalogFamilies: readonly (readonly [string, readonly string[]])[] 
 ];
 const coupledCatalogDeps = new Set(coupledCatalogFamilies.flatMap(([, members]) => members));
 const dockerNodeRe = /^\s*FROM\s+(?:--\S+\s+)*(?:[^\s/]+\/)*node(?::|@|\s|$)/i;
-const dockerNode24Re = /^\s*FROM\s+(?:--\S+\s+)*(?:[^\s/]+\/)*node:24(?:\.\d+)*(?:-|\s|@|$)/i;
 const depFields = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
 const bannedExact = new Set(
   'effect @tanstack/react-table ioredis redis @anthropic-ai/sdk vitest playwright @playwright/test sonner framer-motion oxlint oxlint-tsgolint'.split(
@@ -52,7 +51,8 @@ function checkManifests(ctx: ContractContext): void {
     for (const f of depFields.slice(0, 3))
       for (const d of Object.keys(m[f] ?? {}))
         if (isBanned(d)) report('no-banned-dependencies', `${rel}: ${f} 含禁用依赖 "${d}"`);
-    if (isRoot || m.engines?.node !== undefined) chkN24(rel, 'engines.node', m.engines?.node);
+    if (m.engines?.node !== undefined)
+      report('node-version-lock', `${rel}: 禁声明 engines.node（本项目统一使用 Bun 运行时）`);
     for (const f of depFields)
       if (m[f]?.['@types/node'] !== undefined) chkN24(rel, `${f}["@types/node"]`, m[f]?.['@types/node'], true);
     if (isRoot) {
@@ -113,8 +113,8 @@ function checkInfraAndRepo(ctx: ContractContext): void {
     const [copied, refs] = [new Set<string>(), [] as { pkg: string; line: number }[]];
     for (const [idx, line] of ctx.read(dfPath).split('\n').entries()) {
       const no = idx + 1;
-      if (dockerNodeRe.test(line) && !dockerNode24Re.test(line))
-        report('node-version-lock', `Dockerfile:${no}: ${line.trim()}（须 node:24）`);
+      if (dockerNodeRe.test(line))
+        report('node-version-lock', `Dockerfile:${no}: ${line.trim()}（禁使用 node 基础镜像，须统一使用 oven/bun）`);
       const toks = (/^\s*COPY\s+(.+)$/i.exec(line)?.[1] ?? '').trim().split(/\s+/);
       const fp = toks.findIndex((t) => t && !t.startsWith('--'));
       if (fp < 0 || toks.length - fp < 2) continue;

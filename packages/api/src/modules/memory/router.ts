@@ -419,8 +419,6 @@ export const memoryReviewsRouter = ros.router({
     const authed = await authzIn(c, q.scope, b.sources, t);
     const ag = (await agR.getAgent(c.db, maid)) ?? notFound('agent');
     if (!ag.enabled) fail('AGENT_DISABLED', '该智能体已停用，无法执行记忆审核');
-    const ver = ag.publishedVersion === null ? null : await agR.getAgentVersion(c.db, maid, ag.publishedVersion);
-    const bgt = { agentId: maid, initiatedBy: u, definition: ver?.definition ?? null };
     const root = c.config.WORKSPACES_DIR;
     const targetAgent = t.kind === 'personal' ? null : ((await agR.getAgent(c.db, t.agentId)) ?? notFound('agent'));
     if (targetAgent && t.kind === 'agent_memory') {
@@ -453,7 +451,7 @@ export const memoryReviewsRouter = ros.router({
     let rev: Awaited<ReturnType<typeof mem.createReviewWithRun>>;
     try {
       rev = await c.db.transaction(async (tx) => {
-        await repo.governance.assertRunBudget(tx, bgt);
+        await repo.governance.assertRunBudget(tx, { agentId: maid, initiatedBy: u });
         return mem.createReviewWithRun(tx, r2);
       });
     } catch (e) {

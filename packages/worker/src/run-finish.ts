@@ -98,45 +98,50 @@ export async function notifyRunTerminal(
   if (costUsd === null) return;
   const now = new Date();
   const [since, until] = [S.utcMonthStart(now), new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1))];
-  const blW = and(eq(BL.metric, 'cost_usd_month'), eq(BL.scopeKind, 'agent'), eq(BL.scopeId, agentId));
-  const [agent, agentBudgets] = await Promise.all([repo.agents.getAgent(db, agentId), db.select().from(BL).where(blW)]);
-  const fallback =
-    agent?.monthlyBudgetUsd != null && !agentBudgets.length
-      ? [{ limit: Number(agent.monthlyBudgetUsd), ratio: Number(agent.budgetAlertRatio) }]
-      : [];
-  const enabled = agentBudgets
-    .filter((b) => b.enabled)
-    .map((b) => ({ limit: Number(b.limitValue), ratio: Number(b.alertRatio) }));
-  const budgets = [...enabled, ...fallback];
-  if (budgets.length && agent) {
+  const blW = and(
+    eq(BL.metric, 'cost_usd_month'),
+    eq(BL.scopeKind, 'agent'),
+    eq(BL.scopeId, agentId),
+    eq(BL.enabled, true),
+  );
+  const budgets = (await db.select().from(BL).where(blW)).map((b) => ({
+    limit: Number(b.limitValue),
+    ratio: Number(b.alertRatio),
+  }));
+  if (budgets.length) {
     const spendW = and(eq(AR.agentId, agentId), gte(AR.startedAt, since), lt(AR.startedAt, until));
-    const [total] = await db
-      .select({ spent: sql<number>`coalesce(sum(${AR.costUsd}), 0)::float` })
-      .from(AR)
-      .where(spendW);
-    const [spent, { name, ownerBusinessId: owner }] = [total?.spent ?? 0, agent];
-    const [month, link] = [now.toISOString().slice(0, 7), `/agents/${agentId}`];
-    await Promise.all(
-      budgets.map(async ({ limit, ratio }) => {
-        const tier = spent >= limit ? 'exceeded' : spent >= limit * ratio ? 'alert' : null;
-        if (!tier) return;
-        const [sourceId, eventId] = [`budget:${agentId}:${month}:${tier}`, newId('webhookEvent')];
-        const data = { kind: 'agent', scopeId: agentId, name, used: spent, limit, metric: 'cost_usd_month', tier };
-        const body =
-          tier === 'exceeded'
-            ? `本月已使用 $${spent.toFixed(2)}，达到或超过 $${limit.toFixed(2)} 月度预算上限`
-            : `本月已使用 $${spent.toFixed(2)}，达到 $${limit.toFixed(2)} 月度预算的 ${Math.round(ratio * 100)}%`;
-        const title = `智能体${tier === 'exceeded' ? '预算已超支' : '预算告警'}`;
-        const payload = JSON.stringify(S.buildWebhookEventEnvelope({ id: eventId, type: 'budget.alert', data }));
-        const note = { businessId: owner, kind: 'budget_alert' as const, title, body, link, sourceId };
-        const wh = { eventId, eventType: 'budget.alert' as const, sourceId, ownerBusinessId: owner, payload };
-        await db.transaction(async (tx) => {
-          await N.createNotification(tx, note);
-          await repo.security.enqueueWebhookEvent(tx, wh);
-        });
-        pulseUnread(owner);
-      }),
-    );
+    const [agent, [total]] = await Promise.all([
+      repo.agents.getAgent(db, agentId),
+      db
+        .select({ spent: sql<number>`coalesce(sum(${AR.costUsd}), 0)::float` })
+        .from(AR)
+        .where(spendW),
+    ]);
+    if (agent) {
+      const [spent, { name, ownerBusinessId: owner }] = [total?.spent ?? 0, agent];
+      const [month, link] = [now.toISOString().slice(0, 7), `/agents/${agentId}`];
+      await Promise.all(
+        budgets.map(async ({ limit, ratio }) => {
+          const tier = spent >= limit ? 'exceeded' : spent >= limit * ratio ? 'alert' : null;
+          if (!tier) return;
+          const [sourceId, eventId] = [`budget:${agentId}:${month}:${tier}`, newId('webhookEvent')];
+          const data = { kind: 'agent', scopeId: agentId, name, used: spent, limit, metric: 'cost_usd_month', tier };
+          const body =
+            tier === 'exceeded'
+              ? `本月已使用 $${spent.toFixed(2)}，达到或超过 $${limit.toFixed(2)} 月度预算上限`
+              : `本月已使用 $${spent.toFixed(2)}，达到 $${limit.toFixed(2)} 月度预算的 ${Math.round(ratio * 100)}%`;
+          const title = `智能体${tier === 'exceeded' ? '预算已超支' : '预算告警'}`;
+          const payload = JSON.stringify(S.buildWebhookEventEnvelope({ id: eventId, type: 'budget.alert', data }));
+          const note = { businessId: owner, kind: 'budget_alert' as const, title, body, link, sourceId };
+          const wh = { eventId, eventType: 'budget.alert' as const, sourceId, ownerBusinessId: owner, payload };
+          await db.transaction(async (tx) => {
+            await N.createNotification(tx, note);
+            await repo.security.enqueueWebhookEvent(tx, wh);
+          });
+          pulseUnread(owner);
+        }),
+      );
+    }
   }
   await repo.governance.notifyRunBudgets(db, { initiatedBy, departmentId });
 }

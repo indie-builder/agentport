@@ -4,37 +4,15 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": {
-      "types": "./src/index.ts",
-      "default": "./dist/index.js"
-    },
-    "./workspace": {
-      "types": "./src/workspace.ts",
-      "default": "./dist/workspace.js"
-    },
-    "./workspace-input": {
-      "types": "./src/workspace-input.ts",
-      "default": "./dist/workspace-input.js"
-    },
-    "./plugin-display": {
-      "types": "./src/plugin-display.ts",
-      "default": "./dist/plugin-display.js"
-    },
-    "./net-guard": {
-      "types": "./src/net-guard.ts",
-      "default": "./dist/net-guard.js"
-    },
-    "./logger": {
-      "types": "./src/logger.ts",
-      "default": "./dist/logger.js"
-    },
-    "./record": {
-      "types": "./src/record.ts",
-      "default": "./dist/record.js"
-    }
+    ".": "./src/index.ts",
+    "./workspace": "./src/workspace.ts",
+    "./workspace-input": "./src/workspace-input.ts",
+    "./plugin-display": "./src/plugin-display.ts",
+    "./net-guard": "./src/net-guard.ts",
+    "./logger": "./src/logger.ts",
+    "./record": "./src/record.ts"
   },
   "scripts": {
-    "build": "bun ../../scripts/emit-backend-dist.ts --packages=shared,core",
     "typecheck": "bun check"
   },
   "dependencies": {

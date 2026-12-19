@@ -4,13 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": {
-      "types": "./src/index.ts",
-      "default": "./dist/index.js"
-    }
+    ".": "./src/index.ts"
   },
   "scripts": {
-    "build": "bun ../../scripts/emit-backend-dist.ts --packages=shared,core,db",
     "typecheck": "bun check",
     "generate": "drizzle-kit generate",
     "migrate": "bun --env-file=../../.env scripts/migrate.js"

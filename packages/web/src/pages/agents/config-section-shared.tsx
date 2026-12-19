@@ -119,7 +119,7 @@ export function HSelectField<K extends 'effort' | 'permissionMode' | 'uiFormat'>
 
 export const NumberRow = ({
   control,
-  spec: [name, id, label, step, inputMode, desc, nullable = false, scale = 1],
+  spec: [name, id, label, step, inputMode, desc],
   disabled,
 }: {
   control: DraftControl;
@@ -130,13 +130,7 @@ export const NumberRow = ({
     control={control}
     name={name}
     render={({ field, fieldState }) => {
-      const raw = field.value;
-      const shown =
-        raw !== null && typeof raw === 'number' && Number.isFinite(raw)
-          ? scale === 1
-            ? raw
-            : Number((raw * scale).toPrecision(12))
-          : null;
+      const shown = typeof field.value === 'number' && Number.isFinite(field.value) ? field.value : null;
       return (
         <F.Field
           data-disabled={disabled}
@@ -155,7 +149,7 @@ export const NumberRow = ({
             step={step}
             disabled={disabled}
             className="w-40"
-            onValueChange={(next) => field.onChange(nullable ? next : next === null ? Number.NaN : next / scale)}
+            onValueChange={(next) => field.onChange(next ?? Number.NaN)}
           >
             <Num.NumberInputGroup>
               <Num.NumberInputDecrement />

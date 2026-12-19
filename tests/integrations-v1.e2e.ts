@@ -10,7 +10,7 @@ import * as B from './support/browser-api.js';
 
 const execFileAsync = promisify(execFile);
 const REPO = fileURLToPath(new URL('../', import.meta.url));
-const CLI = fileURLToPath(new URL('../packages/cli/dist/index.js', import.meta.url));
+const CLI = fileURLToPath(new URL('../packages/cli/src/index.ts', import.meta.url));
 const INT = '/api/integrations';
 const V1_PATHS =
   '/v1/agents /v1/events/stream /v1/runs /v1/runs/{id} /v1/runs/{id}/cancel /v1/runs/{id}/instructions /v1/runs/{id}/events /v1/runs/{id}/outputs/download /webhooks/inbound/{id}';

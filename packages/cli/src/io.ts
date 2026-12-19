@@ -97,35 +97,10 @@ export function printRunDetail(run: ExternalRunStatus, json: boolean): void {
   }
 }
 
-export async function readMessageInput(
-  args: readonly string[],
-  messageFile: string | undefined,
-  usage: string,
-): Promise<[string, string]> {
-  const [first, ...rest] = args;
-  if (!first) throw new Error(`用法: ${usage}`);
-  const inline = rest.join(' ');
-  if (messageFile !== undefined) {
-    if (inline) throw new Error('不能同时提供位置参数 <message> 与 --message-file');
-    let content: string;
-    if (messageFile === '-') {
-      content = await Bun.stdin.text();
-    } else {
-      const file = Bun.file(messageFile);
-      if (!(await file.exists())) throw new Error(`消息文件不存在: ${messageFile}`);
-      content = await file.text();
-    }
-    if (!content.trim()) throw new Error('消息内容不能为空');
-    return [first, content];
-  }
-  if (!inline) throw new Error(`用法: ${usage}`);
-  return [first, inline];
-}
-
 export async function readFlexibleTextInput(opts: {
   args: readonly string[];
   flagValue?: string | undefined;
-  flagName: string;
+  flagName?: string | undefined;
   fileOpt?: string | undefined;
   fileFlagName?: string | undefined;
   usage: string;
@@ -136,7 +111,7 @@ export async function readFlexibleTextInput(opts: {
   const inline = rest.join(' ');
   const fileFlag = opts.fileFlagName ?? '--message-file';
   const provided = [
-    opts.flagValue !== undefined ? opts.flagName : null,
+    opts.flagValue !== undefined ? (opts.flagName ?? '--message') : null,
     opts.fileOpt !== undefined ? fileFlag : null,
     inline ? '位置参数' : null,
   ].filter((x): x is string => x !== null);

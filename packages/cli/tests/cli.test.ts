@@ -409,14 +409,14 @@ describe('runs instruct --idempotency-key & --json stdout purity', () => {
   });
 });
 
-describe('developer workflow commands: agents trial, runs watch, runs steer & --help', () => {
+describe('developer workflow commands: agents trial, runs watch, runs instruct & --help', () => {
   const sseResponse = (chunks: readonly string[]) =>
     new Response(chunks.join(''), {
       status: 200,
       headers: { 'content-type': 'text/event-stream' },
     });
 
-  it('exposes agents trial, runs watch, and runs steer in --help and --help --json', async () => {
+  it('exposes agents trial, runs watch, and runs instruct in --help and --help --json without legacy runs steer', async () => {
     const jsonHelp = await runSubprocess(['--help', '--json']);
     expect(jsonHelp.exitCode).toBe(0);
     expect(jsonHelp.stderr).toBe('');
@@ -424,13 +424,15 @@ describe('developer workflow commands: agents trial, runs watch, runs steer & --
     const names = parsed.commands.map((c) => c.name);
     expect(names).toContain('agents trial');
     expect(names).toContain('runs watch');
-    expect(names).toContain('runs steer');
+    expect(names).toContain('runs instruct');
+    expect(names).not.toContain('runs steer');
 
     const ttyHelp = await withCapturedTty(() => runCli(['--help']));
     expect(ttyHelp.code).toBe(0);
     expect(ttyHelp.stdout).toContain('agents trial');
     expect(ttyHelp.stdout).toContain('runs watch');
-    expect(ttyHelp.stdout).toContain('runs steer');
+    expect(ttyHelp.stdout).toContain('runs instruct');
+    expect(ttyHelp.stdout).not.toContain('runs steer');
   });
 
   it('runs agents trial in TTY and --json modes, streaming progress and downloading outputs into --output-dir', async () => {
@@ -658,17 +660,17 @@ describe('developer workflow commands: agents trial, runs watch, runs steer & --
     expect(bad.stderr).toContain('非法的产出文件路径');
   });
 
-  it('supports runs steer via --message flag and via piped stdin', async () => {
+  it('supports runs instruct via --message flag and via piped stdin', async () => {
     const received: Array<{ key: string | null; body: unknown }> = [];
     const baseUrl = startMockServer((req, url, bodyText) => {
-      if (req.method === 'POST' && url.pathname === '/api/v1/runs/run_steer_1/instructions') {
+      if (req.method === 'POST' && url.pathname === '/api/v1/runs/run_instr_1/instructions') {
         const key = req.headers.get('idempotency-key');
         received.push({ key, body: JSON.parse(bodyText) });
         return Response.json(
-          { id: `rin_${received.length}`, runId: 'run_steer_1', createdAt: '2026-01-01T00:00:00.000Z' },
+          { id: `rin_${received.length}`, runId: 'run_instr_1', createdAt: '2026-01-01T00:00:00.000Z' },
           {
             status: 201,
-            headers: { 'x-request-id': `req_steer_${received.length}`, 'idempotency-key': key ?? '' },
+            headers: { 'x-request-id': `req_instr_${received.length}`, 'idempotency-key': key ?? '' },
           },
         );
       }
@@ -681,16 +683,16 @@ describe('developer workflow commands: agents trial, runs watch, runs steer & --
     const viaFlag = await runSubprocess(
       [
         'runs',
-        'steer',
-        'run_steer_1',
+        'instruct',
+        'run_instr_1',
         '--message',
         '先补充风险分析',
         '--idempotency-key',
-        'steer-flag-1',
+        'instr-flag-1',
         '--url',
         baseUrl,
         '--token',
-        'atk_steer_1234',
+        'atk_instr_1234',
         '--json',
       ],
       env,
@@ -699,20 +701,20 @@ describe('developer workflow commands: agents trial, runs watch, runs steer & --
     expect(viaFlag.stderr).toBe('');
     expect(JSON.parse(viaFlag.stdout)).toMatchObject({
       id: 'rin_1',
-      runId: 'run_steer_1',
-      idempotencyKey: 'steer-flag-1',
+      runId: 'run_instr_1',
+      idempotencyKey: 'instr-flag-1',
     });
 
     const viaPipe = await runSubprocess(
-      ['runs', 'steer', 'run_steer_1', '--url', baseUrl, '--token', 'atk_steer_1234', '--json'],
+      ['runs', 'instruct', 'run_instr_1', '--url', baseUrl, '--token', 'atk_instr_1234', '--json'],
       env,
       '从 stdin 管道追加结论\n',
     );
     expect(viaPipe.exitCode).toBe(0);
     expect(viaPipe.stderr).toBe('');
-    expect(JSON.parse(viaPipe.stdout)).toMatchObject({ id: 'rin_2', runId: 'run_steer_1' });
+    expect(JSON.parse(viaPipe.stdout)).toMatchObject({ id: 'rin_2', runId: 'run_instr_1' });
 
-    expect(received[0]).toEqual({ key: 'steer-flag-1', body: { content: '先补充风险分析' } });
+    expect(received[0]).toEqual({ key: 'instr-flag-1', body: { content: '先补充风险分析' } });
     expect(received[1]?.body).toEqual({ content: '从 stdin 管道追加结论\n' });
   });
 });

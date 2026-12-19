@@ -333,6 +333,8 @@ export function AgentEditor(p: {
             config={full}
             permissions={permissions}
             canReadKnowledge={can(me.data, 'knowledge.read')}
+            canReadGovernance={can(me.data, 'governance.read')}
+            canManageGovernance={can(me.data, 'governance.manage')}
             canViewRuns={Boolean(p.canViewRuns)}
             usageDays={search.usageDays ?? 30}
             onNavigate={navigateSearch}

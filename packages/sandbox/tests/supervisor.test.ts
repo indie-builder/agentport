@@ -290,7 +290,7 @@ describe('session-supervisor in-process runner & two-tier idle eviction', () => 
     expect((caught as Error).message).toContain('orphan pid 999 alive');
   });
 
-  test('enforces 8 MiB frame limit and preserves dist/session-supervisor.js entry contract', async () => {
+  test('enforces 8 MiB frame limit and preserves src/session-supervisor.ts entry contract', async () => {
     const h = createHarness();
     // 用超大 runId（超出 16 KiB 信封预留）叠加接近 RUNNER_OUTPUT_MAX_BYTES 的事件体，触发 wrapRunnerEventLine 8 MiB 上限
     const hugeRunId = 'r'.repeat(20 * 1024);
@@ -322,9 +322,9 @@ describe('session-supervisor in-process runner & two-tier idle eviction', () => 
     h.close();
     await run;
 
-    // 真实校验编译后的 dist 入口，与 runtime-environments/build.ts VERIFY_SCRIPT 100% 对齐
-    const distDir = join(import.meta.dir, '..', 'dist');
-    const sup = Bun.spawnSync([process.execPath, join(distDir, 'session-supervisor.js')], {
+    // 真实校验源码入口，与 runtime-environments/build.ts VERIFY_SCRIPT 100% 对齐
+    const srcDir = join(import.meta.dir, '..', 'src');
+    const sup = Bun.spawnSync([process.execPath, join(srcDir, 'session-supervisor.ts')], {
       stdin: new Uint8Array(),
       stdout: 'pipe',
       stderr: 'pipe',

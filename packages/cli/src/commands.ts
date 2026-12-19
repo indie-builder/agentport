@@ -30,7 +30,6 @@ import {
   printRunDetail,
   printTable,
   readFlexibleTextInput,
-  readMessageInput,
   resolveDownloadTarget,
   streamRunToOutput,
   writeStreamToFile,
@@ -46,7 +45,6 @@ interface Ctx {
   json: boolean;
   arg: (usage?: string) => string;
   pair: (usage?: string) => [string, string];
-  msgPair: (usage?: string) => Promise<[string, string]>;
 }
 interface CommandSpec {
   path: readonly string[];
@@ -303,10 +301,13 @@ const COMMANDS: readonly CommandSpec[] = [
     'runs create',
     '<agentId> [<message>] [--message-file <path|->] [--conversation <id>] [--metadata k=v] [--idempotency-key <k>] [--stream | --wait] [--expand messages,outputs] [--poll-interval <ms>]',
     '发起一次专家运行（自动携带 Idempotency-Key）',
-    async ({ s, b, arr, msgPair, json, c }) => {
-      const [agentId, message] = await msgPair(
-        'agentport runs create <agentId> [<message> | --message-file <path|->] [options]',
-      );
+    async ({ args, s, b, arr, json, c }) => {
+      const [agentId, message] = await readFlexibleTextInput({
+        args,
+        fileOpt: s('message-file'),
+        fileFlagName: '--message-file',
+        usage: 'agentport runs create <agentId> [<message> | --message-file <path|->] [options]',
+      });
       const stream = b('stream');
       const wait = b('wait');
       if (stream && wait) throw new Error('--stream 与 --wait 不能同时使用');
@@ -445,10 +446,19 @@ const COMMANDS: readonly CommandSpec[] = [
   }),
   apiCmd(
     'runs instruct',
-    '<runId> [<message>] [--message-file <path|->] [--idempotency-key <k>]',
-    '向进行中的运行追加指令（自动携带 Idempotency-Key）',
-    async ({ s, msgPair, json, c }) => {
-      const [runId, msg] = await msgPair('agentport runs instruct <runId> [<message> | --message-file <path|->]');
+    '<runId> [--message <text> | <message> | --message-file <path|->] [--idempotency-key <k>]',
+    '向进行中的运行追加指令（支持 --message、--message-file 与 stdin 管道输入，自动携带 Idempotency-Key）',
+    async ({ args, s, json, c }) => {
+      const [runId, msg] = await readFlexibleTextInput({
+        args,
+        flagValue: s('message'),
+        flagName: '--message',
+        fileOpt: s('message-file'),
+        fileFlagName: '--message-file',
+        usage:
+          'agentport runs instruct <runId> [--message <text> | <message> | --message-file <path|->] [--idempotency-key <k>]',
+        allowStdinPipe: true,
+      });
       const { data, requestId, idempotencyKey, replayed } = await c.runs.addInstruction(runId, msg, {
         idempotencyKey: s('idempotency-key'),
       });
@@ -462,7 +472,7 @@ const COMMANDS: readonly CommandSpec[] = [
         requestId: requestId ?? '-',
       });
     },
-    'message-file,idempotency-key',
+    'message,message-file,idempotency-key',
   ),
   apiCmd(
     'runs logs',
@@ -499,35 +509,6 @@ const COMMANDS: readonly CommandSpec[] = [
       });
     },
     'last-event-id,save-outputs,poll-interval',
-  ),
-  apiCmd(
-    'runs steer',
-    '<runId> [--message <text> | <message> | --message-file <path|->] [--idempotency-key <k>]',
-    '向进行中的运行发送引导指令（支持 --message 与 stdin 管道输入）',
-    async ({ args, s, json, c }) => {
-      const [runId, msg] = await readFlexibleTextInput({
-        args,
-        flagValue: s('message'),
-        flagName: '--message',
-        fileOpt: s('message-file'),
-        fileFlagName: '--message-file',
-        usage: 'agentport runs steer <runId> --message "<text>" [--idempotency-key <k>]',
-        allowStdinPipe: true,
-      });
-      const { data, requestId, idempotencyKey, replayed } = await c.runs.steer(runId, msg, {
-        idempotencyKey: s('idempotency-key'),
-      });
-      const summary = { ...data, requestId, idempotencyKey, replayed };
-      outKv(summary, json, {
-        id: data.id,
-        runId: data.runId,
-        createdAt: data.createdAt,
-        idempotencyKey,
-        replayed: String(replayed),
-        requestId: requestId ?? '-',
-      });
-    },
-    'message,message-file,idempotency-key',
   ),
   apiCmd(
     'listen',
@@ -750,7 +731,6 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           if (!first || !msg) throw new Error(`用法: ${u}`);
           return [first, msg];
         },
-        msgPair: (u = command.usage) => readMessageInput(args, s('message-file'), u),
       })) ?? 0
     );
   } catch (err) {

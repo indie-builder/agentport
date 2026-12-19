@@ -1,7 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { BACKEND_DIST_PACKAGES, EMIT_MANIFEST_REL, findStaleDistPackages, walkDistFiles } from './check-dist-fresh.js';
 import type { PlannedStage } from './ci-planner.js';
 import { findLocalTlaJar } from './verify-formal.js';
 
@@ -21,7 +20,7 @@ const readJson = async (p: string) => {
     .json()
     .catch(() => null);
 };
-const needsOut = (stage: string) => stage === 'build:web' || stage === 'emit:dist';
+const needsOut = (stage: string) => stage === 'build:web';
 
 let seq = 0;
 async function writeJsonAtomic(filePath: string, data: unknown) {
@@ -37,21 +36,19 @@ async function writeJsonAtomic(filePath: string, data: unknown) {
 }
 
 async function outputFingerprint(root: string, stage: string): Promise<string | null> {
-  const [h, entries] = [new Bun.CryptoHasher('sha256'), [] as { rel: string; size: number }[]];
-  if (stage === 'build:web') {
-    const idx = join(root, 'packages/web/dist/index.html');
-    if (!statSync(idx, { throwIfNoEntry: false })?.isFile()) return null;
-    h.update(await Bun.file(idx).arrayBuffer());
-    entries.push(...walkDistFiles(join(root, 'packages/web/dist')));
-  } else {
-    if (findStaleDistPackages(root, BACKEND_DIST_PACKAGES).length) return null;
-    for (const pkg of BACKEND_DIST_PACKAGES) {
-      const pe = walkDistFiles(join(root, 'packages', pkg, 'dist')).filter((e) => e.rel !== EMIT_MANIFEST_REL);
-      if (!pe.length) return null;
-      for (const e of pe) entries.push({ rel: `${pkg}/${e.rel}`, size: e.size });
-    }
-  }
-  for (const e of entries.sort((a, b) => cmp(a.rel, b.rel))) h.update(`\0${e.rel}:${e.size}`);
+  if (stage !== 'build:web') return null;
+  const distDir = join(root, 'packages/web/dist');
+  const idx = join(distDir, 'index.html');
+  if (!statSync(idx, { throwIfNoEntry: false })?.isFile()) return null;
+  const h = new Bun.CryptoHasher('sha256');
+  h.update(await Bun.file(idx).arrayBuffer());
+  const entries = [...new Bun.Glob('**/*').scanSync({ cwd: distDir, onlyFiles: true, dot: true })]
+    .map((p) => {
+      const rel = p.replaceAll('\\', '/');
+      return { rel, size: statSync(join(distDir, p)).size };
+    })
+    .sort((a, b) => cmp(a.rel, b.rel));
+  for (const e of entries) h.update(`\0${e.rel}:${e.size}`);
   return h.digest('hex');
 }
 

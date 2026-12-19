@@ -300,7 +300,7 @@ export class SessionSandboxes {
         env: { AGENTPORT_WARM_RUNNER_TTL_MS: String(warmRunnerTtlMs) },
         name: `pace-session-${crypto.getRandomValues(new Uint8Array(6)).toHex()}`,
         entrypoint: 'bun',
-        command: ['dist/session-supervisor.js'],
+        command: ['packages/sandbox/src/session-supervisor.ts'],
         init: true,
         extraMounts: mountsFor(spec),
         signal: sig,

@@ -19,11 +19,11 @@ const VERIFY_SCRIPT = [
   `const tail=t=>{const v=String(t||'').replace(/\\s+/g,' ').trim();return v.length>600?'…'+v.slice(-600):v};`,
   `const run=(c,a,env)=>{try{const r=Bun.spawnSync([c,...a],{stdin:new Uint8Array(),stdout:'pipe',stderr:'pipe',timeout:20000,...(env?{env}:{})});return{exitCode:r.exitCode,stdout:r.stdout?.toString('utf8')??'',stderr:r.stderr?.toString('utf8')??''}}catch(e){return{exitCode:null,stdout:'',stderr:e instanceof Error?e.message:String(e)}}};`,
   `if(process.getuid()!==1000)fail('expected uid 1000, got '+process.getuid());`,
-  `for(const n of['session-supervisor','probe','native-plugins'])if(!fs.existsSync('/app/dist/'+n+'.js'))fail('missing artifact: /app/dist/'+n+'.js');`,
+  `for(const n of['session-supervisor','probe','native-plugins'])if(!fs.existsSync('/app/packages/sandbox/src/'+n+'.ts'))fail('missing entry: /app/packages/sandbox/src/'+n+'.ts');`,
   `try{fs.writeFileSync('/app/.runtime-env-check','');fail('/app is writable')}catch{}`,
   `const bash=run('sh',['-c','command -v bash']);if(bash.exitCode!==0||!bash.stdout.trim())fail('bash is not available on PATH'+(tail(bash.stderr)?': '+tail(bash.stderr):''));`,
-  `const sup=run(process.execPath,['/app/dist/session-supervisor.js']);if(sup.exitCode!==0)fail('session-supervisor exited '+sup.exitCode+': '+tail(sup.stderr));if(!sup.stdout.includes('"type":"ready"'))fail('session-supervisor did not emit ready: '+tail(sup.stdout+sup.stderr));`,
-  `for(const[name,msg]of[['probe','stdin closed before the probe task arrived'],['native-plugins','stdin closed before the native plugin task arrived']]){const r=run(process.execPath,['/app/dist/'+name+'.js']);if(r.exitCode!==0||!r.stdout.includes('"ok":false')||!r.stdout.includes(msg))fail(name+' entry failed before reaching its protocol: '+tail(r.stdout+r.stderr))}`,
+  `const sup=run(process.execPath,['/app/packages/sandbox/src/session-supervisor.ts']);if(sup.exitCode!==0)fail('session-supervisor exited '+sup.exitCode+': '+tail(sup.stderr));if(!sup.stdout.includes('"type":"ready"'))fail('session-supervisor did not emit ready: '+tail(sup.stdout+sup.stderr));`,
+  `for(const[name,msg]of[['probe','stdin closed before the probe task arrived'],['native-plugins','stdin closed before the native plugin task arrived']]){const r=run(process.execPath,['/app/packages/sandbox/src/'+name+'.ts']);if(r.exitCode!==0||!r.stdout.includes('"ok":false')||!r.stdout.includes(msg))fail(name+' entry failed before reaching its protocol: '+tail(r.stdout+r.stderr))}`,
   `const base=require('node:module').createRequire('/app/packages/sandbox/package.json'),sdk=require('node:module').createRequire(base.resolve('@anthropic-ai/claude-agent-sdk')),cli=sdk.resolve('@anthropic-ai/claude-agent-sdk-linux-'+process.arch+'-musl/claude');`,
   `if(!(fs.statSync(cli).mode&0o111))fail('SDK native CLI is not executable: '+cli);`,
   `const ver=run(cli,['--version'],Object.assign({},process.env,{HOME:'/tmp'}));if(ver.exitCode!==0||!ver.stdout.trim())fail('SDK native CLI --version failed: '+tail(ver.stdout+ver.stderr));`,
@@ -133,10 +133,10 @@ async function executeBuild(i: {
         (r) => `无法检查镜像用户${detail(r.stderr)}`,
       )
     ).stdout.trim();
-    if (cfgUser !== 'node' && cfgUser !== '1000' && cfgUser !== '1000:1000') {
-      throw new BuildStepError(`镜像默认用户必须是 uid 1000 或 node，实际为 ${cfgUser || '(root)'}`);
+    if (cfgUser !== 'bun' && cfgUser !== '1000' && cfgUser !== '1000:1000') {
+      throw new BuildStepError(`镜像默认用户必须是 uid 1000 或 bun，实际为 ${cfgUser || '(root)'}`);
     }
-    // 拒绝镜像声明容器卷，避免只读根文件系统下的 /app/dist 被可写匿名卷绕过
+    // 拒绝镜像声明容器卷，避免只读根文件系统下的 /app/packages/sandbox/src 被可写匿名卷绕过
     const volumes = (
       await step(
         ['image', 'inspect', imageId, '--format', '{{json .Config.Volumes}}'],

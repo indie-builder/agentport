@@ -17,7 +17,7 @@ bun run up            # 生成 .env、起 PG/Redis、构建沙盒镜像、迁移
 # 打开 http://localhost:3000；停止用 bun run down（--clean 删除卷）
 ```
 
-前置要求（Bun / Node 24 LTS / Docker）、模型凭据配置、生产托管细节与本地热更新开发步骤见 [docs/OPERATIONS.md §2](docs/OPERATIONS.md#2-部署与本地开发)。
+前置要求（Bun / Docker）、模型凭据配置、生产托管细节与本地热更新开发步骤见 [docs/OPERATIONS.md §2](docs/OPERATIONS.md#2-部署与本地开发)。
 
 ## 常用命令
 

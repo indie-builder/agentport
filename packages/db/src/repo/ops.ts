@@ -574,7 +574,6 @@ function admitScheduleRun(
       departmentId = await assertRunBudget(tx, {
         agentId: schedule.agentId,
         initiatedBy: schedule.executeAsBusinessId,
-        definition: def,
       });
     } catch (error) {
       if (isAppError(error) && error.code === 'BUDGET_EXCEEDED') return 'budget_exceeded' as const;

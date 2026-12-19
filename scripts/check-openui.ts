@@ -3,8 +3,6 @@ import { dirname, resolve } from 'node:path';
 
 import type { OpenUiSegment } from '@agentport/shared';
 
-import { findStaleDistPackages } from './check-dist-fresh.js';
-
 interface SpecComponent {
   signature?: unknown;
   description?: unknown;
@@ -45,14 +43,6 @@ function smoke<T>(label: string, cases: readonly T[], map: (c: T) => readonly [s
 const tryPkg = (b: string, n: string) => rj<PkgJson>(b, 'node_modules', n, 'package.json').catch(() => null);
 const pkgAt = async (n: string) =>
   (await Promise.all(['packages/web', 'packages/core', '.'].map((b) => tryPkg(b, n)))).find(Boolean);
-
-const stale = process.env.AGENTPORT_DIST_FRESH_CHECKED === '1' ? null : findStaleDistPackages(root, ['shared', 'core']);
-if (stale?.length) {
-  const d = stale.map((i) => `${i.pkg} (${i.reason}: ${i.detail})`).join(', ');
-  console.error(`FAIL  shared/core 构建产物过期或检查失败：${d}\n先运行 bun run build，再重跑 bun run openui:check。`);
-  process.exit(1);
-}
-check('shared/core 构建产物是当前源码', stale ? '最新' : '已由本轮 emit:dist 校验', true);
 
 const libMod = await (import(urlOf('packages/web/src/openui/library.tsx')) as Promise<LoadedLibraryModule>).catch(
   (e: unknown) => (e instanceof Error ? e : new Error(String(e))),
