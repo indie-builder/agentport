@@ -99,6 +99,9 @@ function setupFakeRunnerRedis(logger: Logger): void {
     async exists() {
       return 0;
     },
+    async publish() {
+      return 0;
+    },
     async send() {
       return 0;
     },

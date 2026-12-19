@@ -10,7 +10,6 @@ import {
 } from '@agentport/shared';
 import type { Queue } from 'bullmq';
 
-import type { Config } from '../config.js';
 import {
   getDataDomainBuildQueue,
   getDataDomainEnrichmentQueue,
@@ -22,7 +21,7 @@ import {
 } from './producer.js';
 import { getScheduleQueue } from './schedule.js';
 
-const PRODUCERS: Record<string, (url: string, env: Config['NODE_ENV']) => Queue> = {
+const PRODUCERS: Record<string, (url: string) => Queue> = {
   [RUNS_QUEUE]: getQueue,
   [EVAL_RUNS_QUEUE]: getEvalQueue,
   [KNOWLEDGE_JOBS_QUEUE]: getKnowledgeQueue,
@@ -32,9 +31,9 @@ const PRODUCERS: Record<string, (url: string, env: Config['NODE_ENV']) => Queue>
   [SCHEDULE_TRIGGERS_QUEUE]: getScheduleQueue,
 };
 
-export const getQueues = (redisUrl: string, nodeEnv: Config['NODE_ENV'] = 'development'): Queue[] =>
+export const getQueues = (redisUrl: string): Queue[] =>
   QUEUE_REGISTRY.map((e) =>
     e.apiMonitored !== null
       ? getMonitoringQueue(e.name)
-      : (PRODUCERS[e.name]?.(redisUrl, nodeEnv) ?? getMonitoringQueue(e.name as never)),
+      : (PRODUCERS[e.name]?.(redisUrl) ?? getMonitoringQueue(e.name as never)),
   );

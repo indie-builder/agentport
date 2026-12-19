@@ -12,7 +12,6 @@ export const agentTabs = [
   { id: 'instructions', label: '指令' },
   { id: 'files', label: '文件与版本' },
 ] as const;
-export const legacyAgentTabs = ['rules', 'styles'] as const;
 export const agentInstructions = [
   { id: 'rules', label: '项目规则' },
   { id: 'styles', label: '输出风格' },

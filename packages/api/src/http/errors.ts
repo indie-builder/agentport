@@ -1,13 +1,13 @@
 import { errorCodeForStatus } from '@agentport/contract/errors';
 import { AppError, fail, isAppError } from '@agentport/core';
-import { isPgCode } from '@agentport/db';
+import { isFkViolation, isPgCode } from '@agentport/db';
 import { ERROR_META, type ErrorCode, type Problem, problemSchema } from '@agentport/shared';
 import { ORPCError, ValidationError } from '@orpc/contract';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 
 export { AppError, isAppError } from '@agentport/core';
-export { isPgCode };
+export { isFkViolation, isPgCode };
 
 export const PAYLOAD_TOO_LARGE_MESSAGE = '请求体超出大小限制，请减少内容后重试';
 export const FORBIDDEN_MESSAGE = '没有该操作的权限';

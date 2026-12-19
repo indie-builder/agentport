@@ -144,11 +144,6 @@ class FakeRedisBus {
           this.keys.delete(args[0]);
           return 1;
         }
-        if (cmd === 'PUBLISH' && args[0] && args[1] !== undefined) {
-          this.published.push({ channel: args[0], payload: args[1] });
-          this.emit(args[0], args[1]);
-          return 1;
-        }
         return '1-0';
       },
       expire: async () => 1,

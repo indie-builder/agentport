@@ -511,6 +511,9 @@ describe('runner-client PersistedEventBuffer compaction & single-pass persistenc
     const fakeRedis = {
       onclose: null,
       onconnect: null,
+      async publish() {
+        return 0;
+      },
       async send(_cmd: string, args: string[]) {
         const idx = args.indexOf('payload');
         if (idx !== -1 && args[idx + 1]) published.push(args[idx + 1]!);

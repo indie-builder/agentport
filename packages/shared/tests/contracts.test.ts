@@ -15,7 +15,9 @@ import {
   updatePersonalProfileInputSchema,
   validateGrants,
 } from '../src/access.js';
+import { serviceEnvShape } from '../src/base.js';
 import { type EntityIdKind, ID_PREFIXES, isTypeId, typeIdSchema } from '../src/id.js';
+import { notificationListQuerySchema } from '../src/memory.js';
 import {
   approvalWakeKey,
   DEFAULT_JOB_RETENTION,
@@ -328,5 +330,17 @@ describe('access contracts & scope invariants', () => {
     expect(agentMemberInputSchema.safeParse({ canUse: false, canMaintain: false }).success).toBe(false);
     expect(agentMemberInputSchema.safeParse({ canUse: true, canMaintain: false }).success).toBe(true);
     expect(updatePersonalProfileInputSchema.safeParse({ name: '   ' }).success).toBe(false);
+  });
+
+  test('WREN_RUNTIME_URL accepts empty/omitted/URL and notificationListQuerySchema parses stringbool', () => {
+    expect(serviceEnvShape.WREN_RUNTIME_URL.parse(undefined)).toBe('');
+    expect(serviceEnvShape.WREN_RUNTIME_URL.parse('')).toBe('');
+    expect(serviceEnvShape.WREN_RUNTIME_URL.parse('http://localhost:8000')).toBe('http://localhost:8000');
+    expect(serviceEnvShape.WREN_RUNTIME_URL.safeParse('not-a-url').success).toBe(false);
+
+    expect(notificationListQuerySchema.parse({}).unreadOnly).toBe(false);
+    expect(notificationListQuerySchema.parse({ unreadOnly: 'true' }).unreadOnly).toBe(true);
+    expect(notificationListQuerySchema.parse({ unreadOnly: 'false' }).unreadOnly).toBe(false);
+    expect(notificationListQuerySchema.safeParse({ unreadOnly: 'invalid' }).success).toBe(false);
   });
 });

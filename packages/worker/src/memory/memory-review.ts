@@ -259,12 +259,6 @@ export async function executeMemoryReview(
           ANTHROPIC_AUTH_TOKEN: token,
           ANTHROPIC_API_KEY: '',
         };
-      } else if (upstreams.routed) {
-        envOverrides = {
-          ANTHROPIC_BASE_URL: upstreams.providers[0].baseUrl.toString(),
-          ANTHROPIC_AUTH_TOKEN: upstreams.providers[0].credential,
-          ANTHROPIC_API_KEY: '',
-        };
       }
       if (ctrl.signal.aborted) throw new MemoryReviewCancelled();
 
@@ -280,17 +274,11 @@ export async function executeMemoryReview(
         ...(envOverrides ? { envOverrides } : {}),
         ...(deps.queryFn ? { queryFn: deps.queryFn } : {}),
         onResultFrame: (m) => {
-          const r = m as {
-            total_cost_usd?: unknown;
-            num_turns?: unknown;
-            usage?: { input_tokens?: unknown; output_tokens?: unknown };
-          };
-          const num = (v: unknown) => (typeof v === 'number' ? v : null);
           spendRef.current = {
-            costUsd: typeof r.total_cost_usd === 'number' ? String(r.total_cost_usd) : null,
-            turns: num(r.num_turns),
-            inputTokens: num(r.usage?.input_tokens),
-            outputTokens: num(r.usage?.output_tokens),
+            costUsd: String(m.total_cost_usd),
+            turns: m.num_turns,
+            inputTokens: m.usage.input_tokens,
+            outputTokens: m.usage.output_tokens,
           };
         },
       });

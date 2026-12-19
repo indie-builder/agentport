@@ -2,9 +2,10 @@ import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 
 import * as S from '@agentport/shared';
+import type * as SDK from '@anthropic-ai/claude-agent-sdk';
 import * as Bun from 'bun';
 
-import type { RunnerSessionHandle, RunnerSessionOptions } from '../src/runner.js';
+import { type RunnerSessionHandle, type RunnerSessionOptions, startRunnerSession } from '../src/runner.js';
 import { runSupervisor } from '../src/session-supervisor.js';
 
 const baseTask = (overrides: Partial<S.SandboxTaskInput> = {}): S.SandboxTaskInput => ({
@@ -341,5 +342,149 @@ describe('session-supervisor in-process runner & two-tier idle eviction', () => 
     expect(runner.stdout.toString('utf8') + runner.stderr.toString('utf8')).toContain(
       'stdin closed before task JSON arrived',
     );
+  });
+
+  test('startRunnerSession preserves streamed text blockIndex on assistant_text after content_block_stop and message_stop', async () => {
+    const events: S.ChatEvent[] = [];
+    const usage = {
+      input_tokens: 10,
+      output_tokens: 5,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+      cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 },
+      fallback_credit: null,
+      inference_geo: 'not_available',
+      iterations: [],
+      output_tokens_details: { thinking_tokens: 0 },
+      server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 },
+      service_tier: 'standard',
+      speed: 'standard',
+    } as const;
+
+    const fakeQuery = (() => {
+      async function* gen(): AsyncGenerator<SDK.SDKMessage, void> {
+        yield {
+          type: 'stream_event',
+          uuid: '00000000-0000-4000-8000-000000000001',
+          session_id: 'sess_blk_1',
+          parent_tool_use_id: null,
+          event: { type: 'message_start', message: { id: 'msg_1' } },
+        } as unknown as SDK.SDKMessage;
+        yield {
+          type: 'stream_event',
+          uuid: '00000000-0000-4000-8000-000000000002',
+          session_id: 'sess_blk_1',
+          parent_tool_use_id: null,
+          event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+        } as unknown as SDK.SDKMessage;
+        yield {
+          type: 'stream_event',
+          uuid: '00000000-0000-4000-8000-000000000003',
+          session_id: 'sess_blk_1',
+          parent_tool_use_id: null,
+          event: { type: 'content_block_stop', index: 0 },
+        } as unknown as SDK.SDKMessage;
+        yield {
+          type: 'stream_event',
+          uuid: '00000000-0000-4000-8000-000000000004',
+          session_id: 'sess_blk_1',
+          parent_tool_use_id: null,
+          event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+        } as unknown as SDK.SDKMessage;
+        yield {
+          type: 'stream_event',
+          uuid: '00000000-0000-4000-8000-000000000005',
+          session_id: 'sess_blk_1',
+          parent_tool_use_id: null,
+          event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'hello' } },
+        } as unknown as SDK.SDKMessage;
+        yield {
+          type: 'stream_event',
+          uuid: '00000000-0000-4000-8000-000000000006',
+          session_id: 'sess_blk_1',
+          parent_tool_use_id: null,
+          event: { type: 'content_block_stop', index: 1 },
+        } as unknown as SDK.SDKMessage;
+        yield {
+          type: 'stream_event',
+          uuid: '00000000-0000-4000-8000-000000000007',
+          session_id: 'sess_blk_1',
+          parent_tool_use_id: null,
+          event: {
+            type: 'content_block_start',
+            index: 2,
+            content_block: { type: 'tool_use', id: 'tu_1', name: 'Read' },
+          },
+        } as unknown as SDK.SDKMessage;
+        yield {
+          type: 'stream_event',
+          uuid: '00000000-0000-4000-8000-000000000008',
+          session_id: 'sess_blk_1',
+          parent_tool_use_id: null,
+          event: { type: 'content_block_stop', index: 2 },
+        } as unknown as SDK.SDKMessage;
+        yield {
+          type: 'stream_event',
+          uuid: '00000000-0000-4000-8000-000000000009',
+          session_id: 'sess_blk_1',
+          parent_tool_use_id: null,
+          event: { type: 'message_stop' },
+        } as unknown as SDK.SDKMessage;
+        yield {
+          type: 'assistant',
+          uuid: '00000000-0000-4000-8000-000000000010',
+          session_id: 'sess_blk_1',
+          parent_tool_use_id: null,
+          message: {
+            id: 'msg_1',
+            role: 'assistant',
+            content: [
+              { type: 'text', text: 'hello' },
+              { type: 'tool_use', id: 'tu_1', name: 'Read', input: { file_path: '/workspace/a.md' } },
+            ],
+            usage,
+          },
+        } as unknown as SDK.SDKMessage;
+        yield {
+          type: 'result',
+          subtype: 'success',
+          duration_ms: 10,
+          duration_api_ms: 8,
+          is_error: false,
+          num_turns: 1,
+          result: 'hello',
+          stop_reason: 'end_turn',
+          total_cost_usd: 0.001,
+          usage,
+          modelUsage: {},
+          permission_denials: [],
+          uuid: '00000000-0000-4000-8000-000000000011',
+          session_id: 'sess_blk_1',
+        } as unknown as SDK.SDKMessage;
+      }
+      return Object.assign(gen(), { close() {} }) as unknown as ReturnType<typeof SDK.query>;
+    }) as typeof SDK.query;
+
+    const session = startRunnerSession({
+      task: S.sandboxTaskSchema.parse(baseTask()),
+      onEvent: (ev) => events.push(ev),
+      onTurnIdle: () => undefined,
+      onLog: () => undefined,
+      sdk: {
+        query: fakeQuery,
+        forkSession: async () => ({ sessionId: 'unused' }),
+      },
+    });
+    await session.done;
+
+    const textBlockStart = events.find((e) => e.type === 'assistant_block_start' && e.kind === 'text');
+    const textDelta = events.find((e) => e.type === 'text_delta');
+    const textBlockStop = events.find((e) => e.type === 'assistant_block_stop' && e.blockIndex === 1);
+    const assistantText = events.find((e) => e.type === 'assistant_text');
+
+    expect(textBlockStart?.type === 'assistant_block_start' ? textBlockStart.blockIndex : undefined).toBe(1);
+    expect(textDelta?.type === 'text_delta' ? textDelta.blockIndex : undefined).toBe(1);
+    expect(textBlockStop).toBeDefined();
+    expect(assistantText?.type === 'assistant_text' ? assistantText.blockIndex : undefined).toBe(1);
   });
 });

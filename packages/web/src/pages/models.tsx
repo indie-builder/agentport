@@ -485,10 +485,7 @@ const NumField = <T extends FieldValues, N extends FieldPath<T>>(p: {
       <NI.NumberInput
         name={f.name}
         value={f.value !== null && Number.isFinite(f.value) ? f.value : null}
-        onValueChange={(next, d) => {
-          if (d?.reason === 'input-commit') return d.cancel();
-          f.onChange(p.nullable ? next : (next ?? Number.NaN));
-        }}
+        onValueChange={(next) => f.onChange(p.nullable ? next : (next ?? Number.NaN))}
         step={p.step}
         {...defined({ disabled: p.disabled })}
       >

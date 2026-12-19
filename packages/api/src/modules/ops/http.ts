@@ -16,7 +16,7 @@ export function registerOpsQueuesHttp(app: Hono<HttpEnv>, ctx: AppContext): void
         import('@bull-board/hono'),
       ]);
       const serverAdapter = new HonoAdapter(serveStatic).setBasePath(BASE);
-      const qs = getQueues(ctx.config.REDIS_URL, ctx.config.NODE_ENV);
+      const qs = getQueues(ctx.config.REDIS_URL);
       createBullBoard({
         queues: qs.map((q) => new BullMQAdapter(q, { readOnlyMode: true })),
         serverAdapter,

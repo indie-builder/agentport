@@ -162,7 +162,7 @@ export function NumInput({
     <Num.NumberInput
       name={field.name}
       value={Number.isFinite(field.value) ? field.value : null}
-      onValueChange={(next, d) => (d?.reason === 'input-commit' ? d.cancel() : field.onChange(next ?? Number.NaN))}
+      onValueChange={(next) => field.onChange(next ?? Number.NaN)}
       step={p.step ?? 1}
       {...defined({ disabled: p.disabled, className: p.className })}
     >

@@ -168,7 +168,7 @@ export function LoginPage() {
                 <FieldError id="login-error" className="break-words">
                   {error ?? undefined}
                 </FieldError>
-                <Button type="submit" variant="solid" className="h-11 w-full" disabled={pending} aria-busy={pending}>
+                <Button type="submit" variant="default" className="h-11 w-full" disabled={pending} aria-busy={pending}>
                   {pending ? '正在登录…' : error ? '重试' : '登录'}
                 </Button>
               </FieldGroup>

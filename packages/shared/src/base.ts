@@ -145,7 +145,7 @@ export const serviceEnvShape = {
   DATABASE_URL: ne,
   APP_SECRET_KEY: s.min(32),
   ANTHROPIC_BASE_URL: s.optional(),
-  WREN_RUNTIME_URL: z.preprocess((v) => (v === '' ? undefined : v), z.url().default('')),
+  WREN_RUNTIME_URL: z.union([z.literal(''), z.url()]).default(''),
   SANDBOX_IMAGE: ne.default('agentport/sandbox:dev'),
   WORKSPACES_DIR: ne.default('./data/workspaces'),
   KNOWLEDGE_DIR: ne.default('./data/knowledge'),

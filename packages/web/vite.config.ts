@@ -161,9 +161,6 @@ function precompressPlugin(): Plugin {
 }
 
 export default defineConfig(({ mode }) => ({
-  define: {
-    'process.env.NODE_ENV': JSON.stringify(mode === 'production' ? 'production' : 'development'),
-  },
   plugins: [
     orpcManifestPlugin(),
     tanstackRouter({ target: 'react', autoCodeSplitting: true }),

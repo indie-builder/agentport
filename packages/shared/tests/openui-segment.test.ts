@@ -1,6 +1,7 @@
 /// <reference types="bun" />
 import { describe, expect, test } from 'bun:test';
 
+import { OPENUI_PROMPT_OPTIONS, OPENUI_TAGGED_RULES, selectOpenUiRules } from '../src/openui/index.js';
 import {
   hasOpenUiSegment,
   isSafeOpenUrl,
@@ -176,5 +177,19 @@ describe('openui URL and envelope schemas', () => {
     expect(openUiToolResultSchema.safeParse({ status: 'error', error: 'timeout' }).success).toBe(true);
     expect(openUiToolResultSchema.safeParse({ status: 'approval_required', approvalId: 'apr_1' }).success).toBe(true);
     expect(openUiToolResultSchema.safeParse({ status: 'error' }).success).toBe(false);
+  });
+
+  test('tags upstream prompt rules cleanly and filters by inlineMode/hasTools without substring matching', () => {
+    const standalone = OPENUI_TAGGED_RULES.filter((r) => r.scope === 'standalone_only');
+    const noTools = OPENUI_TAGGED_RULES.filter((r) => r.scope === 'no_tools_only');
+    expect(standalone).toHaveLength(1);
+    expect(noTools).toHaveLength(1);
+
+    const total = OPENUI_PROMPT_OPTIONS.additionalRules.length;
+    expect(selectOpenUiRules({ inlineMode: false, hasTools: false })).toHaveLength(total);
+    expect(selectOpenUiRules({ inlineMode: true, hasTools: false })).toHaveLength(total - 1);
+    expect(selectOpenUiRules({ inlineMode: true, hasTools: true })).toHaveLength(total - 2);
+    expect(selectOpenUiRules({ inlineMode: true, hasTools: true })).not.toContain(standalone[0]!.text);
+    expect(selectOpenUiRules({ inlineMode: true, hasTools: true })).not.toContain(noTools[0]!.text);
   });
 });

@@ -12,10 +12,7 @@ export const clearSessionQueries = (client = queryClient): void => client.clear(
 export const meQuery = queryOptions({
   queryKey: ME_QUERY_KEY,
   queryFn: async ({ signal }) => {
-    const { me: identity, unreadCount } = await fetchAuthBootstrap(
-      (sig) => rpc.auth.me(undefined, sig ? { signal: sig } : {}),
-      signal,
-    );
+    const { me: identity, unreadCount } = await fetchAuthBootstrap(signal);
     if (unreadCount !== undefined) queryClient.setQueryData(UNREAD_NOTIFICATION_COUNT_KEY, { unreadCount });
     if (identity.authenticated) (await import('../chat-store.js')).bindChatIdentity(identity.user.businessId);
     return identity;

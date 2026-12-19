@@ -77,17 +77,14 @@ const TOKEN_SCOPES: [string[], string][] = [
   [['markup.underline.link', 'punctuation.definition.metadata.markdown', 'meta.link.inline.markdown'], 'token-link'],
 ];
 
-const grayscaleTheme = (name: string): ThemeRegistration => ({
-  name,
+const SHIKI_THEME: ThemeRegistration = {
+  name: 'agentport-grayscale-light',
   type: 'light',
   colors: { 'editor.background': 'var(--shiki-background)', 'editor.foreground': 'var(--shiki-foreground)' },
   tokenColors: TOKEN_SCOPES.map(([scope, key]) => ({ scope, settings: { foreground: `var(--shiki-${key})` } })),
-});
+};
 
-const SHIKI_THEMES: [ThemeRegistration, ThemeRegistration] = [
-  grayscaleTheme('agentport-grayscale-light'),
-  grayscaleTheme('agentport-grayscale-dark'),
-];
+const SHIKI_THEMES: [ThemeRegistration, ThemeRegistration] = [SHIKI_THEME, SHIKI_THEME];
 const PLUGINS = { code: createCodeHighlighter({ themes: SHIKI_THEMES }) };
 const LINK_CLS = 'break-words font-medium text-link underline decoration-line-strong underline-offset-2';
 const CODE_CLS =

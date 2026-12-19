@@ -178,7 +178,7 @@ function unzipEntriesAsync(
 export async function encodePackageEntries(
   files: ReadonlyArray<{ path: string; content: string; executable: boolean }>,
 ): Promise<Buffer> {
-  const entries: Zippable = {};
+  const entries = Object.create(null) as Zippable;
   const enc = new TextEncoder();
   for (const f of files) {
     assertPackagePath(f.path);
@@ -232,7 +232,7 @@ export async function packTextZipVerified(
   opts: { maxBytes: number; overMsg: string; verifyPrefix: string; limits?: ZipReadLimits },
 ): Promise<Buffer> {
   const lim = opts.limits ?? AGENT_LIMITS;
-  const entries: Zippable = {};
+  const entries = Object.create(null) as Zippable;
   const enc = new TextEncoder();
   const seen = new Set<string>();
   let total = 0;

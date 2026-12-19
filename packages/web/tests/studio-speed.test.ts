@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { AGENT_ROLES, type AuthMe } from '@agentport/shared';
 
 import { computeLineDiff, diffStats } from '../src/components/line-diff.js';
+import { isImeComposing } from '../src/lib/ime.js';
 import { fetchAuthBootstrap, parseBootstrapPayload } from '../src/lib/queries/bootstrap.js';
 import {
   AGENT_TEMPLATES,
@@ -22,9 +23,8 @@ const MOCK_AUTH_ME: Extract<AuthMe, { authenticated: true }> = {
   grants: [{ permissionId: 'agents.read', scope: 'platform' }],
 };
 
-describe('auth bootstrap fallback', () => {
-  test('consumes 200 /api/bootstrap payload matching backend contract without fallback', async () => {
-    let fallbackCalled = false;
+describe('auth bootstrap', () => {
+  test('consumes 200 /api/bootstrap payload matching backend contract', async () => {
     const fetcher = (async () =>
       new Response(
         JSON.stringify({
@@ -37,77 +37,44 @@ describe('auth bootstrap fallback', () => {
         { status: 200, headers: { 'content-type': 'application/json' } },
       )) as unknown as typeof fetch;
 
-    const result = await fetchAuthBootstrap(
-      async () => {
-        fallbackCalled = true;
-        return MOCK_AUTH_ME;
-      },
-      undefined,
-      fetcher,
-    );
-
-    expect(fallbackCalled).toBe(false);
+    const result = await fetchAuthBootstrap(undefined, fetcher);
     expect(result).toEqual({ me: MOCK_AUTH_ME, unreadCount: 5 });
   });
 
-  test('returns unauthenticated on 401 without hitting fallback', async () => {
-    let fallbackCalled = false;
+  test('returns unauthenticated on 401', async () => {
     const fetcher = (async () => new Response(null, { status: 401 })) as unknown as typeof fetch;
-
-    const result = await fetchAuthBootstrap(
-      async () => {
-        fallbackCalled = true;
-        return MOCK_AUTH_ME;
-      },
-      undefined,
-      fetcher,
-    );
-
-    expect(fallbackCalled).toBe(false);
+    const result = await fetchAuthBootstrap(undefined, fetcher);
     expect(result).toEqual({ me: { authenticated: false } });
   });
 
-  test('falls back to /api/auth/me when /api/bootstrap returns 404 or throws network error', async () => {
-    const notFoundFetch = (async () => new Response('not found', { status: 404 })) as unknown as typeof fetch;
-    const r1 = await fetchAuthBootstrap(async () => MOCK_AUTH_ME, undefined, notFoundFetch);
-    expect(r1).toEqual({ me: MOCK_AUTH_ME });
+  test('propagates non-401 HTTP errors, network failures, and AbortError', async () => {
+    const serverErrFetch = (async () => new Response('boom', { status: 500 })) as unknown as typeof fetch;
+    await expect(fetchAuthBootstrap(undefined, serverErrFetch)).rejects.toThrow('HTTP 500');
 
     const brokenFetch = (async () => {
       throw new TypeError('network down');
     }) as unknown as typeof fetch;
-    const r2 = await fetchAuthBootstrap(async () => MOCK_AUTH_ME, undefined, brokenFetch);
-    expect(r2).toEqual({ me: MOCK_AUTH_ME });
-  });
+    await expect(fetchAuthBootstrap(undefined, brokenFetch)).rejects.toThrow('network down');
 
-  test('preserves unread count when partial bootstrap payload falls back to /api/auth/me', async () => {
-    const partialFetch = (async () =>
-      new Response(JSON.stringify({ user: MOCK_AUTH_ME.user, unreadNotificationCount: 3 }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })) as unknown as typeof fetch;
-
-    const res = await fetchAuthBootstrap(async () => MOCK_AUTH_ME, undefined, partialFetch);
-    expect(res).toEqual({ me: MOCK_AUTH_ME, unreadCount: 3 });
-  });
-
-  test('rethrows AbortError instead of swallowing cancellation', async () => {
     const abortErr = new DOMException('aborted', 'AbortError');
     const abortFetch = (async () => {
       throw abortErr;
     }) as unknown as typeof fetch;
-
-    let caught: unknown;
-    try {
-      await fetchAuthBootstrap(async () => MOCK_AUTH_ME, undefined, abortFetch);
-    } catch (err) {
-      caught = err;
-    }
-    expect(caught).toBe(abortErr);
+    await expect(fetchAuthBootstrap(undefined, abortFetch)).rejects.toBe(abortErr);
   });
 
-  test('parseBootstrapPayload handles invalid and unauthenticated payloads', () => {
+  test('parseBootstrapPayload rejects invalid payloads and legacy unreadCount-only fields', () => {
     expect(parseBootstrapPayload(null)).toBeNull();
-    expect(parseBootstrapPayload({ authenticated: false })).toEqual({ me: { authenticated: false } });
+    expect(parseBootstrapPayload({ authenticated: false })).toBeNull();
+    expect(parseBootstrapPayload({ user: MOCK_AUTH_ME.user, unreadNotificationCount: 3 })).toBeNull();
+    expect(
+      parseBootstrapPayload({
+        user: MOCK_AUTH_ME.user,
+        roles: MOCK_AUTH_ME.roles,
+        grants: MOCK_AUTH_ME.grants,
+        unreadCount: 9,
+      }),
+    ).toEqual({ me: MOCK_AUTH_ME });
   });
 });
 
@@ -156,14 +123,12 @@ describe('agent templates and publish diff snapshot', () => {
 });
 
 describe('Wren data-domain tabs and SourceEditor language mapping', () => {
-  test('exposes 4 tabs and resolves explicit tab, approval deep-links, and default', () => {
+  test('exposes 4 tabs and resolves explicit tab or default modeling', () => {
     expect(DATA_DOMAIN_TABS.map((t) => t.id)).toEqual(['modeling', 'sql', 'approvals', 'versions']);
     expect(resolveDataDomainTab({})).toBe('modeling');
     expect(resolveDataDomainTab({ tab: 'sql' })).toBe('sql');
-    expect(resolveDataDomainTab({ tab: 'versions', approvalStatus: 'pending' })).toBe('versions');
-    expect(resolveDataDomainTab({ approvalStatus: 'pending' })).toBe('approvals');
-    expect(resolveDataDomainTab({ queryStatus: 'error' })).toBe('approvals');
-    expect(resolveDataDomainTab({ run: 'run_123' })).toBe('approvals');
+    expect(resolveDataDomainTab({ tab: 'approvals' })).toBe('approvals');
+    expect(resolveDataDomainTab({ tab: 'versions' })).toBe('versions');
   });
 
   test('maps Wren file extensions to CodeMirror languages', () => {
@@ -171,5 +136,16 @@ describe('Wren data-domain tabs and SourceEditor language mapping', () => {
     expect(sourceLanguageForPath('knowledge/rules/business.md')).toBe('markdown');
     expect(sourceLanguageForPath('wren_project.yml')).toBe('text');
     expect(sourceLanguageForPath('models/orders.sql')).toBe('text');
+  });
+});
+
+describe('isImeComposing', () => {
+  test('detects native and React IME composition including Safari keyCode 229', () => {
+    expect(isImeComposing({ isComposing: true, keyCode: 13 })).toBe(true);
+    expect(isImeComposing({ isComposing: false, keyCode: 229 })).toBe(true);
+    expect(isImeComposing({ isComposing: false, keyCode: 13 })).toBe(false);
+    expect(isImeComposing({ nativeEvent: { isComposing: true, keyCode: 13 } })).toBe(true);
+    expect(isImeComposing({ nativeEvent: { isComposing: false, keyCode: 229 } })).toBe(true);
+    expect(isImeComposing({ nativeEvent: { isComposing: false, keyCode: 27 } })).toBe(false);
   });
 });

@@ -168,9 +168,7 @@ export async function publishSharedChannel(
   if (isUnifiedMode() && isLocalBusChannel(channel)) {
     return localBus.publish(channel, payload);
   }
-  const pub = getSharedPublisher(logger, urlOverride);
-  if (typeof pub.publish === 'function') return pub.publish(channel, payload);
-  return Number(await pub.send('PUBLISH', [channel, payload]));
+  return getSharedPublisher(logger, urlOverride).publish(channel, payload);
 }
 
 export function publishUserEvent(userId: string | null | undefined, event: UserRealtimeEvent, logger: Logger): void {

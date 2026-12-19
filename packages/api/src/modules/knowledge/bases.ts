@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm';
 
 import { requirePermission, requireUser, resourceAccessFilter } from '../../http/access.js';
 import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
-import { isPgCode, rethrowConflict } from '../../http/errors.js';
+import { isFkViolation, rethrowConflict } from '../../http/errors.js';
 import { mapPage, pageOptions, requireCursorPage } from '../../http/pagination.js';
 import { publishKnowledgeCancel } from '../../queue/producer.js';
 import * as M from './common.js';
@@ -386,7 +386,7 @@ export const modelProfileHandlers = {
     try {
       if (!(await K.deleteModelProfile(c.db, params.profileId, audit))) M.notFound('模型 profile');
     } catch (err) {
-      if (isPgCode(err, '23001') || isPgCode(err, '23503')) M.conf('该 profile 仍被知识库使用，请先切换或删除知识库');
+      if (isFkViolation(err)) M.conf('该 profile 仍被知识库使用，请先切换或删除知识库');
       throw err;
     }
   }),

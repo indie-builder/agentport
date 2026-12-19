@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 
 import { errorText, type OpenUiToolDescriptor, segmentOpenUi } from '@agentport/shared';
-import { openUiPromptOptions } from '@agentport/shared/openui';
+import { openUiPromptOptions, selectOpenUiRules } from '@agentport/shared/openui';
 import type * as Lang from '@openuidev/lang-core';
 import { LRUCache } from 'lru-cache';
 
@@ -52,7 +52,7 @@ refreshBtn = Button("Refresh", Action([@Run(tickets)]), "secondary")
 tbl = Table([Col("Title", tickets.rows.title, "string"), Col("Status", tickets.rows.status, "string")])`,
 ];
 
-/** lang-core@1.3.0 .d.mts marks outputSchema required while runtime checks `if (t.outputSchema)`. */
+/** lang-core@1.3.1 .d.mts marks outputSchema required while runtime checks `if (t.outputSchema)`. */
 const toToolSpec = ({ name, description, inputSchema, outputSchema }: OpenUiToolDescriptor): Lang.ToolSpec =>
   ({ name, description, inputSchema, ...(outputSchema !== undefined && { outputSchema }) }) as Lang.ToolSpec;
 
@@ -65,7 +65,7 @@ export function openuiSystemPrompt(tools: OpenUiToolDescriptor[] = []): string {
     .join('|');
   const cached = promptCache.peek(key);
   if (cached !== undefined) return cached;
-  const { tools: _ignored, examples, additionalRules, ...options } = openUiPromptOptions();
+  const { tools: _ignored, examples, additionalRules: _rawRules, ...options } = openUiPromptOptions();
   const hasTools = tools.length > 0;
   const spec = loadSpec();
   const prompt = loadLang().generateSystemPrompt({
@@ -76,11 +76,7 @@ export function openuiSystemPrompt(tools: OpenUiToolDescriptor[] = []): string {
       builtinFunctions: true,
       preamble: INLINE_PREAMBLE,
       examples,
-      additionalRules: additionalRules.filter(
-        (r) =>
-          !r.includes('Every response is a single Card') &&
-          !(hasTools && r.includes('When asked about data, generate realistic/plausible data')),
-      ),
+      additionalRules: selectOpenUiRules({ inlineMode: options.inlineMode, hasTools }),
       ...(hasTools ? { tools: tools.map(toToolSpec), toolExamples: TOOL_EXAMPLES } : {}),
     },
   });

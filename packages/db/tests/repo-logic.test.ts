@@ -7,9 +7,11 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Database, Transaction } from '../src/client.js';
 import { BUSINESS_ID_COLUMNS, findMissingBusinessIds } from '../src/repo/access.js';
 import { retryOnVersionConflict } from '../src/repo/agents-versions.js';
+import { isFkViolation, lockAgentTree } from '../src/repo/crud.js';
 import { touchApiToken } from '../src/repo/integrations.js';
 import { chainHash, detailValue, verifyAuditChain, writeAuditInTx } from '../src/repo/ops-audit.js';
 import { claimScheduleTrigger, pruneOrphanMessages, pruneRuns } from '../src/repo/ops.js';
+import { deleteRuntimeEnvironment } from '../src/repo/platform.js';
 import * as S from '../src/schema.js';
 
 const dialect = new PgDialect();
@@ -396,7 +398,6 @@ describe('integrations touchApiToken & ops guards', () => {
   test('pruneRuns SQL protects pending conversation/evidence and applied anchors/evidence without protecting rejected reviews', async () => {
     const queries: string[] = [];
     const db = {
-      $client: { array: (vals: string[]) => vals },
       execute: async (query: SQL) => {
         queries.push(dialect.sqlToQuery(query).sql);
         return [{ runs: 0, messages: 0 }];
@@ -413,7 +414,6 @@ describe('integrations touchApiToken & ops guards', () => {
   test('pruneOrphanMessages SQL protects pending conversation/evidence and applied anchors/evidence without protecting rejected reviews', async () => {
     const queries: string[] = [];
     const db = {
-      $client: { array: (vals: string[]) => vals },
       execute: async (query: SQL) => {
         queries.push(dialect.sqlToQuery(query).sql);
         return Object.assign([], { count: 0 });
@@ -424,5 +424,48 @@ describe('integrations touchApiToken & ops guards', () => {
     expect(deleted).toBe(0);
     expect(queries).toHaveLength(1);
     expectReviewProtectionSql(queries[0]!, 'm.conversation_id', 'm.id');
+  });
+
+  test('deleteRuntimeEnvironment maps both PG 23001 (RESTRICT) and 23503 (FK) to CONFLICT', async () => {
+    for (const errno of ['23001', '23503']) {
+      const err = Object.assign(new Error('fk violation'), { errno });
+      expect(isFkViolation(err)).toBe(true);
+      const db = {
+        transaction: async () => {
+          throw err;
+        },
+      } as unknown as Database;
+      let caught: unknown;
+      try {
+        await deleteRuntimeEnvironment(db, 'rte_1');
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(AppError);
+      expect((caught as AppError).code).toBe('CONFLICT');
+    }
+    expect(isFkViolation(Object.assign(new Error('unique'), { errno: '23505' }))).toBe(false);
+  });
+
+  test('lockAgentTree uses unified text[] unnest advisory lock query', async () => {
+    const queries: string[] = [];
+    const tx = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: async () => [{ v: 'agt_child' }],
+          }),
+        }),
+      }),
+      execute: async (query: SQL) => {
+        queries.push(dialect.sqlToQuery(query).sql);
+        return [];
+      },
+    } as unknown as Transaction;
+
+    await lockAgentTree(tx, 'agt_parent');
+    expect(queries).toEqual([
+      'select pg_advisory_xact_lock_shared(hashtextextended(k, 0)) from unnest($1::text[]) as k',
+    ]);
   });
 });

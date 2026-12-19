@@ -279,81 +279,33 @@ export async function ensureSessionWorkspace(
   return { ...paths, subAgentMemoryDirs };
 }
 
-async function copyTreeCow(
-  src: string,
-  dst: string,
-  lim: ReturnType<typeof core.createConcurrencyLimit>,
-): Promise<void> {
-  const info = await lim(() => lstat(src));
-  if (info.isDirectory()) {
-    await lim(() => mkdir(dst, { recursive: true }));
-    const names = await lim(() => readdir(src));
-    await Promise.all(names.map((n) => copyTreeCow(join(src, n), join(dst, n), lim)));
-    return;
-  }
-  await lim(() => core.copyFileCow(src, dst));
-}
-
-export async function refreshSessionDirectory(source: string, target: string, preserveMemoryMount = false) {
+export async function refreshSessionDirectory(source: string, target: string) {
   const lim = core.createConcurrencyLimit(IO_LIMIT);
-  if (!preserveMemoryMount) {
-    const [srcInfo, dstInfo] = await Promise.all([lstat(source), lstat(target)]);
-    if (!isRealDir(srcInfo)) throw new Error(`Session copy requires regular files without links: ${source}`);
-    if (!isRealDir(dstInfo)) throw new Error(`Session target must be a real directory: ${target}`);
-    const [srcNames, dstNames] = await Promise.all([readdir(source), readdir(target)]);
-    if (!srcNames.length && !dstNames.length) return;
-    const dirs: string[] = [];
-    const files: Array<{ src: string; dst: string }> = [];
-    const scan = async (sDir: string, dDir: string, names: string[]): Promise<void> => {
-      await Promise.all(
-        names.map(async (n) => {
-          const [sPath, dPath] = [join(sDir, n), join(dDir, n)];
-          const info = await lim(() => lstat(sPath));
-          if (!isRealDir(info) && !isRegFile(info))
-            throw new Error(`Session copy requires regular files without links: ${sPath}`);
-          if (info.isDirectory()) {
-            dirs.push(dPath);
-            await scan(sPath, dPath, await lim(() => readdir(sPath)));
-          } else files.push({ src: sPath, dst: dPath });
-        }),
-      );
-    };
-    await scan(source, target, srcNames);
-    if (dstNames.length) await mapPool(dstNames, (n) => rmRf(join(target, n)), lim);
-    if (dirs.length) await forEachDepthLayer(dirs, sep, (d) => lim(() => mkdir(d, { recursive: true })).then(() => {}));
-    await mapPool(files, (f) => core.copyFileCow(f.src, f.dst), lim);
-    return;
-  }
-  const check = async (p: string): Promise<void> => {
-    const info = await lim(() => lstat(p));
-    if (!isRealDir(info) && !isRegFile(info))
-      throw new Error(`Session copy requires regular files without links: ${p}`);
-    if (info.isDirectory()) {
-      const names = await lim(() => readdir(p));
-      await Promise.all(names.map((n) => check(join(p, n))));
-    }
+  const [srcInfo, dstInfo] = await Promise.all([lstat(source), lstat(target)]);
+  if (!isRealDir(srcInfo)) throw new Error(`Session copy requires regular files without links: ${source}`);
+  if (!isRealDir(dstInfo)) throw new Error(`Session target must be a real directory: ${target}`);
+  const [srcNames, dstNames] = await Promise.all([readdir(source), readdir(target)]);
+  if (!srcNames.length && !dstNames.length) return;
+  const dirs: string[] = [];
+  const files: Array<{ src: string; dst: string }> = [];
+  const scan = async (sDir: string, dDir: string, names: string[]): Promise<void> => {
+    await Promise.all(
+      names.map(async (n) => {
+        const [sPath, dPath] = [join(sDir, n), join(dDir, n)];
+        const info = await lim(() => lstat(sPath));
+        if (!isRealDir(info) && !isRegFile(info))
+          throw new Error(`Session copy requires regular files without links: ${sPath}`);
+        if (info.isDirectory()) {
+          dirs.push(dPath);
+          await scan(sPath, dPath, await lim(() => readdir(sPath)));
+        } else files.push({ src: sPath, dst: dPath });
+      }),
+    );
   };
-  await check(source);
-  await assertRealDir(target, 'Session target must be a real directory');
-  const listExcept = async (dir: string, skip?: string) => (await lim(() => readdir(dir))).filter((n) => n !== skip);
-  const rmExcept = async (dir: string, skip?: string) =>
-    mapPool(await listExcept(dir, skip), (n) => rmRf(join(dir, n)), lim);
-  const replace = async (from: string, to: string, skip?: string) => {
-    await rmExcept(to, skip);
-    await Promise.all((await listExcept(from, skip)).map((n) => copyTreeCow(join(from, n), join(to, n), lim)));
-  };
-
-  const [srcC, dstC] = [join(source, '.claude'), join(target, '.claude')];
-  const [srcInfo, dstInfo] = await Promise.all([
-    lstatSafe(srcC),
-    assertOptDir(dstC, 'Session target .claude must be a real directory'),
-  ]);
-  if (srcInfo && !srcInfo.isDirectory()) throw new Error(`Session source .claude must be a directory: ${srcC}`);
-  await replace(source, target, '.claude');
-  if (!srcInfo && !dstInfo) return;
-  await assertOptDir(join(dstC, 'agent-memory'), 'Session memory mount must be a real directory');
-  await mkdir(dstC, { recursive: true, mode: DIR_MODE });
-  await (srcInfo ? replace(srcC, dstC, 'agent-memory') : rmExcept(dstC, 'agent-memory'));
+  await scan(source, target, srcNames);
+  if (dstNames.length) await mapPool(dstNames, (n) => rmRf(join(target, n)), lim);
+  if (dirs.length) await forEachDepthLayer(dirs, sep, (d) => lim(() => mkdir(d, { recursive: true })).then(() => {}));
+  await mapPool(files, (f) => core.copyFileCow(f.src, f.dst), lim);
 }
 
 export async function sweepStaleWorkspaces(db: Database, workspacesDir: string, logger: Logger) {

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { loadConfig } from '../src/config.js';
-import { configureDoclingConcurrency, markdownDisplaySource, parseWithDocling } from '../src/knowledge/docling.js';
+import { configureDoclingConcurrency, parseWithDocling } from '../src/knowledge/docling.js';
 import { buildPdfFastDocument, extractOoxmlLocal, extractPdfLocal } from '../src/knowledge/local-extract.js';
 import { KnowledgeParseError, parseKnowledgeFile } from '../src/knowledge/parsing.js';
 
@@ -359,55 +359,6 @@ describe('PDF fast/slow path routing', () => {
   });
 });
 
-describe('markdownDisplaySource compact Int32Array offsets', () => {
-  test('maps escapes, entities, formatting, inline code, and srcStart using Int32Array', () => {
-    const md = 'Hello **world** \\* &amp; `code`   end';
-    const srcStart = 100;
-    const disp = markdownDisplaySource(md, srcStart);
-
-    expect(disp.text).toBe('Hello world * & code end');
-    expect(disp.starts).toBeInstanceOf(Int32Array);
-    expect(disp.ends).toBeInstanceOf(Int32Array);
-    expect(disp.starts.length).toBe(disp.text.length);
-    expect(disp.ends.length).toBe(disp.text.length);
-
-    // "Hello" maps to [100, 105)
-    expect(disp.starts[0]).toBe(100);
-    expect(disp.ends[4]).toBe(105);
-
-    // "**world**" outer boundary expands to include "**" markers: [106, 115)
-    const worldIdx = disp.text.indexOf('world');
-    expect(disp.starts[worldIdx]).toBe(srcStart + md.indexOf('**world**'));
-    expect(disp.ends[worldIdx + 4]).toBe(srcStart + md.indexOf('**world**') + '**world**'.length);
-
-    // "\*" maps to 2 source bytes
-    const starIdx = disp.text.indexOf('*');
-    expect(disp.starts[starIdx]).toBe(srcStart + md.indexOf('\\*'));
-    expect(disp.ends[starIdx]).toBe(srcStart + md.indexOf('\\*') + 2);
-
-    // "&amp;" maps to 5 source bytes
-    const ampIdx = disp.text.indexOf('&');
-    expect(disp.starts[ampIdx]).toBe(srcStart + md.indexOf('&amp;'));
-    expect(disp.ends[ampIdx]).toBe(srcStart + md.indexOf('&amp;') + 5);
-
-    // Inline code outer endpoints get node position while interior chars keep -1 sentinel
-    const codeIdx = disp.text.indexOf('code');
-    expect(disp.starts[codeIdx]).toBe(srcStart + md.indexOf('`code`'));
-    expect(disp.starts[codeIdx + 1]).toBe(-1);
-    expect(disp.ends[codeIdx + 3]).toBe(srcStart + md.indexOf('`code`') + '`code`'.length);
-  });
-
-  test('stays compact on 100k+ char markdown without per-char object allocation', () => {
-    const large = `${'Alpha beta gamma delta epsilon '.repeat(4_000)}end`;
-    const disp = markdownDisplaySource(large);
-    expect(disp.text.length).toBeGreaterThan(100_000);
-    expect(disp.starts.byteLength).toBe(disp.text.length * 4);
-    expect(disp.ends.byteLength).toBe(disp.text.length * 4);
-    expect(disp.starts[0]).toBe(0);
-    expect(disp.ends[disp.text.length - 1]).toBe(large.length);
-  });
-});
-
 describe('Docling request optimization, JSON rendering, and concurrency semaphore', () => {
   test('requests json-only without duplicate md base64 and synthesizes markdown, images, blocks, and pageMap', async () => {
     const seenFormats: string[] = [];
@@ -492,42 +443,6 @@ describe('Docling request optimization, JSON rendering, and concurrency semaphor
     expect(parsed.blocks[0]?.heading).toBe('Quarterly Report');
     expect(parsed.blocks[0]?.locator.bbox).toEqual({ l: 10, t: 20, r: 100, b: 40 });
     expect(parsed.blocks[1]?.kind).toBe('table');
-  });
-
-  test('still anchors legacy md_content responses with placeholder and embedded data-URI images', async () => {
-    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]).toString('base64');
-    const docling = startDoclingServer(() =>
-      Response.json({
-        status: 'success',
-        document: {
-          md_content: `# Title\n\nIntro **bold** text.\n\n![img](data:image/png;base64,${pngBase64})\n\n<!-- image -->`,
-          json_content: {
-            body: { children: [{ $ref: '#/texts/0' }, { $ref: '#/pictures/0' }] },
-            texts: [{ self_ref: '#/texts/0', label: 'text', text: 'Intro bold text.', prov: [{ page_no: 3 }] }],
-            tables: [],
-            pictures: [
-              {
-                self_ref: '#/pictures/0',
-                image: { uri: `data:image/png;base64,${pngBase64}`, mimetype: 'image/png' },
-                prov: [{ page_no: 3 }],
-              },
-            ],
-          },
-        },
-      }),
-    );
-
-    const parsed = await parseWithDocling({
-      bytes: new Uint8Array([1]),
-      filename: 'legacy.pdf',
-      mimeType: 'application/pdf',
-      parserUrl: docling.url,
-    });
-
-    expect(parsed.markdown).toContain('![image-1.png](images/image-1.png)');
-    expect(parsed.markdown).not.toContain('data:image/png');
-    expect(parsed.pageMap).toHaveLength(1);
-    expect(parsed.pageMap[0]?.page).toBe(3);
   });
 
   test('serializes concurrent parseWithDocling calls by default, supports limit=2, and handles abort while waiting', async () => {

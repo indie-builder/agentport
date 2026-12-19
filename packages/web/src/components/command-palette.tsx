@@ -18,6 +18,7 @@ import {
 } from '../lib/access.js';
 import { safeInternalPath } from '../lib/auth-redirect.js';
 import { formatRelative } from '../lib/format.js';
+import { isImeComposing } from '../lib/ime.js';
 import { searchQuery, useApproveRun, useAttention } from '../lib/queries.js';
 import { agentsQuery, attentionQuery, notificationsInfiniteQuery } from '../lib/queries/preload.js';
 import { SEARCH_KIND_META, SEARCH_KIND_ORDER, searchItemHref } from '../lib/search-meta.js';
@@ -297,8 +298,7 @@ export function CommandPalette({
               onKeyDown={(e) => {
                 if (e.key !== 'Escape') return;
                 e.preventDefault();
-                if (!composing.current && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229)
-                  changeOpen(false);
+                if (!composing.current && !isImeComposing(e)) changeOpen(false);
               }}
               render={<Input variant="bare" className="h-11 flex-1" />}
             />

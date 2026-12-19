@@ -141,10 +141,10 @@ const INST_PERMS: Record<AgentInstruction, PermissionId> = {
 
 export const canOpenTab = (id: TabId, perms: readonly PermissionId[]) =>
   TAB_PERMS[id] === null || TAB_PERMS[id].some((p) => hasAnyGrant(perms, p));
-export const asInstruction = (v: unknown): AgentInstruction | undefined =>
+const asInstruction = (v: unknown): AgentInstruction | undefined =>
   instructionItems.some((i) => i.id === v) ? (v as AgentInstruction) : undefined;
 export const normalizeTab = (v: unknown): TabId | undefined =>
-  asInstruction(v) ? 'instructions' : tabItems.some((i) => i.id === v) ? (v as TabId) : undefined;
+  tabItems.some((i) => i.id === v) ? (v as TabId) : undefined;
 export function activeAgentTab(v: unknown, perms: readonly PermissionId[]): TabId {
   const avail = tabItems.filter((i) => canOpenTab(i.id, perms));
   const req = normalizeTab(v) ?? avail[0]?.id ?? 'overview';

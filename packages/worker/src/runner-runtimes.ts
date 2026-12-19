@@ -26,10 +26,11 @@ export function createStreamBlockIds(): (e: S.ChatEvent) => S.ChatEvent {
       return id ? { ...e, streamBlockId: id } : e;
     }
     if (e.type !== 'text_delta' && e.type !== 'assistant_text') return e;
-    const [k, map] = e.blockIndex === undefined ? [`legacy:${p}`, open] : [`${p}:${e.blockIndex}`, last];
+    if (e.blockIndex === undefined) return { ...e, streamBlockId: `b${n++}` };
+    const k = `${p}:${e.blockIndex}`;
     const id = open.get(k) ?? last.get(k) ?? `b${n++}`;
-    if (e.type === 'assistant_text') map.delete(k);
-    else map.set(k, id);
+    if (e.type === 'assistant_text') last.delete(k);
+    else last.set(k, id);
     return { ...e, streamBlockId: id };
   };
 }

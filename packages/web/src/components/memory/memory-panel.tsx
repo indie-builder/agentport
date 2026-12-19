@@ -406,7 +406,7 @@ function MemoryFilesPanel(p: PanelProps) {
           const before =
             baselines.current.get(f.key) ??
             client.getQueryData(Q.agentMemoryFileQuery(p.agentId, f.key).queryKey)?.content;
-          await remove.mutateAsync(before === undefined ? f.key : { name: f.key, before });
+          await remove.mutateAsync({ name: f.key, ...(before !== undefined && { before }) });
           baselines.current.delete(f.key);
         }}
         deleteConfirm={(f) => ({ title: '删除记忆文件', description: `将删除「${f.key}」，并记入版本账本。` })}

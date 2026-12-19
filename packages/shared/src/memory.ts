@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import { runStatusSchema, slugSchema } from './base.js';
 import { arr, cursorQuerySchema, du, E, type Inf, lit, obj, s, T, TS, utf8Bytes } from './z.js';
 
@@ -222,9 +224,7 @@ const notificationSchema = T(
   'id,title,body,link,readAt:ison,createdAt:iso,kind:e:approval|question|run_failed|schedule_failed|budget_alert|ops_alert|policy_approval|policy_violation',
 );
 export const notificationListQuerySchema = cursorQuerySchema({ default: 30 }).extend({
-  unreadOnly: E('true,false')
-    .default('false')
-    .transform((v) => v === 'true'),
+  unreadOnly: z.stringbool().default(false),
 });
 export const notificationListSchema = T('nextCursor:sn,unreadCount:ni', { items: arr(notificationSchema) });
 export const notificationUnreadCountSchema = T('unreadCount:ni');

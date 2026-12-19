@@ -112,7 +112,7 @@ function targetLink(r: MemoryReview) {
     <Link
       to="/agents/$agentId"
       params={{ agentId: r.target.agentId }}
-      search={{ tab: k === 'agent_memory' ? 'memory' : 'rules' }}
+      search={k === 'agent_memory' ? { tab: 'memory' } : { tab: 'instructions', instruction: 'rules' }}
       className={CLS.link}
     >
       {label}

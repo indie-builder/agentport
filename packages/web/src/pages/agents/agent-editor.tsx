@@ -70,18 +70,8 @@ export function AgentEditor(p: {
   const dupTriggerRef = useRef<HTMLButtonElement>(null);
 
   const isSubAgent = (full?.parentId ?? summary.parentId ?? null) !== null;
-  const instruction = Sh.activeInstruction(Sh.asInstruction(search.tab) ?? search.instruction, permissions, isSubAgent);
+  const instruction = Sh.activeInstruction(search.instruction, permissions, isSubAgent);
   const [activeSection, commitSection, resetSection] = useOptimisticValue<Sh.SectionId>(search.section ?? 'identity');
-  useEffect(() => {
-    const legacy = Sh.asInstruction(search.tab);
-    if (legacy)
-      void navigate({
-        to: '/agents/$agentId',
-        params: { agentId },
-        search: (c) => ({ ...c, tab: 'instructions', instruction: legacy }),
-        replace: true,
-      });
-  }, [search.tab, navigate, agentId]);
 
   const navigateSearch = (next: {
     tab?: Sh.TabId | undefined;

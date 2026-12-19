@@ -7,6 +7,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import * as A from '../lib/access.js';
 import { cn } from '../lib/cn.js';
 import { type DocumentTitleApi, DocumentTitleContext } from '../lib/document-title.js';
+import { isImeComposing } from '../lib/ime.js';
 import { useUnreadNotificationCount } from '../lib/queries/admin.js';
 import { logoutAccount, meQuery } from '../lib/queries/session.js';
 import { readStorage, writeStorage } from '../lib/storage.js';
@@ -262,7 +263,7 @@ export function AppShell() {
     if (!user) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (goChordUntilRef.current < Date.now()) return;
-      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || isImeComposing(e)) return;
       const target = e.target;
       if (
         target instanceof HTMLElement &&

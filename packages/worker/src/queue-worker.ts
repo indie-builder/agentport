@@ -28,7 +28,6 @@ export function createBullConnection(redisUrl: string, onError?: (err: Error) =>
     close: async () => {
       closing = true;
       await connection.quit().catch(() => undefined);
-      connection.status = 'end';
       for (const c of tracked) c.close();
       tracked.clear();
     },

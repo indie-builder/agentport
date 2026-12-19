@@ -12,22 +12,39 @@ const stepCls = buttonVariants({
   className: "rounded-icon text-muted-foreground hover:text-fg [&_svg:not([class*='size-'])]:size-4",
 });
 type NIBase = OptClass<ComponentProps<typeof P.NumberInput>>;
-type NIKeys = 'format' | 'value' | 'defaultValue';
+type NIKeys = 'format' | 'value' | 'defaultValue' | 'onValueChange';
 
 export const NumberInput = ({
   className,
   format = defaultFmt,
   value,
   defaultValue,
+  onValueChange,
+  cancelInputCommit = true,
   ...props
-}: Omit<NIBase, NIKeys> & { [K in NIKeys]?: NIBase[K] | undefined }) => (
-  <P.NumberInput
-    format={format}
-    {...defined({ value, defaultValue })}
-    className={mergeClassName('flex w-full min-w-0 flex-col gap-1.5', className)}
-    {...props}
-  />
-);
+}: Omit<NIBase, NIKeys> & { [K in NIKeys]?: NIBase[K] | undefined } & {
+  /** Cancel `@ui-sdk/react` blur/Enter `input-commit` clamp/snap so form validation owns invalid input. */
+  cancelInputCommit?: boolean | undefined;
+}) => {
+  const handleValueChange: NIBase['onValueChange'] =
+    cancelInputCommit || onValueChange
+      ? (next, d) => {
+          if (cancelInputCommit && d.reason === 'input-commit') {
+            d.cancel();
+            return;
+          }
+          onValueChange?.(next, d);
+        }
+      : undefined;
+  return (
+    <P.NumberInput
+      format={format}
+      {...defined({ value, defaultValue, onValueChange: handleValueChange })}
+      className={mergeClassName('flex w-full min-w-0 flex-col gap-1.5', className)}
+      {...props}
+    />
+  );
+};
 export const NumberInputGroup = vstyled(
   P.NumberInputGroup,
   'group/number-input-group relative flex h-8 w-full min-w-0 items-center gap-1 rounded-item border ps-1 pe-1 transition-colors outline-none has-[>[data-slot=number-input-control]:first-child]:ps-2.5 has-[>[data-slot=number-input-control]:last-child]:pe-2.5 data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:bg-sunken data-disabled:opacity-35 has-[[data-slot=number-input-control]:focus-visible]:border-input-focus has-[[data-slot=number-input-control][aria-invalid=true]]:border-destructive has-[[data-slot=number-input-control][aria-invalid=true]:focus-visible]:border-destructive',

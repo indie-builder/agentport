@@ -351,6 +351,7 @@ export const DataDomainPendingApprovalCard = ({ approval }: { approval: DD.DataD
         <Link
           to="/data-domains/$dataDomainId"
           params={{ dataDomainId: approval.dataDomainId }}
+          search={{ tab: 'approvals' }}
           className={buttonVariants({ variant: 'outline', size: 'sm' })}
         >
           去数据域审批

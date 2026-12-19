@@ -412,7 +412,6 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         settlement: cid ? { state: 'unconfirmed', error } : { state: 'stopped', code: null, signal: null },
         ...(cid ? { cleanupError: error } : {}),
         error,
-        events: [],
       };
       await releaseNoReuse(outcome);
     }
@@ -458,15 +457,9 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       outcome.status === 'succeeded' ||
       (outcome.inputTokens ?? 0) > 0 ||
       (outcome.outputTokens ?? 0) > 0 ||
-      outcome.hasToolActivity === true ||
-      outcome.events.some((e) => e.type === 'tool_start' || e.type === 'tool_result');
+      outcome.hasToolActivity === true;
     const sdkSessionId = willRetry || (channelId !== null && !modelExecuted) ? undefined : outcome.sessionId;
-    const forkedSessionId =
-      outcome.forkedSessionId ??
-      (() => {
-        const ev = outcome.events.find((e) => e.type === 'session_forked');
-        return ev?.type === 'session_forked' ? ev.sessionId : undefined;
-      })();
+    const forkedSessionId = outcome.forkedSessionId;
     let persisted: Awaited<ReturnType<typeof persistRunMessages>> | undefined;
     let msgSaveErr: string | undefined;
     const skipPersist = willRetry || (replacesRunId !== undefined && outcome.status !== 'succeeded');

@@ -255,7 +255,7 @@ describe('agent query cache helpers and Wave 3 before params', () => {
   });
 
   test('buildScopedDeleteParams supports query-based memory names and slug-based rule deletes', () => {
-    expect(buildScopedDeleteParams('agent_1', 'name', 'MEMORY.md')).toEqual({
+    expect(buildScopedDeleteParams('agent_1', 'name', { name: 'MEMORY.md' })).toEqual({
       params: { id: 'agent_1' },
       query: { name: 'MEMORY.md' },
     });

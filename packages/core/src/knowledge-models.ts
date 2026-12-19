@@ -37,10 +37,7 @@ export async function inspectKnowledgeAudio(input: {
   };
   if (!data.length) return declaredAudio ? fail('INVALID_INPUT', '音频文件为空') : null;
   if (declaredAudio) checkSize();
-  const recognized = await fileTypeFromBuffer(data);
-  // file-type 22.3.0 只检查 FORM 魔数；AIFF/AIFC 还要求 IFF 类型字段成立。
-  const aiffType = data.length >= 12 ? String.fromCharCode(...data.subarray(8, 12)) : '';
-  const detected = recognized?.ext === 'aif' && aiffType !== 'AIFF' && aiffType !== 'AIFC' ? null : recognized;
+  const detected = await fileTypeFromBuffer(data);
   if (!detected) return declaredAudio ? fail('UNSUPPORTED_MEDIA_TYPE', '内容不是可识别的音频格式') : null;
   const format: KnowledgeAudioFormat | null =
     detected.ext in AUDIO_MIMES

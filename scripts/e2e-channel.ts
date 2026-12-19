@@ -595,7 +595,7 @@ async function main() {
   runRoot = await realpath(await mkdtemp(join(tmpdir(), 'agentport-e2e-channel-')));
   const [workspacesDir, knowledgeDir] = [join(runRoot, 'workspaces'), join(runRoot, 'knowledge')];
   await Promise.all([mkdir(workspacesDir, { recursive: true }), mkdir(knowledgeDir, { recursive: true })]);
-  const wrenPy = EXEC ? (process.env.E2E_WREN_RUNTIME_PYTHON ?? process.env.WREN_RUNTIME_TEST_PYTHON) : undefined;
+  const wrenPy = EXEC ? process.env.E2E_WREN_RUNTIME_PYTHON : undefined;
   if (wrenPy) {
     duckdbDir = join(runRoot, 'wren/db');
     await mkdir(duckdbDir, { recursive: true });

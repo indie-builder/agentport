@@ -7,6 +7,7 @@ import { useId, useMemo, useRef, useState } from 'react';
 
 import { useDialogClose } from '../../lib/dialog-guard.js';
 import { formatRelative } from '../../lib/format.js';
+import { isImeComposing } from '../../lib/ime.js';
 import { useConversationSearch } from '../../lib/queries.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
@@ -68,7 +69,7 @@ export function ConversationSearch({
                 onCompositionStart={() => (composing.current = true)}
                 onCompositionEnd={() => (composing.current = false)}
                 onKeyDown={(e) => {
-                  const ime = composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229;
+                  const ime = composing.current || isImeComposing(e);
                   if ((e.key === 'Enter' || e.key === 'Escape') && ime) return e.preventDefault();
                   if (e.key === 'Escape') {
                     e.preventDefault();

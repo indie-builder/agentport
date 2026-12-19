@@ -9,15 +9,8 @@ export const DATA_DOMAIN_TABS = [
 
 export type DataDomainTab = (typeof DATA_DOMAIN_TABS)[number]['id'];
 
-export function resolveDataDomainTab(search: {
-  tab?: DataDomainTab | undefined;
-  approvalStatus?: string | undefined;
-  queryStatus?: string | undefined;
-  run?: string | undefined;
-}): DataDomainTab {
-  if (search.tab) return search.tab;
-  if (search.approvalStatus || search.queryStatus || search.run) return 'approvals';
-  return 'modeling';
+export function resolveDataDomainTab(search: { tab?: DataDomainTab | undefined }): DataDomainTab {
+  return search.tab ?? 'modeling';
 }
 
 export function sourceLanguageForPath(path: string): SourceLanguage {

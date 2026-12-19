@@ -109,10 +109,7 @@ def _scrub(text, *values):
 
 
 def _validation_error_text(exc, connection):
-    try:
-        errors = exc.errors(include_input=False, include_url=False)
-    except TypeError:
-        errors = exc.errors()
+    errors = exc.errors(include_input=False, include_url=False)
     parts = [f"{'.'.join(str(p) for p in e.get('loc', ())) or '<root>'}: {e.get('type', 'invalid')}" for e in errors]
     return _scrub("; ".join(parts), connection)[:2000] or "connection validation failed"
 
@@ -312,11 +309,7 @@ def _harden_duckdb_connector(connector, source, conn):
 
 
 def _prepare_connection(source, conn, timeout_sec):
-    from wren.model.data_source import DataSource
-    try:
-        from wren.model.data_source import X_WREN_DB_STATEMENT_TIMEOUT
-    except ImportError:
-        X_WREN_DB_STATEMENT_TIMEOUT = "x-wren-db-statement_timeout"
+    from wren.model.data_source import DataSource, X_WREN_DB_STATEMENT_TIMEOUT
     _check_local_file_paths(source, conn)
     normalized = _normalize_postgres_connection(conn) if source == DataSource.postgres else conn
     return source.get_connection_info(normalized, headers={X_WREN_DB_STATEMENT_TIMEOUT: str(timeout_sec)})

@@ -334,7 +334,7 @@ export function MemoryPolicyPanel(p: {
                 step={1}
                 disabled={disabled}
                 className="w-32 shrink-0"
-                onValueChange={(n, d) => (d.reason === 'input-commit' ? d.cancel() : field.onChange(n ?? Number.NaN))}
+                onValueChange={(n) => field.onChange(n ?? Number.NaN)}
               >
                 <NumberInputGroup>
                   <NumberInputDecrement />

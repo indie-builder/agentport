@@ -4,7 +4,7 @@ import * as S from '@agentport/shared';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
-import { isEntry, readTask, writeJson } from './ndjson.js';
+import { readTask, writeJson } from './ndjson.js';
 
 const PROBE_STEP_TIMEOUT_MS = Math.min(4_000, S.SANDBOX_PROBE_CONNECT_TIMEOUT_MS);
 const PROBE_CLOSE_TIMEOUT_MS = 1_000;
@@ -38,4 +38,4 @@ export async function runProbe(): Promise<void> {
     writeJson({ ok: false, tools: [], error });
   }
 }
-if (isEntry(import.meta.url)) await runProbe();
+if (import.meta.main) await runProbe();

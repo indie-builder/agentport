@@ -6,7 +6,7 @@ import * as SDK from '@anthropic-ai/claude-agent-sdk';
 import { type CostBaseline, findTranscript, readCostBaseline, tokenUsage, ZERO_BASELINE } from './cost-baseline.js';
 import { capMarked, capUtf8, RUNNER_OUTPUT_MAX_BYTES, serializeChatEventLines } from './framing.js';
 import { buildSandboxHooks } from './hooks.js';
-import { isEntry, pumpNdjson, writeJson } from './ndjson.js';
+import { pumpNdjson, writeJson } from './ndjson.js';
 
 const defaultLog = (msg: string) => void process.stderr.write(`[runner] ${msg}\n`);
 const scope = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, '_');
@@ -172,7 +172,7 @@ export function startRunnerSession(opts: RunnerSessionOptions): RunnerSessionHan
   let finalResult: SDK.SDKResultMessage | undefined;
 
   const assistantUsage = new Map<string, { inputTokens: number; outputTokens: number }>();
-  const openBlocks = new Map<string, { index: number; kind: string }>();
+  const textBlockIndices = new Map<string, number[]>();
   const todoIds = new Set<string>();
   const msgIdByUuid = new Map<string, string>();
   const toolIdsByUuid = new Map<string, string[]>();
@@ -340,7 +340,7 @@ export function startRunnerSession(opts: RunnerSessionOptions): RunnerSessionHan
     finalResult = undefined;
     finalCancelled = false;
     assistantUsage.clear();
-    openBlocks.clear();
+    textBlockIndices.clear();
     todoIds.clear();
     msgIdByUuid.clear();
     toolIdsByUuid.clear();
@@ -463,9 +463,10 @@ export function startRunnerSession(opts: RunnerSessionOptions): RunnerSessionHan
   };
 
   const handleAssistantMsg = (msg: Extract<SDK.SDKMessage, { type: 'assistant' }>) => {
+    const key = msg.parent_tool_use_id ?? '';
     if (msg.supersedes?.length) {
       log(`assistant message ${msg.uuid} supersedes ${msg.supersedes.join(', ')}`);
-      openBlocks.delete(msg.parent_tool_use_id ?? '');
+      textBlockIndices.delete(key);
       for (const oldUuid of msg.supersedes) {
         supersededUuids.add(oldUuid);
         const oldMsgId = msgIdByUuid.get(oldUuid);
@@ -488,13 +489,21 @@ export function startRunnerSession(opts: RunnerSessionOptions): RunnerSessionHan
       });
     }
     const p = pTag(msg.parent_tool_use_id);
-    const open = openBlocks.get(msg.parent_tool_use_id ?? '');
+    const textIndices = textBlockIndices.get(key);
     const toolIds: string[] = [];
-    for (const b of msg.message.content) {
-      if (b.type === 'text' && b.text) {
+    for (const [i, b] of msg.message.content.entries()) {
+      if (b.type === 'text') {
+        const blockIndex = textIndices?.shift() ?? i;
+        if (!b.text) continue;
         const { text, truncated } = capUtf8(b.text, maxBytes, logTruncated);
-        const idx = open?.kind === 'text' ? { blockIndex: open.index } : {};
-        emit({ type: 'assistant_text', text, ...idx, sdkUuid: msg.uuid, ...(truncated ? { truncated } : {}), ...p });
+        emit({
+          type: 'assistant_text',
+          text,
+          blockIndex,
+          sdkUuid: msg.uuid,
+          ...(truncated ? { truncated } : {}),
+          ...p,
+        });
       } else if (b.type === 'tool_use') {
         if (supersededToolIds.has(b.id) || emittedToolIds.has(b.id)) continue;
         emittedToolIds.add(b.id);
@@ -509,6 +518,7 @@ export function startRunnerSession(opts: RunnerSessionOptions): RunnerSessionHan
         });
       }
     }
+    if (textIndices && textIndices.length === 0) textBlockIndices.delete(key);
     if (toolIds.length) toolIdsByUuid.set(msg.uuid, toolIds);
   };
 
@@ -539,18 +549,21 @@ export function startRunnerSession(opts: RunnerSessionOptions): RunnerSessionHan
     const ev = msg.event;
     const p = pTag(msg.parent_tool_use_id);
     const key = msg.parent_tool_use_id ?? '';
-    if (ev.type === 'message_start' || ev.type === 'message_stop') {
-      openBlocks.delete(key);
+    if (ev.type === 'message_start') {
+      textBlockIndices.delete(key);
     } else if (ev.type === 'content_block_start') {
       const kind = ev.content_block.type;
+      if (kind === 'text') {
+        const list = textBlockIndices.get(key);
+        if (list) list.push(ev.index);
+        else textBlockIndices.set(key, [ev.index]);
+      }
       if (kind === 'text' || kind === 'tool_use') {
-        openBlocks.set(key, { index: ev.index, kind });
         emit({ type: 'assistant_block_start', blockIndex: ev.index, kind, sdkUuid: msg.uuid, ...p });
       }
     } else if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') {
       emit({ type: 'text_delta', text: ev.delta.text, blockIndex: ev.index, sdkUuid: msg.uuid, ...p });
     } else if (ev.type === 'content_block_stop') {
-      if (openBlocks.get(key)?.index === ev.index) openBlocks.delete(key);
       emit({ type: 'assistant_block_stop', blockIndex: ev.index, ...p });
     }
   };
@@ -766,4 +779,4 @@ export async function runRunner(): Promise<void> {
   }
 }
 
-if (isEntry(import.meta.url)) await runRunner();
+if (import.meta.main) await runRunner();

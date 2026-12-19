@@ -19,7 +19,6 @@
     "csv-parse": "catalog:",
     "drizzle-orm": "catalog:",
     "feedsmith": "3.1.0",
-    "mdast-util-from-markdown": "catalog:",
     "sharp": "0.35.6",
     "turndown": "7.2.5",
     "zod": "catalog:"

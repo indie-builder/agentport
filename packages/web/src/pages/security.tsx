@@ -58,7 +58,7 @@ function PolicyFields({ form, pending }: { form: UseFormReturn<PolicyVals>; pend
               value={Number.isFinite(fld.value) ? fld.value : null}
               step={1}
               disabled={pending}
-              onValueChange={(n, d) => (d?.reason === 'input-commit' ? d.cancel() : fld.onChange(n ?? Number.NaN))}
+              onValueChange={(n) => fld.onChange(n ?? Number.NaN)}
             >
               <Num.NumberInputGroup>
                 <Num.NumberInputDecrement />

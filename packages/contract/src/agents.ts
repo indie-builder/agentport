@@ -92,7 +92,7 @@ export const agentsContract = {
     rl: 10,
   }),
   delete: agId('DELETE', 'delete', voidOut),
-  files: agId('GET /files', 'files.read', S.workspaceFilesSchema, { q: obj({ reveal: enm('0 1').optional() }) }),
+  files: agId('GET /files', 'files.read', S.workspaceFilesSchema),
   versions: agId(
     'GET /versions',
     'versions.read',

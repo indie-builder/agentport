@@ -92,7 +92,7 @@ const resShape = { q: str, sort: e('newest', 'name') };
 const qView = searchObj({ q: str, view });
 const viewOnly = searchObj({ view });
 const enDis = e('all', 'enabled', 'disabled');
-const AGENT_TABS = [...T.agentTabs.map((i) => i.id), ...T.legacyAgentTabs] as const;
+const AGENT_TABS = T.agentTabs.map((i) => i.id);
 const AGENT_INSTRUCTIONS = T.agentInstructions.map((i) => i.id);
 const AGENT_SECTIONS = T.agentSections.map((i) => i.id);
 const MEMORY_VIEWS = T.memoryViews.map((i) => i.id);

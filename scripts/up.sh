@@ -13,7 +13,7 @@ command -v docker >/dev/null 2>&1 || fail "未找到 docker"
 docker compose version >/dev/null 2>&1 || fail "未找到 docker compose"
 if [ ! -f .env ]; then
   umask 077; cp .env.example .env
-  bun -e 'const c=require("node:crypto"),r=n=>c.randomBytes(n).toString("base64url"),rp=r(18);let t=await Bun.file(".env").text();for(const[k,v]of Object.entries({APP_SECRET_KEY:r(32),JWT_SECRET:r(32),PLATFORM_MCP_TOKEN:r(32),REDIS_PASSWORD:rp,REDIS_URL:`redis://:${rp}@localhost:6379`,ADMIN_PASSWORD:r(18)})){const re=new RegExp(`^${k}=.*$`,"m");t=re.test(t)?t.replace(re,`${k}=${v}`):`${t.replace(/\s*$/,"")}\n${k}=${v}\n`;}await Bun.write(".env",t);'
+  bun -e 'const r=n=>crypto.getRandomValues(new Uint8Array(n)).toBase64({alphabet:"base64url",omitPadding:true}),rp=r(18);let t=await Bun.file(".env").text();for(const[k,v]of Object.entries({APP_SECRET_KEY:r(32),JWT_SECRET:r(32),PLATFORM_MCP_TOKEN:r(32),REDIS_PASSWORD:rp,REDIS_URL:`redis://:${rp}@localhost:6379`,ADMIN_PASSWORD:r(18)})){const re=new RegExp(`^${k}=.*$`,"m");t=re.test(t)?t.replace(re,`${k}=${v}`):`${t.replace(/\s*$/,"")}\n${k}=${v}\n`;}await Bun.write(".env",t);'
   echo "已从 .env.example 生成 .env（随机密码已写入 .env 不回显）"
 fi
 chmod 600 .env
