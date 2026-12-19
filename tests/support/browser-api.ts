@@ -1,7 +1,5 @@
-import { execFile } from 'node:child_process';
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import type { Browser } from '@e2e-dev/web';
 import { type App, expect, type Locator, type Screen } from 'e2e';
@@ -128,7 +126,7 @@ export async function waitUntil<T>(l: string, ms: number, read: PollFn<T>, step 
 export async function saveShot(app: App, dir: string, label: string) {
   mkdirSync(dir, { recursive: true });
   const target = join(dir, `${label}.png`);
-  copyFileSync(await app.screenshot(label), target);
+  await Bun.write(target, Bun.file(await app.screenshot(label)));
   expect(target.length).toBeGreaterThan(0);
 }
 export type RoleMatrix = {
@@ -221,23 +219,37 @@ export function throwCollected(errors: unknown[], msg: string) {
 }
 type Args<F> = F extends (...a: infer A) => unknown ? A : never;
 type Res<F> = F extends (...a: never[]) => infer R ? Awaited<R> : never;
-const FX_RUNNER = fileURLToPath(new URL('./fixture-runner.ts', import.meta.url));
-const FX_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const FX_RUNNER = Bun.fileURLToPath(new URL('./fixture-runner.ts', import.meta.url));
+const FX_ROOT = Bun.fileURLToPath(new URL('../../', import.meta.url));
 export function fixtureFor<S extends keyof FixtureOps>(scenario: S) {
-  return <A extends keyof FixtureOps[S]>(op: A, ...args: Args<FixtureOps[S][A]>): Promise<Res<FixtureOps[S][A]>> => {
+  return async <A extends keyof FixtureOps[S]>(
+    op: A,
+    ...args: Args<FixtureOps[S][A]>
+  ): Promise<Res<FixtureOps[S][A]>> => {
     const dbUrl = process.env.E2E_DATABASE_URL;
     if (!dbUrl) throw new Error('E2E_DATABASE_URL must identify the isolated E2E database');
     const { PATH, HOME, TMPDIR, E2E_REDIS_URL, E2E_WORKER_PAUSED } = process.env;
     const env = { PATH, HOME, TMPDIR, E2E_DATABASE_URL: dbUrl, E2E_REDIS_URL, E2E_WORKER_PAUSED };
-    const opts = { cwd: FX_ROOT, env, timeout: 60_000, maxBuffer: 8 * 1024 * 1024 };
-    return new Promise((resolve, reject) => {
-      const child = execFile('bun', ['--no-env-file', FX_RUNNER], opts, (err, out, serr) => {
-        if (err) return reject(new Error(`Fixture ${scenario}/${String(op)} failed\n${serr}`, { cause: err }));
-        const parsed = parseJ<{ result: Res<FixtureOps[S][A]> }>(out);
-        if (!parsed) return reject(new Error(`Fixture ${scenario}/${String(op)} returned invalid JSON`));
-        resolve(parsed.result);
-      });
-      child.stdin?.on('error', reject).end(JSON.stringify({ scenario, operation: op, args }));
+    const child = Bun.spawn(['bun', '--no-env-file', FX_RUNNER], {
+      cwd: FX_ROOT,
+      env,
+      stdin: new Blob([JSON.stringify({ scenario, operation: op, args })]),
+      stdout: 'pipe',
+      stderr: 'pipe',
     });
+    const work = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        work.catch(() => undefined);
+        child.kill('SIGKILL');
+        reject(new Error(`Fixture ${scenario}/${String(op)} timed out after 60s`));
+      }, 60_000);
+    });
+    const [out, serr, exitCode] = await Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+    if (exitCode !== 0) throw new Error(`Fixture ${scenario}/${String(op)} failed\n${serr}`);
+    const parsed = parseJ<{ result: Res<FixtureOps[S][A]> }>(out);
+    if (!parsed) throw new Error(`Fixture ${scenario}/${String(op)} returned invalid JSON`);
+    return parsed.result;
   };
 }

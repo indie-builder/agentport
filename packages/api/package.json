@@ -26,10 +26,8 @@
     "bullmq": "catalog:",
     "csv-parse": "catalog:",
     "drizzle-orm": "catalog:",
-    "fflate": "0.8.4",
     "hono": "5.0.3",
     "lru-cache": "catalog:",
-    "mdast-util-from-markdown": "catalog:",
     "opencc-js": "1.4.2",
     "zod": "catalog:"
   },

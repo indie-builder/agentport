@@ -1,5 +1,5 @@
 import { slugSchema } from '@agentport/shared';
-import { parse as parseYaml } from 'yaml';
+import * as Bun from 'bun';
 
 import { fail, invalidInput } from './errors.js';
 import { stripBom } from './plugin-display.js';
@@ -40,7 +40,7 @@ export function parseOpenApiDocument(text: string) {
     root = JSON.parse(body);
   } catch {
     try {
-      root = parseYaml(body);
+      root = Bun.YAML.parse(body);
     } catch {
       bad('无法解析 OpenAPI 文档：不是合法的 JSON 或 YAML');
     }

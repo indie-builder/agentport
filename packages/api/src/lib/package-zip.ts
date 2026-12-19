@@ -1,6 +1,5 @@
 import { fail, isAppError } from '@agentport/core';
 import { AGENT_PACKAGE_MAX_ENTRIES, AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES } from '@agentport/shared';
-import { unzip, type UnzipFileInfo, zip, type Zippable } from 'fflate';
 import type { z } from 'zod';
 
 const MAX_PATH = 512;
@@ -87,6 +86,7 @@ export interface ZipFileEntry {
   data: Buffer;
   executable: boolean;
 }
+type ZipEntries = Record<string, Uint8Array | Bun.ArchiveEntryInit>;
 
 const AGENT_LIMITS: ZipReadLimits = {
   maxEntries: AGENT_PACKAGE_MAX_ENTRIES,
@@ -154,38 +154,25 @@ function precheckCentral(d: Buffer, limits: ZipReadLimits = AGENT_LIMITS) {
 
 const toZeroCopyBuffer = (u8: Uint8Array): Buffer => Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
 
-export function zipEntriesAsync(entries: Zippable, level: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 = 6): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    zip(entries, { level }, (err, data) => {
-      if (err) reject(err);
-      else resolve(toZeroCopyBuffer(data));
-    });
-  });
-}
-
-function unzipEntriesAsync(
-  data: Uint8Array,
-  filter: (file: UnzipFileInfo) => boolean,
-): Promise<Record<string, Uint8Array>> {
-  return new Promise((resolve, reject) => {
-    unzip(data, { filter }, (err, files) => {
-      if (err) reject(err);
-      else resolve(files);
-    });
-  });
+export async function zipEntriesAsync(
+  entries: ZipEntries,
+  level: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 = 6,
+): Promise<Buffer> {
+  const archive = new Bun.Archive(
+    entries,
+    level === 0 ? { format: 'zip', compress: 'store' } : { format: 'zip', compress: 'deflate', level },
+  );
+  return toZeroCopyBuffer(await archive.bytes());
 }
 
 export async function encodePackageEntries(
   files: ReadonlyArray<{ path: string; content: string; executable: boolean }>,
 ): Promise<Buffer> {
-  const entries = Object.create(null) as Zippable;
+  const entries = Object.create(null) as ZipEntries;
   const enc = new TextEncoder();
   for (const f of files) {
     assertPackagePath(f.path);
-    entries[f.path] = [
-      enc.encode(f.content),
-      { os: UNIX_HOST, attrs: ((f.executable ? 0o100755 : 0o100644) << 16) >>> 0 },
-    ];
+    entries[f.path] = { data: enc.encode(f.content), mode: f.executable ? 0o755 : 0o644 };
   }
   return zipEntriesAsync(entries);
 }
@@ -198,16 +185,17 @@ export async function decodeZipEntries(
   limits: ZipReadLimits = AGENT_LIMITS,
 ): Promise<Map<string, ZipFileEntry>> {
   const { eocd, meta } = precheckCentral(data, limits);
-  let raw: Record<string, Uint8Array>;
+  let raw: Map<string, File>;
   try {
-    raw = await unzipEntriesAsync(data.subarray(0, eocd + 22), (f) => meta.has(f.name));
+    raw = await new Bun.Archive(data.subarray(0, eocd + 22), { format: 'zip' }).files();
   } catch {
     invalid(ZIP_CORRUPT_MESSAGE);
   }
   const files = new Map<string, ZipFileEntry>();
   let total = 0;
   for (const [name, m] of meta) {
-    const bytes = raw[name];
+    const entry = raw.get(name);
+    const bytes = entry ? await entry.bytes() : undefined;
     if (!bytes || Bun.hash.crc32(bytes) >>> 0 !== m.crc) invalid(ZIP_CORRUPT_MESSAGE, name);
     if (bytes.length !== m.oSize) invalid(`ZIP 条目「${name}」实际大小与中央目录不符`, name);
     total += bytes.length;
@@ -232,7 +220,7 @@ export async function packTextZipVerified(
   opts: { maxBytes: number; overMsg: string; verifyPrefix: string; limits?: ZipReadLimits },
 ): Promise<Buffer> {
   const lim = opts.limits ?? AGENT_LIMITS;
-  const entries = Object.create(null) as Zippable;
+  const entries = Object.create(null) as ZipEntries;
   const enc = new TextEncoder();
   const seen = new Set<string>();
   let total = 0;
@@ -249,7 +237,7 @@ export async function packTextZipVerified(
         assertLimit(encoded.byteLength, lim.maxEntryBytes, `ZIP 条目「${f.path}」超过 ${lim.maxEntryBytes} 字节`);
       total += encoded.byteLength;
       assertLimit(total, lim.maxUncompressedBytes, `ZIP 解压后总大小超过 ${lim.maxUncompressedBytes} 字节`);
-      entries[f.path] = [encoded, { os: UNIX_HOST, attrs: ((f.executable ? 0o100755 : 0o100644) << 16) >>> 0 }];
+      entries[f.path] = { data: encoded, mode: f.executable ? 0o755 : 0o644 };
     }
   } catch (err) {
     if (!isAppError(err)) throw err;

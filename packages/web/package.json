@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "portless run --name agentport vite",
-    "build": "NODE_ENV=production vite build",
-    "preview": "vite preview",
+    "dev": "bun --bun portless run --name agentport vite",
+    "build": "NODE_ENV=production bun --bun vite build",
+    "preview": "bun --bun vite preview",
     "typecheck": "bun check",
     "lint:design": "bun lint --no-script --max-warnings 0 src"
   },

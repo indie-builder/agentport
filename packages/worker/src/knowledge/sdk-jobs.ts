@@ -15,11 +15,7 @@ import {
 import * as S from '@agentport/shared';
 import { createSdkMcpServer, query, type SDKUserMessage, tool } from '@anthropic-ai/claude-agent-sdk';
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import sharp from 'sharp';
 import { z } from 'zod';
-
-sharp.cache(false);
-sharp.concurrency(1);
 
 import { type BackgroundProviderConfig, resolveBackgroundProviderEnv } from '../background-provider.js';
 import { sdkEnv } from '../config.js';
@@ -55,6 +51,87 @@ const IMG_SCHEMA = z.object({ text: z.string() });
 const SUMMARY_SCHEMA = z.object({ summary: z.string() });
 const TAGS_SCHEMA = z.object({ tags: z.array(z.string()) });
 
+function hasJpegEoi(data: Uint8Array): boolean {
+  let end = data.length;
+  while (end > 0) {
+    const b = data[end - 1];
+    if (b !== 0x00 && b !== 0x09 && b !== 0x0a && b !== 0x0d && b !== 0x20) break;
+    end -= 1;
+  }
+  return end >= 2 && data[end - 2] === 0xff && data[end - 1] === 0xd9;
+}
+
+function inspectGifBounds(data: Uint8Array): { width: number; height: number; frames: number } {
+  if (data.length < 13) return { width: 0, height: 0, frames: 1 };
+  const sig = Buffer.from(data.subarray(0, 6)).toString('ascii');
+  if (sig !== 'GIF87a' && sig !== 'GIF89a') return { width: 0, height: 0, frames: 1 };
+  let maxW = (data[6] ?? 0) | ((data[7] ?? 0) << 8);
+  let maxH = (data[8] ?? 0) | ((data[9] ?? 0) << 8);
+  const packed = data[10] ?? 0;
+  let pos = 13 + (packed & 0x80 ? 3 * (1 << ((packed & 0x07) + 1)) : 0);
+  const skipSubBlocks = () => {
+    while (pos < data.length) {
+      const len = data[pos++] ?? 0;
+      if (len === 0) break;
+      pos += len;
+    }
+  };
+  let frames = 0;
+  while (pos < data.length) {
+    const b = data[pos];
+    if (b === 0x00) {
+      pos += 1;
+      continue;
+    }
+    if (b === 0x3b) break;
+    if (b === 0x21) {
+      pos += 2;
+      skipSubBlocks();
+      continue;
+    }
+    if (b === 0x2c) {
+      if (pos + 10 > data.length) break;
+      const fw = (data[pos + 5] ?? 0) | ((data[pos + 6] ?? 0) << 8);
+      const fh = (data[pos + 7] ?? 0) | ((data[pos + 8] ?? 0) << 8);
+      maxW = Math.max(maxW, fw);
+      maxH = Math.max(maxH, fh);
+      frames += 1;
+      const localPacked = data[pos + 9] ?? 0;
+      pos += 10;
+      if (localPacked & 0x80) pos += 3 * (1 << ((localPacked & 0x07) + 1));
+      pos += 1;
+      skipSubBlocks();
+      continue;
+    }
+    break;
+  }
+  return { width: maxW, height: maxH, frames: Math.max(1, frames) };
+}
+
+function countWebpFrames(data: Uint8Array): number {
+  if (
+    data.length < 12 ||
+    Buffer.from(data.subarray(0, 4)).toString('ascii') !== 'RIFF' ||
+    Buffer.from(data.subarray(8, 12)).toString('ascii') !== 'WEBP'
+  )
+    return 1;
+  let pos = 12;
+  let frames = 0;
+  while (pos + 8 <= data.length) {
+    const size =
+      ((data[pos + 4] ?? 0) |
+        ((data[pos + 5] ?? 0) << 8) |
+        ((data[pos + 6] ?? 0) << 16) |
+        ((data[pos + 7] ?? 0) << 24)) >>>
+      0;
+    if (data[pos] === 0x41 && data[pos + 1] === 0x4e && data[pos + 2] === 0x4d && data[pos + 3] === 0x46) frames += 1;
+    const next = pos + 8 + size + (size & 1);
+    if (next <= pos || next > data.length) break;
+    pos = next;
+  }
+  return Math.max(1, frames);
+}
+
 export async function assertUsableImage({ mimeType, data }: { mimeType: string; data: Uint8Array }): Promise<void> {
   if (!IMG_MIMES.has(mimeType)) throw new Error(`不支持的图片 MIME: ${mimeType}`);
   if (data.length > S.KNOWLEDGE_IMAGE_MAX_BYTES) throw new Error('图片超过 5MiB，不能供视觉模型直接读取');
@@ -62,16 +139,25 @@ export async function assertUsableImage({ mimeType, data }: { mimeType: string; 
     try {
       return await fn();
     } catch (err) {
+      if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'ERR_IMAGE_TOO_MANY_PIXELS')
+        core.fail('INVALID_INPUT', '图片像素超过上限，不能供视觉模型直接读取');
       throw new Error(`图片无法解码：${S.errorText(err)}`);
     }
   };
-  const meta = await decode(() => sharp(data).metadata());
-  const px = (meta.width ?? 0) * (meta.pageHeight ?? meta.height ?? 0) * (meta.pages ?? 1);
+  const gif = mimeType === 'image/gif' ? inspectGifBounds(data) : null;
+  if (gif && gif.width * gif.height * gif.frames > S.KNOWLEDGE_IMAGE_MAX_PIXELS)
+    core.fail('INVALID_INPUT', '图片像素超过上限，不能供视觉模型直接读取');
+  const meta = await decode(() => new Bun.Image(data, { maxPixels: S.KNOWLEDGE_IMAGE_MAX_PIXELS }).metadata());
+  const w = gif ? Math.max(meta.width, gif.width) : meta.width;
+  const h = gif ? Math.max(meta.height, gif.height) : meta.height;
+  const frames = gif ? gif.frames : mimeType === 'image/webp' ? countWebpFrames(data) : 1;
+  const px = w * h * frames;
   if (px === 0 || px > S.KNOWLEDGE_IMAGE_MAX_PIXELS)
     core.fail('INVALID_INPUT', '图片像素超过上限，不能供视觉模型直接读取');
-  await decode(() => sharp(data, { limitInputPixels: S.KNOWLEDGE_IMAGE_MAX_PIXELS }).stats());
   if (mimeType === 'image/png' && Buffer.from(data.subarray(-8)).toString('latin1') !== 'IEND\xaeB\x60\x82')
     throw new Error('图片无法解码：PNG 数据被截断');
+  if (mimeType === 'image/jpeg' && !hasJpegEoi(data)) throw new Error('图片无法解码：JPEG 数据被截断');
+  await decode(() => new Bun.Image(data, { maxPixels: S.KNOWLEDGE_IMAGE_MAX_PIXELS }).resize(1, 1).png().bytes());
 }
 
 export async function describeKnowledgeImage(

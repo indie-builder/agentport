@@ -131,7 +131,7 @@
 
 ## 知识库：COW 清理、Wiki 排序、ZIP 归档与 Docling/ASR 解析
 
-- **现象 / 原因**：COW 提交后失败清理误删共享文件会损坏已发布版；Wiki 最新版按 `created_at`/`now()` 同毫秒会并列；`fflate.zipSync` 用普通对象会吞 `__proto__` 键；ZIP 压缩/声明长度不等于真实解压大小；Docling `pageMap` 不可用整文 `indexOf`。
+- **现象 / 原因**：COW 提交后失败清理误删共享文件会损坏已发布版；Wiki 最新版按 `created_at`/`now()` 同毫秒会并列；ZIP 归档用普通对象会吞 `__proto__` 键；ZIP 压缩/声明长度不等于真实解压大小；Docling `pageMap` 不可用整文 `indexOf`。
 - **规避**：COW 仅清理本次未提交临时目录；Wiki 版本按单调版本号/主键排；ZIP 校验 central/local 一致、真实解压字节与 `Object.create(null)`；重试只放 worker 摄取层，不放共享 HTTP 客户端。
 
 ## 记忆：`UserPromptSubmit` 10k 上限

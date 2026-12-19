@@ -30,7 +30,7 @@ export default {
             url: 'http://localhost:5173',
             command: {
               executable: 'bun',
-              args: ['run', '--cwd', 'packages/web', 'vite'],
+              args: ['--bun', 'run', '--cwd', 'packages/web', 'vite'],
               env: { RATE_LIMIT_DISABLED: '1' },
               log: '.e2e/logs/app.log',
               reuseExisting: true,

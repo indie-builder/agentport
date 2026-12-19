@@ -2,12 +2,11 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { type CliConfig, readCliConfig, resolveAuth, resolveCliVersion, runCli, writeCliConfig } from '../src/index.js';
 
-const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
-const CLI_ENTRY = fileURLToPath(new URL('../src/index.ts', import.meta.url));
+const REPO_ROOT = Bun.fileURLToPath(new URL('../../../', import.meta.url));
+const CLI_ENTRY = Bun.fileURLToPath(new URL('../src/index.ts', import.meta.url));
 
 const tempDirs: string[] = [];
 const servers: Array<ReturnType<typeof Bun.serve>> = [];
@@ -100,7 +99,7 @@ describe('version resolution & CLI --version output', () => {
 
   it('prefers own ../package.json over ../../../package.json and only falls back when missing or 0.0.0', async () => {
     const root = mkTempDir();
-    const cliEntryUrl = pathToFileURL(join(root, 'packages', 'cli', 'src', 'commands.ts'));
+    const cliEntryUrl = Bun.pathToFileURL(join(root, 'packages', 'cli', 'src', 'commands.ts'));
     mkdirSync(join(root, 'packages', 'cli', 'src'), { recursive: true });
 
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'unrelated-parent', version: '9.9.9' }));

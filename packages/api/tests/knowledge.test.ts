@@ -26,7 +26,7 @@ import { ingestNewDocument, storeBlob, withTrackedCleanup } from '../src/modules
 import { baseFaqHandlers } from '../src/modules/knowledge/faq.js';
 import { documentManualHandlers } from '../src/modules/knowledge/manual-batch.js';
 import { baseSourceHandlers, sourceHandlers } from '../src/modules/knowledge/sources.js';
-import { wikiHandlers } from '../src/modules/knowledge/wiki.js';
+import { extractLinks, wikiHandlers } from '../src/modules/knowledge/wiki.js';
 
 const APP_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url');
 const dialect = new PgDialect();
@@ -785,5 +785,73 @@ describe('wiki duplicate publish 23505 recovery & error masking regressions', ()
       'knowledge.job.cancelled',
       'knowledge.source.created',
     ]);
+  });
+});
+
+describe('wiki extractLinks', () => {
+  test('extracts heading/body links with anchors, aliases, and deduplication', () => {
+    const md = [
+      '# Overview [[Intro Page]]',
+      '',
+      'See [[API Guide#auth|Auth Docs]] and [[api guide#auth|Duplicate]].',
+      'Also [[API Guide#errors]] and [[#self-anchor]] and [[   ]].',
+      'Split across\n[[line\nbreak]] and [[a]] / [[a]].',
+    ].join('\n');
+
+    expect(extractLinks(md)).toEqual([
+      { slug: 'intro-page', anchor: null },
+      { slug: 'api-guide', anchor: 'auth' },
+      { slug: 'api-guide', anchor: 'errors' },
+      { slug: 'a', anchor: null },
+    ]);
+  });
+
+  test('ignores fenced code, indented code, inline code, block HTML, and image alt/URL', () => {
+    const md = [
+      '```ts',
+      'const s = "[[Fenced]]";',
+      '```',
+      '',
+      '    [[Indented]]',
+      '',
+      'Inline `[[InlineCode]]` stays ignored.',
+      '',
+      '<div>',
+      '[[BlockHtml]]',
+      '</div>',
+      '',
+      '![[[ImgAlt]]](https://example.com/[[ImgUrl]].png)',
+      '',
+      '[[Kept]]',
+    ].join('\n');
+
+    expect(extractLinks(md)).toEqual([{ slug: 'kept', anchor: null }]);
+  });
+
+  test('keeps links around inline HTML and inside emphasis/link, rejects spans split across formatting', () => {
+    const md = [
+      'Before <span>[[InlineHtml]]</span> after',
+      'Bold **[[BoldLink]]** and *[[EmLink]]*',
+      'Anchor [text [[InLink]]](https://example.com/[[InLinkUrl]])',
+      'Split **[[half** and half]] and *[[emHalf* rest]] and [[[linkHalf](https://example.com) rest]]',
+    ].join('\n');
+
+    expect(extractLinks(md)).toEqual([
+      { slug: 'inlinehtml', anchor: null },
+      { slug: 'boldlink', anchor: null },
+      { slug: 'emlink', anchor: null },
+      { slug: 'inlink', anchor: null },
+    ]);
+  });
+
+  test('does not stitch text across removed elements and strips inline HTML tags and comments', () => {
+    expect(extractLinks('[[foo`x`bar]]')).toEqual([]);
+    expect(extractLinks('[[foo![](x.png)bar]]')).toEqual([]);
+    expect(extractLinks('[[foo `]] [[` bar]]')).toEqual([]);
+    expect(extractLinks('[[foo<span>x</span>bar]]')).toEqual([]);
+    expect(extractLinks('<a title="[[InAttr]]">[[InTag]]</a>')).toEqual([{ slug: 'intag', anchor: null }]);
+    expect(extractLinks('Before <!-- [[InlineComment]] --> after')).toEqual([]);
+    expect(extractLinks('Line 1\n<img alt="[[ImgAttr2]]" src="x">')).toEqual([]);
+    expect(extractLinks('a < b [[Keep]] c > d')).toEqual([{ slug: 'keep', anchor: null }]);
   });
 });

@@ -1,7 +1,6 @@
 import * as C from '@agentport/core';
 import { type Database, repo, schema } from '@agentport/db';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { fromMarkdown } from 'mdast-util-from-markdown';
 import { z } from 'zod';
 
 import type { RequestContext as Ctx } from '../../http/context.js';
@@ -11,32 +10,46 @@ import * as M from './common.js';
 
 const [K, H, WV] = [repo.knowledge, M.os, schema.knowledgeWikiVersions];
 const VERSION_NOT_IN_PAGE = '版本不存在或不属于该页面';
-const WIKI_LINK_RE = /\[\[([^[\]]+)\]\]/g;
+const WIKI_LINK_RE = /\[\[([^[\]\n\0]+)\]\]/g;
+const INLINE_HTML_RE =
+  /<!--[\s\S]*?-->|<!-->|<![A-Za-z][^>]*>|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<\/[A-Za-z][A-Za-z0-9-]*\s*>|<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/g;
 const GRAPH_LIMIT = 300;
 
 type WikiPageRow = typeof schema.knowledgeWikiPages.$inferSelect;
-type MdNode = { type: string; value?: string; children?: MdNode[] };
 
-function extractLinks(markdown: string) {
+export function extractLinks(markdown: string) {
+  const plain = Bun.markdown.render(
+    markdown,
+    {
+      code: () => '\0',
+      codespan: () => '\0',
+      html: () => '\0',
+      image: () => '\0',
+      heading: (c) => `${c}\n`,
+      paragraph: (c) => `${c}\n`,
+      blockquote: (c) => `${c}\n`,
+      list: (c) => `${c}\n`,
+      listItem: (c) => `${c}\n`,
+      hr: () => '\n',
+      link: (c) => `\0${c}\0`,
+      strong: (c) => `\0${c}\0`,
+      emphasis: (c) => `\0${c}\0`,
+    },
+    { tables: false, strikethrough: false, autolinks: false, tasklists: false },
+  );
+  const sanitized = plain.replace(INLINE_HTML_RE, '\0');
   const [links, seen] = [[] as Array<{ slug: string; anchor: string | null }>, new Set<string>()];
-  const visit = (n: MdNode) => {
-    if (n.type === 'code' || n.type === 'inlineCode' || n.type === 'html') return;
-    if (n.type === 'text' && n.value) {
-      for (const m of n.value.matchAll(WIKI_LINK_RE)) {
-        const [slugPart, ...anchors] = ((m[1] ?? '').split('|')[0]?.trim() ?? '').split('#');
-        const slug = (slugPart ?? '').trim().toLowerCase().replace(/\s+/g, '-');
-        if (!slug) continue;
-        const anchor = anchors.join('#').trim() || null;
-        const key = `${slug}#${anchor ?? ''}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          links.push({ slug, anchor });
-        }
-      }
+  for (const m of sanitized.matchAll(WIKI_LINK_RE)) {
+    const [slugPart, ...anchors] = ((m[1] ?? '').split('|')[0]?.trim() ?? '').split('#');
+    const slug = (slugPart ?? '').trim().toLowerCase().replace(/\s+/g, '-');
+    if (!slug) continue;
+    const anchor = anchors.join('#').trim() || null;
+    const key = `${slug}#${anchor ?? ''}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      links.push({ slug, anchor });
     }
-    for (const c of n.children ?? []) visit(c);
-  };
-  visit(fromMarkdown(markdown) as MdNode);
+  }
   return links;
 }
 
