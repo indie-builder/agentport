@@ -164,19 +164,21 @@ export function keyedEntries(lines: readonly string[], prefix: string) {
 }
 
 export function useSelection<T extends { id: string }>(items: readonly T[]) {
-  const [ids, setIds] = useState<Set<string>>(() => new Set());
-  const [prevItems, setPrevItems] = useState(items);
-  if (items !== prevItems) {
-    setPrevItems(items);
-    if (ids.size > 0) {
-      const vis = new Set(items.map((x) => x.id));
-      const next = new Set([...ids].filter((id) => vis.has(id)));
-      if (next.size !== ids.size) setIds(next);
-    }
+  const [rawIds, setRawIds] = useState<Set<string>>(() => new Set());
+  const visibleIds = new Set(items.map((x) => x.id));
+  const ids = new Set<string>();
+  for (const id of rawIds) {
+    if (visibleIds.has(id)) ids.add(id);
+  }
+  if (ids.size < rawIds.size) {
+    setRawIds(ids);
   }
   const toggle = (id: string) =>
-    setIds((cur) => {
-      const next = new Set(cur);
+    setRawIds((cur) => {
+      const next = new Set<string>();
+      for (const curId of cur) {
+        if (visibleIds.has(curId)) next.add(curId);
+      }
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
@@ -186,8 +188,8 @@ export function useSelection<T extends { id: string }>(items: readonly T[]) {
     selected: items.filter((x) => ids.has(x.id)),
     all: items.length > 0 && items.every((x) => ids.has(x.id)),
     toggle,
-    setAll: (checked: boolean) => setIds(checked ? new Set(items.map((x) => x.id)) : new Set()),
-    clear: () => setIds(new Set()),
+    setAll: (checked: boolean) => setRawIds(checked ? new Set(items.map((x) => x.id)) : new Set()),
+    clear: () => setRawIds(new Set()),
   };
 }
 
