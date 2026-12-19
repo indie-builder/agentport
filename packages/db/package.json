@@ -9,7 +9,7 @@
   "scripts": {
     "typecheck": "bun check",
     "generate": "drizzle-kit generate",
-    "migrate": "bun --env-file=../../.env scripts/migrate.js"
+    "migrate": "bun --env-file=../../.env scripts/migrate.ts"
   },
   "dependencies": {
     "@agentport/core": "workspace:*",
