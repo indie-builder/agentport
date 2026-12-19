@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { businessIdSchema } from './access.js';
+import { httpUrlSchema } from './agent.js';
 import {
   idempotencyKeySchema,
   metadataSchema,
@@ -273,6 +274,42 @@ export const embedChannelUpdateInputSchema = Z.patchOf(embedChannelCreateInputSc
   { message: '至少提供一项修改' },
 );
 export type EmbedChannelUpdateInput = Inf<typeof embedChannelUpdateInputSchema>;
+
+export const imPlatformSchema = E('feishu,wecom,dingtalk,slack');
+export type ImPlatform = Inf<typeof imPlatformSchema>;
+export const imSessionModeSchema = E('user,thread,channel');
+export type ImSessionMode = Inf<typeof imSessionModeSchema>;
+export const imChannelConfigSchema = TS(
+  'appId:tneo:200,corpId:tneo:200,agentId:tneo:200,encryptKey:tneo:256,verificationToken:tneo:256,botUserId:tneo:200',
+  { baseUrl: httpUrlSchema.optional() },
+);
+export type ImChannelConfig = Inf<typeof imChannelConfigSchema>;
+export const imChannelSecretsInputSchema = TS(
+  'appSecret:tneo:1024,corpSecret:tneo:1024,token:tneo:1024,encodingAesKey:tneo:1024,signingSecret:tneo:1024,botToken:tneo:1024',
+);
+export type ImChannelSecretsInput = Inf<typeof imChannelSecretsInputSchema>;
+export const imChannelSchema = T(
+  'id,agentId,agentName:sn0,name,enabled:b,hasSecrets:b,callbackPath,welcomeMessage:sn,createdBy,createdAt,updatedAt',
+  {
+    platform: imPlatformSchema,
+    sessionMode: imSessionModeSchema,
+    config: imChannelConfigSchema,
+  },
+);
+export type ImChannel = Inf<typeof imChannelSchema>;
+export const imChannelCreateInputSchema = TS('agentId:ne,name:tne:120,enabled:b1,welcomeMessage:sn0:2000', {
+  platform: imPlatformSchema,
+  sessionMode: imSessionModeSchema.default('user'),
+  config: imChannelConfigSchema.default({}),
+  secrets: imChannelSecretsInputSchema.optional(),
+});
+export type ImChannelCreateInput = Inf<typeof imChannelCreateInputSchema>;
+export const imChannelUpdateInputSchema = Z.patchOf(
+  imChannelCreateInputSchema.omit({ agentId: true, platform: true }),
+).refine((v) => Object.keys(v).length > 0, { message: '至少提供一项修改' });
+export type ImChannelUpdateInput = Inf<typeof imChannelUpdateInputSchema>;
+export const imChannelTestResultSchema = T('ok:b,message,latencyMs:nio');
+export type ImChannelTestResult = Inf<typeof imChannelTestResultSchema>;
 
 export const externalKnowledgeBaseSchema = T('id,slug,name,description,status:e:active|disabled,updatedAt');
 export type ExternalKnowledgeBase = Inf<typeof externalKnowledgeBaseSchema>;

@@ -51,8 +51,64 @@ export const createConversation = (db: DbHandle, i: CreateConv) => {
   return cvCrud.insert(db, { ...rest, channelId, providerDestination, ...convSubj(subject) });
 };
 
-export const renameConversation = (db: Database, i: { id: string; title: string; access: SH.AccessFilter }) =>
+export const renameConversation = (db: DbHandle, i: { id: string; title: string; access: SH.AccessFilter }) =>
   cvCrud.update(db, i.id, { title: i.title }, convAccess(i.access));
+export const setConversationPinned = (db: DbHandle, id: string, pinnedAt: Date | null, access?: SH.AccessFilter) =>
+  cvCrud.update(db, id, { pinnedAt }, isNull(cv.channelId), access ? convAccess(access) : undefined);
+
+export async function batchDeleteConversations(
+  db: DbHandle,
+  ids: string[],
+  filter: SH.AccessFilter,
+): Promise<{ deletedCount: number; deletedIds: string[] }> {
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) return { deletedCount: 0, deletedIds: [] };
+  return db.transaction(async (tx) => {
+    const scope = and(inArray(cv.id, uniqueIds), convAccess(filter), isNull(cv.channelId));
+    const locked = await tx.select({ id: cv.id }).from(cv).where(scope).orderBy(D.asc(cv.id)).for('update');
+    if (locked.length === 0) return { deletedCount: 0, deletedIds: [] };
+    const lockedIds = locked.map((r) => r.id);
+    if (await C.existsWhere(tx, ar, inArray(ar.conversationId, lockedIds), activeRun))
+      fail('CONFLICT', '所选会话中仍有运行未结束，请等待完成或取消后再删除');
+    const deleted = await tx.delete(cv).where(inArray(cv.id, lockedIds)).returning({ id: cv.id });
+    return { deletedCount: deleted.length, deletedIds: deleted.map((r) => r.id) };
+  });
+}
+
+export async function rewindConversationMessages(
+  db: DbHandle,
+  conversationId: string,
+  messageId: string,
+  access?: SH.AccessFilter,
+) {
+  return db.transaction(async (tx) => {
+    const scope = and(eq(cv.id, conversationId), isNull(cv.channelId), access ? convAccess(access) : undefined);
+    const conv = await C.forUpd(tx, cv, scope);
+    if (!conv) return { status: 'not_found' as const, resource: 'conversation' as const };
+    if (await hasActiveRun(tx, conversationId)) fail('CONFLICT', '该会话仍有运行未结束，请等待完成或取消后再回退');
+    const target = await C.getOne(tx, msg, eq(msg.id, messageId), eq(msg.conversationId, conversationId));
+    if (!target) return { status: 'not_found' as const, resource: 'message' as const };
+    const deleted = await tx
+      .delete(msg)
+      .where(
+        and(
+          eq(msg.conversationId, conversationId),
+          sql`(${msg.createdAt}, ${msg.id}) > (${target.createdAt}, ${target.id})`,
+        ),
+      )
+      .returning({ id: msg.id });
+    await tx
+      .update(cv)
+      .set({ lastMessageAt: target.createdAt, forkFromSdkMessageUuid: target.sdkMessageUuid })
+      .where(eq(cv.id, conversationId));
+    return {
+      status: 'ok' as const,
+      conversationId,
+      removedCount: deleted.length,
+      forkFromSdkMessageUuid: target.sdkMessageUuid,
+    };
+  });
+}
 export const markConversationDataDomainRestricted = async (db: DbHandle, id: string) => {
   await db.update(cv).set({ dataDomainRestricted: true }).where(eq(cv.id, id));
 };
@@ -93,11 +149,22 @@ export const deleteConversation = (db: Database, i: DelExec) =>
 
 const cvCols = { ...C.pickCols(cv, 'id', 'agentId', 'title'), agentName: ag.name };
 const cvCur = C.cursorValueSql(cv.lastMessageAt);
+const cvPinCur = C.cursorValueSql<string | null>(cv.pinnedAt);
 const cvAgentJoin = eq(ag.id, cv.agentId);
+const cvPinnedOrder = [sql`${cv.pinnedAt} desc nulls last`, ...cvDesc] as const;
+
+function decodePinnedConvCursor(raw: string): { p: string; v: string; id: string } | null {
+  const p = C.decodeJsonCursor(raw);
+  if (!p || typeof p.p !== 'string' || typeof p.v !== 'string' || typeof p.id !== 'string' || !p.id) return null;
+  if (p.p.includes('\u0000') || p.v.includes('\u0000') || p.id.includes('\u0000')) return null;
+  if (!C.isCanonicalTimestamp(p.v)) return null;
+  if (p.p !== '' && !C.isCanonicalTimestamp(p.p)) return null;
+  return { p: p.p, v: p.v, id: p.id };
+}
 
 type ConvScope = { agentId?: string | undefined; access: SH.AccessFilter; limit: number };
 const convPage = <T extends { id: string; cursorValue: string }>(
-  db: Database,
+  db: DbHandle,
   o: ConvScope & { cursor?: string | undefined },
   load: (a: C.LoadArgs) => Promise<T[]>,
   extra?: D.SQL,
@@ -111,63 +178,92 @@ const convPage = <T extends { id: string; cursorValue: string }>(
     load,
   });
 
-export const listOwnConversationsWithAgent = (db: Database, businessId: string, limit: number) =>
+export const listOwnConversationsWithAgent = (db: DbHandle, businessId: string, limit: number) =>
   db
-    .select({ ...cvCols, agentSlug: ag.slug, updatedAt: cv.lastMessageAt })
+    .select({ ...cvCols, agentSlug: ag.slug, updatedAt: cv.lastMessageAt, pinnedAt: cv.pinnedAt })
     .from(cv)
     .innerJoin(ag, cvAgentJoin)
     .where(and(eq(cv.createdBy, businessId), isNull(cv.channelId)))
-    .orderBy(...cvDesc)
+    .orderBy(...cvPinnedOrder)
     .limit(limit);
 
 export async function listConversations(
-  db: Database,
+  db: DbHandle,
   o: { agentId?: string; limit?: number; cursor?: string; access: SH.AccessFilter },
 ) {
-  const res = await convPage(db, { ...o, limit: o.limit ?? 50 }, ({ where, limit }) => {
-    const pCols = { ...cvCols, createdAt: cv.createdAt, cursorValue: cvCur.as('cursorValue') };
-    const page = db
-      .select(pCols)
-      .from(cv)
-      .innerJoin(ag, cvAgentJoin)
-      .where(where)
-      .orderBy(...cvDesc)
-      .limit(limit)
-      .as('page');
-    const lastCols = {
-      role: msg.role,
-      text: sql<string | null>`left(${msg.content}->>'text', 280)`.as('text'),
-      createdAt: msg.createdAt,
-    };
-    const last = db
-      .select(lastCols)
-      .from(msg)
-      .where(eq(msg.conversationId, page.id))
-      .orderBy(...msgDesc)
-      .limit(1)
-      .as('last_message');
-    const out = {
-      ...C.pickCols(page, 'id', 'agentId', 'agentName', 'title', 'createdAt', 'cursorValue'),
-      lastRole: last.role,
-      lastText: last.text,
-      lastCreatedAt: last.createdAt,
-    };
-    return db
-      .select(out)
-      .from(page)
-      .leftJoinLateral(last, sql`true`);
-  });
-  return (
-    res && {
-      items: res.items.map(({ lastRole, lastText, lastCreatedAt, ...r }) => ({
-        ...r,
-        updatedAt: lastCreatedAt ?? r.createdAt,
-        lastMessage:
-          lastCreatedAt && lastRole ? { role: lastRole, text: lastText ?? '', createdAt: lastCreatedAt } : null,
-      })),
-      nextCursor: res.nextCursor,
-    }
+  const limit = o.limit ?? 50;
+  const filters: D.SQL[] = [C.optEq(cv.agentId, o.agentId), convAccess(o.access), isNull(cv.channelId)].filter(
+    (c): c is D.SQL => c !== undefined,
   );
+  if (o.cursor !== undefined) {
+    const decoded = decodePinnedConvCursor(o.cursor);
+    if (!decoded) return null;
+    if (!(await C.existsWhere(db, cv, ...filters, eq(cv.id, decoded.id)))) return null;
+    filters.push(
+      decoded.p !== ''
+        ? sql`(${cv.pinnedAt} is null or (${cv.pinnedAt}, ${cv.lastMessageAt}, ${cv.id}) < (${decoded.p}::timestamptz, ${decoded.v}::timestamptz, ${decoded.id}))`
+        : sql`(${cv.pinnedAt} is null and (${cv.lastMessageAt}, ${cv.id}) < (${decoded.v}::timestamptz, ${decoded.id}))`,
+    );
+  }
+  const pCols = {
+    ...cvCols,
+    createdAt: cv.createdAt,
+    pinnedAt: cv.pinnedAt,
+    cursorValue: cvCur.as('cursorValue'),
+    pinCursorValue: cvPinCur.as('pinCursorValue'),
+  };
+  const page = db
+    .select(pCols)
+    .from(cv)
+    .innerJoin(ag, cvAgentJoin)
+    .where(and(...filters))
+    .orderBy(...cvPinnedOrder)
+    .limit(limit + 1)
+    .as('page');
+  const lastCols = {
+    role: msg.role,
+    text: sql<string | null>`left(${msg.content}->>'text', 280)`.as('text'),
+    createdAt: msg.createdAt,
+  };
+  const last = db
+    .select(lastCols)
+    .from(msg)
+    .where(eq(msg.conversationId, page.id))
+    .orderBy(...msgDesc)
+    .limit(1)
+    .as('last_message');
+  const out = {
+    ...C.pickCols(
+      page,
+      'id',
+      'agentId',
+      'agentName',
+      'title',
+      'createdAt',
+      'pinnedAt',
+      'cursorValue',
+      'pinCursorValue',
+    ),
+    lastRole: last.role,
+    lastText: last.text,
+    lastCreatedAt: last.createdAt,
+  };
+  const rows = await db
+    .select(out)
+    .from(page)
+    .leftJoinLateral(last, sql`true`);
+  const res = C.paginate(rows, limit, (r) =>
+    C.encodeJsonCursor({ p: r.pinCursorValue ?? '', v: r.cursorValue, id: r.id }),
+  );
+  return {
+    items: res.items.map(({ lastRole, lastText, lastCreatedAt, cursorValue: _cv, pinCursorValue: _pv, ...r }) => ({
+      ...r,
+      updatedAt: lastCreatedAt ?? r.createdAt,
+      lastMessage:
+        lastCreatedAt && lastRole ? { role: lastRole, text: lastText ?? '', createdAt: lastCreatedAt } : null,
+    })),
+    nextCursor: res.nextCursor,
+  };
 }
 
 const normWs = (v: D.SQLWrapper) => sql<string>`regexp_replace(replace(${v}, chr(160), ' '), '\\s+', ' ', 'g')`;

@@ -7,6 +7,8 @@ export { lockAgentBindings, lockRunResources } from './crud.js';
 export * as evalRepo from './eval.js';
 export * as embedChannels from './embed-channels.js';
 export * as governance from './governance.js';
+export * as imChannels from './im-channels.js';
+export * as inviteLinks from './invite-links.js';
 export * as knowledge from './knowledge.js';
 export * as memory from './memory.js';
 export * as ops from './ops.js';

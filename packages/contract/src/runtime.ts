@@ -132,6 +132,29 @@ export const chatContract = {
   exportConversation: chR('GET /{conversationId}/export', 'read', obj(B.strs('filename markdown')), {
     p: typeIdObj({ conversationId: 'conversation' }),
   }),
+  pinConversation: chR('PATCH /{conversationId}/pin', 'update', obj({ id: str, pinnedAt: B.nStr }), {
+    p: typeIdObj({ conversationId: 'conversation' }),
+    b: obj({ pinned: bool }),
+  }),
+  batchDeleteConversations: chR('POST /conversations/batch-delete', 'delete', obj({ deletedCount: int }), {
+    b: obj({ conversationIds: arr(S.typeIdSchema('conversation')).min(1).max(50) }),
+    e: C,
+  }),
+  rewindConversation: chR('POST /{conversationId}/rewind', 'update', obj({ conversationId: str, removedCount: int }), {
+    p: typeIdObj({ conversationId: 'conversation' }),
+    b: obj({ messageId: S.typeIdSchema('message') }),
+    e: C,
+  }),
+  listSessionSecrets: chR('GET /{conversationId}/secrets', 'read', B.itemsOf(S.sessionSecretItemSchema), {
+    p: typeIdObj({ conversationId: 'conversation' }),
+  }),
+  upsertSessionSecret: chR('PUT /{conversationId}/secrets', 'update', S.sessionSecretItemSchema, {
+    p: typeIdObj({ conversationId: 'conversation' }),
+    b: S.sessionSecretUpsertInputSchema,
+  }),
+  deleteSessionSecret: chR('DELETE /{conversationId}/secrets/{key}', 'update', voidOut, {
+    p: obj({ conversationId: S.typeIdSchema('conversation'), key: S.userEnvVarKeySchema }),
+  }),
 };
 
 const ch = scopeA('/channels', 'auth');

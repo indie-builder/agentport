@@ -35,6 +35,7 @@ import * as SEC from './security.js';
 
 export { messageText };
 export {
+  batchDeleteConversations,
   createConversation,
   deleteConversation,
   getConversation,
@@ -44,7 +45,9 @@ export {
   markConversationDataDomainRestricted,
   prepareConversationDeletion,
   renameConversation,
+  rewindConversationMessages,
   searchConversations,
+  setConversationPinned,
 } from './chat-conversations.js';
 export type {
   AgentRun,

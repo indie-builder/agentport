@@ -310,6 +310,8 @@ export const BUSINESS_ID_COLUMNS: readonly AnyColumn[] = [
   tok.ownerBusinessId,
   we.ownerBusinessId,
   S.embedChannels.createdBy,
+  S.imChannels.createdBy,
+  S.inviteLinks.createdBy,
   S.userEnvVars.userId,
   S.notifications.businessId,
   ...Object.values(C.resourceTables).map((t) => t.ownerBusinessId),

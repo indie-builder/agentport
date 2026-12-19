@@ -80,13 +80,15 @@ export async function sourceScopeAllowsDocumentById(db: Database, id: string) {
 
 type ListDocsFilter = DocFilter & {
   tag?: string;
+  metadataKey?: string;
+  metadataValue?: string;
   sourceConnectionId?: string;
   contentKind?: DocRow['contentKind'];
   sort?: 'updated' | 'created' | 'title';
   order?: 'asc' | 'desc';
 };
 
-export async function listDocuments(db: Database, f: ListDocsFilter) {
+export async function listDocuments(db: DbHandle, f: ListDocsFilter) {
   const sort = f.sort ?? 'created';
   const dir = f.order ?? (sort === 'title' ? 'asc' : 'desc');
   const anc = f.cursor == null ? null : decodeCursor(f.cursor, 3);
@@ -95,11 +97,20 @@ export async function listDocuments(db: Database, f: ListDocsFilter) {
   const tagSql = f.tag
     ? sql`exists (select 1 from knowledge_document_tags dt join knowledge_tags t on t.id = dt.tag_id where dt.document_id = ${kd.id} and t.name = ${f.tag})`
     : undefined;
+  const metaSql =
+    f.metadataKey && f.metadataValue !== undefined
+      ? sql`${kd.customMetadata} @> ${JSON.stringify({ [f.metadataKey]: f.metadataValue })}::text::jsonb`
+      : f.metadataKey
+        ? sql`${kd.customMetadata} ? ${f.metadataKey}`
+        : f.metadataValue !== undefined
+          ? sql`exists (select 1 from jsonb_each_text(${kd.customMetadata}) kv where kv.value = ${f.metadataValue})`
+          : undefined;
   const where = [
     ...docBaseWhere(f),
     C.optEq(kd.sourceConnectionId, f.sourceConnectionId),
     C.optEq(kd.contentKind, f.contentKind),
     tagSql,
+    metaSql,
   ];
   const opts = { direction: dir, cursor, limit: KB.pageLimit(f), where };
   const isUpd = sort === 'updated';
@@ -128,8 +139,22 @@ export const listFaqDocuments = (db: Database, f: DocFilter & { isRecommended?: 
 };
 
 type DocPatchKeys =
-  'title' | 'folderId' | 'status' | 'disabledReason' | 'sourceConnectionId' | 'metadata' | 'contentHash';
+  | 'title'
+  | 'folderId'
+  | 'status'
+  | 'disabledReason'
+  | 'sourceConnectionId'
+  | 'metadata'
+  | 'customMetadata'
+  | 'contentHash';
 type DocPatch = C.PatchOf<Pick<DocRow, DocPatchKeys | 'lastSyncedAt' | 'currentVersionId'>>;
+
+export const updateDocumentCustomMetadata = (
+  db: DbHandle,
+  documentId: string,
+  customMetadata: Record<string, string>,
+  audit?: AuditEntry,
+) => KB.auditedRow(db, audit, (h) => docs.update(h, documentId, { customMetadata, updatedAt: new Date() }));
 
 export const updateDocument = (db: DbHandle, id: string, patch: DocPatch, audit?: AuditEntry) => {
   const clamped = patch.title !== undefined ? { ...patch, title: KB.clampDocumentTitle(patch.title) } : patch;

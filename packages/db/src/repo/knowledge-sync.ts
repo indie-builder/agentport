@@ -2,6 +2,7 @@ import { fail, KNOWLEDGE_SOURCE_NOT_FOUND_MESSAGE } from '@agentport/core';
 import {
   DOCUMENT_JOB_IN_PROGRESS_MESSAGE,
   type KnowledgeJobPayload,
+  type KnowledgeJobSpan,
   type KnowledgeSourceProbeResult,
   type ResourceAccessFilter,
 } from '@agentport/shared';
@@ -315,6 +316,9 @@ export const createDocumentRetryJob = (
 
 export const getJob = jobs.get;
 
+export const updateJobSpans = (db: DbHandle, jobId: string, spans: KnowledgeJobSpan[]) =>
+  jobs.update(db, jobId, { spans });
+
 const findActiveDocJob = async (db: DbHandle, docId: string, types: JobRow['type'][]) =>
   (
     await C.pluck(db, kj, kj.id, {
@@ -511,7 +515,8 @@ type ImpDoc = Omit<
   | 'summaryVersionId'
   | 'summaryGeneratedAt'
   | 'summaryError'
-> & { tagIds: string[]; versions: ImpVer[] };
+  | 'customMetadata'
+> & { customMetadata?: Record<string, string>; tagIds: string[]; versions: ImpVer[] };
 type ImpWiki = Omit<typeof kwp.$inferSelect, 'baseId' | 'createdAt' | 'updatedAt'> & {
   versions: Array<Omit<typeof kwv.$inferSelect, 'pageId' | 'createdAt'>>;
   sources: Array<{ documentId: string | null; versionId: string | null; chunkId: string | null; stale: boolean }>;

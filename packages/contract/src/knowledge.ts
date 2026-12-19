@@ -146,6 +146,8 @@ const basePatchB = B.stripDefaults(baseCreateB)
   .partial();
 const docQ = pq.extend({
   ...B.oStrs('folderId tag'),
+  metadataKey: str.min(1).max(64).optional(),
+  metadataValue: str.max(500).optional(),
   status: S.knowledgeDocumentStatusSchema.optional(),
   q: str.max(200).optional(),
   sort: enm('updated created title').optional(),
@@ -164,8 +166,15 @@ const uploadB = obj({
   title: trimTitle.optional(),
   folderId: defFolder,
   relativePath: ne.max(512).optional(),
+  overrides: S.knowledgeProcessOverridesSchema.optional(),
 });
-const manB = obj({ title: trimTitle, content: nonEmptyContent, folderId: defFolder, tags: tagArr.default([]) });
+const manB = obj({
+  title: trimTitle,
+  content: nonEmptyContent,
+  folderId: defFolder,
+  tags: tagArr.default([]),
+  overrides: S.knowledgeProcessOverridesSchema.optional(),
+});
 const verSwapB = obj({ versionId: ne, expectedVersionId: nStr });
 const chkCreateB = obj({
   expectedVersionId: ne,
@@ -371,7 +380,12 @@ const bases = {
   upload: kbId('PUT:202 /documents/upload', KM, docJobAcc, { b: uploadB, e: E_BC }),
   createManual: kbId('POST:202 /documents/manual', KM, docJobAcc, { b: manB, e: E_BC }),
   createUrl: kbId('POST:202 /documents/url', KM, docJobAcc, {
-    b: obj({ url: S.httpUrlSchema, title: trimTitle.optional(), folderId: defFolder }),
+    b: obj({
+      url: S.httpUrlSchema,
+      title: trimTitle.optional(),
+      folderId: defFolder,
+      overrides: S.knowledgeProcessOverridesSchema.optional(),
+    }),
     e: ['INVALID_URL', 'BUDGET_EXCEEDED', 'CONFLICT'],
   }),
   search: kbId('GET /search', KX, searchOut, { q: searchQ, e: C }),
@@ -409,7 +423,11 @@ const documents = {
   get: doc('GET', KR, docS),
   update: doc('PATCH', KM, docS, { b: docPatchB, e: C }),
   remove: doc('DELETE', KM, obj({ wikiPagesMarkedStale: int })),
-  reprocess: doc('POST:202 /reprocess', KX, jobAcc, { b: obj({ confirmOverwriteManualChunks: ovrDef }), e: C }),
+  updateMetadata: doc('PATCH /metadata', KM, docS, { b: obj({ metadata: S.knowledgeDocumentMetadataSchema }), e: C }),
+  reprocess: doc('POST:202 /reprocess', KX, jobAcc, {
+    b: obj({ confirmOverwriteManualChunks: ovrDef, overrides: S.knowledgeProcessOverridesSchema.optional() }),
+    e: C,
+  }),
   summary: doc('POST:202 /summary', KM, jobAcc, { e: C }),
   updateSummary: doc('PATCH /summary', KM, docS, { b: obj({ summary: str.max(20_000) }), e: C }),
   moveToBase: ep('POST /knowledge/documents/move-to-base', 'knowledge.content.manage', moveToBaseOut, {
@@ -467,6 +485,15 @@ const wiki = {
   diff: wk('GET /diff', KR, S.knowledgeWikiVersionDiffSchema, { q: diffQ }),
   publish: wk('POST /publish', KP, wikiPageOut, { b: wkVerB, e: E_BC }),
   rollback: wk('POST:201 /rollback', KP, wikiVerOut, { b: wkVerB, e: E_BC }),
+  lint: ep('GET /knowledge/bases/{baseId}/wiki/lint', 'knowledge.read', S.knowledgeWikiLintResultSchema, {
+    p: baseIdP,
+  }),
+  rebuildLinks: ep(
+    'POST /knowledge/bases/{baseId}/wiki/rebuild-links',
+    'knowledge.content.manage',
+    S.knowledgeWikiRebuildLinksResultSchema,
+    { p: baseIdP, empty: true, e: C },
+  ),
 };
 
 const fq = scope('/knowledge/faqs/{documentId}', { p: docP, perm: 'knowledge' });

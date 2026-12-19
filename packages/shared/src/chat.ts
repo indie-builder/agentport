@@ -11,6 +11,7 @@ import {
   runErrorKindSchema,
   runStatusSchema,
   runTriggerSchema,
+  userEnvVarKeySchema,
   type WireFailureKind,
 } from './base.js';
 import { DEFAULT_MEMORY_POLICY, memoryPolicySchema } from './memory.js';
@@ -210,22 +211,31 @@ export type ChatContextRefKind = Inf<typeof chatContextRefKindSchema>;
 export const chatContextRefSchema = TS('kind:e:knowledge_base|knowledge_document|skill,id:ne:200,label:tneo:200');
 export type ChatContextRef = Inf<typeof chatContextRefSchema>;
 
-export const chatRequestSchema = TS('agentId:so,conversationId:so', {
-  message: s
-    .refine(
-      (v) => Z.utf8Bytes(v) <= Z.ATTACHMENT_LIMITS.messageBytes,
-      `消息超过 ${Z.ATTACHMENT_LIMITS.messageBytes / 1024} KiB（UTF-8 编码）`,
-    )
-    .nullable(),
-  attachmentIds: Z.chatAttachmentIdsSchema.optional(),
-  openuiAction: openUiActionSchema.optional(),
-  output: outputRefSchema.optional(),
-  contextRefs: arr(chatContextRefSchema).max(10).optional(),
-}).refine((v) => (v.message !== null && v.message.trim().length > 0) || (v.attachmentIds?.length ?? 0) > 0, {
+export const chatRequestSchema = TS(
+  'agentId:so,conversationId:so,modelOverride:tneo:120,effortOverride:e?:low|medium|high',
+  {
+    message: s
+      .refine(
+        (v) => Z.utf8Bytes(v) <= Z.ATTACHMENT_LIMITS.messageBytes,
+        `消息超过 ${Z.ATTACHMENT_LIMITS.messageBytes / 1024} KiB（UTF-8 编码）`,
+      )
+      .nullable(),
+    attachmentIds: Z.chatAttachmentIdsSchema.optional(),
+    openuiAction: openUiActionSchema.optional(),
+    output: outputRefSchema.optional(),
+    contextRefs: arr(chatContextRefSchema).max(10).optional(),
+  },
+).refine((v) => (v.message !== null && v.message.trim().length > 0) || (v.attachmentIds?.length ?? 0) > 0, {
   message: '消息正文或附件至少提供一项',
   path: ['message'],
 });
 export type ChatRequest = Inf<typeof chatRequestSchema>;
+export const sessionSecretItemSchema = T('key,maskedValue,updatedAt');
+export type SessionSecretItem = Inf<typeof sessionSecretItemSchema>;
+export const sessionSecretUpsertInputSchema = TS('value:ne:8192', {
+  key: userEnvVarKeySchema,
+});
+export type SessionSecretUpsertInput = Inf<typeof sessionSecretUpsertInputSchema>;
 export const stagedAttachmentResponseSchema = T('attachmentId:uuid,name:ne,size:pi', {
   mediaType: attachmentMimeTypeSchema,
 });
@@ -335,11 +345,11 @@ export const judge = (output: string, expectation: string): boolean =>
     : output.toLowerCase().includes(expectation.trim().toLowerCase());
 
 export const conversationRenameSchema = T('title:tne:128');
-export const conversationSummarySchema = T('id,agentId,agentName,title,createdAt,updatedAt', {
+export const conversationSummarySchema = T('id,agentId,agentName,title,createdAt,updatedAt,pinnedAt:sno', {
   lastMessage: T('role,text,createdAt').nullable().default(null),
 });
 export type ConversationSummary = Inf<typeof conversationSummarySchema>;
-export const publicConversationSchema = T('id,agentId,title,createdAt');
+export const publicConversationSchema = T('id,agentId,title,createdAt,pinnedAt:sno');
 export const conversationBranchSchema = publicConversationSchema.extend({ parentId: sn, branchOfMessageId: sn });
 const convMsgSchema = T(
   'id,conversationId,role,content:u,runId:sn0,createdAt,uiProgram:sn0,uiState:un0,uiFormat:e=markdown:markdown|openui',

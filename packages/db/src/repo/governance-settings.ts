@@ -101,6 +101,38 @@ export const updateAlertSettings = async (
     ),
   );
 
+const toSystem = (r: PsRow): SH.PlatformSystemSettings => ({
+  defaultChatModel: r?.defaultChatModel ?? null,
+  defaultSummaryModel: r?.defaultSummaryModel ?? null,
+  defaultVisionModel: r?.defaultVisionModel ?? null,
+  inviteRegisterEnabled: r?.inviteRegisterEnabled ?? false,
+  defaultRetrievalSettings: r?.defaultRetrievalSettings ?? null,
+  updatedAt: r?.updatedAt.toISOString() ?? null,
+  updatedBy: r?.updatedBy ?? null,
+});
+
+export const getSystemSettings = async (db: DbHandle): Promise<SH.PlatformSystemSettings> =>
+  toSystem(await C.getById(db, ps, 'singleton'));
+
+export const updateSystemSettings = async (
+  db: DbHandle,
+  patch: SH.PlatformSystemSettingsUpdate,
+  by?: string,
+): Promise<SH.PlatformSystemSettings> =>
+  toSystem(
+    await upsertPs(
+      db,
+      C.patchFields({
+        defaultChatModel: patch.defaultChatModel,
+        defaultSummaryModel: patch.defaultSummaryModel,
+        defaultVisionModel: patch.defaultVisionModel,
+        inviteRegisterEnabled: patch.inviteRegisterEnabled,
+        defaultRetrievalSettings: patch.defaultRetrievalSettings,
+      }),
+      by,
+    ),
+  );
+
 export const updateSloSettings = async (db: DbHandle, i: SH.SloSettings, by?: string): Promise<SH.SloSettings> =>
   toSlo(
     await upsertPs(

@@ -196,9 +196,20 @@ export type KnowledgeFaqImportResponse = Inf<typeof knowledgeFaqImportResponseSc
 
 export const knowledgeDocumentSummaryStatusSchema = E('none,pending,generating,ready,failed');
 export type KnowledgeDocumentSummaryStatus = Inf<typeof knowledgeDocumentSummaryStatusSchema>;
+export const knowledgeDocumentMetadataSchema = z
+  .record(s.min(1).max(64), s.max(500))
+  .refine((v) => Object.keys(v).length <= 32, '自定义元数据最多支持 32 个键');
+export type KnowledgeDocumentMetadata = Inf<typeof knowledgeDocumentMetadataSchema>;
+export const knowledgeProcessOverridesSchema = T(
+  'chunkTokens:io:200..4000,chunkOverlap:io:0..1000,autoSummary:bo,autoTag:bo,autoQuestions:bo,forceDocling:bo',
+);
+export type KnowledgeProcessOverrides = Inf<typeof knowledgeProcessOverridesSchema>;
 export const knowledgeDocumentSchema = T(
   'id,createdAt,updatedAt,baseId,folderId:sn,title,sourceUrl:sn,sourcePath:sn,mimeType,sizeBytes:i,sourceConnectionId:sn0,currentVersionId:sn,summary:sn0,summaryGeneratedAt:sn0,summaryError:sn0,tags:sa,lastSyncedAt:sn,status:e:pending|processing|ready|failed|disabled,contentKind:e=document:document|faq|wiki,disabledReason:e!0:manual|source|range|remote,summaryStatus:e=none:none|pending|generating|ready|failed',
-  { sourceType: knowledgeSourceTypeSchema },
+  {
+    sourceType: knowledgeSourceTypeSchema,
+    customMetadata: knowledgeDocumentMetadataSchema.default({}),
+  },
 );
 export type KnowledgeDocument = Inf<typeof knowledgeDocumentSchema>;
 export const knowledgeVersionOriginSchema = E('source,manual,faq,wiki');
@@ -305,9 +316,17 @@ export const knowledgeBaseSummarySchema = T('documents:ni,faqs:ni,wikiPages:ni,s
 });
 const probeResultSchema = T('ok:b', { checks: arr(T('rangeId,ok:b,code:so,message:so')) });
 export type KnowledgeSourceProbeResult = Inf<typeof probeResultSchema>;
+export const knowledgeJobSpanSchema = T(
+  'stage:ne,startedAt,finishedAt:sn,durationMs:nn,detail:sno,error:sno,status:e:running|completed|failed|skipped',
+);
+export type KnowledgeJobSpan = Inf<typeof knowledgeJobSpanSchema>;
 export const knowledgeJobSchema = T(
   'id,baseId:sn0,baseName:sn0,step:sn,progress:i,attempts:i,error:sn,documentId:sn,sourceId:sn,documentTitle:sn,sourceName:sn,createdAt,startedAt:sn,endedAt:sn,status:e:queued|running|succeeded|failed|cancelled',
-  { type: knowledgeJobTypeSchema, result: probeResultSchema.nullable().default(null) },
+  {
+    type: knowledgeJobTypeSchema,
+    result: probeResultSchema.nullable().default(null),
+    spans: arr(knowledgeJobSpanSchema).default([]),
+  },
 );
 export type KnowledgeJob = Inf<typeof knowledgeJobSchema>;
 export const knowledgeSyncItemStatusSchema = E('failed,skipped');
@@ -366,6 +385,26 @@ export const knowledgeWikiLinksResultSchema = obj({
 });
 export const knowledgeWikiGraphSchema = T('truncated:b', { nodes: arr(T('id,slug,title')), edges: arr(T('from,to')) });
 export type KnowledgeWikiGraph = Inf<typeof knowledgeWikiGraphSchema>;
+export const knowledgeWikiLintIssueSchema = T(
+  'pageId,pageSlug,pageTitle,message,targetSlug:sno,kind:e:broken_link|orphan_page|stale_page|empty_stub|duplicate_title,severity:e:error|warning|info',
+);
+export type KnowledgeWikiLintIssue = Inf<typeof knowledgeWikiLintIssueSchema>;
+export const knowledgeWikiLintResultSchema = obj({
+  issues: arr(knowledgeWikiLintIssueSchema),
+  stats: T('totalPages:ni,brokenLinks:ni,orphanPages:ni,stalePages:ni,emptyStubs:ni,duplicateTitles:ni'),
+});
+export type KnowledgeWikiLintResult = Inf<typeof knowledgeWikiLintResultSchema>;
+export const knowledgeWikiRebuildLinksResultSchema = T('updatedPages:ni,totalLinks:ni,brokenLinks:ni');
+export type KnowledgeWikiRebuildLinksResult = Inf<typeof knowledgeWikiRebuildLinksResultSchema>;
+export const knowledgeImageSearchHitSchema = T(
+  'documentId,documentTitle,chunkId,assetKey,score:n,caption:sn,ocrText:sn',
+  { locator: knowledgeLocatorSchema.nullable().default(null) },
+);
+export type KnowledgeImageSearchHit = Inf<typeof knowledgeImageSearchHitSchema>;
+export const knowledgeImageSearchResultSchema = T('latencyMs:n,warnings:sa0', {
+  hits: arr(knowledgeImageSearchHitSchema),
+});
+export type KnowledgeImageSearchResult = Inf<typeof knowledgeImageSearchResultSchema>;
 export const knowledgeWikiVersionDiffSchema = T(
   'fromVersionId,toVersionId,addedLines:sa,removedLines:sa,addedSourceChunkIds:sa,removedSourceChunkIds:sa',
 );
@@ -375,8 +414,11 @@ export const knowledgeIngestInputSnapshotSchema = T(
 export const knowledgeJobPayloadSchema = du('type', [
   T('type:l:ingest,documentId,publish:e=automatic:draft|automatic,versionId:neo,versionMetadata:ro', {
     input: knowledgeIngestInputSnapshotSchema.optional(),
+    overrides: knowledgeProcessOverridesSchema.optional(),
   }),
-  T('type:l:reindex,baseId,documentIds:sao,chunksOnly:b0,confirmOverwriteManualChunks:b0'),
+  T('type:l:reindex,baseId,documentIds:sao,chunksOnly:b0,confirmOverwriteManualChunks:b0', {
+    overrides: knowledgeProcessOverridesSchema.optional(),
+  }),
   T('type:l:sync,sourceId,syncRunId'),
   T('type:l:source_probe,sourceId'),
   T('type:l:wiki_generate,baseId,pageId:so,title:so,instruction:so,sourceDocumentIds:sao'),

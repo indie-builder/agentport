@@ -52,6 +52,7 @@ export const conversations = pgTable(
     parentId: fkNull('parent_id', (): AnyPgColumn => conversations.id),
     ...createdAtCol(),
     lastMessageAt: tsNow('last_message_at'),
+    pinnedAt: ts('pinned_at'),
     dataDomainRestricted: boolDef('data_domain_restricted'),
   },
   (t) => [
@@ -60,6 +61,11 @@ export const conversations = pgTable(
     idx('conversations_last_message_idx', [t.lastMessageAt.desc(), t.id.desc()]),
     idx('conversations_created_by_idx', t.createdBy),
     idx('conversations_own_list_idx', [t.createdBy, t.lastMessageAt.desc(), t.id.desc()], sql`${t.channelId} is null`),
+    idx(
+      'conversations_own_pinned_list_idx',
+      [t.createdBy, t.pinnedAt.desc().nullsLast(), t.lastMessageAt.desc(), t.id.desc()],
+      sql`${t.channelId} is null`,
+    ),
     uidx('conversations_channel_agent_idx', [t.channelId, t.agentId], isNotNull(t.channelId)),
     check('conversations_subject_check', sql`(${t.createdBy} is not null) <> (${t.serviceId} is not null)`),
   ],

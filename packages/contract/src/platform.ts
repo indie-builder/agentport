@@ -46,6 +46,14 @@ export const authNativeContract = {
 };
 export const authContract = {
   me: ep('GET /auth/me', pub('auth status'), S.authMeSchema),
+  getInviteInfo: ep('GET /auth/invites/{code}', pub('invite info'), S.publicInviteInfoSchema, {
+    p: obj({ code: ne.max(128) }),
+  }),
+  registerByInvite: ep('POST:201 /auth/register-by-invite', pub('register by invite'), S.registerByInviteResultSchema, {
+    b: S.registerByInviteInputSchema,
+    e: C,
+    rl: 10,
+  }),
   changePassword: ep('POST /auth/change-password', 'auth', ok, { b: S.changeOwnPasswordSchema }),
   profile: ep('PATCH /me/profile', 'auth', S.personalProfileSchema, { b: S.updatePersonalProfileInputSchema }),
   sessions: ep('GET /me/sessions', 'auth', S.personalSessionListSchema),
@@ -119,6 +127,19 @@ export const governanceContract = {
   alerts: {
     get: govR('GET /alerts', S.alertSettingsSchema),
     update: govM('PUT /alerts', S.alertSettingsSchema, { b: S.alertSettingsSchema }),
+  },
+  systemSettings: {
+    get: govR('GET /system-settings', S.platformSystemSettingsSchema),
+    update: govM('PATCH /system-settings', S.platformSystemSettingsSchema, { b: S.platformSystemSettingsUpdateSchema }),
+  },
+  inviteLinks: {
+    list: govR('GET /invite-links', pageOf(S.inviteLinkSchema), { q: S.adminPageQuerySchema }),
+    create: govM('POST:201 /invite-links', S.inviteLinkSchema, { b: S.inviteLinkCreateInputSchema, e: C }),
+    revoke: govM('POST /invite-links/{id}/revoke', S.inviteLinkSchema, {
+      p: typeIdParam('inviteLink'),
+      empty: true,
+      e: C,
+    }),
   },
 };
 
@@ -260,12 +281,26 @@ const tokOut = S.apiTokenCreateResultSchema;
 const tokP = typeIdParam('apiToken');
 const whP = typeIdParam('webhookEndpoint');
 const embP = typeIdParam('embedChannel');
+const imcP = typeIdParam('imChannel');
 export const integrationsContract = {
   tokens: {
     list: intR('GET /tokens', pageOf(S.apiTokenSchema), { q: pq }),
     create: intM('POST:201 /tokens', tokOut, { b: S.apiTokenCreateInputSchema }),
     rotate: intM('POST /tokens/{id}/rotate', tokOut, { p: tokP, b: S.apiTokenRotateInputSchema, e: C }),
     revoke: intM('DELETE /tokens/{id}', voidOut, { p: tokP }),
+  },
+  imChannels: {
+    list: intR('GET /im-channels', pageOf(S.imChannelSchema), {
+      q: pq.extend({ agentId: S.typeIdSchema('agent').optional(), platform: S.imPlatformSchema.optional() }),
+    }),
+    create: intM('POST:201 /im-channels', S.imChannelSchema, { b: S.imChannelCreateInputSchema, e: C }),
+    update: intM('PATCH /im-channels/{id}', S.imChannelSchema, {
+      p: imcP,
+      b: S.imChannelUpdateInputSchema,
+      e: C,
+    }),
+    remove: intM('DELETE /im-channels/{id}', voidOut, { p: imcP }),
+    test: intM('POST /im-channels/{id}/test', S.imChannelTestResultSchema, { p: imcP, empty: true, e: C }),
   },
   embedChannels: {
     list: intR('GET /embed-channels', pageOf(S.embedChannelSchema), {

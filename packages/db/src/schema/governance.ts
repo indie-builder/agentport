@@ -237,6 +237,11 @@ export const platformSettings = pgTable(
     sloRunP95LatencyMs: intDef('slo_run_p95_latency_ms', SL.runP95LatencyMs),
     sloQueueOldestWaitMs: intDef('slo_queue_oldest_wait_ms', SL.queueOldestWaitMs),
     sloProviderErrorRateTarget: numDef('slo_provider_error_rate_target', 4, 3, SL.providerErrorRateTarget.toFixed(3)),
+    defaultChatModel: text('default_chat_model'),
+    defaultSummaryModel: text('default_summary_model'),
+    defaultVisionModel: text('default_vision_model'),
+    inviteRegisterEnabled: boolDef('invite_register_enabled', false),
+    defaultRetrievalSettings: jsonCol<S.KnowledgeRetrievalDefaults>('default_retrieval_settings'),
     updatedAt: tsNow('updated_at'),
     updatedBy: text('updated_by'),
   },
@@ -250,6 +255,30 @@ export const platformSettings = pgTable(
     check('platform_settings_slo_p95_check', sql`${t.sloRunP95LatencyMs} > 0`),
     check('platform_settings_slo_queue_wait_check', sql`${t.sloQueueOldestWaitMs} > 0`),
     ratioCheck('platform_settings_slo_provider_error_check', t.sloProviderErrorRateTarget),
+  ],
+);
+
+export const inviteLinks = pgTable(
+  'invite_links',
+  {
+    id: idPk(),
+    code: txt('code'),
+    label: text('label'),
+    roleId: fk('role_id', () => roles.id, 'cascade'),
+    departmentId: fkNull('department_id', () => departments.id, 'set null'),
+    maxUses: integer('max_uses'),
+    usedCount: intDef('used_count', 0),
+    ...tsCols('expiresAt revokedAt'),
+    createdBy: txt('created_by'),
+    ...createdAtCol(),
+  },
+  (t) => [
+    uidx('invite_links_code_idx', t.code),
+    idx('invite_links_created_idx', [t.createdAt.desc(), t.id.desc()]),
+    idx('invite_links_role_idx', t.roleId),
+    idx('invite_links_department_idx', t.departmentId, H.nn(t.departmentId)),
+    check('invite_links_max_uses_check', sql`${t.maxUses} is null or ${t.maxUses} >= 1`),
+    check('invite_links_used_count_check', sql`${t.usedCount} >= 0`),
   ],
 );
 

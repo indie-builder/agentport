@@ -3,11 +3,12 @@ import { sql } from 'drizzle-orm';
 import { check, integer, pgTable, text } from 'drizzle-orm/pg-core';
 
 import { agents } from './agents.js';
+import { conversations } from './chat.js';
 import * as H from './helpers.js';
 import { apiTools, servers } from './platform.js';
 
-const { boolDef, createdAtCol, enumCol, enumDef, enumReq, fk, fkNull, idPk, idx, inCheck, intDef } = H;
-const { nInts, nn, nTxts, ownerColsReq, sqlList, timestamps, ts, tsCols, tsNow, txtDef, txts, uidx } = H;
+const { boolDef, createdAtCol, enumCol, enumDef, enumReq, fk, fkNull, idPk, idx, inCheck, intDef, jsonObj } = H;
+const { nInts, nn, nTxts, ownerColsReq, sqlList, timestamps, ts, tsCols, tsNow, txt, txtDef, txts, uidx } = H;
 
 const DELIVERY_STATUSES = ['pending', 'delivering', 'succeeded', 'failed'] as const;
 
@@ -153,5 +154,43 @@ export const embedChannels = pgTable(
     inCheck('embed_channels_theme_check', t.theme, S.embedChannelThemeSchema),
     check('embed_channels_rate_limit_min_check', sql`${t.rateLimitPerMinute} >= 1`),
     check('embed_channels_rate_limit_day_check', sql`${t.rateLimitPerDay} >= 1`),
+  ],
+);
+
+export const imChannels = pgTable(
+  'im_channels',
+  {
+    id: idPk(),
+    agentId: fk('agent_id', () => agents.id, 'cascade'),
+    platform: enumReq('platform', S.imPlatformSchema),
+    name: txt('name'),
+    enabled: boolDef('enabled', true),
+    sessionMode: enumDef('session_mode', S.imSessionModeSchema, 'user'),
+    config: jsonObj<S.ImChannelConfig>('config'),
+    ...nTxts('encryptedSecrets welcomeMessage'),
+    createdBy: txt('created_by'),
+    ...timestamps(),
+  },
+  (t) => [
+    idx('im_channels_agent_idx', t.agentId),
+    idx('im_channels_platform_idx', t.platform),
+    idx('im_channels_created_by_idx', t.createdBy),
+    inCheck('im_channels_platform_check', t.platform, S.imPlatformSchema),
+    inCheck('im_channels_session_mode_check', t.sessionMode, S.imSessionModeSchema),
+  ],
+);
+
+export const imChannelBindings = pgTable(
+  'im_channel_bindings',
+  {
+    id: idPk(),
+    channelId: fk('channel_id', () => imChannels.id, 'cascade'),
+    externalSessionKey: txt('external_session_key'),
+    conversationId: fk('conversation_id', () => conversations.id, 'cascade'),
+    updatedAt: tsNow('updated_at'),
+  },
+  (t) => [
+    uidx('im_channel_bindings_channel_session_idx', [t.channelId, t.externalSessionKey]),
+    idx('im_channel_bindings_conversation_idx', t.conversationId),
   ],
 );

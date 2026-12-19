@@ -1,6 +1,6 @@
-import { businessIdSchema, resourceKindSchema } from './access.js';
+import { accountNameSchema, businessIdSchema, passwordSchema, resourceKindSchema, usernameSchema } from './access.js';
 import { apiToolApprovalModeSchema, NATIVE_PLUGINS_QUEUE, RUNTIME_ENVIRONMENT_BUILDS_QUEUE } from './agent.js';
-import { cronSchema, runErrorKindSchema, runStatusSchema } from './base.js';
+import { cronSchema, runErrorKindSchema, runStatusSchema, userEnvVarKeySchema } from './base.js';
 import { channelRoleSchema } from './channels.js';
 import { SANDBOX_PROBES_QUEUE, SCHEDULE_TRIGGERS_QUEUE } from './chat.js';
 import {
@@ -8,9 +8,10 @@ import {
   DATA_DOMAIN_ENRICHMENTS_QUEUE,
   KNOWLEDGE_JOBS_QUEUE,
   KNOWLEDGE_SYNC_TRIGGERS_QUEUE,
+  knowledgeRetrievalDefaultsSchema,
 } from './knowledge.js';
 import { EVAL_RUNS_QUEUE, RUNS_QUEUE } from './run-stream.js';
-import { arr, b, du, E, F, type Inf, obj, patchOf, s, T, tr, TS } from './z.js';
+import { arr, b, du, E, F, type Inf, obj, patchOf, posInt, s, T, tr, TS } from './z.js';
 
 export const governanceIdentitySchema = T('name,accountActive:b', { businessId: businessIdSchema });
 export type GovernanceIdentity = Inf<typeof governanceIdentitySchema>;
@@ -292,10 +293,6 @@ export type MonitoredQueueName = Extract<(typeof QUEUE_REGISTRY)[number], { apiM
 
 export const userEnvVarScopeSchema = E('sandbox,mcp_header,all');
 export type UserEnvVarScope = Inf<typeof userEnvVarScopeSchema>;
-export const userEnvVarKeySchema = s.regex(
-  /^[A-Z][A-Z0-9_]{0,127}$/,
-  '环境变量名须以大写字母开头，仅含大写字母、数字与下划线（最长 128 字符）',
-);
 
 const RESERVED_SANDBOX_ENV_KEYS = new Set([
   'PATH',
@@ -367,3 +364,37 @@ export const modelProviderFailoverStatusSchema = T('generatedAt,totalFailovers24
   providers: arr(modelProviderFailoverItemSchema),
 });
 export type ModelProviderFailoverStatus = Inf<typeof modelProviderFailoverStatusSchema>;
+
+export const platformSystemSettingsSchema = T(
+  'defaultChatModel:sn,defaultSummaryModel:sn,defaultVisionModel:sn,inviteRegisterEnabled:b,updatedAt:sn,updatedBy:sn',
+  {
+    defaultRetrievalSettings: knowledgeRetrievalDefaultsSchema.nullable(),
+  },
+);
+export type PlatformSystemSettings = Inf<typeof platformSystemSettingsSchema>;
+export const platformSystemSettingsUpdateSchema = TS(
+  'defaultChatModel:tneno:200,defaultSummaryModel:tneno:200,defaultVisionModel:tneno:200,inviteRegisterEnabled:bo',
+  {
+    defaultRetrievalSettings: knowledgeRetrievalDefaultsSchema.nullable().optional(),
+  },
+).refine((v) => Object.keys(v).length > 0, { message: '至少提供一项修改' });
+export type PlatformSystemSettingsUpdate = Inf<typeof platformSystemSettingsUpdateSchema>;
+
+export const inviteLinkSchema = T(
+  'id,code,label:sn,roleId,roleName:sn0,departmentId:sn,departmentName:sn0,maxUses:in,usedCount:ni,expiresAt:sn,revokedAt:sn,createdBy,createdAt',
+);
+export type InviteLink = Inf<typeof inviteLinkSchema>;
+export const inviteLinkCreateInputSchema = TS('label:tnen0:120,roleId:ne,departmentId:nen0,expiresAt:ison0', {
+  maxUses: posInt.max(100_000).nullable().default(null),
+});
+export type InviteLinkCreateInput = Inf<typeof inviteLinkCreateInputSchema>;
+export const publicInviteInfoSchema = T('valid:b,label:sn,roleName:sn,remainingUses:in,expiresAt:sn');
+export type PublicInviteInfo = Inf<typeof publicInviteInfoSchema>;
+export const registerByInviteInputSchema = TS('code:tne:128', {
+  username: usernameSchema,
+  password: passwordSchema,
+  name: accountNameSchema,
+});
+export type RegisterByInviteInput = Inf<typeof registerByInviteInputSchema>;
+export const registerByInviteResultSchema = T('userId,username');
+export type RegisterByInviteResult = Inf<typeof registerByInviteResultSchema>;
