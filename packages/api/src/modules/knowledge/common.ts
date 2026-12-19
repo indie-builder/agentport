@@ -125,11 +125,12 @@ export async function authJob(c: Ctx, id: string, perm: PermissionId = 'knowledg
   return job;
 }
 
-export const documentWire = (r: DocumentRow, tags: string[]) => ({
+export const documentWire = (r: DocumentRow, tags: string[], chunkCount = 0) => ({
   ...r,
   ...C.visibleDocumentSummary(r),
   customMetadata: r.customMetadata ?? {},
   tags,
+  chunkCount,
 });
 export const documentWithTags = async (db: Database, row: DocumentRow) =>
   documentWire(row, (await K.getDocumentTagNames(db, [row.id])).get(row.id) ?? []);

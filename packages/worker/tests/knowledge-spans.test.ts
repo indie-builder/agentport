@@ -136,9 +136,22 @@ describe('processOverrides precedence & system model fallback', () => {
   });
 
   test('resolveEffectiveProcessOptions honors overrides over KB settings and clamps overlap safely', () => {
-    const settings = baseSettings({ chunkTokens: 800, chunkOverlap: 300, autoSummary: false, autoTag: true });
+    const settings = baseSettings({
+      chunkTokens: 800,
+      chunkOverlap: 300,
+      chunkStrategy: 'heading',
+      chunkSeparators: ['\n\n'],
+      parentChildEnabled: true,
+      parentChunkTokens: 1536,
+      autoSummary: false,
+      autoTag: true,
+    });
     const eff = resolveEffectiveProcessOptions(settings, {
       chunkTokens: 250,
+      chunkStrategy: 'recursive',
+      chunkSeparators: ['---', '\n'],
+      parentChildEnabled: false,
+      parentChunkTokens: 1024,
       forceDocling: true,
       autoSummary: true,
       autoTag: false,
@@ -147,6 +160,10 @@ describe('processOverrides precedence & system model fallback', () => {
     expect(eff).toEqual({
       chunkTokens: 250,
       chunkOverlap: 249,
+      chunkStrategy: 'recursive',
+      chunkSeparators: ['---', '\n'],
+      parentChildEnabled: false,
+      parentChunkTokens: 1024,
       forceDocling: true,
       autoSummary: true,
       autoTag: false,
@@ -396,5 +413,146 @@ describe('processOverrides precedence & system model fallback', () => {
     expect(final[1]?.detail).toContain('overlap=30');
     expect(recordedSpans.length).toBeGreaterThanOrEqual(5);
     expect(insertedChunks.length).toBeGreaterThan(2);
+  });
+
+  test('ingestContent honors job.overrides > doc.metadata.processOverrides > base.settings for chunkStrategy and parentChildEnabled', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-strategy-test-'));
+    tmpDirs.push(dir);
+    const now = new Date();
+    const insertedChunks: Array<{ content: string; indexRole?: string; parentOrdinal?: number | null }> = [];
+    const base = {
+      id: 'kb_strat_1',
+      slug: 'kb-strat-1',
+      name: 'Strategy KB',
+      description: '',
+      status: 'active' as const,
+      serverId: 'srv_1',
+      ownerBusinessId: 'biz_1',
+      embeddingProfileId: 'kmp_1',
+      rerankProfileId: null,
+      asrProfileId: null,
+      settings: baseSettings({
+        chunkTokens: 800,
+        chunkOverlap: 100,
+        chunkStrategy: 'heading',
+        parentChildEnabled: true,
+        parentChunkTokens: 2048,
+      }),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const doc = {
+      id: 'kdoc_strat_1',
+      baseId: base.id,
+      folderId: null,
+      title: 'Recursive Doc',
+      sourceType: 'upload' as const,
+      contentKind: 'document' as const,
+      sourceId: null,
+      sourceConnectionId: null,
+      sourceUrl: null,
+      sourcePath: null,
+      mimeType: 'text/markdown',
+      sizeBytes: 600,
+      currentVersionId: null,
+      summary: null,
+      summaryStatus: 'none' as const,
+      summaryVersionId: null,
+      summaryGeneratedAt: null,
+      summaryError: null,
+      contentHash: null,
+      status: 'processing' as const,
+      disabledReason: null,
+      lastSyncedAt: null,
+      metadata: {
+        originalFilename: 'recursive.md',
+        processOverrides: {
+          chunkTokens: 220,
+          chunkOverlap: 20,
+          chunkStrategy: 'recursive',
+          chunkSeparators: ['===', '\n'],
+          parentChildEnabled: true,
+        },
+      },
+      customMetadata: {},
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const db = {
+      select: () => ({
+        from: (table: unknown) =>
+          table === schema.knowledgeBases
+            ? makeSelectChain([base])
+            : makeSelectChain([{ id: 'kjob_s1', status: 'running' }]),
+      }),
+      insert: () => ({
+        values: (vals: unknown) => {
+          if (Array.isArray(vals)) {
+            for (const v of vals) {
+              if (v && typeof v === 'object' && 'content' in v && typeof v.content === 'string') {
+                const row = v as { content: string; indexRole?: string; parentOrdinal?: number | null };
+                insertedChunks.push(row);
+              }
+            }
+          }
+          return {
+            returning: async () => [{ id: 'kver_s1', version: 1, documentId: doc.id }],
+            onConflictDoNothing: async () => [],
+          };
+        },
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            returning: async () => [{ ...doc, currentVersionId: 'kver_s1', status: 'ready' }],
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const spans = createSpanRecorder(async () => undefined);
+    const markdown = `${'第一部分内容测试。'.repeat(22)}===${'第二部分内容测试。'.repeat(22)}`;
+    const data = Buffer.from(markdown, 'utf8');
+
+    // Job override disables parentChild while inheriting doc.metadata.processOverrides recursive strategy & separators
+    await ingestContent(
+      {
+        db,
+        logger: silentLogger,
+        knowledgeDir: dir,
+        decrypt: () => ({}),
+        enqueue: async () => undefined,
+        anthropicBaseUrl: undefined,
+      },
+      doc,
+      {
+        filename: 'recursive.md',
+        mimeType: 'text/markdown',
+        data,
+        contentHash: core.sha256Hex(data),
+        sourceRevision: null,
+        origin: 'manual',
+        publish: 'draft',
+        expectedCurrentVersionId: null,
+        base,
+        client: {
+          profileId: 'kmp_1',
+          imageVectors: false,
+          embed: async (texts) => texts.map(() => Array.from({ length: 1024 }, () => 0.1)),
+          embedImage: async () => Array.from({ length: 1024 }, () => 0.1),
+        },
+        overrides: { parentChildEnabled: false },
+        spans,
+        signal: new AbortController().signal,
+        jobId: 'kjob_s1',
+      },
+    );
+
+    const chunkSpan = spans.getSpans().find((s) => s.stage === 'chunk');
+    expect(chunkSpan?.detail).toContain('strategy=recursive');
+    expect(chunkSpan?.detail).toContain('parentChild=false');
+    expect(insertedChunks.length).toBeGreaterThanOrEqual(2);
+    expect(insertedChunks.every((c) => c.indexRole === 'leaf' && c.parentOrdinal === null)).toBe(true);
   });
 });

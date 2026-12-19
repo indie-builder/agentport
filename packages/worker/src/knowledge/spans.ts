@@ -1,3 +1,4 @@
+import * as core from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
@@ -87,14 +88,23 @@ export function extractProcessOverrides(
     isRecord(docMetadata) && isRecord(docMetadata.processOverrides)
       ? S.knowledgeProcessOverridesSchema.safeParse(docMetadata.processOverrides).data
       : undefined;
-  if (!fromDoc && !jobOverrides) return undefined;
-  const merged: S.KnowledgeProcessOverrides = { ...fromDoc, ...jobOverrides };
+  const fromJob = jobOverrides
+    ? (Object.fromEntries(
+        Object.entries(jobOverrides).filter(([, v]) => v !== undefined),
+      ) as S.KnowledgeProcessOverrides)
+    : undefined;
+  if (!fromDoc && !fromJob) return undefined;
+  const merged: S.KnowledgeProcessOverrides = { ...fromDoc, ...fromJob };
   return Object.keys(merged).length ? merged : undefined;
 }
 
 export interface EffectiveProcessOptions {
   chunkTokens: number;
   chunkOverlap: number;
+  chunkStrategy: S.KnowledgeChunkStrategy;
+  chunkSeparators: string[] | undefined;
+  parentChildEnabled: boolean;
+  parentChunkTokens: number;
   forceDocling: boolean;
   autoSummary: boolean;
   autoTag: boolean;
@@ -111,6 +121,10 @@ export function resolveEffectiveProcessOptions(
   return {
     chunkTokens,
     chunkOverlap,
+    chunkStrategy: overrides?.chunkStrategy ?? settings.chunkStrategy ?? 'auto',
+    chunkSeparators: overrides?.chunkSeparators ?? settings.chunkSeparators,
+    parentChildEnabled: overrides?.parentChildEnabled ?? settings.parentChildEnabled ?? true,
+    parentChunkTokens: overrides?.parentChunkTokens ?? settings.parentChunkTokens ?? core.DEFAULT_PARENT_CHUNK_TOKENS,
     forceDocling: overrides?.forceDocling === true,
     autoSummary: overrides?.autoSummary ?? settings.autoSummary === true,
     autoTag: overrides?.autoTag ?? settings.autoTag === true,

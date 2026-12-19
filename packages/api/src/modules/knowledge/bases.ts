@@ -13,6 +13,12 @@ import * as M from './common.js';
 
 const [K, H] = [repo.knowledge, M.os];
 const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const ZERO_BASE_STATS: S.KnowledgeBaseStats = {
+  documentCount: 0,
+  faqCount: 0,
+  wikiPageCount: 0,
+  activeJobCount: 0,
+};
 type ImgCap = { embeddingProtocol: S.KnowledgeEmbeddingProtocol; model: string; imageInputEnabled: boolean };
 type JobRow = NonNullable<Awaited<ReturnType<typeof K.getJob>>>;
 type JobListRow = NonNullable<Awaited<ReturnType<typeof K.listJobs>>>['items'][number];
@@ -118,10 +124,22 @@ export const baseHandlers = {
   }),
   list: H.bases.list.handler(async ({ input: { query }, context: c }) => {
     const access = await resourceAccessFilter(c, 'knowledge.read', 'knowledge_base', 'read');
-    return requireCursorPage(await K.listBases(c.db, pageOptions(query), access));
+    const page = requireCursorPage(await K.listBases(c.db, pageOptions(query), access));
+    const stats = await K.getBaseListStats(
+      c.db,
+      page.items.map((b) => b.id),
+    );
+    return {
+      items: page.items.map((b) => ({ ...b, ...(stats.get(b.id) ?? ZERO_BASE_STATS) })),
+      nextCursor: page.nextCursor,
+    };
   }),
   create: H.bases.create.handler(({ input: { body }, context: c }) => createBase(c, body)),
-  get: H.bases.get.handler(({ input: { params }, context: c }) => M.authBase(c, params.id)),
+  get: H.bases.get.handler(async ({ input: { params }, context: c }) => {
+    const row = await M.authBase(c, params.id);
+    const stats = await K.getBaseListStats(c.db, [row.id]);
+    return { ...row, ...(stats.get(row.id) ?? ZERO_BASE_STATS) };
+  }),
   summary: H.bases.summary.handler(async ({ input: { params }, context: c }) => {
     await M.authBase(c, params.id);
     return (await K.getBaseSummary(c.db, params.id)) ?? M.notFound('知识库');
@@ -136,26 +154,37 @@ export const baseHandlers = {
       body.chunkOverlap ?? row.settings.chunkOverlap,
     ];
     if (chunkOverlap >= chunkSize) M.bad(M.CHUNK_OVERLAP_INVALID_MESSAGE);
-    const blocks = C.markdownBlocks(body.sample, (line, startOffset = 0, endOffset = startOffset) => ({
-      page: 'unknown',
-      line,
-      startOffset,
-      endOffset,
-    }));
-    const chunks = C.chunkBlocks(blocks, body.sample, { chunkSize, chunkOverlap });
-    const lens = chunks.map((x) => x.content.length);
-    const avgChars = lens.length ? Math.round(lens.reduce((a, b) => a + b, 0) / lens.length) : 0;
+    const res = C.chunkMarkdownWithStrategy(body.sample, {
+      chunkSize,
+      chunkOverlap,
+      strategy: body.chunkStrategy ?? row.settings.chunkStrategy ?? 'auto',
+      separators: body.chunkSeparators ?? row.settings.chunkSeparators,
+      parentChildEnabled: body.parentChildEnabled ?? row.settings.parentChildEnabled ?? true,
+      parentChunkTokens: body.parentChunkTokens ?? row.settings.parentChunkTokens,
+    });
     return {
-      chunks: chunks
-        .slice(0, 50)
-        .map((x, index) => ({ index, heading: x.heading, content: x.content, length: x.content.length })),
+      strategyUsed: res.strategyUsed,
+      totalChunks: res.stats.totalChunks,
+      parentCount: res.stats.parentCount,
+      avgTokens: res.stats.avgTokens,
+      minTokens: res.stats.minTokens,
+      maxTokens: res.stats.maxTokens,
+      chunks: res.chunks.slice(0, 50).map((x) => ({
+        index: x.ordinal,
+        heading: x.heading,
+        content: x.content,
+        length: x.content.length,
+        estimatedTokens: x.estimatedTokens,
+        parentOrdinal: x.parentOrdinal,
+        indexRole: x.indexRole,
+      })),
       stats: {
-        count: chunks.length,
-        avgChars,
-        minChars: lens.length ? Math.min(...lens) : 0,
-        maxChars: lens.length ? Math.max(...lens) : 0,
+        count: res.stats.totalChunks,
+        avgChars: res.stats.avgChars,
+        minChars: res.stats.minChars,
+        maxChars: res.stats.maxChars,
       },
-      truncated: chunks.length > 50,
+      truncated: res.chunks.length > 50,
     };
   }),
   update: H.bases.update.handler(async ({ input: { params, body }, context: c }) => {

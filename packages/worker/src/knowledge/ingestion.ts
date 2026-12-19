@@ -201,7 +201,7 @@ const toNewChunks = (drafts: ChunkDraft[], vecs?: Array<number[] | null>): repo.
       pageFrom: d.pageFrom,
       pageTo: d.pageTo,
       locator: d.locator ?? null,
-      tokenCount: Math.ceil(d.content.length / 2),
+      tokenCount: core.estimateChunkTokens(d.content),
       ...(d.metadata ? { metadata: d.metadata } : {}),
       ...(d.generatedQuestions?.length ? { generatedQuestions: d.generatedQuestions } : {}),
     };
@@ -266,39 +266,6 @@ async function imageDrafts(
   );
   const warnings = new Map(results.filter((r) => r.warnings.length).map((r) => [r.name, r.warnings]));
   return { drafts: results.flatMap((r) => r.drafts), warnings };
-}
-
-function withParentChunks(drafts: ChunkDraft[]): ChunkDraft[] {
-  const groups: Array<{ heading: string | null; image: boolean; items: ChunkDraft[] }> = [];
-  for (const d of drafts) {
-    const last = groups.at(-1);
-    if (last && !last.image && d.kind !== 'image' && last.heading !== null && last.heading === d.heading)
-      last.items.push(d);
-    else groups.push({ heading: d.heading, image: d.kind === 'image', items: [d] });
-  }
-  const out: ChunkDraft[] = [];
-  for (const g of groups) {
-    if (g.heading === null || g.items.length === 1) {
-      out.push(...g.items);
-      continue;
-    }
-    const pages = g.items.flatMap((m) => [m.pageFrom, m.pageTo]).filter((p): p is number => typeof p === 'number');
-    const parentOrdinal = out.length;
-    const [pageFrom, pageTo] = pages.length ? [Math.min(...pages), Math.max(...pages)] : [null, null];
-    const content = g.items.map((m) => m.content).join('\n\n');
-    out.push({
-      kind: 'text',
-      heading: g.heading,
-      content,
-      pageFrom,
-      pageTo,
-      indexRole: 'parent',
-      searchText: '',
-      embedding: null,
-    });
-    for (const m of g.items) out.push({ ...m, indexRole: 'leaf', parentOrdinal });
-  }
-  return out;
 }
 
 export async function buildFaqChunks(
@@ -384,7 +351,8 @@ export async function ingestContent(
   if (base.status !== 'active') throw new Error('知识库已停用，未发布本次结果');
   const client = input.client ?? (await embeddingClient(deps, base.embeddingProfileId));
   const settings = S.knowledgeBaseSettingsSchema.parse(base.settings);
-  const effective = resolveEffectiveProcessOptions(settings, input.overrides);
+  const mergedOverrides = extractProcessOverrides(input.overrides, doc.metadata);
+  const effective = resolveEffectiveProcessOptions(settings, mergedOverrides);
   const blobSha = input.contentHash ?? core.sha256Hex(data);
   await core.ensureKnowledgeBlob(knowledgeDir, blobSha, data);
   await setStep(deps, jobId, 'parsing', 10);
@@ -425,15 +393,29 @@ export async function ingestContent(
     { detail: (r) => `chars=${r.markdown.length}, images=${r.images.length}` },
   );
 
-  const cOpts = { chunkTokens: effective.chunkTokens, overlap: effective.chunkOverlap };
-  const drafts = await spans.recordSpan(
+  const { drafts } = await spans.recordSpan(
     'chunk',
     async () => {
-      const out = withParentChunks(chunkMarkdown(parsed.markdown, parsed.pageMap, cOpts, parsed.blocks));
-      if (!out.length) throw new Error('分块结果为空');
-      return out;
+      const res = chunkMarkdown(
+        parsed.markdown,
+        parsed.pageMap,
+        {
+          chunkTokens: effective.chunkTokens,
+          overlap: effective.chunkOverlap,
+          strategy: effective.chunkStrategy,
+          separators: effective.chunkSeparators,
+          parentChildEnabled: effective.parentChildEnabled,
+          parentChunkTokens: effective.parentChunkTokens,
+        },
+        parsed.blocks,
+      );
+      if (!res.drafts.length) throw new Error('分块结果为空');
+      return res;
     },
-    { detail: (d) => `chunks=${d.length}, tokens=${cOpts.chunkTokens}, overlap=${cOpts.overlap}` },
+    {
+      detail: (r) =>
+        `strategy=${r.strategyUsed}, chunks=${r.drafts.length}, tokens=${effective.chunkTokens}, overlap=${effective.chunkOverlap}, parentChild=${effective.parentChildEnabled}`,
+    },
   );
 
   let imageWarnings = new Map<string, string[]>();
@@ -569,7 +551,7 @@ export async function ingestContent(
       );
       if (!pub) throw new Error('知识库配置已变化或已停用，未发布本次结果');
       await kr.updateDocument(db, doc.id, { lastSyncedAt: new Date() });
-      await triggerPostIngestSdkJobs(deps, base, doc, pub, input.overrides);
+      await triggerPostIngestSdkJobs(deps, base, doc, pub, mergedOverrides);
       return ver.id;
     },
     { detail: (vid) => `versionId=${vid}` },

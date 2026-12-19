@@ -12,6 +12,7 @@ import { rethrowConflict } from '../../http/errors.js';
 import { pageOptions, requireCursorPage } from '../../http/pagination.js';
 import { INVALID_CRON_MESSAGE, isSchedulableCron } from '../../lib/cron.js';
 import * as M from './common.js';
+import { browseSourceResources } from './source-browse.js';
 
 type SourceRow = typeof schema.knowledgeSources.$inferSelect;
 type RangeRow = typeof schema.knowledgeSourceRanges.$inferSelect;
@@ -210,6 +211,9 @@ export const baseSourceHandlers = {
 };
 
 export const sourceHandlers = {
+  browseResources: H.sources.browseResources.handler(({ input: { params, body }, context: c }) =>
+    browseSourceResources(c, params.baseId, body),
+  ),
   update: H.sources.update.handler(async ({ input: { params, body: b }, context: c }) => {
     const source = await M.authSource(c, params.sourceId, 'knowledge.sources.manage');
     const ranges = await K.listRanges(c.db, source.id);
