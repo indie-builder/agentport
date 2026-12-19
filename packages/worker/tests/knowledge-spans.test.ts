@@ -277,7 +277,12 @@ describe('processOverrides precedence & system model fallback', () => {
     };
 
     const makeTx = () => ({
-      select: () => makeSelectChain([{ status: 'running', id: 'kjob_1', ...base }]),
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === schema.knowledgeBases) return makeSelectChain([base]);
+          return makeSelectChain([{ id: 'kjob_1', status: 'running' }]);
+        },
+      }),
       insert: () => ({
         values: (vals: unknown) => {
           if (Array.isArray(vals)) {
