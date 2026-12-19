@@ -1,9 +1,8 @@
 import { authContract } from '@agentport/contract/auth';
 import { ACCOUNT_NOT_FOUND_MESSAGE, fail } from '@agentport/core';
-import { repo, schema } from '@agentport/db';
+import { repo } from '@agentport/db';
 import { ACCESS_SCOPES, PERMISSIONS, ROLE_IDS_MISSING_MESSAGE } from '@agentport/shared';
 import { APIError } from 'better-auth/api';
-import { eq } from 'drizzle-orm';
 import { generateCookie } from 'hono/cookie';
 
 import { invalidateUserAccessCache, requireUser } from '../../http/access.js';
@@ -88,14 +87,7 @@ export const authRouter = os.router({
           roleIds: [invite.roleId],
         });
         if (invite.departmentId !== null) {
-          const dm = schema.departmentMembers;
-          const existing = await tx
-            .select({ businessId: dm.businessId, isManager: dm.isManager })
-            .from(dm)
-            .where(eq(dm.departmentId, invite.departmentId));
-          await repo.governance.setDepartmentMembers(tx, invite.departmentId, {
-            members: [...existing, { businessId, isManager: false }],
-          });
+          await repo.governance.addDepartmentMember(tx, invite.departmentId, businessId);
         }
         await repo.audit.writeAuditInTx(tx, {
           actor: businessId,

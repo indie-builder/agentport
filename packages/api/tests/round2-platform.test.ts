@@ -445,7 +445,7 @@ describe('Governance System Settings & Invite Links + Public Invite Registration
       createdAt: now,
     });
     let assignedRoleIds: string[] | undefined;
-    let addedDeptMembers: Array<{ businessId: string; isManager: boolean }> | undefined;
+    let addedDepartmentCall: { departmentId: string; businessId: string } | undefined;
     const audited: string[] = [];
     trackSpy(spyOn(repo.access, 'createAccount')).mockImplementation(async (_db, input) => {
       assignedRoleIds = input.roleIds;
@@ -458,10 +458,12 @@ describe('Governance System Settings & Invite Links + Public Invite Registration
         createdAt: now.toISOString(),
       };
     });
-    trackSpy(spyOn(repo.governance, 'setDepartmentMembers')).mockImplementation(async (_db, _deptId, input) => {
-      addedDeptMembers = input.members;
-      return { id: DEPT_ID, name: 'Product', createdAt: now.toISOString(), updatedAt: now.toISOString(), members: [] };
-    });
+    trackSpy(spyOn(repo.governance, 'addDepartmentMember')).mockImplementation(
+      async (_db, departmentId, businessId) => {
+        addedDepartmentCall = { departmentId, businessId };
+        return true;
+      },
+    );
     trackSpy(spyOn(repo.audit, 'writeAuditInTx')).mockImplementation(async (_tx, entry) => {
       audited.push(entry.action);
     });
@@ -469,16 +471,13 @@ describe('Governance System Settings & Invite Links + Public Invite Registration
     const registered = await call(
       authRouter.registerByInvite,
       { body: { code: 'abc123', username: 'newuser', password: 'Password123!', name: 'New User' } },
-      { context: makeCtx({ db: makeDb([{ businessId: 'biz_existing', isManager: true }]) }) },
+      { context: makeCtx() },
     );
 
     expect(registered.username).toBe('newuser');
     expect(registered.userId.startsWith('usr_')).toBe(true);
     expect(assignedRoleIds).toEqual([ROLE_ID]);
-    expect(addedDeptMembers).toEqual([
-      { businessId: 'biz_existing', isManager: true },
-      { businessId: registered.userId, isManager: false },
-    ]);
+    expect(addedDepartmentCall).toEqual({ departmentId: DEPT_ID, businessId: registered.userId });
     expect(audited).toEqual(['auth.invite.registered']);
 
     // Verify duplicate username failure propagates CONFLICT

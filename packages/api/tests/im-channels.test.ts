@@ -62,9 +62,10 @@ function makeCtx(overrides: Partial<RequestContext> = {}): RequestContext {
       { permissionId: 'agents.use', scope: 'platform' },
     ],
   };
-  const fakeDb = {
-    transaction: async <T>(fn: (tx: Database) => Promise<T>) => fn(fakeDb as Database),
-  } as Database;
+  const fakeDb = {} as Database;
+  Object.assign(fakeDb, {
+    transaction: async <T>(fn: (tx: Database) => Promise<T>) => fn(fakeDb),
+  });
   return {
     db: fakeDb,
     client: {} as RequestContext['client'],
@@ -109,7 +110,7 @@ function encryptFeishuForTest(encryptKey: string, plaintext: string): string {
 }
 
 describe('IM platform verifiers, crypto, and SSRF protection', () => {
-  test('Feishu: verifies X-Lark-Signature, decrypts AES-256-CBC body, handles challenge & text message', () => {
+  test('Feishu: verifies X-Lark-Signature, decrypts AES-256-CBC body from secrets, blocks header-stripped replay, handles challenge & text message', async () => {
     const nowMs = 1_700_000_000_000;
     const ts = String(Math.floor(nowMs / 1000));
     const nonce = 'nonce_abc';
@@ -128,11 +129,21 @@ describe('IM platform verifiers, crypto, and SSRF protection', () => {
     const sig = new Bun.CryptoHasher('sha256').update(ts + nonce + encryptKey + rawBody).digest('hex');
     expect(verifyFeishuSignature({ timestamp: ts, nonce, encryptKey, rawBody, signature: sig, nowMs })).toBe(true);
     expect(verifyFeishuSignature({ timestamp: ts, nonce, encryptKey, rawBody, signature: 'bad', nowMs })).toBe(false);
+    expect(
+      verifyFeishuSignature({
+        timestamp: String(Math.floor(nowMs / 1000) - 301),
+        nonce,
+        encryptKey,
+        rawBody,
+        signature: sig,
+        nowMs,
+      }),
+    ).toBe(false);
 
     const challengeRes = parseImInboundRequest(
       'feishu',
-      { encryptKey, verificationToken },
       {},
+      { encryptKey, verificationToken },
       {
         method: 'POST',
         headers: new Headers({
@@ -161,11 +172,34 @@ describe('IM platform verifiers, crypto, and SSRF protection', () => {
         },
       },
     });
+    const encEventRaw = JSON.stringify({ encrypt: encryptFeishuForTest(encryptKey, eventBody) });
+    // Stripping signature headers on encrypted non-challenge event MUST fail with UNAUTHORIZED
+    await expectAppError(
+      () =>
+        parseImInboundRequest(
+          'feishu',
+          {},
+          { encryptKey, verificationToken },
+          { method: 'POST', headers: new Headers(), query: {}, rawBody: encEventRaw, nowMs },
+        ),
+      'UNAUTHORIZED',
+    );
+    const encEventSig = new Bun.CryptoHasher('sha256').update(ts + nonce + encryptKey + encEventRaw).digest('hex');
     const parsed = parseImInboundRequest(
       'feishu',
-      { verificationToken },
       {},
-      { method: 'POST', headers: new Headers(), query: {}, rawBody: eventBody, nowMs },
+      { encryptKey, verificationToken },
+      {
+        method: 'POST',
+        headers: new Headers({
+          'x-lark-signature': encEventSig,
+          'x-lark-request-timestamp': ts,
+          'x-lark-request-nonce': nonce,
+        }),
+        query: {},
+        rawBody: encEventRaw,
+        nowMs,
+      },
     );
     expect(parsed.kind).toBe('message');
     if (parsed.kind === 'message') {
@@ -178,15 +212,26 @@ describe('IM platform verifiers, crypto, and SSRF protection', () => {
     }
   });
 
-  test('WeCom: verifies SHA-1 msg_signature, AES-256-CBC PKCS#7 decrypts echostr & XML, rejects corpId mismatch', async () => {
+  test('WeCom: verifies SHA-1 msg_signature with replay window, AES-256-CBC PKCS#7 decrypts echostr & XML, rejects corpId mismatch', async () => {
     const token = 'wecom_token_1';
+    const nowMs = 1_700_000_000_000;
     const timestamp = '1700000000';
     const nonce = 'nonce_wc';
     const corpId = 'ww_corp_123';
     const echostr = encryptWecomPayload(WECOM_AES_KEY, 'hello_echostr', corpId);
     const sig = new Bun.CryptoHasher('sha1').update([token, timestamp, nonce, echostr].sort().join('')).digest('hex');
 
-    expect(verifyWecomSignature({ token, timestamp, nonce, encrypted: echostr, msgSignature: sig })).toBe(true);
+    expect(verifyWecomSignature({ token, timestamp, nonce, encrypted: echostr, msgSignature: sig, nowMs })).toBe(true);
+    const staleTs = String(Number(timestamp) - 301);
+    const staleSig = new Bun.CryptoHasher('sha1')
+      .update([token, staleTs, nonce, echostr].sort().join(''))
+      .digest('hex');
+    expect(
+      verifyWecomSignature({ token, timestamp: staleTs, nonce, encrypted: echostr, msgSignature: staleSig, nowMs }),
+    ).toBe(false);
+    expect(
+      verifyWecomSignature({ token, timestamp: 'not-a-ts', nonce, encrypted: echostr, msgSignature: sig, nowMs }),
+    ).toBe(false);
     expect(decryptWecomPayload(WECOM_AES_KEY, echostr, corpId)).toBe('hello_echostr');
     await expectAppError(() => decryptWecomPayload(WECOM_AES_KEY, echostr, 'ww_other_corp'), 'FORBIDDEN');
 
@@ -199,6 +244,7 @@ describe('IM platform verifiers, crypto, and SSRF protection', () => {
         headers: new Headers(),
         query: { msg_signature: sig, timestamp, nonce, echostr },
         rawBody: '',
+        nowMs,
       },
     );
     expect(getRes).toEqual({
@@ -223,6 +269,7 @@ describe('IM platform verifiers, crypto, and SSRF protection', () => {
         headers: new Headers(),
         query: { msg_signature: postSig, timestamp, nonce },
         rawBody: `<xml><Encrypt><![CDATA[${encXml}]]></Encrypt></xml>`,
+        nowMs,
       },
     );
     expect(postRes.kind).toBe('message');
@@ -381,10 +428,12 @@ describe('IM platform verifiers, crypto, and SSRF protection', () => {
 
   test('outbound testImChannelConnection & sendImReply call SSRF guard and handle all 4 platforms', async () => {
     const guardedUrls: string[] = [];
+    const seenRedirects: Array<RequestInit['redirect']> = [];
     const assertEndpoint = async (url: string) => {
       guardedUrls.push(url);
     };
-    const mockFetch = (async (input: string | URL | Request) => {
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      seenRedirects.push(init?.redirect);
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes('tenant_access_token')) {
         return new Response(JSON.stringify({ code: 0, tenant_access_token: 't_feishu' }), { status: 200 });
@@ -439,6 +488,8 @@ describe('IM platform verifiers, crypto, and SSRF protection', () => {
       guard,
     });
     expect(guardedUrls.some((u) => u.includes('/api/chat.postMessage'))).toBe(true);
+    expect(seenRedirects.length).toBeGreaterThan(0);
+    expect(seenRedirects.every((r) => r === 'error')).toBe(true);
   });
 });
 
@@ -567,12 +618,16 @@ describe('IM HTTP callback route, deduplication, CORS bypass, and oRPC CRUD', ()
       {
         body: {
           agentId: VALID_AGENT_ID,
-          platform: 'slack',
-          name: 'Engineering Slack',
+          platform: 'feishu',
+          name: 'Engineering Feishu',
           enabled: true,
           sessionMode: 'thread',
-          config: { botUserId: 'U_BOT' },
-          secrets: { botToken: 'xoxb-super-secret-token', signingSecret: 'slack-super-secret' },
+          config: { appId: 'cli_feishu_1' },
+          secrets: {
+            appSecret: 'feishu-super-secret',
+            encryptKey: 'feishu-encrypt-secret',
+            verificationToken: 'feishu-verify-secret',
+          },
           welcomeMessage: 'Hi!',
         },
       },
@@ -582,12 +637,13 @@ describe('IM HTTP callback route, deduplication, CORS bypass, and oRPC CRUD', ()
     expect(created.hasSecrets).toBe(true);
     expect(created.callbackPath).toBe(`/api/im/callback/${VALID_CHANNEL_ID}`);
     const serialized = JSON.stringify(created);
-    expect(serialized).not.toContain('xoxb-super-secret-token');
-    expect(serialized).not.toContain('slack-super-secret');
+    expect(serialized).not.toContain('feishu-super-secret');
+    expect(serialized).not.toContain('feishu-encrypt-secret');
+    expect(serialized).not.toContain('feishu-verify-secret');
     expect(storedEncrypted).not.toBeNull();
-    expect(storedEncrypted).not.toContain('xoxb-super-secret-token');
+    expect(storedEncrypted).not.toContain('feishu-encrypt-secret');
     expect(auditedActions).toHaveLength(1);
     expect(auditedActions[0]?.action).toBe('integration.im_channel.created');
-    expect(JSON.stringify(auditedActions[0]?.input)).not.toContain('xoxb-super-secret-token');
+    expect(JSON.stringify(auditedActions[0]?.input)).not.toContain('feishu-super-secret');
   });
 });
