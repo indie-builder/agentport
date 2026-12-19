@@ -96,7 +96,7 @@
 
 - **存储与模型**：原件按 sha256 存 `KNOWLEDGE_DIR`（`knowledgedata:/knowledge`），COW 版本化管理，支持文档、FAQ、Wiki 与 14 种外部来源（GitLab、Lark、Notion、Confluence、语雀、钉钉、IMA、Seafile、Nextcloud 等，完整快照内容哈希增量入库）。
 - **摄取与检索**：`knowledge-jobs` / `knowledge-sync-triggers` 异步摄取（复杂格式 PDF/Office/OCR 走 Docling，音频走 ASR profile，图片走视觉模型 OCR/描述与可选 Cohere v2 `embed-v4.0` 1024 维图片向量）；检索走关键词 + pgvector HNSW 混合 RRF 融合 + 可选 rerank，通过托管知识 MCP 暴露给专家。知识库与 `.claude/` 原生记忆严格分离。
-- **导入导出**：ZIP 知识包经 `packages/api/src/modules/knowledge/package.ts` 校验与导入（不含向量数值，按模型重建索引），备份随 `scripts/backup.sh` 归档 `KNOWLEDGE_DIR`。
+- **导入导出**：ZIP 知识包经 `packages/api/src/modules/knowledge/package.ts` 校验与导入（不含向量数值，按模型重建索引），备份随 `scripts/backup.ts` 归档 `KNOWLEDGE_DIR`。
 
 ## 7. 账户、业务身份与权限
 
