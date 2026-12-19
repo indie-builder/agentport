@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { businessIdSchema } from './access.js';
 import { cronSchema, cursorPageSchema, pageQuerySchema, slugSchema } from './base.js';
+import { typeIdSchema } from './id.js';
 import { DEFAULT_JOB_RETENTION } from './run-stream.js';
 import * as Z from './z.js';
 
@@ -62,15 +63,43 @@ export const knowledgeBaseProfileSchema = T('gist:s:2000,updatedAt,origin:e:auto
 });
 export type KnowledgeBaseProfile = Inf<typeof knowledgeBaseProfileSchema>;
 
+export const knowledgeChunkStrategySchema = E('auto,heading,heuristic,recursive');
+export type KnowledgeChunkStrategy = Inf<typeof knowledgeChunkStrategySchema>;
+export const knowledgeChunkSeparatorsSchema = arr(ne.max(32)).min(1).max(8);
+
 export const knowledgeBaseSettingsSchema = T(
-  'wikiAutoUpdate:b,autoSummary:bo,autoTag:bo,autoQuestions:bo,questionCount:io:1..5,summaryModel:tneno:200,visionModel:tneno:200,chunkTokens:i:200..4000,chunkOverlap:i:0..1000',
+  'wikiAutoUpdate:b,autoSummary:bo,autoTag:bo,autoQuestions:bo,questionCount:io:1..5,summaryModel:tneno:200,visionModel:tneno:200,chunkTokens:i:200..4000,chunkOverlap:i:0..1000,parentChildEnabled:bo,parentChunkTokens:io:512..4096',
   {
+    chunkStrategy: knowledgeChunkStrategySchema.optional(),
+    chunkSeparators: knowledgeChunkSeparatorsSchema.optional(),
     imageProcessing: knowledgeImageProcessingSchema.default(imgProcBase.parse({})),
     retrievalDefaults: knowledgeRetrievalDefaultsSchema.optional(),
     profile: knowledgeBaseProfileSchema.optional(),
   },
 );
 export type KnowledgeBaseSettings = Inf<typeof knowledgeBaseSettingsSchema>;
+
+export const knowledgeChunkPreviewInputSchema = T(
+  'sample:tne:20000,chunkTokens:io:200..4000,chunkOverlap:io:0..1000,parentChildEnabled:bo,parentChunkTokens:io:512..4096',
+  {
+    chunkStrategy: knowledgeChunkStrategySchema.optional(),
+    chunkSeparators: knowledgeChunkSeparatorsSchema.optional(),
+  },
+);
+export type KnowledgeChunkPreviewInput = Inf<typeof knowledgeChunkPreviewInputSchema>;
+
+export const knowledgeChunkPreviewItemSchema = T(
+  'index:i,length:i,heading,content,estimatedTokens:nio,parentOrdinal:ino,indexRole:e?:leaf|parent',
+);
+export const knowledgeChunkPreviewResultSchema = T(
+  'truncated:b,totalChunks:ni0,parentCount:ni0,avgTokens:ni0,minTokens:ni0,maxTokens:ni0',
+  {
+    strategyUsed: knowledgeChunkStrategySchema.default('auto'),
+    chunks: arr(knowledgeChunkPreviewItemSchema),
+    stats: T('count:i,avgChars:i,minChars:i,maxChars:i'),
+  },
+);
+export type KnowledgeChunkPreviewResult = Inf<typeof knowledgeChunkPreviewResultSchema>;
 export const knowledgeBaseStatusSchema = E('active,disabled');
 export type KnowledgeBaseStatus = Inf<typeof knowledgeBaseStatusSchema>;
 export const knowledgeEmbeddingProtocolSchema = E('openai,cohere_v2');
@@ -84,10 +113,13 @@ export const supportsKnowledgeImageVectors = (p: {
   p.model === 'embed-v4.0' &&
   p.supportsImageInput === true;
 
+export const knowledgeBaseStatsSchema = T('documentCount:ni0,faqCount:ni0,wikiPageCount:ni0,activeJobCount:ni0');
+export type KnowledgeBaseStats = Inf<typeof knowledgeBaseStatsSchema>;
 export const knowledgeBaseInputSchema = T('name:tne:120,description:d:500', { slug: slugSchema });
 export const knowledgeBaseSchema = knowledgeBaseInputSchema.extend({
   ...T('id,createdAt,updatedAt,serverId,embeddingProfileId,rerankProfileId:sn,asrProfileId:sn,status:e:active|disabled')
     .shape,
+  ...knowledgeBaseStatsSchema.shape,
   settings: knowledgeBaseSettingsSchema,
 });
 export type KnowledgeBase = Inf<typeof knowledgeBaseSchema>;
@@ -201,11 +233,15 @@ export const knowledgeDocumentMetadataSchema = z
   .refine((v) => Object.keys(v).length <= 32, '自定义元数据最多支持 32 个键');
 export type KnowledgeDocumentMetadata = Inf<typeof knowledgeDocumentMetadataSchema>;
 export const knowledgeProcessOverridesSchema = T(
-  'chunkTokens:io:200..4000,chunkOverlap:io:0..1000,autoSummary:bo,autoTag:bo,autoQuestions:bo,forceDocling:bo',
+  'chunkTokens:io:200..4000,chunkOverlap:io:0..1000,parentChildEnabled:bo,parentChunkTokens:io:512..4096,autoSummary:bo,autoTag:bo,autoQuestions:bo,forceDocling:bo',
+  {
+    chunkStrategy: knowledgeChunkStrategySchema.optional(),
+    chunkSeparators: knowledgeChunkSeparatorsSchema.optional(),
+  },
 );
 export type KnowledgeProcessOverrides = Inf<typeof knowledgeProcessOverridesSchema>;
 export const knowledgeDocumentSchema = T(
-  'id,createdAt,updatedAt,baseId,folderId:sn,title,sourceUrl:sn,sourcePath:sn,mimeType,sizeBytes:i,sourceConnectionId:sn0,currentVersionId:sn,summary:sn0,summaryGeneratedAt:sn0,summaryError:sn0,tags:sa,lastSyncedAt:sn,status:e:pending|processing|ready|failed|disabled,contentKind:e=document:document|faq|wiki,disabledReason:e!0:manual|source|range|remote,summaryStatus:e=none:none|pending|generating|ready|failed',
+  'id,createdAt,updatedAt,baseId,folderId:sn,title,sourceUrl:sn,sourcePath:sn,mimeType,sizeBytes:i,chunkCount:ni0,sourceConnectionId:sn0,currentVersionId:sn,summary:sn0,summaryGeneratedAt:sn0,summaryError:sn0,tags:sa,lastSyncedAt:sn,status:e:pending|processing|ready|failed|disabled,contentKind:e=document:document|faq|wiki,disabledReason:e!0:manual|source|range|remote,summaryStatus:e=none:none|pending|generating|ready|failed',
   {
     sourceType: knowledgeSourceTypeSchema,
     customMetadata: knowledgeDocumentMetadataSchema.default({}),
@@ -222,7 +258,7 @@ export type KnowledgeDocumentVersion = Inf<typeof knowledgeDocumentVersionSchema
 export const knowledgeChunkKindSchema = E('text,table,image');
 export const knowledgeChunkIndexRoleSchema = E('leaf,parent');
 export const knowledgeChunkSchema = T(
-  'id,documentId,versionId,ordinal:i,parentOrdinal:in0,heading:sn,content,enabled:b,editedByUser:b,pageFrom:in,pageTo:in,metadata:r0,generatedQuestions:sa0,indexRole:e=leaf:leaf|parent,kind:e:text|table|image',
+  'id,documentId,versionId,ordinal:i,parentOrdinal:in0,parentContent:sno,heading:sn,content,enabled:b,editedByUser:b,pageFrom:in,pageTo:in,metadata:r0,generatedQuestions:sa0,indexRole:e=leaf:leaf|parent,kind:e:text|table|image',
   { locator: knowledgeLocatorSchema.nullable().default(null) },
 );
 export type KnowledgeChunk = Inf<typeof knowledgeChunkSchema>;
@@ -340,6 +376,23 @@ export const knowledgeSourceRangeKindSchema = E(
 export const knowledgeSourceRangeInputSchema = T('externalId:ne,ref:sn0,paths:sa0,enabled:b1', {
   kind: knowledgeSourceRangeKindSchema,
 });
+export const knowledgeSourceResourceItemSchema = T('externalId,name,hasChildren:b,parentId:sno,url:sno', {
+  kind: knowledgeSourceRangeKindSchema,
+});
+export type KnowledgeSourceResourceItem = Inf<typeof knowledgeSourceResourceItemSchema>;
+export const knowledgeSourceBrowseInputSchema = obj({
+  type: knowledgeSourceTypeSchema,
+  config: z.record(s, z.unknown()).optional(),
+  secrets: srec.optional(),
+  connectionId: typeIdSchema('knowledgeSource').optional(),
+  parentId: s.max(256).optional(),
+  cursor: s.max(512).optional(),
+});
+export type KnowledgeSourceBrowseInput = Inf<typeof knowledgeSourceBrowseInputSchema>;
+export const knowledgeSourceBrowseResultSchema = T('supported:b,nextCursor:sn,message:sno', {
+  items: arr(knowledgeSourceResourceItemSchema),
+});
+export type KnowledgeSourceBrowseResult = Inf<typeof knowledgeSourceBrowseResultSchema>;
 const sourceBase = {
   name: tne.max(120),
   syncCron: cronSchema.nullable().default(null),

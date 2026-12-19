@@ -289,16 +289,6 @@ const jobAcc = obj({ jobId: str });
 const docJobAcc = obj(B.strs('documentId jobId'));
 const faqJobAcc = docJobAcc.extend({ issues: arr(S.knowledgeFaqImportIssueSchema).optional() });
 const chkMutOut = obj({ document: docS, chunk: S.knowledgeChunkSchema.nullable(), jobId: nStr });
-const chkPrevB = obj({
-  sample: trim(20_000),
-  chunkTokens: int.min(200).max(4000).optional(),
-  chunkOverlap: int.min(0).max(1000).optional(),
-});
-const chkPrevOut = obj({
-  chunks: arr(obj({ ...B.ints('index length'), ...B.strs('heading content') })),
-  stats: obj(B.ints('count avgChars minChars maxChars')),
-  truncated: bool,
-});
 const wkVerB = idObj('versionId');
 const pinObj = obj({ pinned: bool });
 const tagNameB = obj({ name: trim(64) });
@@ -353,7 +343,9 @@ const bases = {
   get: kbId('GET', KR, kbS),
   summary: kbId('GET /summary', KR, S.knowledgeBaseSummarySchema),
   activity: kbId('GET /activity', KR, pageOf(activityItem), { q: pq }),
-  chunkPreview: kbId('POST /chunk-preview', KR, chkPrevOut, { b: chkPrevB }),
+  chunkPreview: kbId('POST /chunk-preview', KR, S.knowledgeChunkPreviewResultSchema, {
+    b: S.knowledgeChunkPreviewInputSchema,
+  }),
   update: kbId('PATCH', 'update', kbS, { b: basePatchB, e: C }),
   remove: kbId('DELETE', 'delete', voidOut),
   duplicate: kbId('POST:201 /duplicate', 'create', kbS, {
@@ -365,7 +357,13 @@ const bases = {
   tags: kbId('GET /tags', KR, arr(tagOut)),
   createTag: kbId('POST:201 /tags', KM, tagOut, { b: tagNameB }),
   documents: kbId('GET /documents', KR, pageOf(docS), { q: docQ }),
-  images: kbId('GET /images', KR, pageOf(imageAsset), { q: pq.extend({ q: str.max(200).optional() }) }),
+  images: kbId('GET /images', KR, pageOf(imageAsset), {
+    q: pq.extend({
+      q: str.max(200).optional(),
+      documentId: S.typeIdSchema('knowledgeDocument').optional(),
+      sort: enm('newest document').optional(),
+    }),
+  }),
   updateImageEvidence: kb('PATCH /{baseId}/images/{assetKey}', KM, imageEvidenceOut, {
     p: imageEvidenceP,
     b: imageEvidenceB,
@@ -457,6 +455,12 @@ const src = scope('/knowledge/sources/{sourceId}', {
   perm: 'knowledge',
 });
 const sources = {
+  browseResources: ep(
+    'POST /knowledge/bases/{baseId}/sources/browse',
+    'knowledge.content.manage',
+    S.knowledgeSourceBrowseResultSchema,
+    { p: baseIdP, b: S.knowledgeSourceBrowseInputSchema, e: C },
+  ),
   update: src('PATCH', KS, sourceOut.extend({ disabledDocumentIds: B.strArr }), { b: srcPatchB, e: C }),
   remove: src('DELETE', KS, obj({ documents: enm('keep delete'), affected: int }), {
     q: obj({ documents: enm('keep delete').default('keep') }),

@@ -249,11 +249,72 @@ export async function createBase(
 
 export const getBase = bases.get;
 export const baseSlugExists = (db: DbHandle, slug: string) => C.existsWhere(db, kb, eq(kb.slug, slug));
-export const listBases = (db: Database, o?: PageOptions, access?: ResourceAccessFilter) =>
+export const listBases = (db: DbHandle, o?: PageOptions, access?: ResourceAccessFilter) =>
   bases.page(db, {
     ...pageOpts(o),
     where: [access ? C.resourceScopeWhere(access, kb.id, kb.ownerBusinessId) : undefined],
   });
+
+export type BaseListStats = {
+  documentCount: number;
+  faqCount: number;
+  wikiPageCount: number;
+  activeJobCount: number;
+};
+
+export async function getBaseListStats(db: DbHandle, baseIds: string[]): Promise<Map<string, BaseListStats>> {
+  const uniqueIds = [...new Set(baseIds)];
+  const out = new Map<string, BaseListStats>(
+    uniqueIds.map((id) => [id, { documentCount: 0, faqCount: 0, wikiPageCount: 0, activeJobCount: 0 }]),
+  );
+  if (!uniqueIds.length) return out;
+  const idList = sql.join(
+    uniqueIds.map((id) => sql`${id}`),
+    sql`, `,
+  );
+  const rows = (await db.execute(sql`
+    with ids(id) as (select unnest(array[${idList}]::text[])),
+    doc_stats as (
+      select d.base_id as id,
+        count(*) filter (where d.content_kind = 'document')::int as document_count,
+        count(*) filter (where d.content_kind = 'faq')::int as faq_count
+      from knowledge_documents d
+      where d.base_id in (select id from ids)
+      group by d.base_id
+    ),
+    wiki_stats as (
+      select p.base_id as id, count(*)::int as wiki_page_count
+      from knowledge_wiki_pages p
+      where p.base_id in (select id from ids)
+      group by p.base_id
+    ),
+    job_stats as (
+      select j.base_id as id, count(*)::int as active_job_count
+      from knowledge_jobs j
+      where j.base_id in (select id from ids) and j.status in ('queued', 'running')
+      group by j.base_id
+    )
+    select
+      i.id,
+      coalesce(d.document_count, 0)::int as "documentCount",
+      coalesce(d.faq_count, 0)::int as "faqCount",
+      coalesce(w.wiki_page_count, 0)::int as "wikiPageCount",
+      coalesce(j.active_job_count, 0)::int as "activeJobCount"
+    from ids i
+    left join doc_stats d on d.id = i.id
+    left join wiki_stats w on w.id = i.id
+    left join job_stats j on j.id = i.id
+  `)) as Array<{ id: string } & BaseListStats>;
+  for (const r of rows) {
+    out.set(r.id, {
+      documentCount: Number(r.documentCount) || 0,
+      faqCount: Number(r.faqCount) || 0,
+      wikiPageCount: Number(r.wikiPageCount) || 0,
+      activeJobCount: Number(r.activeJobCount) || 0,
+    });
+  }
+  return out;
+}
 
 type BasePatch = C.PatchOf<Omit<BaseRow, 'id' | 'slug' | 'serverId' | 'ownerBusinessId' | 'createdAt' | 'updatedAt'>>;
 

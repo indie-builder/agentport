@@ -7,7 +7,7 @@ import {
 } from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import { KNOWLEDGE_EMBEDDING_DIMENSIONS } from '@agentport/shared';
-import { and, asc, eq, getTableColumns, type SQL, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, inArray, type SQL, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
@@ -118,15 +118,38 @@ export async function readVersionText(db: Database, verId: string, maxChars: num
   return parts.join('\n\n').slice(0, maxChars);
 }
 
-export const listChunks = (db: Database, verId: string, o?: KB.PageOptions) =>
+export const listChunks = (db: DbHandle, verId: string, o?: KB.PageOptions) =>
   chunks.page(db, { where: [eq(kc.versionId, verId)], column: kc.ordinal, direction: 'asc', ...KB.pageOpts(o) });
+
+export async function getParentContentsByOrdinal(
+  db: DbHandle,
+  versionId: string,
+  parentOrdinals: readonly number[],
+): Promise<Map<number, string>> {
+  const unique = [...new Set(parentOrdinals.filter((n) => Number.isInteger(n) && n >= 0))];
+  const out = new Map<number, string>();
+  if (!unique.length) return out;
+  const rows = await db
+    .select({ ordinal: kc.ordinal, content: kc.content })
+    .from(kc)
+    .where(and(eq(kc.versionId, versionId), inArray(kc.ordinal, unique)));
+  for (const r of rows) out.set(r.ordinal, r.content);
+  return out;
+}
 
 const CHUNK_OMIT = ['baseId', 'folderId', 'searchVector', 'isCurrentVersion', 'createdAt', 'updatedAt'] as const;
 const CHUNK_SUMMARY_COLS = omit(getTableColumns(kc), [...CHUNK_OMIT, 'searchText', 'embedding'] as const);
 const chunkAsc = C.orderPair(kc.ordinal, kc.id, 'asc');
 
-export const listChunkSummaries = (db: Database, verId: string, o?: KB.PageOptions) =>
-  C.keysetPage(db, {
+type ChunkSummaryOmit = (typeof CHUNK_OMIT)[number] | 'searchText' | 'embedding';
+type ChunkSummaryRow = Omit<ChunkRow, ChunkSummaryOmit> & { parentContent?: string | null };
+
+export async function listChunkSummaries(
+  db: DbHandle,
+  verId: string,
+  o?: KB.PageOptions & { includeParentContent?: boolean },
+): Promise<C.CursorPage<ChunkSummaryRow> | null> {
+  const page = await C.keysetPage(db, {
     table: kc,
     ...KB.pageOpts(o),
     column: kc.ordinal,
@@ -140,22 +163,46 @@ export const listChunkSummaries = (db: Database, verId: string, o?: KB.PageOptio
         .orderBy(...chunkAsc)
         .limit(limit),
   });
+  if (!page || !o?.includeParentContent) return page;
+  const parentOrdinals = page.items.map((c) => c.parentOrdinal).filter((n): n is number => typeof n === 'number');
+  const parentMap = await getParentContentsByOrdinal(db, verId, parentOrdinals);
+  return {
+    ...page,
+    items: page.items.map((c) => ({
+      ...c,
+      parentContent: c.parentOrdinal === null ? null : (parentMap.get(c.parentOrdinal) ?? null),
+    })),
+  };
+}
+
+type ImageSort = 'newest' | 'document';
+type ImageCursor = { s: 'newest'; u: string; d: string; n: string } | { s: 'document'; d: string; n: string };
 
 const okCursorStr = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\u0000');
-function decodeImageCursor(raw: string) {
+function decodeImageCursor(raw: string, sort: ImageSort): ImageCursor | null {
   const p = C.decodeJsonCursor(raw);
-  return p && typeof p.u === 'string' && C.isCanonicalTimestamp(p.u) && okCursorStr(p.d) && okCursorStr(p.n)
-    ? { u: p.u, d: p.d, n: p.n }
-    : null;
+  if (!p || !okCursorStr(p.d) || !okCursorStr(p.n)) return null;
+  if (sort === 'newest') {
+    return p.s === 'newest' && typeof p.u === 'string' && C.isCanonicalTimestamp(p.u)
+      ? { s: 'newest', u: p.u, d: p.d, n: p.n }
+      : null;
+  }
+  return p.s === 'document' ? { s: 'document', d: p.d, n: p.n } : null;
 }
 
 type ImgRow = Record<'documentId' | 'documentTitle' | 'versionId' | 'name' | 'mimeType' | 'updated_at_cursor', string> &
   Record<'page' | 'caption' | 'ocrText', string | null> & { is_anchor: boolean; updated_at: Date | string };
 
-export async function listImageAssets(db: Database, baseId: string, f: KB.PageOptions & { q?: string } = {}) {
+export async function listImageAssets(
+  db: DbHandle,
+  baseId: string,
+  f: KB.PageOptions & { q?: string; documentId?: string; sort?: ImageSort } = {},
+) {
+  const sort: ImageSort = f.sort ?? 'newest';
   const limit = KB.pageLimit(f);
-  const cursor = f.cursor == null ? null : decodeImageCursor(f.cursor);
+  const cursor = f.cursor == null ? null : decodeImageCursor(f.cursor, sort);
   if (f.cursor != null && !cursor) return null;
+  const docFilter = f.documentId ? sql`and d.id = ${f.documentId}` : sql``;
   const qWhere = f.q
     ? sql`where (img->>'name' ilike ${containsPattern(f.q)} or ct.caption ilike ${containsPattern(f.q)} or ct.ocr_text ilike ${containsPattern(f.q)})`
     : sql``;
@@ -163,7 +210,7 @@ export async function listImageAssets(db: Database, baseId: string, f: KB.PageOp
     with docs as (
       select d.id as "documentId", d.title as "documentTitle", v.id as "versionId", v.images, d.updated_at, ${C.cursorValueSql(sql`d.updated_at`)} as updated_at_cursor
       from knowledge_documents d join knowledge_document_versions v on v.id = d.current_version_id and v.document_id = d.id
-      where d.base_id = ${baseId} and d.content_kind = 'document' and ${KB.readableDocumentSql('d')} and v.images <> '[]'::jsonb
+      where d.base_id = ${baseId} and d.content_kind = 'document' ${docFilter} and ${KB.readableDocumentSql('d')} and v.images <> '[]'::jsonb
     ), chunk_text as (
       select c.version_id, c.metadata->'image'->>'name' as name,
         string_agg(c.content, E'\\n' order by c.ordinal) filter (where c.metadata->>'imageRole' = 'caption') as caption,
@@ -176,15 +223,23 @@ export async function listImageAssets(db: Database, baseId: string, f: KB.PageOp
       from docs d cross join lateral jsonb_array_elements(d.images) as img
       left join chunk_text ct on ct.version_id = d."versionId" and ct.name = img->>'name' ${qWhere}
     )`;
-  const rawRows = (await db.execute(
-    cursor
-      ? sql`${baseCtes}, anc as (select updated_at_cursor from imgs where "documentId" = ${cursor.d} and name = ${cursor.n} limit 1)
-          (select false as is_anchor, x.* from imgs x join anc on (x.updated_at, x."documentId", x.name) < (anc.updated_at_cursor::timestamptz, ${cursor.d}, ${cursor.n})
-           order by x.updated_at desc, x."documentId" desc, x.name desc limit ${limit + 1})
-          union all select true, null, null, null, null, null, null, null, null, null, updated_at_cursor from anc
-          order by is_anchor desc, updated_at desc, "documentId" desc, name desc`
-      : sql`${baseCtes} select false as is_anchor, x.* from imgs x order by x.updated_at desc, x."documentId" desc, x.name desc limit ${limit + 1}`,
-  )) as ImgRow[];
+  const query =
+    sort === 'document'
+      ? cursor
+        ? sql`${baseCtes}, anc as (select "documentTitle" from imgs where "documentId" = ${cursor.d} and name = ${cursor.n} limit 1)
+            (select false as is_anchor, x.* from imgs x join anc on (x."documentTitle", x."documentId", x.name) > (anc."documentTitle", ${cursor.d}, ${cursor.n})
+             order by x."documentTitle" asc, x."documentId" asc, x.name asc limit ${limit + 1})
+            union all select true, null, "documentTitle", null, null, null, null, null, null, null, null from anc
+            order by is_anchor desc, "documentTitle" asc, "documentId" asc, name asc`
+        : sql`${baseCtes} select false as is_anchor, x.* from imgs x order by x."documentTitle" asc, x."documentId" asc, x.name asc limit ${limit + 1}`
+      : cursor
+        ? sql`${baseCtes}, anc as (select updated_at_cursor from imgs where "documentId" = ${cursor.d} and name = ${cursor.n} limit 1)
+            (select false as is_anchor, x.* from imgs x join anc on (x.updated_at, x."documentId", x.name) < (anc.updated_at_cursor::timestamptz, ${cursor.d}, ${cursor.n})
+             order by x.updated_at desc, x."documentId" desc, x.name desc limit ${limit + 1})
+            union all select true, null, null, null, null, null, null, null, null, null, updated_at_cursor from anc
+            order by is_anchor desc, updated_at desc, "documentId" desc, name desc`
+        : sql`${baseCtes} select false as is_anchor, x.* from imgs x order by x.updated_at desc, x."documentId" desc, x.name desc limit ${limit + 1}`;
+  const rawRows = (await db.execute(query)) as ImgRow[];
   if (cursor && rawRows[0]?.is_anchor !== true) return null;
   const rows = (cursor ? rawRows.slice(1) : rawRows).filter((r) => !r.is_anchor && r.documentId !== null);
   const page = rows.slice(0, limit);
@@ -194,7 +249,13 @@ export async function listImageAssets(db: Database, baseId: string, f: KB.PageOp
       const n = pg !== null && /^-?[0-9]+$/u.test(pg) ? Number(pg) : Number.NaN;
       return { ...r, page: Number.isSafeInteger(n) ? n : null, createdAt: KB.toDate(updated_at) };
     }),
-    nextCursor: last ? C.encodeJsonCursor({ u: last.updated_at_cursor, d: last.documentId, n: last.name }) : null,
+    nextCursor: last
+      ? C.encodeJsonCursor(
+          sort === 'document'
+            ? { s: 'document', d: last.documentId, n: last.name }
+            : { s: 'newest', u: last.updated_at_cursor, d: last.documentId, n: last.name },
+        )
+      : null,
   };
 }
 
