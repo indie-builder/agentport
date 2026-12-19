@@ -30,6 +30,7 @@ import { Route as ShellSecurityRouteImport } from './routes/_shell/security'
 import { Route as ShellServersRouteImport } from './routes/_shell/servers'
 import { Route as ShellSkillsRouteImport } from './routes/_shell/skills'
 import { Route as EmbedTokenRouteImport } from './routes/embed.$token'
+import { Route as InviteCodeRouteImport } from './routes/invite.$code'
 import { Route as SShareIdRouteImport } from './routes/s.$shareId'
 import { Route as ShellAgentsIndexRouteImport } from './routes/_shell/agents.index'
 import { Route as ShellAgentsAgentIdRouteImport } from './routes/_shell/agents.$agentId'
@@ -156,6 +157,11 @@ const ShellSkillsRoute = ShellSkillsRouteImport.update({
 const EmbedTokenRoute = EmbedTokenRouteImport.update({
   id: '/embed/$token',
   path: '/embed/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InviteCodeRoute = InviteCodeRouteImport.update({
+  id: '/invite/$code',
+  path: '/invite/$code',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SShareIdRoute = SShareIdRouteImport.update({
@@ -298,6 +304,7 @@ export interface FileRoutesByFullPath {
   '/servers': typeof ShellServersRoute
   '/skills': typeof ShellSkillsRoute
   '/embed/$token': typeof EmbedTokenRoute
+  '/invite/$code': typeof InviteCodeRoute
   '/s/$shareId': typeof SShareIdRoute
   '/agents/$agentId': typeof ShellAgentsAgentIdRoute
   '/channels/$channelId': typeof ShellChannelsChannelIdRoute
@@ -341,6 +348,7 @@ export interface FileRoutesByTo {
   '/servers': typeof ShellServersRoute
   '/skills': typeof ShellSkillsRoute
   '/embed/$token': typeof EmbedTokenRoute
+  '/invite/$code': typeof InviteCodeRoute
   '/s/$shareId': typeof SShareIdRoute
   '/': typeof ShellIndexRoute
   '/agents/$agentId': typeof ShellAgentsAgentIdRoute
@@ -388,6 +396,7 @@ export interface FileRoutesById {
   '/_shell/servers': typeof ShellServersRoute
   '/_shell/skills': typeof ShellSkillsRoute
   '/embed/$token': typeof EmbedTokenRoute
+  '/invite/$code': typeof InviteCodeRoute
   '/s/$shareId': typeof SShareIdRoute
   '/_shell/': typeof ShellIndexRoute
   '/_shell/agents/$agentId': typeof ShellAgentsAgentIdRoute
@@ -436,6 +445,7 @@ export interface FileRouteTypes {
     | '/servers'
     | '/skills'
     | '/embed/$token'
+    | '/invite/$code'
     | '/s/$shareId'
     | '/agents/$agentId'
     | '/channels/$channelId'
@@ -479,6 +489,7 @@ export interface FileRouteTypes {
     | '/servers'
     | '/skills'
     | '/embed/$token'
+    | '/invite/$code'
     | '/s/$shareId'
     | '/'
     | '/agents/$agentId'
@@ -525,6 +536,7 @@ export interface FileRouteTypes {
     | '/_shell/servers'
     | '/_shell/skills'
     | '/embed/$token'
+    | '/invite/$code'
     | '/s/$shareId'
     | '/_shell/'
     | '/_shell/agents/$agentId'
@@ -555,6 +567,7 @@ export interface RootRouteChildren {
   ShellRoute: typeof ShellRouteWithChildren
   LoginRoute: typeof LoginRoute
   EmbedTokenRoute: typeof EmbedTokenRoute
+  InviteCodeRoute: typeof InviteCodeRoute
   SShareIdRoute: typeof SShareIdRoute
 }
 
@@ -705,6 +718,13 @@ declare module '@tanstack/react-router' {
       path: '/embed/$token'
       fullPath: '/embed/$token'
       preLoaderRoute: typeof EmbedTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/invite/$code': {
+      id: '/invite/$code'
+      path: '/invite/$code'
+      fullPath: '/invite/$code'
+      preLoaderRoute: typeof InviteCodeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/s/$shareId': {
@@ -974,6 +994,7 @@ const rootRouteChildren: RootRouteChildren = {
   ShellRoute: ShellRouteWithChildren,
   LoginRoute: LoginRoute,
   EmbedTokenRoute: EmbedTokenRoute,
+  InviteCodeRoute: InviteCodeRoute,
   SShareIdRoute: SShareIdRoute,
 }
 export const routeTree = rootRouteImport

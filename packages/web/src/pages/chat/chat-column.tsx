@@ -108,6 +108,7 @@ export function ChatColumn(p: {
   historyVisible: boolean;
   onToggleHistory: () => void;
   onOpenSearch: (trigger: HTMLElement) => void;
+  onOpenSecrets: (trigger: HTMLElement) => void;
   workspaceOpen: boolean;
   onToggleWorkspace: () => void;
   workspaceToggleRef: RefObject<HTMLButtonElement | null>;
@@ -160,6 +161,7 @@ export function ChatColumn(p: {
           historyVisible={p.historyVisible}
           onToggleHistory={p.onToggleHistory}
           onOpenSearch={p.onOpenSearch}
+          onOpenSecrets={p.onOpenSecrets}
           workspaceOpen={p.workspaceOpen}
           onToggleWorkspace={p.onToggleWorkspace}
           workspaceToggleRef={p.workspaceToggleRef}
@@ -235,6 +237,7 @@ export function ChatColumn(p: {
           enablePreupload
           enableContextMentions
           enableVoiceDictation
+          enableRuntimeControls
           enabled={p.composerEnabled}
           {...(p.agentUnavailable ? { placeholder: '所属专家不可用，无法继续发送' } : {})}
           send={p.send}

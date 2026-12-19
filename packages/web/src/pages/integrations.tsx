@@ -11,6 +11,7 @@ import {
   WebhookDialog,
 } from '../components/integrations/dialogs.js';
 import { EmbedChannelDialog } from '../components/integrations/embed-dialogs.js';
+import { ImChannelDialog } from '../components/integrations/im-channel-dialogs.js';
 import { SignatureDocSheet } from '../components/integrations/signature-doc-sheet.js';
 import { Button, buttonVariants } from '../components/ui/button.js';
 import * as Tabs from '../components/ui/tabs.js';
@@ -18,6 +19,7 @@ import { can } from '../lib/access.js';
 import * as q from '../lib/queries.js';
 import { useOptimisticValue } from '../lib/use-optimistic-value.js';
 import { EmbedsTab } from './integrations/embeds-tab.js';
+import { ImChannelsTab } from './integrations/im-channels-tab.js';
 import { PlaygroundTab } from './integrations/playground-tab.js';
 import type { SearchPatch, SharedTabProps } from './integrations/tab-shell.js';
 import { TokensTab } from './integrations/tokens-tab.js';
@@ -27,6 +29,7 @@ const TABS = [
   ['tokens', 'API 令牌'],
   ['webhooks', 'Webhook 端点'],
   ['embeds', '网站嵌入'],
+  ['im', '外部 IM 机器人'],
   ['playground', 'API 调试'],
 ] as const;
 
@@ -38,7 +41,7 @@ export function IntegrationsPage() {
   const navigate = useNavigate({ from: '/integrations' });
   const tab: IntegrationTabId = s.tab ?? 'tokens';
   const [optTab, commitTab] = useOptimisticValue<IntegrationTabId>(tab);
-  const [creating, setCreating] = useState<'token' | 'webhook' | 'embed' | null>(null);
+  const [creating, setCreating] = useState<'token' | 'webhook' | 'embed' | 'im' | null>(null);
   const [rotating, setRotating] = useState<RotateTarget | null>(null);
   const doc = useInspector<true>();
   const patch = (next: SearchPatch) => navigate({ to: '/integrations', search: { ...s, ...next }, replace: true });
@@ -54,8 +57,23 @@ export function IntegrationsPage() {
   );
 
   const createKind =
-    optTab === 'tokens' ? 'token' : optTab === 'webhooks' ? 'webhook' : optTab === 'embeds' ? 'embed' : null;
-  const createLabel = optTab === 'tokens' ? '新建令牌' : optTab === 'webhooks' ? '新建 Webhook' : '新建网站嵌入';
+    optTab === 'tokens'
+      ? 'token'
+      : optTab === 'webhooks'
+        ? 'webhook'
+        : optTab === 'embeds'
+          ? 'embed'
+          : optTab === 'im'
+            ? 'im'
+            : null;
+  const createLabel =
+    optTab === 'tokens'
+      ? '新建令牌'
+      : optTab === 'webhooks'
+        ? '新建 Webhook'
+        : optTab === 'embeds'
+          ? '新建网站嵌入'
+          : '新建 IM 机器人';
 
   const headerActions = (
     <>
@@ -98,7 +116,7 @@ export function IntegrationsPage() {
             search: {
               tab: nt,
               ...(s.view ? { view: s.view } : {}),
-              ...(s.agent && (nt === 'embeds' || nt === 'playground') ? { agent: s.agent } : {}),
+              ...(s.agent && (nt === 'embeds' || nt === 'im' || nt === 'playground') ? { agent: s.agent } : {}),
             },
             replace: true,
           }),
@@ -122,6 +140,8 @@ export function IntegrationsPage() {
         />
       ) : optTab === 'embeds' ? (
         <EmbedsTab {...shared} filterAgentId={s.agent} />
+      ) : optTab === 'im' ? (
+        <ImChannelsTab {...shared} filterAgentId={s.agent} platform={s.imPlatform ?? 'all'} />
       ) : (
         <PlaygroundTab tabsList={tabsList} headerActions={headerActions} initialAgentId={s.agent} />
       )}
@@ -129,6 +149,7 @@ export function IntegrationsPage() {
       {creating === 'token' && <ApiTokenDialog onClose={() => setCreating(null)} />}
       {creating === 'webhook' && <WebhookDialog onClose={() => setCreating(null)} />}
       {creating === 'embed' && <EmbedChannelDialog defaultAgentId={s.agent} onClose={() => setCreating(null)} />}
+      {creating === 'im' && <ImChannelDialog defaultAgentId={s.agent} onClose={() => setCreating(null)} />}
       {rotating && <RotateSecretDialog target={rotating} onClose={() => setRotating(null)} />}
     </Tabs.Tabs>
   );
