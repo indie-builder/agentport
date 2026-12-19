@@ -1,7 +1,7 @@
 import { KNOWLEDGE_DOCUMENT_MAX_BYTES, type KnowledgeDocument } from '@agentport/shared';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import * as L from 'lucide-react';
-import { type CSSProperties, type DragEvent, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { type CSSProperties, type DragEvent, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
 import * as CC from '../../../components/crud-collection.js';
@@ -91,7 +91,7 @@ export function DocumentsTab(p: {
     ...(settledQuery ? { q: settledQuery } : {}),
     ...(p.sort ? { sort: p.sort, order: p.sort === 'title' ? 'asc' : 'desc' } : {}),
   });
-  const docItems = documents.data?.pages.flatMap((pg) => pg.items) ?? [];
+  const docItems = useMemo(() => documents.data?.pages.flatMap((pg) => pg.items) ?? [], [documents.data]);
   const sel = Kc.useSelection(docItems);
   const [upload, removeDoc, reprocessDoc, downloadDocs] = [
     Q.useUploadKnowledgeDocument(p.baseId),
