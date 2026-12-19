@@ -8,6 +8,7 @@ import { routerFor } from '../../http/orpc.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 import { toOutputShare } from '../output-shares/shared.js';
 import { collectPersonalOutputs } from '../search/outputs.js';
+import { deleteUserEnvVar, listUserEnvVars, upsertUserEnvVar } from './env-vars.js';
 
 const os = routerFor(personalContract);
 const noStore = <T>(c: RequestContext, value: T): T => {
@@ -105,4 +106,13 @@ export const personalRouter = os.router({
       ),
     ),
   ),
+  listEnvVars: os.listEnvVars.handler(async ({ input: { query: q }, context: c }) =>
+    noStore(c, await listUserEnvVars(c, q.scope)),
+  ),
+  upsertEnvVar: os.upsertEnvVar.handler(async ({ input: { body }, context: c }) =>
+    noStore(c, await upsertUserEnvVar(c, body)),
+  ),
+  deleteEnvVar: os.deleteEnvVar.handler(async ({ input: { params }, context: c }) => {
+    await deleteUserEnvVar(c, params.id);
+  }),
 });

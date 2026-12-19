@@ -35,6 +35,7 @@ import {
   writeStreamToFile,
   writeStreamToStdout,
 } from './io.js';
+import { buildKbCommands } from './kb-commands.js';
 
 type OptionDefs = NonNullable<ParseArgsConfig['options']>;
 interface Ctx {
@@ -612,6 +613,7 @@ const COMMANDS: readonly CommandSpec[] = [
     },
     'secret*,header,file,tolerance',
   ),
+  ...buildKbCommands({ apiCmd, parseIntOpt, withSignal }),
 ];
 
 const serializeOptions = (options: OptionDefs) =>

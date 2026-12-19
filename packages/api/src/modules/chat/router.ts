@@ -17,6 +17,7 @@ import { appendRunInstruction, authorizeRun } from '../runs/access.js';
 import { cancelAgentRun } from '../runs/enqueue.js';
 import { terminalRunEvent } from '../runs/stream.js';
 import * as A from './access.js';
+import { exportConversation, getFollowUpSuggestions, saveChatToKnowledge } from './enhancements.js';
 import { chatOpenuiRouter } from './openui.js';
 import { prewarmChat } from './prewarm.js';
 import * as U from './use-cases.js';
@@ -194,6 +195,13 @@ const chatMainRouter = {
     const { file } = await A.statConvOutput(c, conv, i.params.runId, i.query.path, 'selection');
     return { file };
   }),
+  saveToKnowledge: os.saveToKnowledge.handler(async ({ input: { body }, context: c }) => saveChatToKnowledge(c, body)),
+  followUpSuggestions: os.followUpSuggestions.handler(async ({ input: { params }, context: c }) =>
+    getFollowUpSuggestions(c, params.conversationId),
+  ),
+  exportConversation: os.exportConversation.handler(async ({ input: { params }, context: c }) =>
+    exportConversation(c, params.conversationId),
+  ),
 };
 
 export function createChatRouter(options?: { sessionCleanupTimeoutMs?: number | undefined }) {
