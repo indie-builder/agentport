@@ -1,4 +1,6 @@
-import type { OutputRef, TerminalRunStatus } from '@agentport/shared';
+import type { ChatContextRef, ChatRequest, OutputRef, TerminalRunStatus } from '@agentport/shared';
+
+export type ChatEffort = NonNullable<ChatRequest['effortOverride']>;
 import { create } from 'zustand';
 
 import { applyTextDeltas as mergeTextDeltas, type ChatItem, type TextDeltaEvent } from './chat-state.js';
@@ -67,6 +69,9 @@ export interface QueuedMessage {
   text: string;
   attachments: File[];
   outputRef: OutputRef | null;
+  contextRefs?: ChatContextRef[];
+  modelOverride?: string | null;
+  effortOverride?: ChatEffort | null;
 }
 
 export interface RunMetrics {
@@ -153,6 +158,9 @@ interface ChatWorkspaceState {
   lastRun: RunMetrics | null;
   lastRunId: string | null;
   outputRef: OutputRef | null;
+  contextRefs: ChatContextRef[];
+  modelOverride: string | null;
+  effortOverride: ChatEffort | null;
   pendingAttachments: File[];
   queuedMessages: QueuedMessage[];
   historyOpen: boolean;
@@ -166,6 +174,11 @@ interface ChatWorkspaceState {
   setLastRun: (run: RunMetrics | null) => void;
   setLastRunId: (runId: string | null) => void;
   setOutputRef: (ref: OutputRef | null) => void;
+  setContextRefs: (refs: ChatContextRef[]) => void;
+  addContextRef: (ref: ChatContextRef) => void;
+  removeContextRef: (kind: ChatContextRef['kind'], id: string) => void;
+  setModelOverride: (model: string | null) => void;
+  setEffortOverride: (effort: ChatEffort | null) => void;
   setPendingAttachments: (files: File[]) => void;
   enqueueMessage: (msg: Omit<QueuedMessage, 'id'>) => QueuedMessage;
   prependQueuedMessage: (msg: QueuedMessage) => void;
@@ -187,6 +200,9 @@ const initial = {
   lastRun: null,
   lastRunId: null,
   outputRef: null,
+  contextRefs: [] as ChatContextRef[],
+  modelOverride: null as string | null,
+  effortOverride: null as ChatEffort | null,
   pendingAttachments: [] as File[],
   queuedMessages: [] as QueuedMessage[],
   historyOpen: false,
@@ -234,6 +250,16 @@ export const useChatStore = create<ChatWorkspaceState>()((set, get) => ({
   setLastRun: (lastRun) => set({ lastRun }),
   setLastRunId: (lastRunId) => set({ lastRunId }),
   setOutputRef: (outputRef) => set({ outputRef }),
+  setContextRefs: (contextRefs) => set({ contextRefs: contextRefs.slice(0, 10) }),
+  addContextRef: (ref) =>
+    set((s) => {
+      if (s.contextRefs.length >= 10 || s.contextRefs.some((r) => r.kind === ref.kind && r.id === ref.id)) return s;
+      return { contextRefs: [...s.contextRefs, ref] };
+    }),
+  removeContextRef: (kind, id) =>
+    set((s) => ({ contextRefs: s.contextRefs.filter((r) => !(r.kind === kind && r.id === id)) })),
+  setModelOverride: (modelOverride) => set({ modelOverride }),
+  setEffortOverride: (effortOverride) => set({ effortOverride }),
   setPendingAttachments: (pendingAttachments) => set({ pendingAttachments }),
   enqueueMessage: (msg) => {
     const entry: QueuedMessage = { ...msg, id: `q_${++queuedSeq}` };

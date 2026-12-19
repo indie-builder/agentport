@@ -10,6 +10,7 @@ import {
   meQuery,
   useDuplicateKnowledgeBase,
   useKnowledgeModelProfileSelections,
+  useModelProviders,
   usePreviewKnowledgeChunks,
   useRebuildKnowledgeBase,
   useUpdateKnowledgeBase,
@@ -22,6 +23,7 @@ import { ErrorState, LoadingState } from '../states.js';
 import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '../ui/field.js';
+import { Input } from '../ui/input.js';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Switch } from '../ui/switch.js';
 import { Textarea } from '../ui/textarea.js';
@@ -143,6 +145,10 @@ const makeSettingsSchema = (allowedImgVec: Set<string> | null) =>
       wikiAutoUpdate: z.boolean(),
       autoSummary: z.boolean(),
       autoTag: z.boolean(),
+      autoQuestions: z.boolean(),
+      questionCount: z.string(),
+      summaryModel: z.string().max(200),
+      visionModel: z.string().max(200),
       imgEnabled: z.boolean(),
       imgModel: z.string().max(200),
       ocrEnabled: z.boolean(),
@@ -159,7 +165,11 @@ const makeSettingsSchema = (allowedImgVec: Set<string> | null) =>
       if (!Number.isInteger(t) || t < 200 || t > 4000) add('chunkTokens', '分块长度需为 200–4000 的整数');
       if (!Number.isInteger(o) || o < 0 || o >= (Number.isInteger(t) ? t : 200))
         add('chunkOverlap', '分块重叠需为 0 到小于分块长度的整数');
-      if (v.imgEnabled && !v.imgModel.trim()) add('imgModel', '请填写视觉模型 ID');
+      if (v.autoQuestions) {
+        const qc = Number(v.questionCount);
+        if (!Number.isInteger(qc) || qc < 1 || qc > 5) add('questionCount', '每块生成问题数需为 1–5 的整数');
+      }
+      if (v.imgEnabled && !v.imgModel.trim() && !v.visionModel.trim()) add('imgModel', '请填写视觉模型 ID');
       if (v.imgEnabled && !v.ocrEnabled && !v.captionEnabled) add('ocrEnabled', 'OCR 与图片描述至少开启一个');
       const blocked = allowedImgVec !== null && !allowedImgVec.has(v.embeddingProfileId);
       if (v.imageVectorEnabled && (!v.imgEnabled || blocked))
@@ -173,6 +183,90 @@ const makeSettingsSchema = (allowedImgVec: Set<string> | null) =>
       if (v.imageVectorEnabled && (!Number.isFinite(ms) || ms < -1 || ms > 1))
         add('imageVectorMinScore', '向量最低分需为 -1 到 1 之间的数字');
     });
+
+const CUSTOM_MODEL = '__custom__';
+const EMPTY_MODEL = '__empty__';
+
+function ModelPickerField<T extends FieldValues>(p: {
+  control: Control<T>;
+  name: FieldPath<T>;
+  label: string;
+  options: readonly string[];
+  placeholder?: string;
+  description?: string;
+  required?: boolean;
+  disabled: boolean;
+  className?: string;
+}) {
+  return (
+    <FormField
+      control={p.control}
+      name={p.name}
+      label={p.label}
+      required={p.required}
+      disabled={p.disabled}
+      description={p.description}
+      className={p.className}
+    >
+      {(field, { id, invalid, describedBy }) => {
+        const val = typeof field.value === 'string' ? field.value : '';
+        const isKnown = val !== '' && p.options.includes(val);
+        const selectVal = val === '' ? EMPTY_MODEL : isKnown ? val : CUSTOM_MODEL;
+        const selectItems = [
+          { value: EMPTY_MODEL, label: '使用默认配置' },
+          ...p.options.map((m) => ({ value: m, label: m })),
+          { value: CUSTOM_MODEL, label: '自定义模型 ID' },
+        ];
+        return (
+          <div className="flex flex-col gap-2">
+            {p.options.length > 0 && (
+              <Select
+                value={selectVal}
+                items={selectItems}
+                disabled={p.disabled}
+                onValueChange={(next) => {
+                  if (next === null) return;
+                  if (next === EMPTY_MODEL) field.onChange('');
+                  else if (next === CUSTOM_MODEL) {
+                    if (isKnown) field.onChange('');
+                  } else {
+                    field.onChange(next);
+                  }
+                }}
+              >
+                <SelectTrigger className="w-full" aria-label={`${p.label}预设`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {selectItems.map((it) => (
+                      <SelectItem key={it.value} value={it.value}>
+                        {it.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            )}
+            <Input
+              id={id}
+              ref={field.ref}
+              name={field.name}
+              value={val}
+              disabled={p.disabled}
+              placeholder={p.placeholder ?? '留空使用默认模型，或输入自定义模型 ID'}
+              className="font-mono text-xs"
+              aria-invalid={invalid}
+              aria-describedby={describedBy}
+              onChange={(e) => field.onChange(e.target.value)}
+              onBlur={field.onBlur}
+            />
+          </div>
+        );
+      }}
+    </FormField>
+  );
+}
 
 function ChunkPreview({ baseId, onValidate }: { baseId: string; onValidate: () => Promise<[number, number] | null> }) {
   const [open, setOpen] = useState(false);
@@ -258,6 +352,7 @@ const FLAG_ROWS = [
   ['ks-wiki', 'wikiAutoUpdate', '文档更新后自动刷新 Wiki'],
   ['ks-sum', 'autoSummary', '摄取后自动生成摘要'],
   ['ks-tag', 'autoTag', '摄取后自动生成标签'],
+  ['ks-qgen', 'autoQuestions', '摄取后自动为分块生成检索问题'],
 ] as const;
 
 export function KnowledgeSettingsDialog({
@@ -274,7 +369,18 @@ export function KnowledgeSettingsDialog({
   const profiles = useKnowledgeModelProfileSelections();
   const me = useQuery(meQuery);
   const canExecute = can(me.data, 'knowledge.execute');
+  const canReadModels = can(me.data, 'models.read');
+  const modelProviders = useModelProviders(canReadModels);
   const [confirming, setConfirming] = useState(false);
+
+  const availableModels = useMemo(() => {
+    const set = new Set<string>();
+    for (const provider of modelProviders.data ?? []) {
+      if (!provider.enabled) continue;
+      for (const m of provider.models) set.add(m);
+    }
+    return Array.from(set);
+  }, [modelProviders.data]);
 
   const allowedImgVec = useMemo(
     () =>
@@ -320,8 +426,12 @@ export function KnowledgeSettingsDialog({
           wikiAutoUpdate: base.settings.wikiAutoUpdate,
           autoSummary: Boolean(base.settings.autoSummary),
           autoTag: Boolean(base.settings.autoTag),
+          autoQuestions: Boolean(base.settings.autoQuestions),
+          questionCount: String(base.settings.questionCount ?? 3),
+          summaryModel: base.settings.summaryModel ?? '',
+          visionModel: base.settings.visionModel ?? initImg.model ?? '',
           imgEnabled: initImg.enabled,
-          imgModel: initImg.model ?? '',
+          imgModel: initImg.model ?? base.settings.visionModel ?? '',
           ocrEnabled: initImg.ocrEnabled,
           captionEnabled: initImg.captionEnabled,
           descriptionLanguage: initImg.descriptionLanguage,
@@ -331,6 +441,9 @@ export function KnowledgeSettingsDialog({
         }}
         onSubmit={async (v) => {
           const ms = Number(v.imageVectorMinScore);
+          const resolvedVision = v.visionModel.trim() || null;
+          const resolvedImgModel = v.imgModel.trim() || resolvedVision;
+          const parsedQc = Number(v.questionCount);
           await update.mutateAsync({
             baseId: base.id,
             patch: {
@@ -342,11 +455,15 @@ export function KnowledgeSettingsDialog({
                 wikiAutoUpdate: v.wikiAutoUpdate,
                 autoSummary: v.autoSummary,
                 autoTag: v.autoTag,
+                autoQuestions: v.autoQuestions,
+                questionCount: Number.isInteger(parsedQc) && parsedQc >= 1 && parsedQc <= 5 ? parsedQc : 3,
+                summaryModel: v.summaryModel.trim() || null,
+                visionModel: resolvedVision,
                 chunkTokens: Number(v.chunkTokens),
                 chunkOverlap: Number(v.chunkOverlap),
                 imageProcessing: {
                   enabled: v.imgEnabled,
-                  model: v.imgEnabled ? v.imgModel.trim() || null : null,
+                  model: v.imgEnabled ? resolvedImgModel : null,
                   ocrEnabled: v.ocrEnabled,
                   captionEnabled: v.captionEnabled,
                   descriptionLanguage: v.descriptionLanguage,
@@ -455,9 +572,39 @@ export function KnowledgeSettingsDialog({
                   )}
                 />
               ))}
-              <FieldDescription className="-mt-2">
-                需 worker 配置摘要模型（KNOWLEDGE_SUMMARY_MODEL）后生效。
-              </FieldDescription>
+              <Watch
+                control={c}
+                name="autoQuestions"
+                render={(autoQ) =>
+                  autoQ ? (
+                    <FormField
+                      control={c}
+                      name="questionCount"
+                      label="每块生成问题数（1–5）"
+                      disabled={pending}
+                      className="max-w-52"
+                    />
+                  ) : null
+                }
+              />
+              <FieldGroup className="grid gap-3 sm:grid-cols-2">
+                <ModelPickerField
+                  control={c}
+                  name="summaryModel"
+                  label="摘要与增强模型"
+                  options={availableModels}
+                  disabled={pending}
+                  description="用于自动摘要、标签、问题生成与知识库画像。"
+                />
+                <ModelPickerField
+                  control={c}
+                  name="visionModel"
+                  label="视觉模型"
+                  options={availableModels}
+                  disabled={pending}
+                  description="用于图片 OCR 与视觉描述的默认模型。"
+                />
+              </FieldGroup>
               <div className="flex flex-col gap-3 border-t border-line pt-4">
                 <Controller
                   control={c}
@@ -487,13 +634,13 @@ export function KnowledgeSettingsDialog({
                       <Collapsible open={imgEnabled} className="empty:hidden">
                         <CollapsibleContent animated>
                           <FieldGroup className="grid gap-3 sm:grid-cols-2">
-                            <FormField
+                            <ModelPickerField
                               control={c}
                               name="imgModel"
-                              label="视觉模型"
+                              label="图片处理视觉模型"
                               required
-                              mono
-                              placeholder="网关支持的模型 ID"
+                              options={availableModels}
+                              placeholder="留空则沿用上方视觉模型"
                               className="sm:col-span-2"
                               disabled={pending}
                             />

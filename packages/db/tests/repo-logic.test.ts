@@ -8,16 +8,29 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Database, Transaction } from '../src/client.js';
 import { BUSINESS_ID_COLUMNS, findMissingBusinessIds } from '../src/repo/access.js';
 import { retryOnVersionConflict } from '../src/repo/agents-versions.js';
+import { batchDeleteConversations, setConversationPinned } from '../src/repo/chat-conversations.js';
 import { isFkViolation, lockAgentTree } from '../src/repo/crud.js';
+import { listEmbedChannels } from '../src/repo/embed-channels.js';
+import { getSystemSettings } from '../src/repo/governance-settings.js';
 import { assertRunBudget, getAgentBudgetStatus, listBudgetStatuses } from '../src/repo/governance.js';
+import { listImChannels } from '../src/repo/im-channels.js';
 import { touchApiToken } from '../src/repo/integrations.js';
-import { listDocuments, listFaqDocuments } from '../src/repo/knowledge-docs.js';
+import { consumeInviteAtomic } from '../src/repo/invite-links.js';
+import { updateChunkQuestions } from '../src/repo/knowledge-chunks.js';
+import {
+  listDocuments,
+  listFaqDocuments,
+  moveDocumentsToBase,
+  updateDocumentCustomMetadata,
+} from '../src/repo/knowledge-docs.js';
+import { listJobs, updateJobSpans } from '../src/repo/knowledge-sync.js';
 import { chainHash, detailValue, verifyAuditChain, writeAuditInTx } from '../src/repo/ops-audit.js';
 import { claimScheduleTrigger, pruneOrphanMessages, pruneRuns } from '../src/repo/ops.js';
 import { deleteRuntimeEnvironment, listHistoricalProviderDestinations } from '../src/repo/platform.js';
 import { providerMonthlyCostUsd } from '../src/repo/provider-usage.js';
 import { isRunBoundToServer } from '../src/repo/runs.js';
 import { getApprovedPolicyApprovalForConversation } from '../src/repo/security.js';
+import { listByUser as listUserEnvVars } from '../src/repo/user-env-vars.js';
 import * as S from '../src/schema.js';
 
 const dialect = new PgDialect();
@@ -202,6 +215,8 @@ describe('access.ts business ID column registry', () => {
       'channel_messages.author_business_id',
       'api_tokens.owner_business_id',
       'webhook_endpoints.owner_business_id',
+      'embed_channels.created_by',
+      'user_env_vars.user_id',
       'notifications.business_id',
     ];
     for (const k of required) expect(keys).toContain(k);
@@ -716,5 +731,292 @@ describe('integrations touchApiToken & ops guards', () => {
     });
     expect(listWhereSql[0]).toContain('"budget_limits"."scope_kind" = $1');
     expect(listWhereSql[0]).toContain('"budget_limits"."scope_id" = $2');
+  });
+
+  test('WeKnora foundation repos: embedChannels, userEnvVars, updateChunkQuestions, listJobs kind filter, and moveDocumentsToBase guards', async () => {
+    // 1. listEmbedChannels applies agentId and own_data AccessFilter
+    const embSql: string[] = [];
+    const embDb = {
+      select: () => ({
+        from: () => ({
+          leftJoin: () => ({
+            where: (cond: SQL) => {
+              embSql.push(dialect.sqlToQuery(cond).sql);
+              return { orderBy: () => ({ limit: async () => [] }) };
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    expect(
+      await listEmbedChannels(embDb, {
+        agentId: 'agt_1',
+        access: { businessId: 'biz_1', scopes: ['own_data'] },
+        limit: 10,
+      }),
+    ).toEqual({ items: [], nextCursor: null });
+    expect(embSql[0]).toContain('"embed_channels"."agent_id" = $1');
+    expect(embSql[0]).toContain('"embed_channels"."created_by" = $2');
+
+    // 2. listUserEnvVars filters by userId and includes 'all' when scope is 'sandbox'
+    const envSql: Array<{ sql: string; params: unknown[] }> = [];
+    const envDb = {
+      select: () => ({
+        from: () => ({
+          where: (cond: SQL) => {
+            envSql.push(dialect.sqlToQuery(cond));
+            return { orderBy: async () => [] };
+          },
+        }),
+      }),
+    } as unknown as Database;
+    expect(await listUserEnvVars(envDb, 'biz_1', 'sandbox')).toEqual([]);
+    expect(envSql[0]!.sql).toContain('"user_env_vars"."user_id" = $1');
+    expect(envSql[0]!.params).toEqual(['biz_1', 'sandbox', 'all']);
+
+    // 3. updateChunkQuestions updates generatedQuestions on knowledge_chunks
+    const updatedSets: Record<string, unknown>[] = [];
+    const chkDb = {
+      update: (table: unknown) => {
+        expect(table).toBe(S.knowledgeChunks);
+        return {
+          set: (vals: Record<string, unknown>) => {
+            updatedSets.push(vals);
+            return {
+              where: () => ({ returning: async () => [{ id: 'kchk_1', generatedQuestions: ['Q1?'] }] }),
+            };
+          },
+        };
+      },
+    } as unknown as Database;
+    const updatedChunk = await updateChunkQuestions(chkDb, 'kchk_1', ['Q1?']);
+    expect(updatedChunk?.generatedQuestions).toEqual(['Q1?']);
+    expect(updatedSets[0]?.generatedQuestions).toEqual(['Q1?']);
+
+    // 4. listJobs filters by kind, status, and baseId
+    const jobSql: Array<{ sql: string; params: unknown[] }> = [];
+    const jobDb = {
+      select: () => ({
+        from: () => ({
+          leftJoin: () => ({
+            leftJoin: () => ({
+              leftJoin: () => ({
+                where: (cond: SQL) => {
+                  jobSql.push(dialect.sqlToQuery(cond));
+                  return { orderBy: () => ({ limit: async () => [] }) };
+                },
+              }),
+            }),
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    expect(await listJobs(jobDb, { baseId: 'kb_1', status: 'running', kind: 'question_generate', limit: 20 })).toEqual({
+      items: [],
+      nextCursor: null,
+    });
+    expect(jobSql[0]!.sql).toContain('"knowledge_jobs"."type" = $3');
+    expect(jobSql[0]!.params).toEqual(['kb_1', 'running', 'question_generate']);
+
+    // 5. moveDocumentsToBase rejects same source/target base before opening tx, and locks target base + checks quota inside tx
+    expect(() =>
+      moveDocumentsToBase({} as Database, {
+        sourceBaseId: 'kb_same',
+        targetBaseId: 'kb_same',
+        documentIds: ['kdoc_1'],
+      }),
+    ).toThrow(/不能与源知识库相同/);
+
+    let lockedBaseInTx = false;
+    let inTx = false;
+    const quotaMoveDb: object = {
+      select: () => {
+        let table: unknown = null;
+        let usedForUpdate = false;
+        let usedGroupBy = false;
+        const run = async (): Promise<Array<Record<string, unknown>>> => {
+          if (table === S.knowledgeBases) {
+            if (inTx && usedForUpdate) lockedBaseInTx = true;
+            return [{ id: 'kb_target' }];
+          }
+          if (table === S.knowledgeDocuments) {
+            return usedGroupBy ? [{ id: 'kb_target', used: 1 }] : [{ id: 'kdoc_1' }];
+          }
+          if (table === S.budgetLimits) {
+            return [
+              {
+                scopeKind: 'knowledge_base',
+                scopeId: 'kb_target',
+                metric: 'documents',
+                limitValue: '1',
+                enabled: true,
+              },
+            ];
+          }
+          return [];
+        };
+        const chain = Object.assign(
+          Promise.resolve().then(() => run()),
+          {
+            from: (t: unknown) => ((table = t), chain),
+            where: () => chain,
+            orderBy: () => chain,
+            groupBy: () => ((usedGroupBy = true), run()),
+            for: () => ((usedForUpdate = true), chain),
+            limit: () => chain,
+          },
+        );
+        return chain;
+      },
+      transaction: async <T>(fn: (tx: Database) => Promise<T>): Promise<T> => {
+        inTx = true;
+        try {
+          return await fn(quotaMoveDb as Database);
+        } finally {
+          inTx = false;
+        }
+      },
+    };
+    await expect(
+      moveDocumentsToBase(quotaMoveDb as Database, {
+        sourceBaseId: 'kb_src',
+        targetBaseId: 'kb_target',
+        documentIds: ['kdoc_1'],
+      }),
+    ).rejects.toMatchObject({ code: 'BUDGET_EXCEEDED' });
+    expect(lockedBaseInTx).toBe(true);
+  });
+
+  test('WeKnora Round 2 foundation repos: IM channels, metadata/spans, conversation pin/batch-delete, system settings, and atomic invite consume', async () => {
+    // 1. BUSINESS_ID_COLUMNS tracks im_channels.created_by and invite_links.created_by
+    expect(BUSINESS_ID_COLUMNS).toContain(S.imChannels.createdBy);
+    expect(BUSINESS_ID_COLUMNS).toContain(S.inviteLinks.createdBy);
+
+    // 2. listImChannels filters by agentId, platform, and AccessFilter
+    const imcSql: Array<{ sql: string; params: unknown[] }> = [];
+    const imcDb = {
+      select: () => ({
+        from: () => ({
+          leftJoin: () => ({
+            where: (cond: SQL) => {
+              imcSql.push(dialect.sqlToQuery(cond));
+              return { orderBy: () => ({ limit: async () => [] }) };
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    expect(
+      await listImChannels(imcDb, {
+        agentId: 'agt_1',
+        platform: 'feishu',
+        access: { businessId: 'biz_1', scopes: ['own_data'] },
+        limit: 10,
+      }),
+    ).toEqual({ items: [], nextCursor: null });
+    expect(imcSql[0]!.sql).toContain('"im_channels"."platform" = $2');
+    expect(imcSql[0]!.sql).toContain('"im_channels"."created_by" = $3');
+    expect(imcSql[0]!.params).toEqual(['agt_1', 'feishu', 'biz_1']);
+
+    // 3. updateDocumentCustomMetadata & updateJobSpans
+    const docSets: Record<string, unknown>[] = [];
+    const metaDb = {
+      update: () => ({
+        set: (vals: Record<string, unknown>) => {
+          docSets.push(vals);
+          return { where: () => ({ returning: async () => [{ id: 'kdoc_1', customMetadata: vals.customMetadata }] }) };
+        },
+      }),
+    } as unknown as Database;
+    expect(await updateDocumentCustomMetadata(metaDb, 'kdoc_1', { owner: 'ops' })).toMatchObject({
+      customMetadata: { owner: 'ops' },
+    });
+
+    const spanSets: Record<string, unknown>[] = [];
+    const spanDb = {
+      update: () => ({
+        set: (vals: Record<string, unknown>) => {
+          spanSets.push(vals);
+          return { where: () => ({ returning: async () => [{ id: 'kjob_1', spans: vals.spans }] }) };
+        },
+      }),
+    } as unknown as Database;
+    const sampleSpans = [
+      {
+        stage: 'embed',
+        status: 'completed' as const,
+        startedAt: '2026-12-19T00:00:00.000Z',
+        finishedAt: '2026-12-19T00:00:01.000Z',
+        durationMs: 1000,
+      },
+    ];
+    expect(await updateJobSpans(spanDb, 'kjob_1', sampleSpans)).toMatchObject({ spans: sampleSpans });
+    expect(spanSets[0]?.spans).toEqual(sampleSpans);
+
+    // 4. listDocuments supports metadataKey + metadataValue filtering
+    const docListSql: string[] = [];
+    const docListDb = {
+      select: () => ({
+        from: () => ({
+          where: (cond: SQL) => {
+            docListSql.push(dialect.sqlToQuery(cond).sql);
+            return { orderBy: () => ({ limit: async () => [] }) };
+          },
+        }),
+      }),
+    } as unknown as Database;
+    await listDocuments(docListDb, { baseId: 'kb_1', metadataKey: 'dept', metadataValue: 'eng', limit: 20 });
+    expect(docListSql[0]).toContain('"knowledge_documents"."custom_metadata" @>');
+
+    // 5. setConversationPinned & batchDeleteConversations (empty short-circuit)
+    const pinSets: Record<string, unknown>[] = [];
+    const pinDb = {
+      update: () => ({
+        set: (vals: Record<string, unknown>) => {
+          pinSets.push(vals);
+          return { where: () => ({ returning: async () => [{ id: 'conv_1', pinnedAt: vals.pinnedAt }] }) };
+        },
+      }),
+    } as unknown as Database;
+    const now = new Date('2026-12-19T00:00:00.000Z');
+    expect(await setConversationPinned(pinDb, 'conv_1', now)).toMatchObject({ id: 'conv_1', pinnedAt: now });
+    expect(await batchDeleteConversations({} as Database, [], { businessId: 'biz_1', scopes: ['own_data'] })).toEqual({
+      deletedCount: 0,
+      deletedIds: [],
+    });
+
+    // 6. getSystemSettings returns defaults when singleton row is absent
+    const emptyPsDb = {
+      select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+    } as unknown as Database;
+    expect(await getSystemSettings(emptyPsDb)).toEqual({
+      defaultChatModel: null,
+      defaultSummaryModel: null,
+      defaultVisionModel: null,
+      inviteRegisterEnabled: false,
+      defaultRetrievalSettings: null,
+      updatedAt: null,
+      updatedBy: null,
+    });
+
+    // 7. consumeInviteAtomic builds single atomic UPDATE with revoked/expiry/max_uses guards
+    const invSql: Array<{ sql: string; params: unknown[] }> = [];
+    const invDb = {
+      update: (table: unknown) => {
+        expect(table).toBe(S.inviteLinks);
+        return {
+          set: () => ({
+            where: (cond: SQL) => {
+              invSql.push(dialect.sqlToQuery(cond));
+              return { returning: async () => [{ id: 'inv_1', code: 'CODE1', usedCount: 1 }] };
+            },
+          }),
+        };
+      },
+    } as unknown as Database;
+    expect(await consumeInviteAtomic(invDb, 'CODE1')).toMatchObject({ id: 'inv_1', usedCount: 1 });
+    expect(invSql[0]!.sql).toContain('"invite_links"."revoked_at" is null');
+    expect(invSql[0]!.sql).toContain('"invite_links"."used_count" < "invite_links"."max_uses"');
+    expect(invSql[0]!.params).toEqual(['CODE1']);
   });
 });

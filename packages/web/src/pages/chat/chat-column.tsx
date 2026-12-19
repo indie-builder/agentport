@@ -16,6 +16,7 @@ import { type ChatPhase, isActivePhase, useChatStore } from '../../lib/chat-stor
 import type * as Q from '../../lib/queries.js';
 import { readStorage } from '../../lib/storage.js';
 import type { useChatStream } from '../../lib/use-chat-stream.js';
+import { ChatFollowUpChips } from './chat-follow-ups.js';
 import { type AgentSelectCtx, ChatTopBar, saveOpenUiBlockState } from './chat-panels.js';
 import { welcomeSuggestionsFor } from './welcome-state.js';
 
@@ -98,16 +99,23 @@ export function ChatColumn(p: {
   prewarmAgentId: string | null;
   title: string;
   conversationId: string | null;
+  lastRunId: string | null;
+  hasItems: boolean;
+  dataDomainRestricted: boolean;
+  exportingMarkdown: boolean;
   deleting: boolean;
   showAgentPicker: boolean;
   historyVisible: boolean;
   onToggleHistory: () => void;
   onOpenSearch: (trigger: HTMLElement) => void;
+  onOpenSecrets: (trigger: HTMLElement) => void;
   workspaceOpen: boolean;
   onToggleWorkspace: () => void;
   workspaceToggleRef: RefObject<HTMLButtonElement | null>;
   onRename: (trigger: HTMLElement) => void;
   onFork: () => void;
+  onCopyMarkdown: () => void;
+  onExportMarkdown: () => void;
   onDelete: (trigger: HTMLElement) => void;
   threadLoading: boolean;
   detailError: unknown;
@@ -146,16 +154,21 @@ export function ChatColumn(p: {
           agentCtx={p.agentCtx}
           title={p.title}
           conversationId={p.conversationId}
+          dataDomainRestricted={p.dataDomainRestricted}
+          exportingMarkdown={p.exportingMarkdown}
           deleting={p.deleting}
           showAgentPicker={p.showAgentPicker}
           historyVisible={p.historyVisible}
           onToggleHistory={p.onToggleHistory}
           onOpenSearch={p.onOpenSearch}
+          onOpenSecrets={p.onOpenSecrets}
           workspaceOpen={p.workspaceOpen}
           onToggleWorkspace={p.onToggleWorkspace}
           workspaceToggleRef={p.workspaceToggleRef}
           onRename={p.onRename}
           onFork={p.onFork}
+          onCopyMarkdown={p.onCopyMarkdown}
+          onExportMarkdown={p.onExportMarkdown}
           onDelete={p.onDelete}
         />
         <ChatThread
@@ -212,10 +225,19 @@ export function ChatColumn(p: {
             />
           </div>
         )}
+        <ChatFollowUpChips
+          conversationId={p.conversationId}
+          lastRunId={p.lastRunId}
+          enabled={!p.running && !p.showWelcome && p.hasItems && p.composerEnabled && !p.agentUnavailable}
+          onSelect={(question) => void p.send(question)}
+        />
         <Composer
           agent={p.agent}
           prewarmAgentId={p.prewarmAgentId}
           enablePreupload
+          enableContextMentions
+          enableVoiceDictation
+          enableRuntimeControls
           enabled={p.composerEnabled}
           {...(p.agentUnavailable ? { placeholder: '所属专家不可用，无法继续发送' } : {})}
           send={p.send}

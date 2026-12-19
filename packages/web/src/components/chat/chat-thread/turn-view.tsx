@@ -1,6 +1,6 @@
 import { type OpenUiAction, type OutputFile, type PublicRunQuestion } from '@agentport/shared';
-import { ClipboardList, GitBranch, RotateCcw, Sparkles } from 'lucide-react';
-import { memo, type ReactNode } from 'react';
+import { BookPlus, ClipboardList, GitBranch, Pencil, RotateCcw, Sparkles, Undo2 } from 'lucide-react';
+import { memo, type ReactNode, useMemo } from 'react';
 
 import type { ApprovalRequest } from '../../../lib/api.js';
 import { cachedSegmentOpenUi, type ChatItem, latestTopLevelTodos } from '../../../lib/chat-state.js';
@@ -16,6 +16,8 @@ import type { OutputSelection } from '../conversation-outputs.js';
 import { MessagePart, type OpenUiSnapshot } from './message-part.js';
 import { ApprovalCard, type ApprovalOps, IconBtn, RunMetricsLine, SpinIcon, TodoProgress } from './parts.js';
 import * as TR from './trace.js';
+import { extractTurnCitations, TurnCitationStrip } from './turn-citations.js';
+import { TurnFeedbackActions } from './turn-feedback-popover.js';
 
 export type UserItem = Extract<ChatItem, { kind: 'user' }>;
 export type Turn = { id: string; user: boolean; items: ChatItem[] };
@@ -39,11 +41,24 @@ export type ChatPaneFeatures = {
   onSelectOutput?: ((selection: OutputSelection) => void) | undefined;
   onBranchMessage?: ((messageId: string) => void) | undefined;
   branchingMessageId?: string | null | undefined;
+  onEditResendMessage?: ((info: { messageId: string; text: string; trigger: HTMLElement | null }) => void) | undefined;
+  onRewindMessage?: ((info: { messageId: string; trigger: HTMLElement | null }) => void) | undefined;
+  rewindingMessageId?: string | null | undefined;
   onRegenerate?: (() => void) | undefined;
   regenerating?: boolean | undefined;
   onCreateSkillDraft?: ((runId: string) => void) | undefined;
   creatingSkillDraftRunId?: string | null | undefined;
   onCreateEvalCase?: ((runId: string, trigger: HTMLElement | null) => void) | undefined;
+  onSaveToKnowledge?:
+    | ((info: {
+        answer: string;
+        messageId: string | null;
+        runId: string | undefined;
+        trigger: HTMLElement | null;
+      }) => void)
+    | undefined;
+  conversationTitle?: string | undefined;
+  canEvaluate?: boolean | undefined;
   openUi?: boolean | undefined;
   onAction?: ((action: OpenUiAction) => void) | undefined;
   openUiSnapshot?: OpenUiSnapshot | undefined;
@@ -55,9 +70,15 @@ export type HistoryChatFeatures = Pick<
   | 'onSelectOutput'
   | 'onBranchMessage'
   | 'branchingMessageId'
+  | 'onEditResendMessage'
+  | 'onRewindMessage'
+  | 'rewindingMessageId'
   | 'onCreateSkillDraft'
   | 'creatingSkillDraftRunId'
   | 'onCreateEvalCase'
+  | 'onSaveToKnowledge'
+  | 'conversationTitle'
+  | 'canEvaluate'
   | 'openUi'
   | 'onAction'
   | 'openUiSnapshot'
@@ -176,15 +197,58 @@ export const TurnView = memo(function TurnView(p: TurnViewProps) {
   const assistantText = turn.items.flatMap((i) => (i.kind === 'text' ? [i.text] : [])).join('\n\n');
   const hasAssistantText = Boolean(assistantText.trim());
   const turnRunId = turn.items.map((i) => (i.kind === 'notice' ? undefined : i.runId)).find((id) => id !== undefined);
+  const assistantMessageId = turn.user
+    ? null
+    : (turn.items
+        .map((i) => (i.kind === 'text' ? (i.messageId ?? i.id?.split(':')[0] ?? null) : null))
+        .find((id): id is string => Boolean(id)) ?? null);
   const completedRunId =
     !turn.user && !ctx.running && hasAssistantText
       ? (turnRunId ?? (latest ? (latestCtx?.lastRun?.runId ?? latestCtx?.currentRunId ?? undefined) : undefined))
       : undefined;
+  const turnCitations = useMemo(() => (turn.user ? [] : extractTurnCitations(turn.items)), [turn.user, turn.items]);
   const skillBusy = completedRunId !== undefined && chat?.creatingSkillDraftRunId === completedRunId;
+  const noReply = turn.user && nextIsUser;
+  const outputRunId = turn.user
+    ? noReply || latest
+      ? turnRunId
+      : undefined
+    : (turnRunId ?? (latest ? (latestCtx?.currentRunId ?? undefined) : undefined));
+  const runFiles = outputRunId
+    ? (chat?.runOutputs?.byRun.get(outputRunId) ?? [])
+    : !turn.user || noReply || latest
+      ? anchoredOutputs(turn.items, chat?.runOutputs?.byAnchor)
+      : [];
   const replyActions =
     hasAssistantText || (completedRunId && (chat?.onCreateSkillDraft || chat?.onCreateEvalCase)) ? (
       <span className={cn(REVEAL_CLS, 'items-center gap-0.5', skillBusy && 'opacity-100')}>
         {hasAssistantText && <CopyButton value={assistantText} label="复制回复" variant="ghost" />}
+        {completedRunId && chat?.conversationTitle !== undefined && (
+          <TurnFeedbackActions
+            runId={completedRunId}
+            conversationTitle={chat.conversationTitle}
+            prompt=""
+            messageId={assistantMessageId}
+            files={runFiles}
+            canEvaluate={Boolean(chat.canEvaluate)}
+          />
+        )}
+        {hasAssistantText && !ctx.running && chat?.onSaveToKnowledge && (
+          <IconBtn
+            variant="ghost"
+            size="icon-sm"
+            label="沉淀到知识库"
+            onClick={(e) =>
+              chat.onSaveToKnowledge?.({
+                answer: assistantText,
+                messageId: assistantMessageId,
+                runId: completedRunId,
+                trigger: e.currentTarget,
+              })
+            }
+            icon={<BookPlus aria-hidden="true" />}
+          />
+        )}
         {completedRunId && chat?.onCreateSkillDraft && (
           <IconBtn
             variant="ghost"
@@ -207,17 +271,6 @@ export const TurnView = memo(function TurnView(p: TurnViewProps) {
         )}
       </span>
     ) : null;
-  const noReply = turn.user && nextIsUser;
-  const outputRunId = turn.user
-    ? noReply || latest
-      ? turnRunId
-      : undefined
-    : (turnRunId ?? (latest ? (latestCtx?.currentRunId ?? undefined) : undefined));
-  const runFiles = outputRunId
-    ? (chat?.runOutputs?.byRun.get(outputRunId) ?? [])
-    : !turn.user || noReply || latest
-      ? anchoredOutputs(turn.items, chat?.runOutputs?.byAnchor)
-      : [];
   const historyRun = latest || (turn.user && !noReply) || !turnRunId ? undefined : chat?.historyMetrics?.get(turnRunId);
   const persistentRun =
     historyRun !== undefined &&
@@ -243,7 +296,10 @@ export const TurnView = memo(function TurnView(p: TurnViewProps) {
 
   return (
     <MS.MessageScrollerItem messageId={turn.id}>
-      <div className={cn('group/turn message-fade-up', p.index > 0 && 'pt-2', !latest && 'cv-turn')}>
+      <div
+        data-turn-id={turn.id}
+        className={cn('group/turn message-fade-up', p.index > 0 && 'pt-2', !latest && 'cv-turn')}
+      >
         <Message align={turn.user && turnSelf ? 'end' : 'start'} size="base">
           <MessageContent gap="lg" className="min-w-0 max-w-full [overflow-wrap:anywhere]">
             <span className="sr-only">{turn.user ? (turnSelf ? '我' : '成员') : '助手'}</span>
@@ -313,6 +369,7 @@ export const TurnView = memo(function TurnView(p: TurnViewProps) {
               })}
             </MessageGroup>
             {turnTodos && <TodoProgress todos={turnTodos} />}
+            {!turn.user && turnCitations.length > 0 && <TurnCitationStrip citations={turnCitations} />}
             {!turn.user && latest && latestCtx && (
               <>
                 {(latestCtx.runFooter || latestCtx.lastRun || replyActions || latestCtx.onRegenerate) && (
@@ -379,17 +436,59 @@ export const TurnView = memo(function TurnView(p: TurnViewProps) {
             )}
           </div>
         )}
-        {chat?.onBranchMessage && messageId && (
+        {messageId && (chat?.onBranchMessage || chat?.onEditResendMessage || chat?.onRewindMessage) && (
           <div className="mt-1 flex justify-end">
-            <span className={cn(REVEAL_CLS, chat.branchingMessageId === messageId && 'opacity-100')}>
-              <IconBtn
-                variant="ghost"
-                size="icon-sm"
-                label="从这条消息分支"
-                disabled={chat.branchingMessageId != null || ctx.running}
-                onClick={() => chat.onBranchMessage?.(messageId)}
-                icon={<SpinIcon busy={chat.branchingMessageId === messageId} icon={<GitBranch aria-hidden="true" />} />}
-              />
+            <span
+              className={cn(
+                REVEAL_CLS,
+                'items-center gap-0.5',
+                (chat.branchingMessageId === messageId || chat.rewindingMessageId === messageId) && 'opacity-100',
+              )}
+            >
+              {chat.onEditResendMessage && firstUser && (
+                <IconBtn
+                  variant="ghost"
+                  size="icon-sm"
+                  label="编辑并重发"
+                  disabled={chat.branchingMessageId != null || chat.rewindingMessageId != null || ctx.running}
+                  onClick={(e) =>
+                    chat.onEditResendMessage?.({
+                      messageId,
+                      text: firstUser.text,
+                      trigger: e.currentTarget,
+                    })
+                  }
+                  icon={<Pencil aria-hidden="true" />}
+                />
+              )}
+              {chat.onRewindMessage && (
+                <IconBtn
+                  variant="ghost"
+                  size="icon-sm"
+                  label="回退到此处"
+                  disabled={chat.branchingMessageId != null || chat.rewindingMessageId != null || ctx.running}
+                  aria-busy={chat.rewindingMessageId === messageId}
+                  onClick={(e) =>
+                    chat.onRewindMessage?.({
+                      messageId,
+                      trigger: e.currentTarget,
+                    })
+                  }
+                  icon={<SpinIcon busy={chat.rewindingMessageId === messageId} icon={<Undo2 aria-hidden="true" />} />}
+                />
+              )}
+              {chat.onBranchMessage && (
+                <IconBtn
+                  variant="ghost"
+                  size="icon-sm"
+                  label="从这条消息分支"
+                  disabled={chat.branchingMessageId != null || chat.rewindingMessageId != null || ctx.running}
+                  onClick={() => chat.onBranchMessage?.(messageId)}
+                  icon={
+                    <SpinIcon busy={chat.branchingMessageId === messageId} icon={<GitBranch aria-hidden="true" />} />
+                  }
+                />
+              )}
             </span>
           </div>
         )}

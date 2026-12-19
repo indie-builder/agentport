@@ -1,5 +1,6 @@
 import * as C from '@agentport/core';
 import { type Database, repo, schema } from '@agentport/db';
+import * as S from '@agentport/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -54,6 +55,167 @@ export function extractLinks(markdown: string) {
 }
 
 const pageMdSchema = z.object({ id: z.string(), slug: z.string(), title: z.string(), markdown: z.string().nullable() });
+const lintPageSchema = pageMdSchema.extend({
+  status: S.knowledgeWikiPageStatusSchema,
+  parentId: z.string().nullable(),
+  position: z.number().int(),
+  currentVersionId: z.string().nullable(),
+});
+const lintSourceSchema = z.object({
+  pageId: z.string(),
+  documentId: z.string().nullable(),
+  versionId: z.string().nullable(),
+  stale: z.boolean(),
+  docCurrentVersionId: z.string().nullable(),
+  docStatus: z.string().nullable(),
+});
+const ROOT_WIKI_SLUGS = new Set(['overview', 'index', 'home']);
+const EMPTY_STUB_MIN_CHARS = 80;
+
+export type WikiLintPageInput = z.infer<typeof lintPageSchema>;
+export type WikiLintSourceInput = z.infer<typeof lintSourceSchema>;
+
+export function lintWikiPages(
+  pages: readonly WikiLintPageInput[],
+  sources: readonly WikiLintSourceInput[],
+): S.KnowledgeWikiLintResult {
+  const bySlug = new Map(pages.map((p) => [p.slug.toLowerCase(), p]));
+  const inbound = new Set<string>();
+  const issues: S.KnowledgeWikiLintIssue[] = [];
+  const byTitle = new Map<string, WikiLintPageInput[]>();
+
+  for (const page of pages) {
+    const md = page.markdown ?? '';
+    const seenBroken = new Set<string>();
+    for (const link of extractLinks(md)) {
+      const target = bySlug.get(link.slug);
+      if (target) {
+        if (target.id !== page.id) inbound.add(target.id);
+      } else if (!seenBroken.has(link.slug)) {
+        seenBroken.add(link.slug);
+        issues.push({
+          pageId: page.id,
+          pageSlug: page.slug,
+          pageTitle: page.title,
+          kind: 'broken_link',
+          severity: 'error',
+          targetSlug: link.slug,
+          message: `页面引用了不存在的 Wiki 链接 [[${link.slug}]]`,
+        });
+      }
+    }
+    if (md.trim().length < EMPTY_STUB_MIN_CHARS) {
+      issues.push({
+        pageId: page.id,
+        pageSlug: page.slug,
+        pageTitle: page.title,
+        kind: 'empty_stub',
+        severity: 'info',
+        targetSlug: null,
+        message: `页面正文不足 ${EMPTY_STUB_MIN_CHARS} 字（当前 ${md.trim().length} 字）`,
+      });
+    }
+    const normTitle = page.title.trim().toLowerCase().replace(/\s+/g, ' ');
+    const list = byTitle.get(normTitle) ?? [];
+    list.push(page);
+    byTitle.set(normTitle, list);
+  }
+
+  const sourcesByPage = new Map<string, WikiLintSourceInput[]>();
+  for (const src of sources) {
+    const list = sourcesByPage.get(src.pageId) ?? [];
+    list.push(src);
+    sourcesByPage.set(src.pageId, list);
+  }
+
+  for (const page of pages) {
+    if (page.status === 'published' && !ROOT_WIKI_SLUGS.has(page.slug.toLowerCase()) && !inbound.has(page.id)) {
+      issues.push({
+        pageId: page.id,
+        pageSlug: page.slug,
+        pageTitle: page.title,
+        kind: 'orphan_page',
+        severity: 'warning',
+        targetSlug: null,
+        message: '已发布页面没有任何入站 [[slug]] 链接（孤立页面）',
+      });
+    }
+    const pageSources = sourcesByPage.get(page.id) ?? [];
+    const hasStaleSource = pageSources.some(
+      (s) =>
+        s.stale ||
+        s.documentId === null ||
+        s.docStatus === null ||
+        s.docStatus === 'disabled' ||
+        s.versionId !== s.docCurrentVersionId,
+    );
+    if (page.status === 'stale' || hasStaleSource) {
+      issues.push({
+        pageId: page.id,
+        pageSlug: page.slug,
+        pageTitle: page.title,
+        kind: 'stale_page',
+        severity: 'warning',
+        targetSlug: null,
+        message: page.status === 'stale' ? '页面已标记为过期，需要重新生成或审校' : '页面引用的源文档版本已更新或失效',
+      });
+    }
+  }
+
+  for (const group of byTitle.values()) {
+    if (group.length <= 1) continue;
+    for (const page of group) {
+      issues.push({
+        pageId: page.id,
+        pageSlug: page.slug,
+        pageTitle: page.title,
+        kind: 'duplicate_title',
+        severity: 'warning',
+        targetSlug: null,
+        message: `存在 ${group.length} 个相同标题「${page.title}」的 Wiki 页面`,
+      });
+    }
+  }
+
+  const count = (kind: S.KnowledgeWikiLintIssue['kind']) => issues.filter((i) => i.kind === kind).length;
+  return {
+    issues,
+    stats: {
+      totalPages: pages.length,
+      brokenLinks: count('broken_link'),
+      orphanPages: count('orphan_page'),
+      stalePages: count('stale_page'),
+      emptyStubs: count('empty_stub'),
+      duplicateTitles: count('duplicate_title'),
+    },
+  };
+}
+
+const loadBaseWikiPages = async (db: Database, baseId: string) =>
+  z.array(lintPageSchema).parse(
+    await db.execute(sql`
+      select p.id, p.slug, p.title, p.status, p.parent_id as "parentId", p.position,
+             p.current_version_id as "currentVersionId", coalesce(cv.markdown, lv.markdown) as markdown
+      from knowledge_wiki_pages p
+      left join knowledge_wiki_versions cv on cv.id = p.current_version_id and cv.page_id = p.id
+      left join lateral (
+        select wv.markdown from knowledge_wiki_versions wv where wv.page_id = p.id order by wv.version desc limit 1
+      ) lv on p.current_version_id is null
+      where p.base_id = ${baseId}
+      order by p.created_at, p.id`),
+  );
+
+const loadBaseWikiSources = async (db: Database, baseId: string) =>
+  z.array(lintSourceSchema).parse(
+    await db.execute(sql`
+      select ws.page_id as "pageId", ws.document_id as "documentId", ws.version_id as "versionId", ws.stale,
+             d.current_version_id as "docCurrentVersionId", d.status as "docStatus"
+      from knowledge_wiki_sources ws
+      join knowledge_wiki_pages p on p.id = ws.page_id
+      left join knowledge_documents d on d.id = ws.document_id
+      where p.base_id = ${baseId}`),
+  );
+
 const latestMarkdowns = async (db: Database, baseId: string, limit?: number) =>
   z.array(pageMdSchema).parse(
     await db.execute(sql`
@@ -280,5 +442,73 @@ export const wikiHandlers = {
       input: { baseId: page.baseId, sourceVersionId: src.id, publishedVersionId: draft.id },
     });
     return draft;
+  }),
+  lint: H.wiki.lint.handler(async ({ input: { params }, context: c }) => {
+    const base = await M.authBase(c, params.baseId);
+    const [pages, sources] = await Promise.all([loadBaseWikiPages(c.db, base.id), loadBaseWikiSources(c.db, base.id)]);
+    return lintWikiPages(pages, sources);
+  }),
+  rebuildLinks: H.wiki.rebuildLinks.handler(async ({ input: { params }, context: c }) => {
+    const base = await M.authBase(c, params.baseId, 'knowledge.content.manage');
+    const D = schema.knowledgeDocuments;
+    const [pages, shadowDocs] = await Promise.all([
+      loadBaseWikiPages(c.db, base.id),
+      c.db
+        .select({ id: D.id, metadata: D.metadata })
+        .from(D)
+        .where(and(eq(D.baseId, base.id), eq(D.contentKind, 'wiki'))),
+    ]);
+    const bySlug = new Map(pages.map((p) => [p.slug.toLowerCase(), p.id]));
+    const shadowByPageId = new Map<string, { id: string; metadata: Record<string, unknown> }>();
+    for (const d of shadowDocs) {
+      if (typeof d.metadata.wikiPageId === 'string') shadowByPageId.set(d.metadata.wikiPageId, d);
+    }
+
+    const rebuiltAt = new Date().toISOString();
+    let updatedPages = 0;
+    let totalLinks = 0;
+    let brokenLinks = 0;
+    const shadowUpdates: Array<{ docId: string; metadata: Record<string, unknown> }> = [];
+    const draftTouchIds: Array<{ pageId: string; position: number }> = [];
+
+    for (const page of pages) {
+      if (page.markdown === null) continue;
+      const extracted = extractLinks(page.markdown);
+      const outgoing = extracted.map((l) => ({
+        targetPageId: bySlug.get(l.slug) ?? null,
+        slug: l.slug,
+        anchor: l.anchor,
+      }));
+      const broken = outgoing.filter((l) => l.targetPageId === null).map((l) => l.slug);
+      totalLinks += outgoing.length;
+      brokenLinks += broken.length;
+      updatedPages += 1;
+
+      const shadow = shadowByPageId.get(page.id);
+      if (shadow) {
+        shadowUpdates.push({
+          docId: shadow.id,
+          metadata: { ...shadow.metadata, wikiLinks: { outgoing, broken, rebuiltAt } },
+        });
+      } else {
+        draftTouchIds.push({ pageId: page.id, position: page.position });
+      }
+    }
+
+    for (const item of draftTouchIds) {
+      await K.updateWikiPageStructure(c.db, item.pageId, { position: item.position });
+    }
+    await c.db.transaction(async (tx) => {
+      for (const upd of shadowUpdates) {
+        await K.updateDocument(tx, upd.docId, { metadata: upd.metadata });
+      }
+      await M.writeAuditTx(tx, c, 'knowledge.wiki.links_rebuilt', base.id, {
+        updatedPages,
+        totalLinks,
+        brokenLinks,
+      });
+    });
+
+    return { updatedPages, totalLinks, brokenLinks };
   }),
 };

@@ -8,6 +8,7 @@ import {
   knowledgeVersionMarkdownPath,
 } from '@agentport/core';
 import { repo } from '@agentport/db';
+import * as S from '@agentport/shared';
 import type { PermissionId } from '@agentport/shared';
 import type { Hono } from 'hono';
 import { z } from 'zod';
@@ -20,9 +21,10 @@ import { PAYLOAD_TOO_LARGE_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
 import { isSafeSingleSegment, zipEntriesAsync } from '../../lib/package-zip.js';
 import * as M from './common.js';
-import { KNOWLEDGE_UPLOAD_BODY_LIMIT } from './documents.js';
+import { KNOWLEDGE_UPLOAD_BODY_LIMIT, uploadDocumentBytes } from './documents.js';
 import { FAQ_MAX_BYTES } from './faq-io.js';
 import { exportFaqs } from './faq.js';
+import { IMAGE_SEARCH_MAX_BYTES, searchKnowledgeByImage } from './image-search.js';
 import { exportKnowledgePackage, importKnowledgePackage, KNOWLEDGE_PACKAGE_MAX_BYTES } from './package.js';
 
 const BATCH_MAX = 64 * 1024 * 1024;
@@ -63,11 +65,105 @@ async function openRegularFile(fullPath: string) {
   return info && !info.isSymbolicLink() && info.isFile() ? Bun.file(fullPath) : null;
 }
 
+const IMAGE_SEARCH_BODY_LIMIT = IMAGE_SEARCH_MAX_BYTES + 2 * 1024 * 1024;
+
+function parseOverridesField(raw: string | File | null): S.KnowledgeProcessOverrides | undefined {
+  if (raw === null) return undefined;
+  if (typeof raw !== 'string') M.bad('overrides 必须是 JSON 字符串');
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(trimmed);
+  } catch {
+    M.bad('overrides 不是合法的 JSON');
+  }
+  const checked = S.knowledgeProcessOverridesSchema.safeParse(parsedJson);
+  if (!checked.success) M.bad(checked.error.issues[0]?.message ?? 'overrides 参数不合法');
+  return checked.data;
+}
+
+function parseOptionalNumber(
+  raw: string | File | null | undefined,
+  label: string,
+  min: number,
+  max: number,
+  integer: boolean,
+): number | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw !== 'string') M.bad(`${label} 必须是数字`);
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const val = Number(trimmed);
+  if (!Number.isFinite(val) || (integer && !Number.isInteger(val)) || val < min || val > max)
+    M.bad(`${label} 必须在 ${min} 到 ${max} 之间`);
+  return val;
+}
+
 export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
   app.on('PUT', '/api/knowledge/bases/:id/documents/upload', requestBodyLimit(KNOWLEDGE_UPLOAD_BODY_LIMIT));
+  app.on('POST', '/api/knowledge/bases/:baseId/documents', requestBodyLimit(KNOWLEDGE_UPLOAD_BODY_LIMIT));
+  app.on('POST', '/api/knowledge/bases/:baseId/image-search', requestBodyLimit(IMAGE_SEARCH_BODY_LIMIT));
   app.on('POST', '/api/knowledge/bases/:id/faqs/import', requestBodyLimit(FAQ_MAX_BYTES * 8 + 1024));
   app.on('POST', '/api/knowledge/bases/import', requestBodyLimit(KNOWLEDGE_PACKAGE_MAX_BYTES));
   app.on('POST', '/api/knowledge/bases/:id/documents/download', requestBodyLimit(64 * 1024));
+
+  app.post('/api/knowledge/bases/:baseId/documents', perm('knowledge.content.manage'), async (c) => {
+    const ctx = requestContext(c);
+    const base = await M.authBase(ctx, c.req.param('baseId'), 'knowledge.content.manage');
+    const form = await c.req.formData().catch(() => M.bad('请求体必须是 multipart/form-data'));
+    const file = form.get('file');
+    if (!(file instanceof File)) M.bad('缺少上传文件字段 file');
+    if (file.size <= 0) M.bad('上传文件不能为空');
+    if (file.size > S.KNOWLEDGE_DOCUMENT_MAX_BYTES) fail('PAYLOAD_TOO_LARGE', '上传文件超过 32MiB 上限');
+
+    const titleRaw = form.get('title');
+    const title = typeof titleRaw === 'string' && titleRaw.trim() ? titleRaw.trim().slice(0, 300) : undefined;
+    const folderRaw = form.get('folderId');
+    const folderId =
+      typeof folderRaw === 'string' && folderRaw.trim() && folderRaw.trim() !== 'null' ? folderRaw.trim() : null;
+    const relRaw = form.get('relativePath');
+    const relativePath = typeof relRaw === 'string' && relRaw.trim() ? relRaw.trim() : undefined;
+    if (relativePath && relativePath.length > 512) M.bad('relativePath 长度不能超过 512');
+    const overrides = parseOverridesField(form.get('overrides'));
+
+    const data = new Uint8Array(await file.arrayBuffer());
+    const filename = file.name?.trim() || 'upload.bin';
+    const mimeType = file.type?.trim() || 'application/octet-stream';
+    const result = await uploadDocumentBytes(ctx, base, {
+      filename,
+      mimeType,
+      data,
+      title,
+      folderId,
+      relativePath,
+      overrides,
+    });
+    return c.json(result, 202);
+  });
+
+  app.post('/api/knowledge/bases/:baseId/image-search', perm('knowledge.execute'), async (c) => {
+    const ctx = requestContext(c);
+    const base = await M.authBase(ctx, c.req.param('baseId'), 'knowledge.execute');
+    const form = await c.req.formData().catch(() => M.bad('请求体必须是 multipart/form-data'));
+    const file = form.get('file');
+    if (!(file instanceof File)) M.bad('缺少图片文件字段 file');
+    if (file.size > IMAGE_SEARCH_MAX_BYTES) fail('PAYLOAD_TOO_LARGE', '图片文件超过 10MiB 上限');
+    const topK = parseOptionalNumber(form.get('limit') ?? c.req.query('limit'), 'limit', 1, 50, true);
+    const minScore = parseOptionalNumber(form.get('minScore') ?? c.req.query('minScore'), 'minScore', -1, 1, false);
+    const data = new Uint8Array(await file.arrayBuffer());
+    const result = await searchKnowledgeByImage(
+      ctx.db,
+      base,
+      { data },
+      {
+        secretKey: ctx.config.APP_SECRET_KEY,
+        ...(topK !== undefined && { topK }),
+        ...(minScore !== undefined && { minScore }),
+      },
+    );
+    return c.json(result, 200);
+  });
 
   app.get('/api/knowledge/versions/:versionId/images/:name', perm('knowledge.read'), async (c) => {
     const ctx = requestContext(c);

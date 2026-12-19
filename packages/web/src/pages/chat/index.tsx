@@ -1,20 +1,24 @@
 import { type OpenUiAction } from '@agentport/shared';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import * as RS from '@ui-sdk/react/resizable';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { type ChatPaneFeatures } from '../../components/chat/chat-thread/message-pane.js';
+import { type SaveToKnowledgeTarget } from '../../components/chat/chat-thread/save-to-knowledge-dialog.js';
 import { type OutputSelection } from '../../components/chat/conversation-outputs.js';
 import { ErrorState, LoadingState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
 import { defined } from '../../components/ui/part-class.js';
 import { can } from '../../lib/access.js';
 import { type ApprovalRequest } from '../../lib/api.js';
+import { downloadBlob } from '../../lib/browser-files.js';
 import { mergeOlderHistory, titleFromDetail } from '../../lib/chat-state.js';
+import { copyTextToClipboard } from '../../lib/chat-steering.js';
 import { isActivePhase, useChatStore } from '../../lib/chat-store.js';
 import { useFormBlocker } from '../../lib/form.js';
+import { rpc } from '../../lib/orpc.js';
 import * as Q from '../../lib/queries.js';
 import { writeStorage } from '../../lib/storage.js';
 import { toast, toastError, toastSuccess } from '../../lib/toast.js';
@@ -34,7 +38,7 @@ import {
   OPEN_UI_HANDLERS,
   storedHistorySize,
 } from './chat-column.js';
-import { ChatDialogs, type ChatEvalTarget } from './chat-dialogs.js';
+import { ChatDialogs, type ChatEditResendTarget, type ChatEvalTarget, type ChatRewindTarget } from './chat-dialogs.js';
 import { ChatWorkspaceLayout } from './chat-layout.js';
 import {
   type AgentSelectCtx,
@@ -102,6 +106,7 @@ function ChatWorkspace(p: {
   output: OutputSelection | null;
 }) {
   const { agentsQuery, agentId, conversationId, detail, output } = p;
+  const qc = useQueryClient();
   const me = useQuery(Q.meQuery);
   const agents = agentsQuery.data ?? EMPTY_AGENTS;
   const navigate = useNavigate();
@@ -138,7 +143,12 @@ function ChatWorkspace(p: {
   const [renaming, setRenaming] = useState<{ entry: HistoryEntry; trigger: HTMLElement } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string; trigger: HTMLElement } | null>(null);
   const [evalTarget, setEvalTarget] = useState<ChatEvalTarget | null>(null);
+  const [saveKbTarget, setSaveKbTarget] = useState<SaveToKnowledgeTarget | null>(null);
+  const [exportingMarkdown, setExportingMarkdown] = useState(false);
   const [searchTrigger, setSearchTrigger] = useState<HTMLElement | null>(null);
+  const [secretsTrigger, setSecretsTrigger] = useState<HTMLElement | null>(null);
+  const [editResendTarget, setEditResendTarget] = useState<ChatEditResendTarget | null>(null);
+  const [rewindTarget, setRewindTarget] = useState<ChatRewindTarget | null>(null);
   const desktop = useMediaQuery(MEDIA_LG);
   const wide = useMediaQuery(MEDIA_XL);
 
@@ -232,6 +242,10 @@ function ChatWorkspace(p: {
   const branchMut = Q.useBranchConversation();
   const renameMut = Q.useRenameConversation();
   const deleteMut = Q.useDeleteConversation();
+  const rewindMut = useMutation({
+    mutationFn: ({ cid, messageId }: { cid: string; messageId: string }) =>
+      rpc.chat.rewindConversation({ params: { conversationId: cid }, body: { messageId } }),
+  });
   const skillDraftMut = Q.useSkillDraftFromRun();
   const deleteBlocker = useFormBlocker(false, deleteMut.isPending);
 
@@ -314,6 +328,104 @@ function ChatWorkspace(p: {
   const title = conversationId && detail.data ? titleFromDetail(detail.data) : '未命名会话';
   const canCreateSkillDraft = !dataDomainRestricted && can(me.data, 'skills.create');
   const canCreateEvalCase = !dataDomainRestricted && can(me.data, 'eval.manage');
+  const canSaveToKnowledge = !dataDomainRestricted && can(me.data, 'knowledge.content.manage');
+  const canUpdateConversation = can(me.data, 'conversations.update');
+  const runRewind = useCallback(
+    async (messageId: string, editedText?: string) => {
+      if (!conversationId) return;
+      const items = useChatStore.getState().items;
+      const userIdx = items.findIndex((it) => it.kind === 'user' && it.messageId === messageId);
+      let targetMsgId = messageId;
+      let nextItems = userIdx >= 0 ? items.slice(0, userIdx + 1) : items;
+      if (editedText !== undefined && userIdx > 0) {
+        for (let i = userIdx - 1; i >= 0; i -= 1) {
+          const it = items[i];
+          const prevId =
+            it && it.kind !== 'notice'
+              ? it.kind === 'tool'
+                ? (it.resultMessageId ?? it.id?.split(':')[0])
+                : (it.messageId ?? it.id?.split(':')[0])
+              : undefined;
+          if (prevId) {
+            targetMsgId = prevId;
+            nextItems = items.slice(0, userIdx);
+            break;
+          }
+        }
+      }
+      const res = await rewindMut.mutateAsync({ cid: conversationId, messageId: targetMsgId });
+      const st = useChatStore.getState();
+      st.setItems(nextItems);
+      st.setLastRun(null);
+      setHistoryPrefix(null);
+      void qc.invalidateQueries({ queryKey: Q.chatKeys.conversation(conversationId) });
+      void qc.invalidateQueries({ queryKey: Q.chatKeys.conversations() });
+      if (editedText !== undefined) {
+        setEditResendTarget(null);
+        await sendRef.current(editedText);
+      } else {
+        setRewindTarget(null);
+        toastSuccess(res.removedCount > 0 ? `已回退到此处（移除 ${res.removedCount} 条后续消息）` : '已回退到此处');
+        composerRef.current?.focus();
+      }
+    },
+    [conversationId, qc, rewindMut, setHistoryPrefix],
+  );
+  const handleSaveToKnowledge = useCallback(
+    (info: { answer: string; messageId: string | null; runId: string | undefined; trigger: HTMLElement | null }) => {
+      const items = useChatStore.getState().items;
+      let question = '';
+      if (info.runId) {
+        const direct = items.find((i) => i.kind === 'user' && i.runId === info.runId);
+        if (direct?.kind === 'user') question = direct.text;
+        else {
+          const idx = items.findIndex((i) => i.kind !== 'user' && i.kind !== 'notice' && i.runId === info.runId);
+          for (let j = (idx < 0 ? items.length : idx) - 1; j >= 0; j -= 1) {
+            const it = items[j];
+            if (it?.kind === 'user') {
+              question = it.text;
+              break;
+            }
+          }
+        }
+      }
+      setSaveKbTarget({
+        title: question ? (question.split('\n')[0]?.slice(0, 80) ?? title) : title,
+        question,
+        answer: info.answer,
+        conversationId,
+        messageId: info.messageId,
+        trigger: info.trigger,
+      });
+    },
+    [conversationId, title],
+  );
+  const exportMarkdown = useCallback(
+    async (mode: 'copy' | 'download') => {
+      if (!conversationId || exportingMarkdown) return;
+      if (dataDomainRestricted) {
+        toastError(new Error('该会话包含受限数据域内容，禁止复制或导出。'));
+        return;
+      }
+      setExportingMarkdown(true);
+      try {
+        const res = await rpc.chat.exportConversation({ params: { conversationId } });
+        if (mode === 'copy') {
+          const ok = await copyTextToClipboard(res.markdown);
+          if (ok) toastSuccess('已复制会话 Markdown');
+          else toastError(new Error('无法访问剪贴板，请使用「导出 Markdown」下载文件。'));
+        } else {
+          downloadBlob(new Blob([res.markdown], { type: 'text/markdown;charset=utf-8' }), res.filename);
+          toastSuccess('已导出会话 Markdown');
+        }
+      } catch (err) {
+        toastError(err);
+      } finally {
+        setExportingMarkdown(false);
+      }
+    },
+    [conversationId, dataDomainRestricted, exportingMarkdown],
+  );
   const handleCreateSkillDraft = useCallback(
     (targetRunId: string) =>
       createSkillDraft(targetRunId, {
@@ -403,6 +515,7 @@ function ChatWorkspace(p: {
   const handleRetryDetail = useCallback(() => void actionsRef.current.refetchDetail(), []);
   const handleLoadOlder = useCallback(() => actionsRef.current.loadOlder(), []);
   const branchingMessageId = branchMut.isPending ? (branchMut.variables?.fromMessageId ?? null) : null;
+  const rewindingMessageId = rewindMut.isPending ? (rewindMut.variables?.messageId ?? null) : null;
   const openUiEnabled = agent?.uiFormat === 'openui';
   const currentRunId = runId ?? lastRunId;
 
@@ -420,11 +533,17 @@ function ChatWorkspace(p: {
       onSelectOutput: handleSelectOutput,
       onBranchMessage: handleBranchMessage,
       branchingMessageId,
+      onEditResendMessage: canUpdateConversation && conversationId ? setEditResendTarget : undefined,
+      onRewindMessage: canUpdateConversation && conversationId ? setRewindTarget : undefined,
+      rewindingMessageId,
       onRegenerate: handleRegenerate,
       regenerating: stream.regenerating,
       onCreateSkillDraft: canCreateSkillDraft ? handleCreateSkillDraft : undefined,
       creatingSkillDraftRunId,
       onCreateEvalCase: canCreateEvalCase ? handleCreateEvalCase : undefined,
+      onSaveToKnowledge: canSaveToKnowledge ? handleSaveToKnowledge : undefined,
+      conversationTitle: title,
+      canEvaluate: canCreateEvalCase,
       openUi: openUiEnabled,
       onAction: openUiAction,
       openUiSnapshot,
@@ -442,6 +561,9 @@ function ChatWorkspace(p: {
       handleSelectOutput,
       handleBranchMessage,
       branchingMessageId,
+      canUpdateConversation,
+      conversationId,
+      rewindingMessageId,
       handleRegenerate,
       stream.regenerating,
       canCreateSkillDraft,
@@ -449,6 +571,9 @@ function ChatWorkspace(p: {
       creatingSkillDraftRunId,
       canCreateEvalCase,
       handleCreateEvalCase,
+      canSaveToKnowledge,
+      handleSaveToKnowledge,
+      title,
       openUiEnabled,
       openUiAction,
       openUiSnapshot,
@@ -499,6 +624,9 @@ function ChatWorkspace(p: {
       onBranch={branch}
       onOpenSearch={setSearchTrigger}
       onRename={(entry, trigger) => setRenaming({ entry, trigger })}
+      onConversationsDeleted={(ids) => {
+        if (conversationId && ids.includes(conversationId)) newConversation(true);
+      }}
       onNew={() => newConversation()}
       {...(inSheet ? { onClose: () => setHistoryOpen(false) } : {})}
     />
@@ -511,6 +639,10 @@ function ChatWorkspace(p: {
       prewarmAgentId={historyAgentId}
       title={title}
       conversationId={conversationId}
+      lastRunId={lastRunId}
+      hasItems={hasItems}
+      dataDomainRestricted={dataDomainRestricted}
+      exportingMarkdown={exportingMarkdown}
       deleting={deleteMut.isPending}
       showAgentPicker={desktop ? historyCollapsed : !historyOpen}
       historyVisible={desktop ? !historyCollapsed : historyOpen}
@@ -522,6 +654,7 @@ function ChatWorkspace(p: {
         } else setHistoryOpen(!historyOpen);
       }}
       onOpenSearch={setSearchTrigger}
+      onOpenSecrets={setSecretsTrigger}
       workspaceOpen={workspaceOpen}
       onToggleWorkspace={() => {
         if (workspaceOpen) workspaceToggleRef.current?.focus();
@@ -532,6 +665,8 @@ function ChatWorkspace(p: {
         conversationId && setRenaming({ entry: { id: conversationId, title, updatedAt: '' }, trigger })
       }
       onFork={() => conversationId && branch(conversationId)}
+      onCopyMarkdown={() => void exportMarkdown('copy')}
+      onExportMarkdown={() => void exportMarkdown('download')}
       onDelete={(trigger) => conversationId && setDeleteTarget({ id: conversationId, title, trigger })}
       threadLoading={conversationId !== null && !running && !hasItems && !hydrated}
       detailError={detail.isError ? detail.error : null}
@@ -599,6 +734,17 @@ function ChatWorkspace(p: {
           setHistoryOpen(false);
           void navigate({ to: '/chat', search: { agent: item.agentId, conversation: item.id } });
         }}
+        secretsTrigger={secretsTrigger}
+        conversationId={conversationId}
+        canManageSecrets={canUpdateConversation}
+        onCloseSecrets={() => setSecretsTrigger(null)}
+        editResendTarget={editResendTarget}
+        rewindPending={rewindMut.isPending}
+        onCloseEditResend={() => setEditResendTarget(null)}
+        onSubmitEditResend={(messageId, nextText) => runRewind(messageId, nextText)}
+        rewindTarget={rewindTarget}
+        onCloseRewind={() => setRewindTarget(null)}
+        onConfirmRewind={(messageId) => runRewind(messageId)}
         renaming={renaming}
         renamePending={renameMut.isPending}
         onCloseRename={() => setRenaming(null)}
@@ -625,6 +771,8 @@ function ChatWorkspace(p: {
             },
           })
         }
+        saveKbTarget={saveKbTarget}
+        onCloseSaveKb={() => setSaveKbTarget(null)}
         fallbackFocus={() => composerRef.current}
       />
     </div>

@@ -1,14 +1,16 @@
 import type { OverviewTimeseriesPoint } from '@agentport/shared';
 import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useSearch } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
-import { lazy, type ReactNode, Suspense, useMemo, useRef, useState } from 'react';
+import { lazy, type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 
 import { AttentionPanel } from '../components/attention-panel.js';
 import { col, type DataColumn, DataTable } from '../components/data-table.js';
 import { FilterSelect } from '../components/filter-select.js';
 import { MetricCard, MetricGrid } from '../components/metric-card.js';
 import * as MC from '../components/motion-collapsible.js';
+import { GlobalKbJobsCard } from '../components/overview/global-kb-jobs-card.js';
+import { OnboardingChecklist } from '../components/overview/onboarding-checklist.js';
 import * as P from '../components/page.js';
 import * as S from '../components/states.js';
 import { StatusBadge } from '../components/status-badge.js';
@@ -256,15 +258,32 @@ function RunTrendCard({ days, enabled = true }: { days: number; enabled?: boolea
 
 export function OverviewPage() {
   const navigate = useNavigate({ from: '/operations' });
+  const location = useLocation();
   const qc = useQueryClient();
   const search = useSearch({ from: '/_shell/operations' });
   const section: Section = search.section ?? 'overview';
   const obsTab: Obs.ObservabilityTab = search.obsTab ?? 'slo';
   const win: Obs.ObservabilityWindowMinutes = search.windowMinutes ?? 60;
   const me = useQuery(Q.meQuery);
-  const [canOv, canSrv, canRun, canAg, canMgr] = (
-    ['overview.read', 'servers.read', 'runs.read', 'agents.read', 'operations.manage'] as const
+  const [canOv, canSrv, canRun, canAg, canMgr, canKbRead, canKbExec] = (
+    [
+      'overview.read',
+      'servers.read',
+      'runs.read',
+      'agents.read',
+      'operations.manage',
+      'knowledge.read',
+      'knowledge.execute',
+    ] as const
   ).map((p) => can(me.data, p));
+
+  useEffect(() => {
+    if (section !== 'overview' || location.hash.replace(/^#/, '') !== 'global-kb-jobs') return;
+    const el = document.getElementById('global-kb-jobs');
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.scrollIntoView?.({ block: 'start' });
+  }, [section, location.hash]);
   const cols = useMemo(() => buildAgentColumns(Boolean(canAg)), [canAg]);
   const ov = Q.useOverview(section === 'overview' && Boolean(canOv));
   const data = canOv ? (ov.data ?? null) : null;
@@ -351,21 +370,25 @@ export function OverviewPage() {
     if (loading) return <S.LoadingState rows={3} />;
     if (empty)
       return (
-        <S.EmptyState
-          variant="stage"
-          scale="page"
-          specimen="runs"
-          title="还没有运行数据"
-          description="创建专家并发起对话后，这里会展示 7 日运行趋势与汇总指标。"
-          action={
-            canAg
-              ? navBtn('/agents', '前往找专家')
-              : canSrv
-                ? navBtn('/servers', '接入连接器')
-                : navBtn('/chat', '开始对话')
-          }
-          secondaryAction={canAg || canSrv ? navBtn('/chat', '开始对话', 'outline') : undefined}
-        />
+        <>
+          <OnboardingChecklist enabled={Boolean(canOv)} />
+          <S.EmptyState
+            variant="stage"
+            scale="page"
+            specimen="runs"
+            title="还没有运行数据"
+            description="创建专家并发起对话后，这里会展示 7 日运行趋势与汇总指标。"
+            action={
+              canAg
+                ? navBtn('/agents', '前往找专家')
+                : canSrv
+                  ? navBtn('/servers', '接入连接器')
+                  : navBtn('/chat', '开始对话')
+            }
+            secondaryAction={canAg || canSrv ? navBtn('/chat', '开始对话', 'outline') : undefined}
+          />
+          <GlobalKbJobsCard enabled={Boolean(canKbRead)} canExecute={Boolean(canKbExec)} />
+        </>
       );
     if (!data || !c) return null;
     const hasAg = data.agents.length > 0;
@@ -373,6 +396,7 @@ export function OverviewPage() {
       <>
         {err && <RetryNote title="刷新失败，已保留加载的内容" desc={errorMessage(err)} onRetry={retryOv} />}
         <HealthLine />
+        <OnboardingChecklist enabled={Boolean(canOv)} />
         <MetricGrid columns={4}>
           {(
             [
@@ -435,6 +459,7 @@ export function OverviewPage() {
             />
           )}
         </P.PageSection>
+        <GlobalKbJobsCard enabled={Boolean(canKbRead)} canExecute={Boolean(canKbExec)} />
       </>
     );
   };

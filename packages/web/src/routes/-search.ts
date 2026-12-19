@@ -174,11 +174,13 @@ export const runsSearchSchema = searchObj({
 });
 export const channelsSearchSchema = viewOnly;
 export const integrationsSearchSchema = searchObj({
-  tab: e('tokens', 'webhooks'),
+  tab: e('tokens', 'webhooks', 'embeds', 'im', 'playground'),
+  agent: ne,
   q: str,
   tokenStatus: e('all', 'active', 'revoked'),
   webhookStatus: enDis,
   direction: e('all', 'outbound', 'inbound'),
+  imPlatform: e('all', 'feishu', 'wecom', 'dingtalk', 'slack'),
   view,
 });
 export const personalWorkSearchSchema = searchObj({

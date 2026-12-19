@@ -32,6 +32,7 @@ const tokenSchema = z.object({
   name: apiTokenCreateInputSchema.shape.name,
   scopes: apiTokenCreateInputSchema.shape.scopes,
   allowedAgentIds: z.array(z.string().min(1)).max(100),
+  allowedKnowledgeBaseIds: z.array(z.string().min(1)).max(100),
   maxConcurrentRuns: z.number().int().min(1).max(100).nullable(),
   expiresAt: z.string().refine((v) => !v || !Number.isNaN(Date.parse(v)), '请输入合法的日期时间'),
 });
@@ -88,7 +89,7 @@ const NumberStepperField = <T extends FieldValues>(p: {
   </FormField>
 );
 
-function AgentMultiSelect(p: {
+function ResourceMultiSelect(p: {
   id: string;
   value: string[];
   onChange: (next: string[]) => void;
@@ -98,11 +99,14 @@ function AgentMultiSelect(p: {
   disabled: boolean;
   invalid: boolean;
   describedBy: string | undefined;
+  ariaLabel: string;
+  placeholder: string;
+  emptyText: string;
 }) {
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
   return (
     <CB.Combobox disabled={p.disabled} multiple value={p.value} onValueChange={p.onChange}>
-      <CB.ComboboxChips aria-label="已选专家" data-disabled={p.disabled} ref={setAnchor}>
+      <CB.ComboboxChips aria-label={p.ariaLabel} data-disabled={p.disabled} ref={setAnchor}>
         {p.value
           .map((aid) => p.options.find((o) => o.id === aid))
           .filter((o): o is AgentOpt => Boolean(o))
@@ -114,14 +118,14 @@ function AgentMultiSelect(p: {
           ))}
         <CB.ComboboxInput
           id={p.id}
-          placeholder={p.loading ? '加载专家中…' : '搜索并选择专家（留空不限）…'}
+          placeholder={p.loading ? '加载中…' : p.placeholder}
           onBlur={p.onBlur}
           aria-invalid={p.invalid}
           aria-describedby={p.describedBy}
         />
       </CB.ComboboxChips>
       <CB.ComboboxContent anchor={anchor}>
-        <CB.ComboboxEmpty>{p.loading ? '加载中…' : '没有匹配的专家'}</CB.ComboboxEmpty>
+        <CB.ComboboxEmpty>{p.loading ? '加载中…' : p.emptyText}</CB.ComboboxEmpty>
         <CB.ComboboxList>
           {p.options.map((o) => (
             <CB.ComboboxItem key={o.id} value={o.id} label={o.label} keywords={o.hint ? [o.hint] : []}>
@@ -138,10 +142,12 @@ function AgentMultiSelect(p: {
 export function ApiTokenDialog({ onClose }: { onClose: () => void }) {
   const create = q.useCreateApiToken();
   const agents = q.useAgents();
+  const kbs = q.useKnowledgeBases();
   const [dateCtrl] = useState(createDateInputController);
   const dateRootRef = useRef<HTMLDivElement | null>(null);
   const [dateDraft, setDateDraft] = useState(false);
   const agentOpts = (agents.data ?? []).map((a) => ({ id: a.id, label: a.name, hint: a.slug }));
+  const kbOpts = (kbs.data ?? []).map((kb) => ({ id: kb.id, label: kb.name, hint: kb.slug }));
   const isPartial = (expiresAt: string) =>
     !expiresAt && Boolean(dateRootRef.current?.querySelector('input[data-type]:not([data-empty])'));
   const partialMsg = '请填写完整的过期时间，或清空全部日期时间段';
@@ -155,7 +161,14 @@ export function ApiTokenDialog({ onClose }: { onClose: () => void }) {
       doneDescription="令牌只显示一次，关闭后无法再次查看。"
       submitLabel="新建令牌"
       schema={tokenSchema}
-      defaultValues={{ name: '', scopes: [], allowedAgentIds: [], maxConcurrentRuns: null, expiresAt: '' }}
+      defaultValues={{
+        name: '',
+        scopes: [],
+        allowedAgentIds: [],
+        allowedKnowledgeBaseIds: [],
+        maxConcurrentRuns: null,
+        expiresAt: '',
+      }}
       extraDirty={dateDraft}
       beforeSubmit={(form) => {
         if (!isPartial(form.getValues('expiresAt'))) return true;
@@ -170,6 +183,7 @@ export function ApiTokenDialog({ onClose }: { onClose: () => void }) {
           name: v.name,
           scopes: v.scopes,
           allowedAgentIds: v.allowedAgentIds.length > 0 ? v.allowedAgentIds : null,
+          allowedKnowledgeBaseIds: v.allowedKnowledgeBaseIds.length > 0 ? v.allowedKnowledgeBaseIds : null,
           maxConcurrentRuns: v.maxConcurrentRuns,
           ...(v.expiresAt ? { expiresAt: new Date(v.expiresAt).toISOString() } : {}),
         });
@@ -209,7 +223,7 @@ export function ApiTokenDialog({ onClose }: { onClose: () => void }) {
             >
               {(field, { id, invalid, describedBy }) => (
                 <>
-                  <AgentMultiSelect
+                  <ResourceMultiSelect
                     id={id}
                     value={field.value}
                     onChange={field.onChange}
@@ -219,8 +233,38 @@ export function ApiTokenDialog({ onClose }: { onClose: () => void }) {
                     disabled={pending}
                     invalid={invalid}
                     describedBy={describedBy}
+                    ariaLabel="已选专家"
+                    placeholder="搜索并选择专家（留空不限）…"
+                    emptyText="没有匹配的专家"
                   />
                   {agents.isError && <F.FieldError>{errorMessage(agents.error)}</F.FieldError>}
+                </>
+              )}
+            </FormField>
+            <FormField
+              control={form.control}
+              name="allowedKnowledgeBaseIds"
+              label="限定可访问知识库"
+              description="留空表示允许访问全部有权知识库（仅在授予知识库权限时生效）。"
+              disabled={pending}
+            >
+              {(field, { id, invalid, describedBy }) => (
+                <>
+                  <ResourceMultiSelect
+                    id={id}
+                    value={field.value}
+                    onChange={field.onChange}
+                    onBlur={field.onBlur}
+                    options={kbOpts}
+                    loading={kbs.isPending}
+                    disabled={pending}
+                    invalid={invalid}
+                    describedBy={describedBy}
+                    ariaLabel="已选知识库"
+                    placeholder="搜索并选择知识库（留空不限）…"
+                    emptyText="没有匹配的知识库"
+                  />
+                  {kbs.isError && <F.FieldError>{errorMessage(kbs.error)}</F.FieldError>}
                 </>
               )}
             </FormField>

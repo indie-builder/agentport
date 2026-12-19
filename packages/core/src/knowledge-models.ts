@@ -59,6 +59,23 @@ export async function inspectKnowledgeAudio(input: {
   return { format, mimeType: AUDIO_MIMES[format][0] };
 }
 
+const IMAGE_SEARCH_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+export async function inspectKnowledgeImage(
+  data: Uint8Array,
+  maxBytes = 10 * 1024 * 1024,
+): Promise<{ mimeType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'; ext: string }> {
+  if (!data.length) fail('INVALID_INPUT', '图片文件为空');
+  if (data.length > maxBytes) fail('PAYLOAD_TOO_LARGE', `图片文件超过 ${Math.round(maxBytes / (1024 * 1024))}MiB 上限`);
+  const detected = await fileTypeFromBuffer(data);
+  if (!detected || !IMAGE_SEARCH_MIMES.has(detected.mime))
+    fail('INVALID_INPUT', '图片内容无法识别或不受支持，仅支持 PNG、JPEG、GIF、WebP');
+  return {
+    mimeType: detected.mime as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp',
+    ext: detected.ext,
+  };
+}
+
 /** endpointUrl 是完整最终 URL（ASR）或基础端点 URL（embedding/rerank）。 */
 export interface AsrProfile {
   endpointUrl: string;
@@ -237,6 +254,34 @@ const toMs = (seconds: number, label: string) => {
   if (!Number.isSafeInteger(ms)) throw badResponse(`${label} 超出可安全表示的毫秒范围`);
   return ms;
 };
+
+/** 构造一段最小合法的 16-bit 单声道静音 PCM WAV，用于 ASR 模型端点在线连通性探测。 */
+export function buildSilentWav(durationMs = 100, sampleRate = 16_000): Uint8Array {
+  const safeRate = Math.max(8_000, Math.min(48_000, Math.round(sampleRate)));
+  const samples = Math.max(1, Math.round((safeRate * Math.max(10, durationMs)) / 1000));
+  const dataBytes = samples * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const out = new Uint8Array(buf);
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i += 1) out[offset + i] = text.charCodeAt(i);
+  };
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, safeRate, true);
+  view.setUint32(28, safeRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, 'data');
+  view.setUint32(40, dataBytes, true);
+  return out;
+}
+
 export async function transcribeAudio(
   profile: AsrProfile,
   input: { data: Uint8Array; filename: string; mimeType: string },

@@ -26,9 +26,56 @@ import {
   ddPackageServerSchema,
 } from '../src/agent.js';
 import { serviceEnvShape } from '../src/base.js';
-import { chatRequestSchema } from '../src/chat.js';
+import {
+  apiTokenCreateInputSchema,
+  apiTokenSchema,
+  embedChannelCreateInputSchema,
+  embedChannelUpdateInputSchema,
+  externalKnowledgeCreateDocumentInputSchema,
+  externalKnowledgeSearchAllInputSchema,
+  imChannelCreateInputSchema,
+  imChannelSchema,
+  imChannelTestResultSchema,
+  imChannelUpdateInputSchema,
+  integrationScopeSchema,
+} from '../src/channels.js';
+import {
+  chatContextRefSchema,
+  chatRequestSchema,
+  conversationSummarySchema,
+  sessionSecretItemSchema,
+  sessionSecretUpsertInputSchema,
+} from '../src/chat.js';
 import { type EntityIdKind, ID_PREFIXES, isTypeId, typeIdSchema } from '../src/id.js';
+import {
+  KNOWLEDGE_JOB_TIMEOUT_MS,
+  knowledgeBaseSettingsSchema,
+  knowledgeChunkSchema,
+  knowledgeDocumentMetadataSchema,
+  knowledgeDocumentSchema,
+  knowledgeImageSearchResultSchema,
+  knowledgeJobPayloadSchema,
+  knowledgeJobSchema,
+  knowledgeJobSpanSchema,
+  knowledgeJobTypeSchema,
+  knowledgeProcessOverridesSchema,
+  knowledgeSourceInputSchema,
+  knowledgeSourceTypeSchema,
+  knowledgeWikiLintResultSchema,
+  knowledgeWikiRebuildLinksResultSchema,
+  multiBaseSearchInputSchema,
+} from '../src/knowledge.js';
 import { notificationListQuerySchema } from '../src/memory.js';
+import {
+  inviteLinkCreateInputSchema,
+  modelProviderDebugInputSchema,
+  onboardingStatusSchema,
+  platformSystemSettingsSchema,
+  platformSystemSettingsUpdateSchema,
+  publicInviteInfoSchema,
+  registerByInviteInputSchema,
+  userEnvVarUpsertInputSchema,
+} from '../src/platform.js';
 import {
   approvalWakeKey,
   DEFAULT_JOB_RETENTION,
@@ -448,5 +495,375 @@ describe('access contracts & scope invariants', () => {
         state: 'alert',
       }),
     ).toMatchObject({ state: 'alert', limitUsd: 50, alertRatio: 0.8 });
+  });
+
+  test('WeKnora foundation contracts: KB settings, wecom_drive, job kinds, scopes, chat contextRefs, embed channels, and user env vars', () => {
+    expect(ID_PREFIXES.embedChannel).toBe('emb');
+    expect(ID_PREFIXES.userEnvVar).toBe('uev');
+    expect(isTypeId('embedChannel', `emb_${VALID_SUFFIX}`)).toBe(true);
+    expect(isTypeId('userEnvVar', `uev_${VALID_SUFFIX}`)).toBe(true);
+
+    // Knowledge base settings with retrievalDefaults, profile, autoQuestions, models
+    const settings = knowledgeBaseSettingsSchema.parse({
+      wikiAutoUpdate: false,
+      chunkTokens: 800,
+      chunkOverlap: 120,
+      autoQuestions: true,
+      questionCount: 3,
+      summaryModel: 'claude-sonnet-4-5',
+      visionModel: 'claude-sonnet-4-5',
+      retrievalDefaults: {
+        kinds: ['document', 'faq'],
+        rerank: true,
+        topK: 12,
+        rrfK: 60,
+        minVectorScore: 0.35,
+        onlyRecommended: false,
+        faqPriority: true,
+        faqDirectAnswerThreshold: 0.9,
+        imageVectorMinScore: 0.3,
+      },
+      profile: {
+        gist: '产品文档库',
+        topics: ['API', '部署'],
+        sampleQuestions: ['如何部署？'],
+        updatedAt: '2026-12-19T00:00:00.000Z',
+        origin: 'auto',
+      },
+    });
+    expect(settings.questionCount).toBe(3);
+    expect(settings.retrievalDefaults?.rrfK).toBe(60);
+    expect(settings.profile?.origin).toBe('auto');
+    expect(
+      knowledgeBaseSettingsSchema.safeParse({
+        wikiAutoUpdate: false,
+        chunkTokens: 800,
+        chunkOverlap: 120,
+        questionCount: 6,
+      }).success,
+    ).toBe(false);
+
+    // Source type wecom_drive & job kinds question_generate / profile_generate
+    expect(knowledgeSourceTypeSchema.options).toContain('wecom_drive');
+    expect(
+      knowledgeSourceInputSchema.safeParse({
+        name: '企微微盘',
+        type: 'wecom_drive',
+        config: { corpId: 'ww123' },
+        secrets: { corpSecret: 'sec123' },
+        ranges: [{ kind: 'wecom_drive_space', externalId: 'space_1' }],
+      }).success,
+    ).toBe(true);
+    expect(knowledgeJobTypeSchema.options).toContain('question_generate');
+    expect(knowledgeJobTypeSchema.options).toContain('profile_generate');
+    expect(KNOWLEDGE_JOB_TIMEOUT_MS.question_generate).toBeGreaterThan(0);
+    expect(KNOWLEDGE_JOB_TIMEOUT_MS.profile_generate).toBeGreaterThan(0);
+    expect(
+      knowledgeJobPayloadSchema.safeParse({
+        type: 'question_generate',
+        baseId: `kb_${VALID_SUFFIX}`,
+        documentId: `kdoc_${VALID_SUFFIX}`,
+      }).success,
+    ).toBe(true);
+    expect(
+      knowledgeJobPayloadSchema.safeParse({ type: 'profile_generate', baseId: `kb_${VALID_SUFFIX}` }).success,
+    ).toBe(true);
+    expect(
+      knowledgeJobSchema.parse({
+        id: `kjob_${VALID_SUFFIX}`,
+        type: 'profile_generate',
+        step: null,
+        progress: 0,
+        attempts: 0,
+        error: null,
+        documentId: null,
+        sourceId: null,
+        documentTitle: null,
+        sourceName: null,
+        createdAt: '2026-12-19T00:00:00.000Z',
+        startedAt: null,
+        endedAt: null,
+        status: 'queued',
+      }),
+    ).toMatchObject({ baseId: null, baseName: null });
+
+    // Chunk generatedQuestions default
+    expect(
+      knowledgeChunkSchema.parse({
+        id: `kchk_${VALID_SUFFIX}`,
+        documentId: `kdoc_${VALID_SUFFIX}`,
+        versionId: `kdv_${VALID_SUFFIX}`,
+        ordinal: 0,
+        heading: null,
+        content: 'hello',
+        enabled: true,
+        editedByUser: false,
+        pageFrom: null,
+        pageTo: null,
+        kind: 'text',
+      }).generatedQuestions,
+    ).toEqual([]);
+
+    // API token knowledge scopes & allowedKnowledgeBaseIds
+    expect(integrationScopeSchema.options).toContain('knowledge.read');
+    expect(integrationScopeSchema.options).toContain('knowledge.write');
+    expect(
+      apiTokenCreateInputSchema.safeParse({
+        name: 'KB Reader',
+        scopes: ['knowledge.read', 'knowledge.write'],
+        allowedKnowledgeBaseIds: [`kb_${VALID_SUFFIX}`],
+      }).success,
+    ).toBe(true);
+    expect(
+      apiTokenSchema.parse({
+        id: `atk_${VALID_SUFFIX}`,
+        name: 'KB Reader',
+        tokenPrefix: 'atk_1234',
+        createdAt: '2026-12-19T00:00:00.000Z',
+        expiresAt: null,
+        revokedAt: null,
+        lastUsedAt: null,
+        previousTokenExpiresAt: null,
+        scopes: ['knowledge.read'],
+        allowedAgentIds: null,
+        maxConcurrentRuns: null,
+      }).allowedKnowledgeBaseIds,
+    ).toBeNull();
+
+    // Chat contextRefs
+    expect(
+      chatContextRefSchema.safeParse({ kind: 'knowledge_base', id: `kb_${VALID_SUFFIX}`, label: 'Docs' }).success,
+    ).toBe(true);
+    expect(
+      chatRequestSchema.safeParse({
+        message: 'hello',
+        contextRefs: Array.from({ length: 11 }, (_, idx) => ({ kind: 'skill', id: `skl_${idx}` })),
+      }).success,
+    ).toBe(false);
+
+    // Embed channels
+    const emb = embedChannelCreateInputSchema.parse({ agentId: `agt_${VALID_SUFFIX}`, name: 'Website Widget' });
+    expect(emb).toMatchObject({ enabled: true, theme: 'system', rateLimitPerMinute: 20, rateLimitPerDay: 500 });
+    expect(embedChannelUpdateInputSchema.safeParse({}).success).toBe(false);
+    expect(embedChannelUpdateInputSchema.safeParse({ enabled: false }).success).toBe(true);
+
+    // User env vars, onboarding, model debug, multi-base search, external KB
+    expect(userEnvVarUpsertInputSchema.safeParse({ key: 'OPENAI_API_KEY', value: 'sk-test' }).success).toBe(true);
+    expect(userEnvVarUpsertInputSchema.safeParse({ key: 'lowercase_bad', value: 'v' }).success).toBe(false);
+    expect(
+      onboardingStatusSchema.safeParse({
+        hasModelProvider: true,
+        hasKnowledgeProfile: true,
+        hasKnowledgeBase: true,
+        hasIndexedDocument: false,
+        hasPublishedAgent: true,
+        hasConversation: false,
+      }).success,
+    ).toBe(true);
+    expect(modelProviderDebugInputSchema.safeParse({ prompt: 'ping', maxTokens: 128 }).success).toBe(true);
+    expect(multiBaseSearchInputSchema.parse({ query: 'deploy' }).topK).toBe(10);
+    expect(externalKnowledgeSearchAllInputSchema.parse({ query: 'deploy' }).kinds).toBeUndefined();
+    expect(externalKnowledgeCreateDocumentInputSchema.safeParse({ title: 'Guide', content: '# Hi' }).success).toBe(
+      true,
+    );
+  });
+
+  test('WeKnora Round 2 foundation contracts: IM channels, KB deepening, chat controls, system settings, and invite links', () => {
+    // 1. TypeID prefixes & IM channels
+    expect(ID_PREFIXES.imChannel).toBe('imc');
+    expect(ID_PREFIXES.imChannelBinding).toBe('imb');
+    expect(ID_PREFIXES.inviteLink).toBe('inv');
+    expect(isTypeId('imChannel', `imc_${VALID_SUFFIX}`)).toBe(true);
+    expect(isTypeId('imChannelBinding', `imb_${VALID_SUFFIX}`)).toBe(true);
+    expect(isTypeId('inviteLink', `inv_${VALID_SUFFIX}`)).toBe(true);
+
+    const imcCreate = imChannelCreateInputSchema.parse({
+      agentId: `agt_${VALID_SUFFIX}`,
+      platform: 'feishu',
+      name: '飞书客服机器人',
+      config: { appId: 'cli_123', baseUrl: 'https://open.feishu.cn' },
+      secrets: { appSecret: 'sec_xyz', encryptKey: 'enc_key_1', verificationToken: 'ver_tok_1' },
+    });
+    expect(imcCreate).toMatchObject({ enabled: true, sessionMode: 'user', welcomeMessage: null });
+    expect(
+      imChannelCreateInputSchema.safeParse({
+        agentId: `agt_${VALID_SUFFIX}`,
+        platform: 'feishu',
+        name: 'Bad Config',
+        config: { encryptKey: 'should_not_be_in_config' },
+      }).success,
+    ).toBe(false);
+    expect(imChannelUpdateInputSchema.safeParse({}).success).toBe(false);
+    expect(imChannelUpdateInputSchema.safeParse({ sessionMode: 'thread' }).success).toBe(true);
+    expect(
+      imChannelSchema.parse({
+        id: `imc_${VALID_SUFFIX}`,
+        agentId: `agt_${VALID_SUFFIX}`,
+        platform: 'slack',
+        name: 'Slack Bot',
+        enabled: true,
+        sessionMode: 'channel',
+        config: { botUserId: 'U123' },
+        hasSecrets: true,
+        callbackPath: `/api/integrations/im-channels/imc_${VALID_SUFFIX}/callback`,
+        welcomeMessage: null,
+        createdBy: 'biz_1',
+        createdAt: '2026-12-19T00:00:00.000Z',
+        updatedAt: '2026-12-19T00:00:00.000Z',
+      }).agentName,
+    ).toBeNull();
+    expect(imChannelTestResultSchema.parse({ ok: true, message: 'OK', latencyMs: 42 }).ok).toBe(true);
+
+    // 2. Knowledge deepening: spans, customMetadata, process overrides, wiki lint/rebuild, image search
+    const span = knowledgeJobSpanSchema.parse({
+      stage: 'parse',
+      status: 'completed',
+      startedAt: '2026-12-19T00:00:00.000Z',
+      finishedAt: '2026-12-19T00:00:01.000Z',
+      durationMs: 1000,
+    });
+    expect(span.stage).toBe('parse');
+    expect(
+      knowledgeJobSchema.parse({
+        id: `kjob_${VALID_SUFFIX}`,
+        type: 'ingest',
+        step: null,
+        progress: 100,
+        attempts: 1,
+        error: null,
+        documentId: `kdoc_${VALID_SUFFIX}`,
+        sourceId: null,
+        documentTitle: 'Doc',
+        sourceName: null,
+        createdAt: '2026-12-19T00:00:00.000Z',
+        startedAt: null,
+        endedAt: null,
+        status: 'succeeded',
+      }).spans,
+    ).toEqual([]);
+    expect(knowledgeDocumentMetadataSchema.safeParse({ dept: 'finance', env: 'prod' }).success).toBe(true);
+    expect(
+      knowledgeDocumentMetadataSchema.safeParse(
+        Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`k${i}`, 'v'])),
+      ).success,
+    ).toBe(false);
+    expect(
+      knowledgeDocumentSchema.parse({
+        id: `kdoc_${VALID_SUFFIX}`,
+        createdAt: '2026-12-19T00:00:00.000Z',
+        updatedAt: '2026-12-19T00:00:00.000Z',
+        baseId: `kb_${VALID_SUFFIX}`,
+        folderId: null,
+        title: 'Doc',
+        sourceUrl: null,
+        sourcePath: null,
+        mimeType: 'text/markdown',
+        sizeBytes: 12,
+        currentVersionId: null,
+        tags: [],
+        lastSyncedAt: null,
+        status: 'ready',
+        sourceType: 'manual',
+      }).customMetadata,
+    ).toEqual({});
+    expect(knowledgeProcessOverridesSchema.parse({ chunkTokens: 600, forceDocling: true }).forceDocling).toBe(true);
+    expect(
+      knowledgeWikiLintResultSchema.safeParse({
+        issues: [
+          {
+            kind: 'broken_link',
+            severity: 'error',
+            pageId: `kwp_${VALID_SUFFIX}`,
+            pageSlug: 'intro',
+            pageTitle: 'Intro',
+            message: 'Missing target',
+            targetSlug: 'missing',
+          },
+        ],
+        stats: { totalPages: 3, brokenLinks: 1, orphanPages: 0, stalePages: 0, emptyStubs: 0, duplicateTitles: 0 },
+      }).success,
+    ).toBe(true);
+    expect(
+      knowledgeWikiRebuildLinksResultSchema.parse({ updatedPages: 2, totalLinks: 5, brokenLinks: 1 }).totalLinks,
+    ).toBe(5);
+    expect(
+      knowledgeImageSearchResultSchema.parse({
+        hits: [
+          {
+            documentId: `kdoc_${VALID_SUFFIX}`,
+            documentTitle: 'Diagram',
+            chunkId: `kchk_${VALID_SUFFIX}`,
+            assetKey: 'img1.png',
+            score: 0.92,
+            caption: 'Architecture',
+            ocrText: null,
+          },
+        ],
+        latencyMs: 55,
+      }).warnings,
+    ).toEqual([]);
+
+    // 3. Chat overrides, pinnedAt, session secrets
+    expect(
+      chatRequestSchema.parse({ message: 'hi', modelOverride: 'claude-opus-4-5', effortOverride: 'high' }),
+    ).toMatchObject({ modelOverride: 'claude-opus-4-5', effortOverride: 'high' });
+    expect(chatRequestSchema.safeParse({ message: 'hi', effortOverride: 'xhigh' }).success).toBe(false);
+    expect(
+      conversationSummarySchema.parse({
+        id: `conv_${VALID_SUFFIX}`,
+        agentId: `agt_${VALID_SUFFIX}`,
+        agentName: 'Bot',
+        title: 'Chat',
+        createdAt: '2026-12-19T00:00:00.000Z',
+        updatedAt: '2026-12-19T00:00:00.000Z',
+        pinnedAt: '2026-12-19T01:00:00.000Z',
+      }).pinnedAt,
+    ).toBe('2026-12-19T01:00:00.000Z');
+    expect(
+      sessionSecretItemSchema.parse({ key: 'API_KEY', maskedValue: 'sk-***', updatedAt: '2026-12-19T00:00:00.000Z' })
+        .key,
+    ).toBe('API_KEY');
+    expect(sessionSecretUpsertInputSchema.safeParse({ key: 'MY_TOKEN', value: 'secret' }).success).toBe(true);
+    expect(sessionSecretUpsertInputSchema.safeParse({ key: 'bad_key', value: 'secret' }).success).toBe(false);
+
+    // 4. Platform system settings & invite links
+    expect(
+      platformSystemSettingsSchema.parse({
+        defaultChatModel: 'claude-sonnet-4-5',
+        defaultSummaryModel: null,
+        defaultVisionModel: null,
+        inviteRegisterEnabled: true,
+        defaultRetrievalSettings: { topK: 8, rerank: true },
+        updatedAt: null,
+        updatedBy: null,
+      }).inviteRegisterEnabled,
+    ).toBe(true);
+    expect(platformSystemSettingsUpdateSchema.safeParse({}).success).toBe(false);
+    expect(
+      platformSystemSettingsUpdateSchema.safeParse({ inviteRegisterEnabled: true, defaultChatModel: null }).success,
+    ).toBe(true);
+    expect(inviteLinkCreateInputSchema.parse({ roleId: `role_${VALID_SUFFIX}` })).toMatchObject({
+      label: null,
+      departmentId: null,
+      maxUses: null,
+      expiresAt: null,
+    });
+    expect(
+      publicInviteInfoSchema.parse({
+        valid: true,
+        label: '团队邀请',
+        roleName: '用户',
+        remainingUses: 5,
+        expiresAt: null,
+      }).valid,
+    ).toBe(true);
+    expect(
+      registerByInviteInputSchema.safeParse({
+        code: 'INV123456',
+        username: 'alice',
+        password: 'password123',
+        name: 'Alice',
+      }).success,
+    ).toBe(true);
   });
 });

@@ -6,7 +6,7 @@ import { fail, notFound } from '@agentport/core';
 import { newId, repo } from '@agentport/db';
 
 import { accessFilter, authorize, requireUser } from '../../http/access.js';
-import { domainAudit } from '../../http/audit.js';
+import { auditedMutation, domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import { withIdempotency } from '../../http/idempotency.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
@@ -17,8 +17,15 @@ import { appendRunInstruction, authorizeRun } from '../runs/access.js';
 import { cancelAgentRun } from '../runs/enqueue.js';
 import { terminalRunEvent } from '../runs/stream.js';
 import * as A from './access.js';
+import { exportConversation, getFollowUpSuggestions, saveChatToKnowledge } from './enhancements.js';
 import { chatOpenuiRouter } from './openui.js';
 import { prewarmChat } from './prewarm.js';
+import {
+  clearSessionSecretsForConversations,
+  deleteSessionSecret,
+  listSessionSecrets,
+  upsertSessionSecret,
+} from './session-secrets.js';
 import * as U from './use-cases.js';
 
 const chat = repo.chat;
@@ -194,6 +201,85 @@ const chatMainRouter = {
     const { file } = await A.statConvOutput(c, conv, i.params.runId, i.query.path, 'selection');
     return { file };
   }),
+  saveToKnowledge: os.saveToKnowledge.handler(async ({ input: { body }, context: c }) => saveChatToKnowledge(c, body)),
+  followUpSuggestions: os.followUpSuggestions.handler(async ({ input: { params }, context: c }) =>
+    getFollowUpSuggestions(c, params.conversationId),
+  ),
+  exportConversation: os.exportConversation.handler(async ({ input: { params }, context: c }) =>
+    exportConversation(c, params.conversationId),
+  ),
+  pinConversation: os.pinConversation.handler(async ({ input: { params, body }, context: c }) => {
+    await A.loadWritableConversation(c, params.conversationId);
+    const pinnedAt = body.pinned ? new Date() : null;
+    const access = accessFilter(c, 'conversations.update');
+    const updated = await auditedMutation(
+      c,
+      {
+        domain: 'conversation',
+        action: body.pinned ? 'pinned' : 'unpinned',
+        target: params.conversationId,
+        input: { pinned: body.pinned },
+      },
+      async (tx) =>
+        requireFound(await chat.setConversationPinned(tx, params.conversationId, pinnedAt, access), 'conversation'),
+    );
+    return { id: updated.id, pinnedAt: updated.pinnedAt ? updated.pinnedAt.toISOString() : null };
+  }),
+  batchDeleteConversations: os.batchDeleteConversations.handler(async ({ input: { body }, context: c }) => {
+    const access = accessFilter(c, 'conversations.delete');
+    const result = await auditedMutation(
+      c,
+      {
+        domain: 'conversation',
+        action: 'batch_deleted',
+        target: 'batch',
+        input: (r: { deletedCount: number; deletedIds: string[] }) => ({
+          requestedCount: body.conversationIds.length,
+          deletedCount: r.deletedCount,
+          deletedIds: r.deletedIds,
+        }),
+      },
+      (tx) => chat.batchDeleteConversations(tx, body.conversationIds, access),
+    );
+    await clearSessionSecretsForConversations(c.config.REDIS_URL, result.deletedIds).catch((err) =>
+      c.log.warn({ err, deletedIds: result.deletedIds }, 'batch delete session secrets cleanup failed'),
+    );
+    return { deletedCount: result.deletedCount };
+  }),
+  rewindConversation: os.rewindConversation.handler(async ({ input: { params, body }, context: c }) => {
+    await A.loadWritableConversation(c, params.conversationId);
+    const access = accessFilter(c, 'conversations.update');
+    const res = await auditedMutation(
+      c,
+      {
+        domain: 'conversation',
+        action: 'rewound',
+        target: params.conversationId,
+        input: (r: { status: string; removedCount?: number }) => ({
+          messageId: body.messageId,
+          removedCount: r.removedCount ?? 0,
+        }),
+      },
+      async (tx) => {
+        const out = await chat.rewindConversationMessages(tx, params.conversationId, body.messageId, access);
+        if (out.status === 'not_found') {
+          if (out.resource === 'message') fail('NOT_FOUND', A.MESSAGE_NOT_IN_CONVERSATION_MESSAGE);
+          notFound('conversation');
+        }
+        return out;
+      },
+    );
+    return { conversationId: res.conversationId, removedCount: res.removedCount };
+  }),
+  listSessionSecrets: os.listSessionSecrets.handler(async ({ input: { params }, context: c }) =>
+    listSessionSecrets(c, params.conversationId),
+  ),
+  upsertSessionSecret: os.upsertSessionSecret.handler(async ({ input: { params, body }, context: c }) =>
+    upsertSessionSecret(c, params.conversationId, body),
+  ),
+  deleteSessionSecret: os.deleteSessionSecret.handler(async ({ input: { params }, context: c }) => {
+    await deleteSessionSecret(c, params.conversationId, params.key);
+  }),
 };
 
 export function createChatRouter(options?: { sessionCleanupTimeoutMs?: number | undefined }) {
@@ -215,6 +301,7 @@ export function createChatRouter(options?: { sessionCleanupTimeoutMs?: number | 
         C.removeConversationOutputs(dir).catch(warn('output cleanup failed')),
         Promise.resolve(O.invalidateWorkspaceOutputsCache(root, slug, id)),
         C.removeConversationInputs(dir).catch(warn('input cleanup failed')),
+        clearSessionSecretsForConversations(c.config.REDIS_URL, [id]).catch(warn('session secrets cleanup failed')),
       ]);
       await auditConv(c, 'deleted', i.params.id, { fields: [] });
       return undefined;

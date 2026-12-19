@@ -52,6 +52,25 @@ const E_RUN_INSTRUCTION = [
   'CONTENT_BLOCKED',
   'CONTENT_APPROVAL_REQUIRED',
 ] as const;
+const saveToKnowledgeB = obj({
+  baseId: S.typeIdSchema('knowledgeBase'),
+  mode: enm('document faq'),
+  title: B.trim(300),
+  content: str.max(200_000),
+  question: B.trim(500).optional(),
+  answer: str.max(20_000).optional(),
+  folderId: B.nId.optional(),
+  sourceConversationId: S.typeIdSchema('conversation').optional(),
+  sourceMessageId: S.typeIdSchema('message').optional(),
+}).superRefine((v, ctx) => {
+  if (v.mode === 'document' && v.content.trim().length === 0)
+    ctx.addIssue({ code: 'custom', path: ['content'], message: '正文不能为空' });
+  if (v.mode === 'faq') {
+    if (!v.question) ctx.addIssue({ code: 'custom', path: ['question'], message: 'FAQ 模式必须填写标准问' });
+    if (!v.answer || v.answer.trim().length === 0)
+      ctx.addIssue({ code: 'custom', path: ['answer'], message: 'FAQ 模式必须填写答案' });
+  }
+});
 const [cv, cvId] = res('/conversations', { perm: 'conversations', entity: 'conversation' });
 const chR = scope('/chat', { perm: 'conversations' });
 export const chatContract = {
@@ -102,6 +121,39 @@ export const chatContract = {
   output: cv('GET /{id}/outputs/{runId}', 'read', obj({ file: S.outputFileSchema }), {
     p: typeIdObj({ id: 'conversation', runId: 'run' }),
     q: pathQ,
+  }),
+  saveToKnowledge: ep('POST:202 /chat/save-to-knowledge', 'knowledge.content.manage', obj(B.strs('documentId jobId')), {
+    b: saveToKnowledgeB,
+    e: ['BUDGET_EXCEEDED', 'CONFLICT'],
+  }),
+  followUpSuggestions: chR('POST /{conversationId}/suggestions', 'read', obj({ suggestions: B.strArr }), {
+    p: typeIdObj({ conversationId: 'conversation' }),
+  }),
+  exportConversation: chR('GET /{conversationId}/export', 'read', obj(B.strs('filename markdown')), {
+    p: typeIdObj({ conversationId: 'conversation' }),
+  }),
+  pinConversation: chR('PATCH /{conversationId}/pin', 'update', obj({ id: str, pinnedAt: B.nStr }), {
+    p: typeIdObj({ conversationId: 'conversation' }),
+    b: obj({ pinned: bool }),
+  }),
+  batchDeleteConversations: chR('POST /conversations/batch-delete', 'delete', obj({ deletedCount: int }), {
+    b: obj({ conversationIds: arr(S.typeIdSchema('conversation')).min(1).max(50) }),
+    e: C,
+  }),
+  rewindConversation: chR('POST /{conversationId}/rewind', 'update', obj({ conversationId: str, removedCount: int }), {
+    p: typeIdObj({ conversationId: 'conversation' }),
+    b: obj({ messageId: S.typeIdSchema('message') }),
+    e: C,
+  }),
+  listSessionSecrets: chR('GET /{conversationId}/secrets', 'read', B.itemsOf(S.sessionSecretItemSchema), {
+    p: typeIdObj({ conversationId: 'conversation' }),
+  }),
+  upsertSessionSecret: chR('PUT /{conversationId}/secrets', 'update', S.sessionSecretItemSchema, {
+    p: typeIdObj({ conversationId: 'conversation' }),
+    b: S.sessionSecretUpsertInputSchema,
+  }),
+  deleteSessionSecret: chR('DELETE /{conversationId}/secrets/{key}', 'update', voidOut, {
+    p: obj({ conversationId: S.typeIdSchema('conversation'), key: S.userEnvVarKeySchema }),
   }),
 };
 

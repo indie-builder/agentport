@@ -2,6 +2,7 @@ import type { KnowledgeBase } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import {
+  Activity,
   CirclePause,
   CirclePlay,
   Copy,
@@ -11,6 +12,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  Search,
   Settings,
   Trash2,
   Upload,
@@ -33,6 +35,7 @@ import {
   DuplicateBaseDialog,
   KnowledgeSettingsDialog,
 } from '../../components/knowledge/knowledge-settings.js';
+import { MultiBaseSearchDrawer } from '../../components/knowledge/multi-base-search-drawer.js';
 import { PageNote } from '../../components/page.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
@@ -102,6 +105,7 @@ export function KnowledgePage() {
   const rowMenu = useRowActionsMenu<KnowledgeBase>();
 
   const [modal, setModal] = useState<Modal | null>(null);
+  const [multiSearchOpen, setMultiSearchOpen] = useState(false);
   const [failedImport, setFailedImport] = useState<{ file: File; message: string } | null>(null);
   const [imported, setImported] = useState<{ baseId: string; documents: number; wikiPages: number } | null>(null);
   const pendingNavIdRef = useRef<string | null>(null);
@@ -263,6 +267,17 @@ export function KnowledgePage() {
               if (f[0]) onImportFile(f[0]);
             }}
           />
+          {allow('knowledge.execute') && baseItems.length > 0 && (
+            <Button
+              variant="outline"
+              onClick={(e) => {
+                actionFocus.track(e);
+                setMultiSearchOpen(true);
+              }}
+            >
+              <Search data-icon="inline-start" aria-hidden="true" /> 跨库检索
+            </Button>
+          )}
           {allow('knowledge.create') && (bases.isPending || bases.isError || baseItems.length > 0) && (
             <Button
               ref={createBtnRef}
@@ -274,7 +289,7 @@ export function KnowledgePage() {
               <Plus data-icon="inline-start" aria-hidden="true" /> 新建知识库
             </Button>
           )}
-          {(allow('knowledge.import') || allow('knowledge.models.manage')) && (
+          {(allow('knowledge.import') || allow('knowledge.models.manage') || allow('operations.read')) && (
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
@@ -283,7 +298,7 @@ export function KnowledgePage() {
                   </Button>
                 }
               />
-              <DropdownMenuContent align="end" sideOffset={4} className="w-44">
+              <DropdownMenuContent align="end" sideOffset={4} className="w-48">
                 {allow('knowledge.import') && (
                   <DropdownMenuItem
                     disabled={importer.isPending}
@@ -296,11 +311,20 @@ export function KnowledgePage() {
                 {allow('knowledge.models.manage') && (
                   <DropdownMenuItem
                     onSelect={() => {
-                      actionFocus.capture(moreRef.current);
-                      setModal({ kind: 'profiles' });
+                      if (allow('models.read')) {
+                        void navigate({ href: '/models?tab=knowledge#knowledge' });
+                      } else {
+                        actionFocus.capture(moreRef.current);
+                        setModal({ kind: 'profiles' });
+                      }
                     }}
                   >
-                    <Settings aria-hidden="true" /> 模型配置
+                    <Settings aria-hidden="true" /> 知识库模型配置
+                  </DropdownMenuItem>
+                )}
+                {allow('operations.read') && (
+                  <DropdownMenuItem onSelect={() => void navigate({ to: '/operations', hash: 'global-kb-jobs' })}>
+                    <Activity aria-hidden="true" /> 全局处理任务
                   </DropdownMenuItem>
                 )}
               </DropdownMenuContent>
@@ -447,6 +471,12 @@ export function KnowledgePage() {
           {modal?.kind === 'profiles' && (
             <KnowledgeProfilesDialog finalFocus={actionFocus.finalFocus} onClose={closeModal} />
           )}
+          <MultiBaseSearchDrawer
+            open={multiSearchOpen}
+            onOpenChange={setMultiSearchOpen}
+            bases={baseItems}
+            finalFocus={actionFocus.finalFocus}
+          />
           <RowActionsMenu
             menu={rowMenu}
             items={(base) => {

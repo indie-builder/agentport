@@ -108,10 +108,12 @@ export const baseManualBatchHandlers = {
       title: b.title,
       folderId: b.folderId,
       tags: b.tags,
+      ...(b.overrides !== undefined && { overrides: b.overrides }),
       contentHash: C.sha256Hex(b.content),
     };
     return withIdempotency(c, { scope: 'knowledge.manual', actor: actorOf(c), payload }, async () => {
       if (base.status !== 'active') M.conf('知识库已禁用，启用后再导入');
+      M.assertEffectiveChunkSettings(base, b.overrides);
       await M.assertFolderInBase(c.db, base.id, b.folderId);
       const data = Buffer.from(b.content, 'utf8');
       return M.ingestNewDocument(c, {
@@ -123,18 +125,31 @@ export const baseManualBatchHandlers = {
         originalFilename: `${b.title.replace(/[/\\]/g, '-')}.md`,
         data,
         tags: b.tags,
+        overrides: b.overrides,
         publish: 'draft',
         withInput: true,
         auditAction: 'knowledge.document.manual_imported',
-        auditInput: { sourceType: 'manual', sourceUrl: null, sizeBytes: data.length },
+        auditInput: {
+          sourceType: 'manual',
+          sourceUrl: null,
+          sizeBytes: data.length,
+          ...(b.overrides && Object.keys(b.overrides).length ? { overrides: b.overrides } : {}),
+        },
       });
     });
   }),
   createUrl: H.bases.createUrl.handler(async ({ input: { params, body: b }, context: c }) => {
     const base = await M.authBase(c, params.id, 'knowledge.content.manage');
-    const payload = { baseId: base.id, url: b.url, title: b.title ?? null, folderId: b.folderId };
+    const payload = {
+      baseId: base.id,
+      url: b.url,
+      title: b.title ?? null,
+      folderId: b.folderId,
+      ...(b.overrides !== undefined && { overrides: b.overrides }),
+    };
     return withIdempotency(c, { scope: 'knowledge.url', actor: actorOf(c), payload }, async () => {
       if (base.status !== 'active') M.conf('知识库已禁用，启用后再导入');
+      M.assertEffectiveChunkSettings(base, b.overrides);
       await M.assertFolderInBase(c.db, base.id, b.folderId);
       const sourceUrl = new URL(b.url).href;
       await assertSafeUrl(sourceUrl, c.config.NODE_ENV);
@@ -191,15 +206,38 @@ export const baseManualBatchHandlers = {
         mimeType,
         originalFilename,
         data,
+        overrides: b.overrides,
         withInput: true,
         auditAction: 'knowledge.document.url_imported',
-        auditInput: { sourceType: 'url', sourceUrl, sizeBytes: data.length },
+        auditInput: {
+          sourceType: 'url',
+          sourceUrl,
+          sizeBytes: data.length,
+          ...(b.overrides && Object.keys(b.overrides).length ? { overrides: b.overrides } : {}),
+        },
       });
     });
   }),
   search: H.bases.search.handler(async ({ input: { params, query }, context: c }) => {
     await M.authBase(c, params.id, 'knowledge.execute');
-    return searchKnowledge(c.db, params.id, query, { secretKey: c.config.APP_SECRET_KEY });
+    const sp = new URL(c.request.url).searchParams;
+    const fromHttp = sp.has('q');
+    const searchInput = fromHttp
+      ? {
+          q: query.q,
+          folders: query.folders,
+          tags: query.tags,
+          diagnostics: query.diagnostics,
+          ...(sp.has('kinds') && { kinds: query.kinds }),
+          ...(sp.has('limit') && { limit: query.limit }),
+          ...(sp.has('rerank') && { rerank: query.rerank }),
+          ...(sp.has('minVectorScore') && { minVectorScore: query.minVectorScore }),
+          ...(sp.has('onlyRecommended') && { onlyRecommended: query.onlyRecommended }),
+          ...(sp.has('faqPriority') && { faqPriority: query.faqPriority }),
+          ...(sp.has('faqDirectAnswerThreshold') && { faqDirectAnswerThreshold: query.faqDirectAnswerThreshold }),
+        }
+      : query;
+    return searchKnowledge(c.db, params.id, searchInput, { secretKey: c.config.APP_SECRET_KEY });
   }),
   rebuild: H.bases.rebuild.handler(async ({ input: { params, body: b }, context: c }) => {
     const base = await M.authBase(c, params.id, 'knowledge.execute');

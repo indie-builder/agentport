@@ -26,6 +26,10 @@ export function parseJsonAs<T>(text: string, schema: z.ZodType<T>): T | null {
 }
 
 export const idParams = T('id:ne');
+export const userEnvVarKeySchema = s.regex(
+  /^[A-Z][A-Z0-9_]{0,127}$/,
+  '环境变量名须以大写字母开头，仅含大写字母、数字与下划线（最长 128 字符）',
+);
 export const expectedUpdatedAtSchema = iso.optional();
 export const slugSchema = ne.max(64).regex(/^[a-z0-9][a-z0-9-_]*$/, '仅允许小写字母、数字、- 和 _');
 export const cronSchema = tr.refine((v) => v.split(/\s+/).length === 5, 'cron 需要 5 段：分 时 日 月 周');

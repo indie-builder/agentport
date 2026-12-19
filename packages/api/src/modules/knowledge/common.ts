@@ -6,8 +6,10 @@ import * as C from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
 import { type Database, repo, schema, type Transaction } from '@agentport/db';
 import {
+  KNOWLEDGE_EMBEDDING_DIMENSIONS,
   knowledgeEnqueueOptions,
   type KnowledgeJobPayload,
+  type KnowledgeProcessOverrides,
   type PermissionId,
   type ResourceAccessLevel,
 } from '@agentport/shared';
@@ -123,9 +125,24 @@ export async function authJob(c: Ctx, id: string, perm: PermissionId = 'knowledg
   return job;
 }
 
-export const documentWire = (r: DocumentRow, tags: string[]) => ({ ...r, ...C.visibleDocumentSummary(r), tags });
+export const documentWire = (r: DocumentRow, tags: string[]) => ({
+  ...r,
+  ...C.visibleDocumentSummary(r),
+  customMetadata: r.customMetadata ?? {},
+  tags,
+});
 export const documentWithTags = async (db: Database, row: DocumentRow) =>
   documentWire(row, (await K.getDocumentTagNames(db, [row.id])).get(row.id) ?? []);
+
+export function assertEffectiveChunkSettings(
+  base: Pick<BaseRow, 'settings'>,
+  overrides?: KnowledgeProcessOverrides,
+): void {
+  if (!overrides) return;
+  const chunkTokens = overrides.chunkTokens ?? base.settings.chunkTokens;
+  const chunkOverlap = overrides.chunkOverlap ?? base.settings.chunkOverlap;
+  if (chunkOverlap >= chunkTokens) bad(CHUNK_OVERLAP_INVALID_MESSAGE);
+}
 
 export async function enqueueAfterCommit(log: Pick<Logger, 'warn'>, jobs: { id: string } | { id: string }[]) {
   const list = Array.isArray(jobs) ? jobs : [jobs];
@@ -220,6 +237,7 @@ export async function ingestNewDocument(
     relativePath?: string;
     data: Uint8Array;
     tags?: string[];
+    overrides?: KnowledgeProcessOverrides | undefined;
     publish?: 'draft' | 'automatic';
     withInput: boolean;
     auditAction: string;
@@ -228,6 +246,7 @@ export async function ingestNewDocument(
 ) {
   await repo.governance.assertKnowledgeDocumentQuota(c.db, i.baseId);
   const sha = await storeBlob(c.config.KNOWLEDGE_DIR, i.data);
+  const overrides = i.overrides && Object.keys(i.overrides).length ? i.overrides : undefined;
   const { doc, job } = await c.db.transaction(async (tx) => {
     await lockBaseForQuotaTx(tx, i.baseId);
     await repo.governance.assertKnowledgeDocumentQuota(tx, i.baseId);
@@ -243,6 +262,7 @@ export async function ingestNewDocument(
       metadata: {
         originalFilename: i.originalFilename,
         ...(i.relativePath !== undefined && { relativePath: i.relativePath }),
+        ...(overrides !== undefined && { processOverrides: overrides }),
       },
     });
     if (i.tags?.length)
@@ -259,7 +279,13 @@ export async function ingestNewDocument(
     };
     const job = await createJob(
       tx,
-      { type: 'ingest', documentId: doc.id, publish: i.publish ?? 'automatic', ...(i.withInput && { input }) },
+      {
+        type: 'ingest',
+        documentId: doc.id,
+        publish: i.publish ?? 'automatic',
+        ...(i.withInput && { input }),
+        ...(overrides !== undefined && { overrides }),
+      },
       i.baseId,
       doc.id,
     );
@@ -300,4 +326,39 @@ export async function requireBase(db: Database, id: string, inactiveMsg?: string
   const base = (await K.getBase(db, id)) ?? notFound('知识库');
   if (inactiveMsg && base.status !== 'active') conf(inactiveMsg);
   return base;
+}
+
+export async function reembedChunksBestEffort(
+  c: Ctx,
+  base: Pick<BaseRow, 'id' | 'embeddingProfileId'>,
+  items: ReadonlyArray<{ id: string; text: string }>,
+): Promise<boolean> {
+  if (!items.length) return true;
+  const prof = await K.getModelProfileWithSecret(c.db, base.embeddingProfileId);
+  if (!prof || prof.kind !== 'embedding' || !prof.enabled) {
+    c.log.warn({ baseId: base.id, profileId: base.embeddingProfileId }, 'skip chunk re-embedding: profile unavailable');
+    return false;
+  }
+  const apiKey = prof.secretsEncrypted
+    ? (await C.decryptSecrets(prof.secretsEncrypted, c.config.APP_SECRET_KEY)).apiKey
+    : undefined;
+  const nonEmpty = items.filter((it) => it.text.trim().length > 0);
+  const emptyIds = items.filter((it) => it.text.trim().length === 0).map((it) => it.id);
+  try {
+    const updates: Array<{ id: string; embedding: number[] | null }> = emptyIds.map((id) => ({ id, embedding: null }));
+    if (nonEmpty.length) {
+      const vecs = await C.embedTexts(
+        { ...prof, dimensions: KNOWLEDGE_EMBEDDING_DIMENSIONS, ...(apiKey && { apiKey }) },
+        nonEmpty.map((it) => it.text),
+        undefined,
+        'search_document',
+      );
+      for (const [i, it] of nonEmpty.entries()) updates.push({ id: it.id, embedding: vecs[i] ?? null });
+    }
+    if (updates.length) await K.patchChunkEmbeddings(c.db, updates);
+    return true;
+  } catch (err) {
+    c.log.warn({ err, baseId: base.id, chunkIds: items.map((it) => it.id) }, 'chunk re-embedding failed');
+    return false;
+  }
 }

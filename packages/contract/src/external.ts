@@ -2,7 +2,7 @@ import * as S from '@agentport/shared';
 
 import * as B from './base.js';
 
-const { pageOf, pq, scopeA, typeIdParam } = B;
+const { obj, pageOf, pq, scopeA, str, typeIdObj, typeIdParam } = B;
 
 const v1 = scopeA('/v1', {
   kind: 'service',
@@ -10,6 +10,7 @@ const v1 = scopeA('/v1', {
   reason: 'external v1 API authenticates with an application API token',
 });
 const runP = typeIdParam('run');
+const kbP = typeIdObj({ baseId: 'knowledgeBase' });
 const E_RUN_CREATE = [
   'CONFLICT',
   'IDEMPOTENCY_KEY_CONFLICT',
@@ -38,6 +39,27 @@ export const externalV1Contract = {
         'CONTENT_BLOCKED',
         'CONTENT_APPROVAL_REQUIRED',
       ],
+    }),
+  },
+  knowledgeBases: {
+    list: v1('GET /knowledge-bases', pageOf(S.externalKnowledgeBaseSchema), { q: pq }),
+    search: v1('POST /knowledge-bases/{baseId}/search', S.knowledgeSearchResultSchema, {
+      p: kbP,
+      b: S.externalKnowledgeSearchInputSchema,
+      e: ['CONFLICT', 'BASE_DISABLED'],
+    }),
+    searchAll: v1('POST /knowledge/search', S.multiBaseSearchResultSchema, {
+      b: S.externalKnowledgeSearchAllInputSchema,
+      e: ['CONFLICT'],
+    }),
+    listDocuments: v1('GET /knowledge-bases/{baseId}/documents', pageOf(S.externalKnowledgeDocumentSchema), {
+      p: kbP,
+      q: pq.extend({ q: str.max(200).optional(), status: S.knowledgeDocumentStatusSchema.optional() }),
+    }),
+    createDocument: v1('POST:202 /knowledge-bases/{baseId}/documents', obj(B.strs('documentId jobId')), {
+      p: kbP,
+      b: S.externalKnowledgeCreateDocumentInputSchema,
+      e: ['BUDGET_EXCEEDED', 'CONFLICT', 'BASE_DISABLED'],
     }),
   },
 };

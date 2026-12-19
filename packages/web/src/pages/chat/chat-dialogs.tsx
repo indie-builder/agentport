@@ -2,7 +2,12 @@ import { conversationRenameSchema, type ConversationSearchItem } from '@agentpor
 import { Controller, Watch } from 'react-hook-form';
 import { z } from 'zod';
 
+import {
+  SaveToKnowledgeDialog,
+  type SaveToKnowledgeTarget,
+} from '../../components/chat/chat-thread/save-to-knowledge-dialog.js';
 import { ConversationSearch } from '../../components/chat/conversation-search.js';
+import { SessionSecretsDrawer } from '../../components/chat/session-secrets-drawer.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { toOpts } from '../../components/filter-select.js';
 import { FormDialog, FormField, SelectField, TextareaField } from '../../components/form-dialog.js';
@@ -15,6 +20,9 @@ import { useCreateEvalCaseFromRun } from '../../lib/queries.js';
 import type { HistoryEntry } from './chat-panels.js';
 
 const JUDGES = toOpts({ contains: '包含匹配', llm: 'LLM 评判' });
+const editResendSchema = z.object({
+  message: z.string().trim().min(1, '请输入消息内容').max(65_536),
+});
 const evalFromRunSchema = z.object({
   name: z.string().trim().min(1).max(128),
   expectation: z.string().trim().min(1).max(5_000),
@@ -29,10 +37,32 @@ export interface ChatEvalTarget {
   trigger: HTMLElement | null;
 }
 
+export interface ChatEditResendTarget {
+  messageId: string;
+  text: string;
+  trigger: HTMLElement | null;
+}
+
+export interface ChatRewindTarget {
+  messageId: string;
+  trigger: HTMLElement | null;
+}
+
 export function ChatDialogs(p: {
   searchTrigger: HTMLElement | null;
   onCloseSearch: () => void;
   onSelectSearchItem: (item: ConversationSearchItem) => void;
+  secretsTrigger: HTMLElement | null;
+  conversationId: string | null;
+  canManageSecrets: boolean;
+  onCloseSecrets: () => void;
+  editResendTarget: ChatEditResendTarget | null;
+  rewindPending: boolean;
+  onCloseEditResend: () => void;
+  onSubmitEditResend: (messageId: string, nextText: string) => Promise<void>;
+  rewindTarget: ChatRewindTarget | null;
+  onCloseRewind: () => void;
+  onConfirmRewind: (messageId: string) => Promise<void>;
   renaming: { entry: HistoryEntry; trigger: HTMLElement } | null;
   renamePending: boolean;
   onCloseRename: () => void;
@@ -45,6 +75,8 @@ export function ChatDialogs(p: {
   evalTarget: ChatEvalTarget | null;
   onCloseEval: () => void;
   onCreatedEvalCase: (created: { name: string; agentId: string }) => void;
+  saveKbTarget: SaveToKnowledgeTarget | null;
+  onCloseSaveKb: () => void;
   fallbackFocus: () => HTMLElement | null;
 }) {
   const createEvalCase = useCreateEvalCaseFromRun();
@@ -57,6 +89,53 @@ export function ChatDialogs(p: {
           onOpenChange={(open) => !open && p.onCloseSearch()}
           finalFocus={() => (p.searchTrigger?.isConnected ? p.searchTrigger : p.fallbackFocus())}
           onSelect={p.onSelectSearchItem}
+        />
+      )}
+      <SessionSecretsDrawer
+        open={p.secretsTrigger !== null}
+        conversationId={p.conversationId}
+        canManage={p.canManageSecrets}
+        onClose={p.onCloseSecrets}
+        finalFocus={() => (p.secretsTrigger?.isConnected ? p.secretsTrigger : p.fallbackFocus())}
+      />
+      {p.editResendTarget && (
+        <FormDialog
+          onClose={p.onCloseEditResend}
+          title="编辑并重发"
+          description="将回退此消息之后的对话内容，并立即发送修改后的消息。"
+          schema={editResendSchema}
+          defaultValues={{ message: p.editResendTarget.text }}
+          draft="修改后的消息草稿会丢失。"
+          submitLabel="回退并重发"
+          pendingLabel="正在处理…"
+          pending={p.rewindPending}
+          finalFocus={() => (p.editResendTarget?.trigger?.isConnected ? p.editResendTarget.trigger : p.fallbackFocus())}
+          onSubmit={async ({ message }) => {
+            if (p.editResendTarget) await p.onSubmitEditResend(p.editResendTarget.messageId, message);
+          }}
+        >
+          {(form, { pending }) => (
+            <TextareaField
+              control={form.control}
+              name="message"
+              label="消息内容"
+              rows={5}
+              required
+              disabled={pending}
+            />
+          )}
+        </FormDialog>
+      )}
+      {p.rewindTarget && (
+        <ConfirmDialog
+          open
+          onClose={p.onCloseRewind}
+          title="回退到此消息？"
+          description="此消息之后的所有回复和后续对话将被永久删除，无法恢复。"
+          confirmLabel="确认回退"
+          confirmDisabled={p.rewindPending}
+          onConfirm={() => (p.rewindTarget ? p.onConfirmRewind(p.rewindTarget.messageId) : Promise.resolve())}
+          finalFocus={() => (p.rewindTarget?.trigger?.isConnected ? p.rewindTarget.trigger : p.fallbackFocus())}
         />
       )}
       {p.renaming && (
@@ -183,6 +262,9 @@ export function ChatDialogs(p: {
             );
           }}
         </FormDialog>
+      )}
+      {p.saveKbTarget && (
+        <SaveToKnowledgeDialog target={p.saveKbTarget} fallbackFocus={p.fallbackFocus} onClose={p.onCloseSaveKb} />
       )}
       <ConfirmDialog
         open={p.deleteBlocker.status === 'blocked'}

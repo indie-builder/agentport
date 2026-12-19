@@ -2,6 +2,7 @@ import { fail, KNOWLEDGE_SOURCE_NOT_FOUND_MESSAGE } from '@agentport/core';
 import {
   DOCUMENT_JOB_IN_PROGRESS_MESSAGE,
   type KnowledgeJobPayload,
+  type KnowledgeJobSpan,
   type KnowledgeSourceProbeResult,
   type ResourceAccessFilter,
 } from '@agentport/shared';
@@ -315,6 +316,9 @@ export const createDocumentRetryJob = (
 
 export const getJob = jobs.get;
 
+export const updateJobSpans = (db: DbHandle, jobId: string, spans: KnowledgeJobSpan[]) =>
+  jobs.update(db, jobId, { spans });
+
 const findActiveDocJob = async (db: DbHandle, docId: string, types: JobRow['type'][]) =>
   (
     await C.pluck(db, kj, kj.id, {
@@ -328,12 +332,13 @@ export const findActiveIngestJobId = (db: DbHandle, docId: string) => findActive
 export const findActiveReprocessJobId = (db: DbHandle, docId: string) =>
   findActiveDocJob(db, docId, ['ingest', 'reindex']);
 
-const { baseId: _jb, payload: _jp, ...JOB_LIST_COLS } = getTableColumns(kj);
+const { payload: _jp, ...JOB_LIST_COLS } = getTableColumns(kj);
 
 type ListJobsFilter = KB.PageOptions & {
   baseId?: string;
   documentId?: string;
   status?: JobRow['status'];
+  kind?: JobRow['type'];
   ids?: string[];
   access?: ResourceAccessFilter;
 };
@@ -347,13 +352,15 @@ export function listJobs(db: Database, f: ListJobsFilter = {}) {
       C.optEq(kj.baseId, f.baseId),
       C.optEq(kj.documentId, f.documentId),
       C.optEq(kj.status, f.status),
+      C.optEq(kj.type, f.kind),
       f.ids?.length ? inArray(kj.id, f.ids) : undefined,
       scope ? inArray(kj.baseId, db.select({ id: kb.id }).from(kb).where(scope)) : undefined,
     ],
     load: ({ where, limit }) =>
       db
-        .select({ ...JOB_LIST_COLS, documentTitle: kd.title, sourceName: ks.name })
+        .select({ ...JOB_LIST_COLS, baseName: kb.name, documentTitle: kd.title, sourceName: ks.name })
         .from(kj)
+        .leftJoin(kb, eq(kj.baseId, kb.id))
         .leftJoin(kd, eq(kj.documentId, kd.id))
         .leftJoin(ks, eq(kj.sourceId, ks.id))
         .where(where)
@@ -508,7 +515,8 @@ type ImpDoc = Omit<
   | 'summaryVersionId'
   | 'summaryGeneratedAt'
   | 'summaryError'
-> & { tagIds: string[]; versions: ImpVer[] };
+  | 'customMetadata'
+> & { customMetadata?: Record<string, string>; tagIds: string[]; versions: ImpVer[] };
 type ImpWiki = Omit<typeof kwp.$inferSelect, 'baseId' | 'createdAt' | 'updatedAt'> & {
   versions: Array<Omit<typeof kwv.$inferSelect, 'pageId' | 'createdAt'>>;
   sources: Array<{ documentId: string | null; versionId: string | null; chunkId: string | null; stale: boolean }>;

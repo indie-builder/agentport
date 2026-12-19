@@ -636,3 +636,146 @@ describe('runs.createAndWait, runs.listOutputs & runs.wait lastEventId', () => {
     expect(outputs).toEqual([{ path: 'charts/a.png', mediaType: 'image/png', size: 42, sha256: 'def456' }]);
   });
 });
+
+describe('client.knowledge resource', () => {
+  it('supports listBases, listBasesAutoPaging, search, searchAll, listDocuments, and createDocument', async () => {
+    const { client, calls } = makeClient((req) => {
+      const url = new URL(req.url);
+      if (req.method === 'GET' && url.pathname === '/api/v1/knowledge-bases') {
+        const cursor = url.searchParams.get('cursor');
+        if (!cursor) {
+          return jsonRes({
+            items: [
+              {
+                id: 'kb_1',
+                slug: 'product-docs',
+                name: '产品手册',
+                description: '官方文档',
+                status: 'active',
+                updatedAt: '2026-01-01T00:00:00.000Z',
+              },
+            ],
+            nextCursor: 'kb_1',
+          });
+        }
+        return jsonRes({
+          items: [
+            {
+              id: 'kb_2',
+              slug: 'faq-base',
+              name: '常见问题',
+              description: '',
+              status: 'active',
+              updatedAt: '2026-01-02T00:00:00.000Z',
+            },
+          ],
+          nextCursor: null,
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/knowledge-bases/kb_1/search') {
+        return jsonRes({
+          hits: [
+            {
+              chunkId: 'kchk_1',
+              documentId: 'kdoc_1',
+              versionId: 'kver_1',
+              target: { kind: 'document', id: 'kdoc_1' },
+              targetVersionId: 'kver_1',
+              title: '快速入门',
+              heading: '安装',
+              quote: '使用 bun install 安装依赖',
+              pageFrom: null,
+              pageTo: null,
+              locator: null,
+              parentContent: null,
+              sourceUrl: null,
+              score: 0.92,
+              scoreKind: 'rrf',
+              scores: { keyword: 0.8, vector: 0.9, rrf: 0.92, rerank: null },
+              image: null,
+              faq: null,
+            },
+          ],
+          degraded: false,
+          warnings: [],
+          directAnswer: null,
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/knowledge/search') {
+        return jsonRes({
+          degraded: false,
+          warnings: [],
+          hits: [
+            {
+              baseId: 'kb_1',
+              baseName: '产品手册',
+              documentId: 'kdoc_1',
+              documentTitle: '快速入门',
+              chunkId: 'kchk_1',
+              content: '使用 bun install 安装依赖',
+              score: 0.91,
+              locator: null,
+              kind: 'document',
+            },
+          ],
+        });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/knowledge-bases/kb_1/documents') {
+        return jsonRes({
+          items: [
+            {
+              id: 'kdoc_1',
+              baseId: 'kb_1',
+              folderId: null,
+              title: '快速入门',
+              contentKind: 'document',
+              status: 'ready',
+              tags: ['guide'],
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+          nextCursor: null,
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/knowledge-bases/kb_1/documents') {
+        return jsonRes({ documentId: 'kdoc_new', jobId: 'kjob_new' }, 202);
+      }
+      return problemRes({ status: 404, code: 'NOT_FOUND', message: 'not found' });
+    });
+
+    const paged: string[] = [];
+    for await (const kb of client.knowledge.listBasesAutoPaging({ limit: 1 })) paged.push(kb.id);
+    expect(paged).toEqual(['kb_1', 'kb_2']);
+
+    const single = await client.knowledge.search('kb_1', { query: '如何安装', topK: 5 });
+    expect(single.hits).toHaveLength(1);
+    expect(JSON.parse(calls[2]?.body ?? '{}')).toEqual({ query: '如何安装', topK: 5 });
+
+    const multi = await client.knowledge.searchAll({ query: '如何安装', baseIds: ['kb_1'], topK: 3 });
+    expect(multi.hits[0]?.baseName).toBe('产品手册');
+
+    const docs = await client.knowledge.listDocuments('kb_1', { q: '入门', status: 'ready', limit: 10 });
+    expect(docs.items[0]?.id).toBe('kdoc_1');
+    expect(calls[4]?.url).toContain('q=%E5%85%A5%E9%97%A8');
+    expect(calls[4]?.url).toContain('status=ready');
+
+    const created = await client.knowledge.createDocument('kb_1', {
+      title: '发布说明',
+      content: '# v1.0',
+      tags: ['release'],
+    });
+    expect(created).toEqual({ documentId: 'kdoc_new', jobId: 'kjob_new' });
+    expect(JSON.parse(calls[5]?.body ?? '{}')).toEqual({ title: '发布说明', content: '# v1.0', tags: ['release'] });
+  });
+
+  it('propagates 403 AgentportError when API token lacks knowledge scope', async () => {
+    const { client } = makeClient(() =>
+      problemRes({ status: 403, code: 'FORBIDDEN', message: 'API token 缺少 knowledge.read 权限' }),
+    );
+    const err = await catchErr(() => client.knowledge.listBases());
+    expect(err).toBeInstanceOf(AgentportError);
+    expect((err as AgentportError).status).toBe(403);
+    expect((err as AgentportError).code).toBe('FORBIDDEN');
+  });
+});

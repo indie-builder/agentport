@@ -1,5 +1,5 @@
 import { Download, MessageCircleQuestion, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import { errorMessage, type KnowledgeFaqBatchResult, type KnowledgeFaqSummary } from '../../lib/api.js';
 import { downloadBlob } from '../../lib/browser-files.js';
@@ -95,7 +95,7 @@ export function FaqTab({
     ...(recommended !== 'all' ? { isRecommended: recommended === 'true' } : {}),
   });
   useDrainPages(faqs);
-  const items = faqs.data?.pages.flatMap((p) => p.items) ?? [];
+  const items = useMemo(() => faqs.data?.pages.flatMap((p) => p.items) ?? [], [faqs.data]);
   const sel = useSelection(items);
   const publish = usePublishKnowledgeFaq(baseId);
   const setStatusMut = useSetKnowledgeFaqStatus(baseId);

@@ -17,6 +17,13 @@ import {
   parseKnowledgeFile,
 } from './parsing.js';
 import { describeKnowledgeImage, triggerPostIngestSdkJobs } from './sdk-jobs.js';
+import {
+  createJobSpanRecorder,
+  extractProcessOverrides,
+  resolveEffectiveProcessOptions,
+  resolveVisionModel,
+  type SpanRecorder,
+} from './spans.js';
 
 const kr = repo.knowledge;
 
@@ -180,21 +187,25 @@ export async function embedAll(client: EmbedClient, texts: string[], signal: Abo
 }
 
 const toNewChunks = (drafts: ChunkDraft[], vecs?: Array<number[] | null>): repo.knowledge.NewChunk[] =>
-  drafts.map((d, ordinal) => ({
-    ordinal,
-    parentOrdinal: d.parentOrdinal ?? null,
-    indexRole: d.indexRole ?? 'leaf',
-    kind: d.kind,
-    heading: d.heading,
-    content: d.content,
-    searchText: d.searchText ?? core.segmentForSearch(d.content),
-    embedding: vecs ? (vecs[ordinal] ?? null) : (d.embedding ?? null),
-    pageFrom: d.pageFrom,
-    pageTo: d.pageTo,
-    locator: d.locator ?? null,
-    tokenCount: Math.ceil(d.content.length / 2),
-    ...(d.metadata ? { metadata: d.metadata } : {}),
-  }));
+  drafts.map((d, ordinal) => {
+    const indexText = core.composeChunkIndexText(d.content, d.generatedQuestions);
+    return {
+      ordinal,
+      parentOrdinal: d.parentOrdinal ?? null,
+      indexRole: d.indexRole ?? 'leaf',
+      kind: d.kind,
+      heading: d.heading,
+      content: d.content,
+      searchText: d.searchText ?? core.segmentForSearch(indexText),
+      embedding: vecs ? (vecs[ordinal] ?? null) : (d.embedding ?? null),
+      pageFrom: d.pageFrom,
+      pageTo: d.pageTo,
+      locator: d.locator ?? null,
+      tokenCount: Math.ceil(d.content.length / 2),
+      ...(d.metadata ? { metadata: d.metadata } : {}),
+      ...(d.generatedQuestions?.length ? { generatedQuestions: d.generatedQuestions } : {}),
+    };
+  });
 
 async function imageDrafts(
   deps: KnowledgeDeps,
@@ -358,18 +369,22 @@ export async function ingestContent(
     sourceSnapshot?: repo.knowledge.SourceReadSnapshot | undefined;
     base?: BaseRow | undefined;
     client?: EmbedClient | undefined;
+    overrides?: S.KnowledgeProcessOverrides | undefined;
+    spans?: SpanRecorder | undefined;
     signal: AbortSignal;
     jobId: string;
   },
 ): Promise<string> {
   const { db, knowledgeDir, parser } = deps;
   const { filename, mimeType, data, signal, jobId, expectedCurrentVersionId: expVid } = input;
+  const spans = input.spans ?? createJobSpanRecorder(db, jobId);
   const draft = (input.publish ?? 'automatic') === 'draft';
   const base = input.base ?? (await kr.getBase(db, doc.baseId));
   if (!base) throw new Error('知识库不存在，文档可能已删除');
   if (base.status !== 'active') throw new Error('知识库已停用，未发布本次结果');
   const client = input.client ?? (await embeddingClient(deps, base.embeddingProfileId));
   const settings = S.knowledgeBaseSettingsSchema.parse(base.settings);
+  const effective = resolveEffectiveProcessOptions(settings, input.overrides);
   const blobSha = input.contentHash ?? core.sha256Hex(data);
   await core.ensureKnowledgeBlob(knowledgeDir, blobSha, data);
   await setStep(deps, jobId, 'parsing', 10);
@@ -385,19 +400,41 @@ export async function ingestContent(
       };
     }
   }
-  const parsed: ParsedDocument =
-    input.markdown === undefined
-      ? await parseKnowledgeFile({ filename, mimeType, data, parser, signal, ...audio }).catch((err: unknown) => {
-          if (signal.aborted) throw new KnowledgeCancelled();
-          throw err;
-        })
-      : { markdown: input.markdown, images: [], pageMap: [], blocks: [] };
-  checkAborted(signal);
-  if (!parsed.markdown.trim()) throw new Error('解析结果为空');
+  const parsed: ParsedDocument = await spans.recordSpan(
+    'parse',
+    async () => {
+      const res =
+        input.markdown === undefined
+          ? await parseKnowledgeFile({
+              filename,
+              mimeType,
+              data,
+              parser,
+              signal,
+              forceDocling: effective.forceDocling,
+              ...audio,
+            }).catch((err: unknown) => {
+              if (signal.aborted) throw new KnowledgeCancelled();
+              throw err;
+            })
+          : { markdown: input.markdown, images: [], pageMap: [], blocks: [] };
+      checkAborted(signal);
+      if (!res.markdown.trim()) throw new Error('解析结果为空');
+      return res;
+    },
+    { detail: (r) => `chars=${r.markdown.length}, images=${r.images.length}` },
+  );
 
-  const cOpts = { chunkTokens: base.settings.chunkTokens, overlap: base.settings.chunkOverlap };
-  const drafts = withParentChunks(chunkMarkdown(parsed.markdown, parsed.pageMap, cOpts, parsed.blocks));
-  if (!drafts.length) throw new Error('分块结果为空');
+  const cOpts = { chunkTokens: effective.chunkTokens, overlap: effective.chunkOverlap };
+  const drafts = await spans.recordSpan(
+    'chunk',
+    async () => {
+      const out = withParentChunks(chunkMarkdown(parsed.markdown, parsed.pageMap, cOpts, parsed.blocks));
+      if (!out.length) throw new Error('分块结果为空');
+      return out;
+    },
+    { detail: (d) => `chunks=${d.length}, tokens=${cOpts.chunkTokens}, overlap=${cOpts.overlap}` },
+  );
 
   let imageWarnings = new Map<string, string[]>();
   const imgDrafts: ChunkDraft[] = [];
@@ -405,12 +442,21 @@ export async function ingestContent(
     if (!settings.imageProcessing.enabled) {
       if (doc.mimeType.startsWith('image/'))
         throw new Error('图片处理未启用：请先在知识库设置中开启图片处理并选择视觉模型');
+      await spans.recordSkipped('image_process', 'disabled');
     } else {
       await setStep(deps, jobId, 'image_processing', 20);
-      const proc = await imageDrafts(deps, client, parsed.images, settings.imageProcessing, signal);
+      const visionModel = await resolveVisionModel(db, settings.imageProcessing.model, settings.visionModel);
+      const imgSettings = { ...settings.imageProcessing, model: visionModel };
+      const proc = await spans.recordSpan(
+        'image_process',
+        () => imageDrafts(deps, client, parsed.images, imgSettings, signal),
+        { detail: (r) => `images=${parsed.images.length}, drafts=${r.drafts.length}` },
+      );
       imgDrafts.push(...proc.drafts);
       imageWarnings = proc.warnings;
     }
+  } else {
+    await spans.recordSkipped('image_process', 'no_images');
   }
 
   const allDrafts = [...drafts, ...imgDrafts];
@@ -418,103 +464,116 @@ export async function ingestContent(
   const isVec = (d: ChunkDraft) =>
     S.knowledgeImageChunkMetadataSchema.safeParse(d.metadata).data?.imageRole === 'vector';
   const textual = allDrafts.map((d, index) => ({ d, index })).filter(({ d }) => d.indexRole !== 'parent' && !isVec(d));
-  const vecs = await embedAll(
-    client,
-    textual.map(({ d }) => d.content),
-    signal,
+  const embeddings = await spans.recordSpan(
+    'embed',
+    async () => {
+      const vecs = await embedAll(
+        client,
+        textual.map(({ d }) => core.composeChunkIndexText(d.content, d.generatedQuestions)),
+        signal,
+      );
+      const out = allDrafts.map((d) => d.embedding ?? null);
+      for (const [pos, { index }] of textual.entries()) out[index] = vecs[pos] ?? null;
+      return out;
+    },
+    { detail: () => `embedded=${textual.length}, total=${allDrafts.length}` },
   );
-  const embeddings = allDrafts.map((d) => d.embedding ?? null);
-  for (const [pos, { index }] of textual.entries()) embeddings[index] = vecs[pos] ?? null;
 
   checkAborted(signal);
-  const imgCfgJson = JSON.stringify(settings.imageProcessing);
-  if (draft) {
-    const latest = await kr.getBase(db, doc.baseId);
-    if (latest?.status !== 'active') throw new Error('知识库已停用，未发布本次结果');
-    const latestImgJson = JSON.stringify(S.knowledgeBaseSettingsSchema.parse(latest.settings).imageProcessing);
-    if (latest.embeddingProfileId !== client.profileId || latestImgJson !== imgCfgJson)
-      throw new Error('知识库配置已变化，请重试本次摄取');
-    if (parsed.audio && (latest.asrProfileId ?? null) !== (base.asrProfileId ?? null))
-      throw new Error('知识库音频转录配置已变化，请重试本次摄取');
-  }
+  return spans.recordSpan(
+    'post_process',
+    async () => {
+      const imgCfgJson = JSON.stringify(settings.imageProcessing);
+      if (draft) {
+        const latest = await kr.getBase(db, doc.baseId);
+        if (latest?.status !== 'active') throw new Error('知识库已停用，未发布本次结果');
+        const latestImgJson = JSON.stringify(S.knowledgeBaseSettingsSchema.parse(latest.settings).imageProcessing);
+        if (latest.embeddingProfileId !== client.profileId || latestImgJson !== imgCfgJson)
+          throw new Error('知识库配置已变化，请重试本次摄取');
+        if (parsed.audio && (latest.asrProfileId ?? null) !== (base.asrProfileId ?? null))
+          throw new Error('知识库音频转录配置已变化，请重试本次摄取');
+      }
 
-  const ver = await kr.createVersion(db, {
-    documentId: doc.id,
-    blobSha256: blobSha,
-    markdownSha256: core.sha256Hex(parsed.markdown),
-    originalFilename: filename,
-    mimeType,
-    sizeBytes: data.length,
-    sourceRevision: input.sourceRevision,
-    origin: input.origin,
-    parentVersionId: expVid,
-    metadata: {
-      ...input.versionMetadata,
-      ...(parsed.audio ? { audio: parsed.audio } : {}),
-      ...(draft ? { publication: 'draft' as const, indexingJobId: jobId } : {}),
+      const ver = await kr.createVersion(db, {
+        documentId: doc.id,
+        blobSha256: blobSha,
+        markdownSha256: core.sha256Hex(parsed.markdown),
+        originalFilename: filename,
+        mimeType,
+        sizeBytes: data.length,
+        sourceRevision: input.sourceRevision,
+        origin: input.origin,
+        parentVersionId: expVid,
+        metadata: {
+          ...input.versionMetadata,
+          ...(parsed.audio ? { audio: parsed.audio } : {}),
+          ...(draft ? { publication: 'draft' as const, indexingJobId: jobId } : {}),
+        },
+        parseStatus: 'parsed',
+        pageMap: parsed.pageMap,
+        embeddingProfileId: client.profileId,
+        images: parsed.images.map((img) => ({
+          name: img.name,
+          sha256: core.sha256Hex(Buffer.from(img.data)),
+          mimeType: img.mimeType,
+          page: img.page,
+          warnings: imageWarnings.get(img.name) ?? [],
+        })),
+      });
+
+      await mkdir(core.knowledgeVersionDir(knowledgeDir, doc.id, ver.id), { recursive: true });
+      await Bun.write(core.knowledgeVersionMarkdownPath(knowledgeDir, doc.id, ver.id), parsed.markdown);
+      if (parsed.images.length) {
+        await mkdir(core.knowledgeVersionImagesDir(knowledgeDir, doc.id, ver.id), { recursive: true });
+        await runBounded(
+          parsed.images,
+          signal,
+          async (img, ts) => {
+            checkAborted(ts);
+            await Bun.write(core.knowledgeVersionImagePath(knowledgeDir, doc.id, ver.id, img.name), img.data);
+          },
+          8,
+        );
+      }
+      await setStep(deps, jobId, 'indexing', 80);
+      checkAborted(signal);
+      await kr.insertChunks(db, {
+        baseId: doc.baseId,
+        documentId: doc.id,
+        versionId: ver.id,
+        folderId: doc.folderId,
+        chunks: toNewChunks(allDrafts, embeddings),
+      });
+      await ensureRunning(deps, jobId, signal);
+
+      if (draft) {
+        await settleDocumentStatus(deps, doc, doc.currentVersionId ? 'ready' : 'pending');
+        checkAborted(signal);
+        return ver.id;
+      }
+      const pub = await kr.setCurrentVersion(
+        db,
+        doc.id,
+        ver.id,
+        {
+          jobId,
+          baseId: doc.baseId,
+          embeddingProfileId: client.profileId,
+          imageProcessingJson: imgCfgJson,
+          expectedCurrentVersionId: expVid,
+          isAborted: () => signal.aborted,
+          ...(parsed.audio ? { asrProfileId: base.asrProfileId } : {}),
+          ...(input.sourceSnapshot ? { sourceSnapshot: input.sourceSnapshot } : {}),
+        },
+        input.forbidUnpublishedDraft ? { expectedCurrentVersionId: expVid, forbidUnpublishedDraft: true } : undefined,
+      );
+      if (!pub) throw new Error('知识库配置已变化或已停用，未发布本次结果');
+      await kr.updateDocument(db, doc.id, { lastSyncedAt: new Date() });
+      await triggerPostIngestSdkJobs(deps, base, doc, pub, input.overrides);
+      return ver.id;
     },
-    parseStatus: 'parsed',
-    pageMap: parsed.pageMap,
-    embeddingProfileId: client.profileId,
-    images: parsed.images.map((img) => ({
-      name: img.name,
-      sha256: core.sha256Hex(Buffer.from(img.data)),
-      mimeType: img.mimeType,
-      page: img.page,
-      warnings: imageWarnings.get(img.name) ?? [],
-    })),
-  });
-
-  await mkdir(core.knowledgeVersionDir(knowledgeDir, doc.id, ver.id), { recursive: true });
-  await Bun.write(core.knowledgeVersionMarkdownPath(knowledgeDir, doc.id, ver.id), parsed.markdown);
-  if (parsed.images.length) {
-    await mkdir(core.knowledgeVersionImagesDir(knowledgeDir, doc.id, ver.id), { recursive: true });
-    await runBounded(
-      parsed.images,
-      signal,
-      async (img, ts) => {
-        checkAborted(ts);
-        await Bun.write(core.knowledgeVersionImagePath(knowledgeDir, doc.id, ver.id, img.name), img.data);
-      },
-      8,
-    );
-  }
-  await setStep(deps, jobId, 'indexing', 80);
-  checkAborted(signal);
-  await kr.insertChunks(db, {
-    baseId: doc.baseId,
-    documentId: doc.id,
-    versionId: ver.id,
-    folderId: doc.folderId,
-    chunks: toNewChunks(allDrafts, embeddings),
-  });
-  await ensureRunning(deps, jobId, signal);
-
-  if (draft) {
-    await settleDocumentStatus(deps, doc, doc.currentVersionId ? 'ready' : 'pending');
-    checkAborted(signal);
-    return ver.id;
-  }
-  const pub = await kr.setCurrentVersion(
-    db,
-    doc.id,
-    ver.id,
-    {
-      jobId,
-      baseId: doc.baseId,
-      embeddingProfileId: client.profileId,
-      imageProcessingJson: imgCfgJson,
-      expectedCurrentVersionId: expVid,
-      isAborted: () => signal.aborted,
-      ...(parsed.audio ? { asrProfileId: base.asrProfileId } : {}),
-      ...(input.sourceSnapshot ? { sourceSnapshot: input.sourceSnapshot } : {}),
-    },
-    input.forbidUnpublishedDraft ? { expectedCurrentVersionId: expVid, forbidUnpublishedDraft: true } : undefined,
+    { detail: (vid) => `versionId=${vid}` },
   );
-  if (!pub) throw new Error('知识库配置已变化或已停用，未发布本次结果');
-  await kr.updateDocument(db, doc.id, { lastSyncedAt: new Date() });
-  await triggerPostIngestSdkJobs(deps, base, doc, pub);
-  return ver.id;
 }
 
 export async function runIngest(deps: KnowledgeDeps, job: JobRow, signal: AbortSignal): Promise<void> {
@@ -523,24 +582,30 @@ export async function runIngest(deps: KnowledgeDeps, job: JobRow, signal: AbortS
   const doc = await kr.getDocument(deps.db, p.documentId);
   if (!doc) throw new Error(core.KNOWLEDGE_DOCUMENT_NOT_FOUND_MESSAGE);
   if (doc.contentKind === 'faq') {
+    const spans = createJobSpanRecorder(deps.db, job.id);
     try {
       if (!p.versionId) throw new Error('FAQ ingest job 缺少 versionId');
-      const chunks = await buildFaqChunks(deps, doc, job.id, p.versionId, signal);
-      await kr
-        .replaceChunks(deps.db, {
-          baseId: doc.baseId,
-          documentId: doc.id,
-          versionId: p.versionId,
-          folderId: doc.folderId,
-          jobId: job.id,
-          isAborted: () => signal.aborted,
-          chunks,
-        })
-        .catch(async (err: unknown) => {
-          await ensureRunning(deps, job.id, signal);
-          throw err;
-        });
-      await ensureRunning(deps, job.id, signal);
+      const vid = p.versionId;
+      const chunks = await spans.recordSpan('embed', () => buildFaqChunks(deps, doc, job.id, vid, signal), {
+        detail: (c) => `chunks=${c.length}`,
+      });
+      await spans.recordSpan('post_process', async () => {
+        await kr
+          .replaceChunks(deps.db, {
+            baseId: doc.baseId,
+            documentId: doc.id,
+            versionId: vid,
+            folderId: doc.folderId,
+            jobId: job.id,
+            isAborted: () => signal.aborted,
+            chunks,
+          })
+          .catch(async (err: unknown) => {
+            await ensureRunning(deps, job.id, signal);
+            throw err;
+          });
+        await ensureRunning(deps, job.id, signal);
+      });
     } catch (err) {
       await settleDocumentStatus(deps, doc, doc.currentVersionId ? 'ready' : 'pending');
       throw err;
@@ -554,6 +619,7 @@ export async function runIngest(deps: KnowledgeDeps, job: JobRow, signal: AbortS
   const expVid =
     doc.contentKind === 'wiki' ? doc.currentVersionId : snap ? snap.expectedCurrentVersionId : doc.currentVersionId;
   if (!doc.currentVersionId) await kr.updateDocument(deps.db, doc.id, { status: 'processing' });
+  const overrides = extractProcessOverrides(p.overrides, doc.metadata);
   try {
     const data = Buffer.from(await Bun.file(core.knowledgeBlobPath(deps.knowledgeDir, blobSha)).arrayBuffer());
     await ingestContent(deps, doc, {
@@ -566,6 +632,7 @@ export async function runIngest(deps: KnowledgeDeps, job: JobRow, signal: AbortS
       versionMetadata: p.versionMetadata ?? {},
       publish: p.publish,
       expectedCurrentVersionId: expVid,
+      ...(overrides ? { overrides } : {}),
       signal,
       jobId: job.id,
     });

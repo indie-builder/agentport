@@ -23,6 +23,7 @@ const _SOURCE_TYPES = [
   'ima',
   'seafile',
   'nextcloud',
+  'wecom_drive',
 ] as const;
 export type SourceType = (typeof _SOURCE_TYPES)[number];
 export type SourceConfig = ConnectorNetwork & {

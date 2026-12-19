@@ -24,8 +24,15 @@ import * as Fin from '../run-finish.js';
 import * as RC from '../runner-client.js';
 import { memoryMountFor, type SessionSandboxes, type SessionSandboxLease } from '../sandbox/sessions.js';
 import * as WS from '../session-workspace.js';
+import {
+  applyMcpHeaderInterpolation,
+  loadConversationSessionSecrets,
+  loadUserMcpHeaderEnv,
+  resolveEffectiveRunOptions,
+} from './mcp-headers.js';
 import * as Out from './outputs.js';
 import { checkQueuedAgentActive, checkQueuedRunAccess, runExecutionSubject } from './run-access.js';
+import { loadUserSandboxEnv, mergeUserSandboxEnv, shouldInjectPersonalContext } from './user-env.js';
 
 type Db = ReturnType<typeof createDb>['db'];
 type FinFields = Partial<
@@ -182,10 +189,9 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
     slug = eff.slug;
     const baseMem = resolveWorkspaceMemoryPolicy(def?.memoryPolicy ?? agent.memoryPolicy, { mode: 'run', channelId });
     const memoryPolicy = snap ? { ...baseMem, writeMode: 'proposal_only' as const } : baseMem;
+    const allowPersonal = shouldInjectPersonalContext(run, subject);
     const personalBizId =
-      subject.kind === 'user' && channelId === null && memoryPolicy.injectPersonalMemory
-        ? subject.businessId
-        : undefined;
+      allowPersonal && subject.kind === 'user' && memoryPolicy.injectPersonalMemory ? subject.businessId : undefined;
     const syncPersonal = async () => {
       if (!personalBizId) return;
       const cacheKey = `${workspacesDir}\0${personalBizId}`;
@@ -288,8 +294,25 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         : db.update(MSG).set({ sdkMessageUuid: userMessageUuid }).where(eq(MSG.id, userMsg.id));
       const resumeSessionId = replacesRunId !== undefined && jobForkFrom === undefined ? null : sdkState.sdkSessionId;
       const forkFrom = replacesRunId !== undefined ? jobForkFrom : (sdkState.forkFromSdkMessageUuid ?? undefined);
+      let effectiveServers = ws.servers;
+      let effectiveFiles = ws.files;
+      const hasExternalHttpMcp = ws.servers.some((s) => s.kind === 'http' && s.entry.type === 'http');
+      if (allowPersonal && subject.kind === 'user' && hasExternalHttpMcp) {
+        const [userMcpEnv, sessionSecrets] = await Promise.all([
+          loadUserMcpHeaderEnv(db, subject.businessId, secretKey, runLog),
+          loadConversationSessionSecrets(config.REDIS_URL, conversationId, secretKey, runLog),
+        ]);
+        const interpolated = applyMcpHeaderInterpolation(ws.servers, { userEnv: userMcpEnv, sessionSecrets });
+        if (interpolated.changed) {
+          effectiveServers = interpolated.servers;
+          effectiveFiles = {
+            ...ws.files,
+            mcpJson: `${JSON.stringify({ mcpServers: Object.fromEntries(effectiveServers.map((s) => [s.name, s.entry])) }, null, 2)}\n`,
+          };
+        }
+      }
       const dynMcp = WS.resolveDynamicMcp({
-        servers: ws.servers,
+        servers: effectiveServers,
         hasPluginMcp: ws.runPlugins.some((x) => x.mcpServerNames.length > 0),
         hasSubAgentMcp: effChildren.some((r) => (ws.serverNames.get(r.id)?.length ?? 0) > 0),
         replacesRunId,
@@ -303,7 +326,7 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       const prep = await Promise.allSettled([
         db.update(AR).set(runRte).where(eq(AR.id, runId)),
         setUuid,
-        WS.syncWorkspaceToSession(p.workspaceDir, ws.files, { omitMcpJson: useDynamicMcp }),
+        WS.syncWorkspaceToSession(p.workspaceDir, effectiveFiles, { omitMcpJson: useDynamicMcp }),
         prepOutputs(),
       ]);
       for (const r of prep as PromiseSettledResult<unknown>[]) unwrap(r);
@@ -325,9 +348,19 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         servers: ws.serverNames.get(r.id) ?? [],
         skills: (ws.skillsByAgent.get(r.id) ?? []).map((s) => s.slug),
       }));
+      const defaultChatModel =
+        !run.metadata?.modelOverride?.trim() && !eff.model.trim()
+          ? (await repo.governance.getSystemSettings(db)).defaultChatModel
+          : undefined;
+      const runOptions = resolveEffectiveRunOptions({
+        agentModel: eff.model,
+        agentEffort: eff.effort,
+        metadata: run.metadata,
+        defaultChatModel,
+      });
       const baseTask: S.SandboxTaskInput = {
         prompt: taskPrompt,
-        model: eff.model,
+        model: runOptions.model,
         maxTurns: eff.maxTurns,
         maxBudgetUsd: Number(eff.maxBudgetUsd),
         permissionMode: S.permissionModeSchema.parse(eff.permissionMode),
@@ -338,7 +371,7 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         hasWorkflows: ws.hasWorkflows,
         extraAllowedTools: eff.allowedTools,
         extraDisallowedTools: eff.disallowedTools,
-        ...(eff.effort ? { effort: S.effortSchema.parse(eff.effort) } : {}),
+        ...(runOptions.effort ? { effort: runOptions.effort } : {}),
         allowSubAgents: ws.hasSubAgents,
         maxFieldBytes: config.SANDBOX_MAX_FIELD_BYTES,
         plugins,
@@ -360,8 +393,20 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         dynamicMcpServers: _d,
         ...stableTask
       } = baseTask;
+      const userEnv =
+        allowPersonal && subject.kind === 'user'
+          ? await loadUserSandboxEnv(db, subject.businessId, secretKey, runLog)
+          : {};
+      const userEnvHash = Object.keys(userEnv).length ? core.sha256Hex(core.canonicalJson(userEnv)) : undefined;
       const persistentKey = dynMcp.eligible
-        ? core.sha256Hex(JSON.stringify({ task: stableTask, wsTreeHash, mcpTopology: dynMcp.topology }))
+        ? core.sha256Hex(
+            JSON.stringify({
+              task: stableTask,
+              wsTreeHash,
+              mcpTopology: dynMcp.topology,
+              ...(userEnvHash !== undefined && { userEnvHash }),
+            }),
+          )
         : undefined;
       const task: S.SandboxTaskInput = persistentKey ? { ...baseTask, persistentKey } : baseTask;
       let authToken = l.sessionToken;
@@ -372,7 +417,7 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         runTokensWritten = true;
         await R.setRunModelTokenHash(db, runId, core.hashMcpToken(authToken));
       }
-      const env = H.buildSandboxEnv(config, modelProxy, apiUrl, authToken);
+      const env = mergeUserSandboxEnv(H.buildSandboxEnv(config, modelProxy, apiUrl, authToken), userEnv);
       if (S.memoryWritable(memoryPolicy)) {
         nativeMemoryTargets = [{ agentId, slug }, ...effChildren.map((r) => ({ agentId: r.id, slug: r.slug }))];
         beforeMemoryCapture = await captureNativeMemorySnapshots(workspacesDir, nativeMemoryTargets, runLog);

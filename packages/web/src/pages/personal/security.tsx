@@ -16,11 +16,13 @@ import { Button } from '../../components/ui/button.js';
 import * as C from '../../components/ui/card.js';
 import { FieldError } from '../../components/ui/field.js';
 import * as PW from '../../components/ui/password-input.js';
+import * as Tabs from '../../components/ui/tabs.js';
 import { type ListView, ViewToggle } from '../../components/view-toggle.js';
 import { ApiError, errorMessage } from '../../lib/api.js';
 import { formatDateTime } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
+import { PersonalEnvVarsSection } from './env-vars-section.js';
 
 const pwSchema = z
   .object({ currentPassword: z.string().min(1), newPassword: passwordSchema, confirmPassword: z.string() })
@@ -75,6 +77,7 @@ export function PersonalSecurityPage() {
   const view: ListView = useSearch({ from: '/_shell/personal/security' }).view ?? 'cards';
   const nav = useNavigate({ from: '/personal/security' });
   const [sessions, change, revoke] = [Q.usePersonalSessions(), Q.useChangePassword(), Q.useRevokePersonalSession()];
+  const [section, setSection] = useState<'sessions' | 'env'>('sessions');
   const [pwOpen, setPwOpen] = useState(false);
   const [target, setTarget] = useState<PersonalSession | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -169,29 +172,39 @@ export function PersonalSecurityPage() {
         <P.PageHeader
           title="账号安全"
           actions={
-            <>
-              <ViewToggle
-                value={view}
-                onChange={(v) => void nav({ to: '/personal/security', search: (c) => ({ ...c, view: v }) })}
-              />
-              <Button variant="ghost" onClick={() => void sessions.refetch()} disabled={sessions.isFetching}>
-                <RefreshCw
-                  data-icon="inline-start"
-                  className={sessions.isFetching ? 'animate-spin' : undefined}
-                  aria-hidden="true"
+            section === 'sessions' ? (
+              <>
+                <ViewToggle
+                  value={view}
+                  onChange={(v) => void nav({ to: '/personal/security', search: (c) => ({ ...c, view: v }) })}
                 />
-                {sessions.isFetching ? '刷新中…' : '刷新'}
-              </Button>
-              <Button ref={pwBtnRef} onClick={() => setPwOpen(true)}>
-                <KeyRound data-icon="inline-start" aria-hidden="true" />
-                修改密码
-              </Button>
-            </>
+                <Button variant="ghost" onClick={() => void sessions.refetch()} disabled={sessions.isFetching}>
+                  <RefreshCw
+                    data-icon="inline-start"
+                    className={sessions.isFetching ? 'animate-spin' : undefined}
+                    aria-hidden="true"
+                  />
+                  {sessions.isFetching ? '刷新中…' : '刷新'}
+                </Button>
+                <Button ref={pwBtnRef} onClick={() => setPwOpen(true)}>
+                  <KeyRound data-icon="inline-start" aria-hidden="true" />
+                  修改密码
+                </Button>
+              </>
+            ) : undefined
           }
         />
+        <Tabs.Tabs value={section} onValueChange={(v) => setSection(v === 'env' ? 'env' : 'sessions')}>
+          <Tabs.TabsList variant="line" aria-label="账号安全分区">
+            <Tabs.TabsTrigger value="sessions">登录会话</Tabs.TabsTrigger>
+            <Tabs.TabsTrigger value="env">环境变量与密钥</Tabs.TabsTrigger>
+          </Tabs.TabsList>
+        </Tabs.Tabs>
       </P.PageTopbar>
       <P.PageBody>
-        {sessions.isPending ? (
+        {section === 'env' ? (
+          <PersonalEnvVarsSection />
+        ) : sessions.isPending ? (
           <LoadingState rows={3} layout={view === 'cards' ? 'cards' : 'rows'} />
         ) : freshness ? (
           <EmptyState

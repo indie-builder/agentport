@@ -20,6 +20,7 @@ import {
 } from './connector-kit.js';
 import * as ing from './ingestion.js';
 import { probeSource, syncSource } from './sources.js';
+import { createJobSpanRecorder, extractProcessOverrides } from './spans.js';
 
 const kr = repo.knowledge;
 type SourceRow = typeof schema.knowledgeSources.$inferSelect;
@@ -56,7 +57,7 @@ async function reembedMissing(deps: ing.KnowledgeDeps, doc: ing.DocRow, signal: 
   if (textLike.length) {
     const vecs = await ing.embedAll(
       client,
-      textLike.map((c) => c.content),
+      textLike.map((c) => core.composeChunkIndexText(c.content, c.generatedQuestions)),
       signal,
     );
     ing.checkAborted(signal);
@@ -174,6 +175,7 @@ async function runReindex(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: Abor
   const limit = core.createConcurrencyLimit(DOC_CONCURRENCY);
   const ac = new AbortController();
   const ts = AbortSignal.any([signal, ac.signal]);
+  const spans = createJobSpanRecorder(db, job.id);
   let [failed, completed] = [0, 0];
   let fatal: unknown;
   let hasFatal = false;
@@ -228,6 +230,7 @@ async function runReindex(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: Abor
               ? { wikiPageId: wikiVer.metadata.wikiPageId, wikiVersionId: wikiVer.metadata.wikiVersionId }
               : {}),
           };
+          const overrides = extractProcessOverrides(p.overrides, doc.metadata);
           await ing.ingestContent(deps, doc, {
             filename: ing.filenameOf(doc),
             mimeType: doc.mimeType,
@@ -241,6 +244,8 @@ async function runReindex(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: Abor
             ...(snap ? { sourceSnapshot: snap } : {}),
             ...(sharedBase ? { base: sharedBase } : {}),
             ...(sharedClient ? { client: sharedClient } : {}),
+            ...(overrides ? { overrides } : {}),
+            spans,
             signal: ts,
             jobId: job.id,
           });

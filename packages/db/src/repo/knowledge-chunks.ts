@@ -1,4 +1,10 @@
-import { DOCUMENT_VERSION_STALE_MESSAGE, fail, KNOWLEDGE_DOCUMENT_NOT_FOUND_MESSAGE } from '@agentport/core';
+import {
+  composeChunkIndexText,
+  DOCUMENT_VERSION_STALE_MESSAGE,
+  fail,
+  KNOWLEDGE_DOCUMENT_NOT_FOUND_MESSAGE,
+  segmentForSearch,
+} from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import { KNOWLEDGE_EMBEDDING_DIMENSIONS } from '@agentport/shared';
 import { and, asc, eq, getTableColumns, type SQL, sql } from 'drizzle-orm';
@@ -247,13 +253,13 @@ async function cloneChunksInSql(
         id, base_id, document_id, version_id, folder_id,
         ordinal, parent_ordinal, index_role, kind, heading,
         content, search_text, embedding, enabled, edited_by_user,
-        page_from, page_to, locator, token_count, metadata
+        page_from, page_to, locator, token_count, metadata, generated_questions
       )
       select
         m.new_id, ${scope.baseId}, ${scope.documentId}, ${scope.versionId}, ${scope.folderId},
         m.new_ordinal, m.new_parent_ordinal, c.index_role, c.kind, c.heading,
         c.content, c.search_text, c.embedding, c.enabled, c.edited_by_user,
-        c.page_from, c.page_to, c.locator, c.token_count, c.metadata
+        c.page_from, c.page_to, c.locator, c.token_count, c.metadata, c.generated_questions
       from knowledge_chunks c
       join jsonb_to_recordset(${JSON.stringify(batch)}::text::jsonb)
         as m(old_id text, new_id text, new_ordinal int, new_parent_ordinal int)
@@ -389,14 +395,14 @@ export const editDocumentChunks = (
             id, base_id, document_id, version_id, folder_id,
             ordinal, parent_ordinal, index_role, kind, heading,
             content, search_text, embedding, enabled, edited_by_user,
-            page_from, page_to, locator, token_count, metadata
+            page_from, page_to, locator, token_count, metadata, generated_questions
           )
           select
             ${newTargetId}, ${scope.baseId}, ${scope.documentId}, ${scope.versionId}, ${scope.folderId},
             ${targetNewOrdinal}, ${targetNewParentOrdinal}, c.index_role, c.kind, ${nextHeading},
             c.content, c.search_text, c.embedding, ${nextEnabled}, ${nextEdited},
             ${nextPageFrom}, ${nextPageTo}, ${nextLocator === null ? sql`null` : sql`${JSON.stringify(nextLocator)}::text::jsonb`}, c.token_count,
-            ${JSON.stringify(nextMeta)}::text::jsonb
+            ${JSON.stringify(nextMeta)}::text::jsonb, c.generated_questions
           from knowledge_chunks c
           where c.id = ${targetRow.id} and c.version_id = ${expId}
         `);
@@ -410,4 +416,107 @@ export const editDocumentChunks = (
     await KB.markWikiStaleByDocumentsTx(tx, [doc.id]);
     await KB.auditInTx(tx, audit, doc.id);
     return { document, chunk };
+  });
+
+export const updateChunkQuestions = (
+  db: DbHandle,
+  chunkId: string,
+  questions: string[],
+  opts?: { searchText?: string | undefined; audit?: AuditEntry | undefined },
+) =>
+  KB.auditedRow(db, opts?.audit, (h) =>
+    chunks.update(h, chunkId, {
+      generatedQuestions: questions,
+      ...(opts?.searchText !== undefined && { searchText: opts.searchText }),
+      updatedAt: new Date(),
+    }),
+  );
+
+export const updateImageChunkEvidence = (
+  db: Database,
+  i: { baseId: string; assetKey: string; documentId?: string; ocrText?: string; caption?: string; audit?: AuditEntry },
+) =>
+  db.transaction(async (tx) => {
+    const existing = await tx
+      .select()
+      .from(kc)
+      .where(
+        and(
+          eq(kc.baseId, i.baseId),
+          eq(kc.isCurrentVersion, true),
+          eq(kc.kind, 'image'),
+          C.optEq(kc.documentId, i.documentId),
+          sql`${kc.metadata} -> 'image' ->> 'name' = ${i.assetKey}`,
+        ),
+      )
+      .orderBy(asc(kc.ordinal), asc(kc.id))
+      .for('update');
+    const template = existing[0];
+    if (!template) return null;
+    const now = new Date();
+    const updatedChunkIds: string[] = [];
+    const roles: ReadonlyArray<readonly ['ocr' | 'caption', string]> = [
+      ...(i.ocrText !== undefined ? ([['ocr', i.ocrText]] as const) : []),
+      ...(i.caption !== undefined ? ([['caption', i.caption]] as const) : []),
+    ];
+    for (const [role, text] of roles) {
+      const matched = existing.filter(
+        (c) =>
+          c.documentId === template.documentId && c.versionId === template.versionId && c.metadata.imageRole === role,
+      );
+      if (matched.length) {
+        for (const c of matched) {
+          await tx
+            .update(kc)
+            .set({
+              content: text,
+              searchText: segmentForSearch(composeChunkIndexText(text, c.generatedQuestions)),
+              editedByUser: true,
+              embedding: null,
+              tokenCount: Math.ceil(text.length / 2),
+              updatedAt: now,
+            })
+            .where(eq(kc.id, c.id));
+          updatedChunkIds.push(c.id);
+        }
+      } else {
+        const [maxRow] = await tx
+          .select({ maxOrd: sql<number>`coalesce(max(${kc.ordinal}), -1)` })
+          .from(kc)
+          .where(eq(kc.versionId, template.versionId));
+        const newChunkId = newId('knowledgeChunk');
+        await tx.insert(kc).values({
+          id: newChunkId,
+          baseId: template.baseId,
+          documentId: template.documentId,
+          versionId: template.versionId,
+          folderId: template.folderId,
+          ordinal: (maxRow?.maxOrd ?? -1) + 1,
+          parentOrdinal: null,
+          indexRole: 'leaf',
+          kind: 'image',
+          heading: template.heading,
+          content: text,
+          searchText: segmentForSearch(text),
+          embedding: null,
+          enabled: true,
+          isCurrentVersion: true,
+          editedByUser: true,
+          pageFrom: template.pageFrom,
+          pageTo: template.pageTo,
+          locator: template.locator,
+          tokenCount: Math.ceil(text.length / 2),
+          metadata: { ...template.metadata, imageRole: role },
+          createdAt: now,
+          updatedAt: now,
+        });
+        updatedChunkIds.push(newChunkId);
+      }
+    }
+    await KB.auditInTx(tx, i.audit, template.documentId, {
+      baseId: i.baseId,
+      assetKey: i.assetKey,
+      updatedChunkIds,
+    });
+    return { updatedChunkIds, documentId: template.documentId, versionId: template.versionId };
   });

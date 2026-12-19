@@ -18,6 +18,7 @@ import { requireRunQueueCapacity } from '../runs/capacity.js';
 import { enqueueRunJob, enqueueRunOrRollback, failRunEnqueue } from '../runs/enqueue.js';
 import { failContentApprovalRequired } from '../security/policy-gate.js';
 import { CONVERSATION_MISSING, outputSelectionProblem } from './access.js';
+import { resolveContextRefs } from './context-refs.js';
 import * as UI from './openui.js';
 
 export type StartRunRecovery = {
@@ -207,6 +208,7 @@ export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: Star
   const srcErr = act ? await UI.checkOpenUiActionSource(c.db, cid, act) : null;
   if (srcErr !== null) fail('INVALID_INPUT', srcErr);
   if (out !== undefined) await checkOutSel(c, cid, out);
+  const { promptPrefix, resolved: resolvedContextRefs } = await resolveContextRefs(c, body.contextRefs);
   await requireRunQueueCapacity();
   const stagedAtts = await Promise.all(
     uniqueAttIds.map((attachmentId) =>
@@ -287,13 +289,18 @@ export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: Star
   };
   const userContent = (actParts && (out ? [{ ...actParts[0], output: out }, actParts[1]] : actParts)) ?? tContent;
   let admitted: Awaited<ReturnType<typeof chat.admitChatRun>>;
+  const mergedMetadata: Record<string, string> = {
+    ...opts?.metadata,
+    ...(body.modelOverride !== undefined && { modelOverride: body.modelOverride }),
+    ...(body.effortOverride !== undefined && { effortOverride: body.effortOverride }),
+  };
   try {
     const base = { agentId, message, subject, trigger: opts?.trigger ?? 'chat', userContent, ...admitMeta(agent, pol) };
     const opt = {
       ...(reqCid && { conversationId: reqCid }),
       ...(extReq && { externalRequest: extReq }),
       ...(opts?.maxConcurrentRuns !== undefined && { maxConcurrentRuns: opts.maxConcurrentRuns }),
-      ...(opts?.metadata !== undefined && { metadata: opts.metadata }),
+      ...(Object.keys(mergedMetadata).length > 0 && { metadata: mergedMetadata }),
     };
     admitted = await chat.admitChatRun(c.db, { ...base, ...opt });
   } catch (err) {
@@ -312,6 +319,9 @@ export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: Star
   if (admitted.replayed === true)
     return extReq ? replayExternal(c, u, run, extReq) : { runId: run.id, conversationId, replayed: true as const };
   const attA = written ? { attachmentCount: written.length, attachmentNames: written.map((a) => a.filename) } : {};
+  const ctxA = resolvedContextRefs.length
+    ? { contextRefCount: resolvedContextRefs.length, contextRefs: resolvedContextRefs.map((r) => `${r.kind}:${r.id}`) }
+    : {};
   const actA = act
     ? {
         openuiAction: act.type,
@@ -319,15 +329,20 @@ export async function startRun(u: User, body: S.ChatRequest, c: Ctx, opts?: Star
         ...(act.blockKey && { openuiBlockKey: act.blockKey }),
       }
     : {};
-  const audIn = opts?.auditInput ?? { agentId, prompt: message, ...attA, ...actA };
+  const runtimeOverrides = {
+    ...(body.modelOverride !== undefined && { modelOverride: body.modelOverride }),
+    ...(body.effortOverride !== undefined && { effortOverride: body.effortOverride }),
+  };
+  const runPrompt = promptPrefix ? `${promptPrefix}\n\n${message}` : message;
+  const audIn = opts?.auditInput ?? { agentId, prompt: message, ...attA, ...ctxA, ...actA, ...runtimeOverrides };
   await opts?.onAdmitted?.({
     runId: run.id,
     conversationId,
-    prompt: message,
+    prompt: runPrompt,
     ...(written?.length && { attachments: written }),
     auditInput: audIn,
   });
-  await enqueueRunJob(c, { runId: run.id, agentId, conversationId, prompt: message }, { fresh: true });
+  await enqueueRunJob(c, { runId: run.id, agentId, conversationId, prompt: runPrompt }, { fresh: true });
   void publishUserEvent(uid, { type: 'run_status', conversationId, runId: run.id, status: 'queued' });
   logEvent(c.log, 'run enqueued', { runId: run.id, queue: S.RUNS_QUEUE });
   await auditReq(c, uid, run.id, audIn, `aud_chatreq_${idSuffix(run.id)}`);

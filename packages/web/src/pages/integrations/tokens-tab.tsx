@@ -26,10 +26,12 @@ const TOKEN_STATUS_OPTS = CC.toOpts({ active: '有效', revoked: '已撤销' }, 
 export function TokensTab(p: SharedTabProps & { status: TokenStatus; onRotate: (t: ApiToken) => void }) {
   const tokens = q.useApiTokens();
   const agents = q.useAgents();
+  const kbs = q.useKnowledgeBases();
   const revoke = q.useRevokeApiToken();
   const [revoking, setRevoking] = useState<ApiToken | null>(null);
   const allRows = useMemo(() => tokens.data ?? [], [tokens.data]);
   const agentNameById = useMemo(() => new Map((agents.data ?? []).map((a) => [a.id, a.name])), [agents.data]);
+  const kbNameById = useMemo(() => new Map((kbs.data ?? []).map((kb) => [kb.id, kb.name])), [kbs.data]);
   const term = p.query.trim().toLowerCase();
 
   const now = tokens.dataUpdatedAt;
@@ -160,6 +162,17 @@ export function TokensTab(p: SharedTabProps & { status: TokenStatus; onRotate: (
                 <p className="text-xs text-muted-foreground">无授权专家（空列表，不可调用任何专家）。</p>
               ) : (
                 monoList(t.allowedAgentIds.map((id) => [agentNameById.get(id) ?? id, id]))
+              ),
+          },
+          {
+            title: '受限知识库范围',
+            content:
+              t.allowedKnowledgeBaseIds === null ? (
+                <p className="text-xs text-muted-foreground">全部有权知识库（未限定特定知识库）。</p>
+              ) : !t.allowedKnowledgeBaseIds.length ? (
+                <p className="text-xs text-muted-foreground">无授权知识库（空列表，不可访问任何知识库）。</p>
+              ) : (
+                monoList(t.allowedKnowledgeBaseIds.map((id) => [kbNameById.get(id) ?? id, id]))
               ),
           },
           { title: '权限范围', content: monoList(t.scopes.map((sc) => [S.SCOPE_LABEL[sc], sc])) },

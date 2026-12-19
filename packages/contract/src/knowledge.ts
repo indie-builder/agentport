@@ -146,6 +146,8 @@ const basePatchB = B.stripDefaults(baseCreateB)
   .partial();
 const docQ = pq.extend({
   ...B.oStrs('folderId tag'),
+  metadataKey: str.min(1).max(64).optional(),
+  metadataValue: str.max(500).optional(),
   status: S.knowledgeDocumentStatusSchema.optional(),
   q: str.max(200).optional(),
   sort: enm('updated created title').optional(),
@@ -164,8 +166,15 @@ const uploadB = obj({
   title: trimTitle.optional(),
   folderId: defFolder,
   relativePath: ne.max(512).optional(),
+  overrides: S.knowledgeProcessOverridesSchema.optional(),
 });
-const manB = obj({ title: trimTitle, content: nonEmptyContent, folderId: defFolder, tags: tagArr.default([]) });
+const manB = obj({
+  title: trimTitle,
+  content: nonEmptyContent,
+  folderId: defFolder,
+  tags: tagArr.default([]),
+  overrides: S.knowledgeProcessOverridesSchema.optional(),
+});
 const verSwapB = obj({ versionId: ne, expectedVersionId: nStr });
 const chkCreateB = obj({
   expectedVersionId: ne,
@@ -306,6 +315,35 @@ const faqGetOut = obj({
 });
 const mpListOut = z.union([arr(profileOut), arr(S.knowledgeModelProfileSelectionSchema)]);
 
+const baseIdP = typeIdObj({ baseId: 'knowledgeBase' });
+const imageEvidenceP = baseIdP.extend({
+  assetKey: ne
+    .max(255)
+    .refine((v) => v !== '.' && v !== '..' && !v.includes('/') && !v.includes('\\'), '图片名必须是单段文件名'),
+});
+const imageEvidenceB = obj({
+  ocrText: str.max(100_000).optional(),
+  caption: str.max(20_000).optional(),
+  documentId: S.typeIdSchema('knowledgeDocument').optional(),
+}).refine((v) => v.ocrText !== undefined || v.caption !== undefined, { message: 'ocrText 与 caption 至少提供一项' });
+const imageEvidenceOut = obj({ updatedChunkIds: B.strArr, ...B.strs('documentId versionId') });
+const baseProfileB = obj({
+  gist: str.max(2000),
+  topics: arr(trim(100)).max(20),
+  sampleQuestions: arr(trim(300)).max(20),
+});
+const moveToBaseB = obj({
+  sourceBaseId: S.typeIdSchema('knowledgeBase'),
+  targetBaseId: S.typeIdSchema('knowledgeBase'),
+  documentIds: arr(S.typeIdSchema('knowledgeDocument'))
+    .min(1)
+    .max(100)
+    .refine((ids) => new Set(ids).size === ids.length, 'documentIds 不能重复'),
+  targetFolderId: nId.optional(),
+}).refine((v) => v.sourceBaseId !== v.targetBaseId, { message: '目标知识库不能与源知识库相同' });
+const moveToBaseOut = obj({ movedDocumentIds: B.strArr, reindexJobId: nStr });
+const chunkQuestionsB = obj({ questions: arr(trim(500)).max(20) });
+
 const [kb, kbId] = res('/knowledge/bases', { perm: 'knowledge', entity: 'knowledgeBase' });
 const bases = {
   pins: kb('GET /pins', KR, obj({ baseIds: B.strArr }), { empty: true }),
@@ -328,10 +366,26 @@ const bases = {
   createTag: kbId('POST:201 /tags', KM, tagOut, { b: tagNameB }),
   documents: kbId('GET /documents', KR, pageOf(docS), { q: docQ }),
   images: kbId('GET /images', KR, pageOf(imageAsset), { q: pq.extend({ q: str.max(200).optional() }) }),
+  updateImageEvidence: kb('PATCH /{baseId}/images/{assetKey}', KM, imageEvidenceOut, {
+    p: imageEvidenceP,
+    b: imageEvidenceB,
+    e: C,
+  }),
+  generateProfile: kb('POST:202 /{baseId}/profile/generate', KX, jobAcc, { p: baseIdP, e: C }),
+  updateProfile: kb('PATCH /{baseId}/profile', 'update', kbS, { p: baseIdP, b: baseProfileB, e: C }),
+  searchMultiBase: ep('POST /knowledge/search', 'knowledge.execute', S.multiBaseSearchResultSchema, {
+    b: S.multiBaseSearchInputSchema,
+    e: C,
+  }),
   upload: kbId('PUT:202 /documents/upload', KM, docJobAcc, { b: uploadB, e: E_BC }),
   createManual: kbId('POST:202 /documents/manual', KM, docJobAcc, { b: manB, e: E_BC }),
   createUrl: kbId('POST:202 /documents/url', KM, docJobAcc, {
-    b: obj({ url: S.httpUrlSchema, title: trimTitle.optional(), folderId: defFolder }),
+    b: obj({
+      url: S.httpUrlSchema,
+      title: trimTitle.optional(),
+      folderId: defFolder,
+      overrides: S.knowledgeProcessOverridesSchema.optional(),
+    }),
     e: ['INVALID_URL', 'BUDGET_EXCEEDED', 'CONFLICT'],
   }),
   search: kbId('GET /search', KX, searchOut, { q: searchQ, e: C }),
@@ -369,8 +423,17 @@ const documents = {
   get: doc('GET', KR, docS),
   update: doc('PATCH', KM, docS, { b: docPatchB, e: C }),
   remove: doc('DELETE', KM, obj({ wikiPagesMarkedStale: int })),
-  reprocess: doc('POST:202 /reprocess', KX, jobAcc, { b: obj({ confirmOverwriteManualChunks: ovrDef }), e: C }),
+  updateMetadata: doc('PATCH /metadata', KM, docS, { b: obj({ metadata: S.knowledgeDocumentMetadataSchema }), e: C }),
+  reprocess: doc('POST:202 /reprocess', KX, jobAcc, {
+    b: obj({ confirmOverwriteManualChunks: ovrDef, overrides: S.knowledgeProcessOverridesSchema.optional() }),
+    e: C,
+  }),
   summary: doc('POST:202 /summary', KM, jobAcc, { e: C }),
+  updateSummary: doc('PATCH /summary', KM, docS, { b: obj({ summary: str.max(20_000) }), e: C }),
+  moveToBase: ep('POST /knowledge/documents/move-to-base', 'knowledge.content.manage', moveToBaseOut, {
+    b: moveToBaseB,
+    e: E_BC,
+  }),
   tagsGenerate: doc('POST:202 /tags/generate', KM, jobAcc, { e: C }),
   chunks: doc('GET /chunks', KR, pageOf(S.knowledgeChunkSchema), { q: pq.extend({ versionId: B.oStr }) }),
   createChunk: doc('POST:201 /chunks', KM, chkMutOut, { b: chkCreateB, e: CS }),
@@ -422,6 +485,15 @@ const wiki = {
   diff: wk('GET /diff', KR, S.knowledgeWikiVersionDiffSchema, { q: diffQ }),
   publish: wk('POST /publish', KP, wikiPageOut, { b: wkVerB, e: E_BC }),
   rollback: wk('POST:201 /rollback', KP, wikiVerOut, { b: wkVerB, e: E_BC }),
+  lint: ep('GET /knowledge/bases/{baseId}/wiki/lint', 'knowledge.read', S.knowledgeWikiLintResultSchema, {
+    p: baseIdP,
+  }),
+  rebuildLinks: ep(
+    'POST /knowledge/bases/{baseId}/wiki/rebuild-links',
+    'knowledge.content.manage',
+    S.knowledgeWikiRebuildLinksResultSchema,
+    { p: baseIdP, empty: true, e: C },
+  ),
 };
 
 const fq = scope('/knowledge/faqs/{documentId}', { p: docP, perm: 'knowledge' });
@@ -442,6 +514,7 @@ const jobs = {
     q: pq.extend({
       ...B.oStrs('baseId documentId'),
       status: S.knowledgeJobStatusSchema.optional(),
+      kind: S.knowledgeJobTypeSchema.optional(),
       ids: arr(ne).max(200).optional(),
     }),
   }),
@@ -470,6 +543,7 @@ const folders = {
 const tags = { update: tag('PATCH', tagOut, { b: tagNameB, e: C }), remove: tag('DELETE', voidOut) };
 const chunks = {
   update: chk('PATCH', chkMutOut, { b: chkPatchB }),
+  updateQuestions: chk('PATCH /questions', S.knowledgeChunkSchema, { b: chunkQuestionsB }),
   remove: chk('DELETE', chkMutOut, { b: idObj('expectedVersionId') }),
 };
 const versions = {

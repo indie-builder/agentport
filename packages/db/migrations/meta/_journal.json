@@ -92,6 +92,20 @@
       "when": 1797663966569,
       "tag": "0012_wave3_budget_audit_single_track",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797673686428,
+      "tag": "0013_weknora_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797679150624,
+      "tag": "0014_weknora_round2",
+      "breakpoints": true
     }
   ]
 }

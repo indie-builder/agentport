@@ -12,6 +12,7 @@ import { listWorkspaceOutputs } from '../../lib/outputs.js';
 import { appendRunInstruction } from '../runs/access.js';
 import { cancelAgentRun } from '../runs/enqueue.js';
 import { authApiToken, authorizeExternalRun, submitExternalRun } from './auth.js';
+import { v1KnowledgeBasesHandlers } from './v1-knowledge.js';
 
 const os = routerFor(externalV1Contract);
 const [auditRun, auditIntegration] = [domainAudit('agent.run'), domainAudit('integration')];
@@ -132,4 +133,5 @@ export const v1Router = os.router({
       );
     }),
   },
+  knowledgeBases: v1KnowledgeBasesHandlers,
 });

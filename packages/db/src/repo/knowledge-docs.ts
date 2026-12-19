@@ -1,10 +1,12 @@
+import { fail, KNOWLEDGE_BASE_NOT_FOUND_MESSAGE } from '@agentport/core';
 import { decodeCursor, encodeCursor } from '@agentport/shared';
-import { eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
 import * as C from './crud.js';
+import { assertKnowledgeDocumentQuota } from './governance.js';
 import * as KB from './knowledge-bases.js';
 import { insertDocChunks, type NewChunk } from './knowledge-chunks.js';
 import { type AuditEntry, type DocRow, docs, readableDocSql, type VerRow } from './knowledge-versions.js';
@@ -21,6 +23,8 @@ export {
   patchChunkEmbeddings,
   readVersionText,
   replaceChunks,
+  updateChunkQuestions,
+  updateImageChunkEvidence,
 } from './knowledge-chunks.js';
 export type { NewChunk } from './knowledge-chunks.js';
 export { publishFaqImport, saveFaqImportDrafts } from './knowledge-faq-import.js';
@@ -76,13 +80,15 @@ export async function sourceScopeAllowsDocumentById(db: Database, id: string) {
 
 type ListDocsFilter = DocFilter & {
   tag?: string;
+  metadataKey?: string;
+  metadataValue?: string;
   sourceConnectionId?: string;
   contentKind?: DocRow['contentKind'];
   sort?: 'updated' | 'created' | 'title';
   order?: 'asc' | 'desc';
 };
 
-export async function listDocuments(db: Database, f: ListDocsFilter) {
+export async function listDocuments(db: DbHandle, f: ListDocsFilter) {
   const sort = f.sort ?? 'created';
   const dir = f.order ?? (sort === 'title' ? 'asc' : 'desc');
   const anc = f.cursor == null ? null : decodeCursor(f.cursor, 3);
@@ -91,11 +97,20 @@ export async function listDocuments(db: Database, f: ListDocsFilter) {
   const tagSql = f.tag
     ? sql`exists (select 1 from knowledge_document_tags dt join knowledge_tags t on t.id = dt.tag_id where dt.document_id = ${kd.id} and t.name = ${f.tag})`
     : undefined;
+  const metaSql =
+    f.metadataKey && f.metadataValue !== undefined
+      ? sql`${kd.customMetadata} @> ${JSON.stringify({ [f.metadataKey]: f.metadataValue })}::text::jsonb`
+      : f.metadataKey
+        ? sql`${kd.customMetadata} ? ${f.metadataKey}`
+        : f.metadataValue !== undefined
+          ? sql`exists (select 1 from jsonb_each_text(${kd.customMetadata}) kv where kv.value = ${f.metadataValue})`
+          : undefined;
   const where = [
     ...docBaseWhere(f),
     C.optEq(kd.sourceConnectionId, f.sourceConnectionId),
     C.optEq(kd.contentKind, f.contentKind),
     tagSql,
+    metaSql,
   ];
   const opts = { direction: dir, cursor, limit: KB.pageLimit(f), where };
   const isUpd = sort === 'updated';
@@ -124,8 +139,22 @@ export const listFaqDocuments = (db: Database, f: DocFilter & { isRecommended?: 
 };
 
 type DocPatchKeys =
-  'title' | 'folderId' | 'status' | 'disabledReason' | 'sourceConnectionId' | 'metadata' | 'contentHash';
+  | 'title'
+  | 'folderId'
+  | 'status'
+  | 'disabledReason'
+  | 'sourceConnectionId'
+  | 'metadata'
+  | 'customMetadata'
+  | 'contentHash';
 type DocPatch = C.PatchOf<Pick<DocRow, DocPatchKeys | 'lastSyncedAt' | 'currentVersionId'>>;
+
+export const updateDocumentCustomMetadata = (
+  db: DbHandle,
+  documentId: string,
+  customMetadata: Record<string, string>,
+  audit?: AuditEntry,
+) => KB.auditedRow(db, audit, (h) => docs.update(h, documentId, { customMetadata, updatedAt: new Date() }));
 
 export const updateDocument = (db: DbHandle, id: string, patch: DocPatch, audit?: AuditEntry) => {
   const clamped = patch.title !== undefined ? { ...patch, title: KB.clampDocumentTitle(patch.title) } : patch;
@@ -230,3 +259,55 @@ export const copyDocumentSnapshot = (db: DbHandle, i: CopyDocInput) =>
     const input = { baseId, sourceDocumentId: i.sourceDocumentId };
     await KB.auditInTx(tx, { ...i.audit, action: 'knowledge.document.copied', target: id, input });
   });
+
+export const moveDocumentsToBase = (
+  db: DbHandle,
+  i: {
+    sourceBaseId: string;
+    targetBaseId: string;
+    documentIds: string[];
+    targetFolderId?: string | null;
+    audit?: AuditEntry;
+  },
+) => {
+  if (i.sourceBaseId === i.targetBaseId) fail('INVALID_INPUT', '目标知识库不能与源知识库相同');
+  return db.transaction(async (tx) => {
+    const [targetBase] = await tx
+      .select({ id: S.knowledgeBases.id })
+      .from(S.knowledgeBases)
+      .where(eq(S.knowledgeBases.id, i.targetBaseId))
+      .limit(1)
+      .for('update');
+    if (!targetBase) fail('NOT_FOUND', KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
+    const rows = await tx
+      .select({ id: kd.id })
+      .from(kd)
+      .where(and(eq(kd.baseId, i.sourceBaseId), inArray(kd.id, i.documentIds)))
+      .orderBy(asc(kd.id))
+      .for('update');
+    const movedDocumentIds = rows.map((r) => r.id);
+    if (!movedDocumentIds.length) return { movedDocumentIds };
+    await assertKnowledgeDocumentQuota(tx, i.targetBaseId, movedDocumentIds.length);
+    const now = new Date();
+    const folderId = i.targetFolderId ?? null;
+    await KB.markWikiStaleByDocumentsTx(tx, movedDocumentIds);
+    await tx.delete(S.knowledgeDocumentTags).where(inArray(S.knowledgeDocumentTags.documentId, movedDocumentIds));
+    await tx
+      .delete(S.knowledgeDocumentSourceRanges)
+      .where(inArray(S.knowledgeDocumentSourceRanges.documentId, movedDocumentIds));
+    await tx
+      .update(kd)
+      .set({ baseId: i.targetBaseId, folderId, sourceConnectionId: null, updatedAt: now })
+      .where(inArray(kd.id, movedDocumentIds));
+    await tx
+      .update(S.knowledgeChunks)
+      .set({ baseId: i.targetBaseId, folderId, updatedAt: now })
+      .where(inArray(S.knowledgeChunks.documentId, movedDocumentIds));
+    await KB.auditInTx(tx, i.audit, i.targetBaseId, {
+      sourceBaseId: i.sourceBaseId,
+      targetBaseId: i.targetBaseId,
+      count: movedDocumentIds.length,
+    });
+    return { movedDocumentIds };
+  });
+};

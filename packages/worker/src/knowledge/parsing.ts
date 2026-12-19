@@ -20,6 +20,7 @@ export interface ChunkDraft {
   indexRole?: 'leaf' | 'parent';
   locator?: KnowledgeLocator | null;
   metadata?: Record<string, unknown>;
+  generatedQuestions?: string[];
   searchText?: string;
   embedding?: number[] | null;
 }
@@ -140,6 +141,7 @@ export async function parseKnowledgeFile({
   asr,
   asrProfileName,
   forceOcr,
+  forceDocling,
   pdftotextPath,
 }: {
   filename: string;
@@ -150,6 +152,7 @@ export async function parseKnowledgeFile({
   asr?: core.AsrProfile;
   asrProfileName?: string;
   forceOcr?: boolean;
+  forceDocling?: boolean;
   pdftotextPath?: string;
 }): Promise<core.ParsedDocument> {
   const bytes = new Uint8Array(data);
@@ -188,16 +191,16 @@ export async function parseKnowledgeFile({
   if (declared.startsWith('image/') && !parserUrl)
     throw pErr('unsupported', `${filename}（${mimeType}）不是受支持的图片格式（PNG/JPEG/GIF/WebP）`);
   const fmt = detectFormat(filename, mimeType);
-  if (fmt === 'docx' || fmt === 'xlsx' || fmt === 'pptx') {
+  if (!forceDocling && (fmt === 'docx' || fmt === 'xlsx' || fmt === 'pptx')) {
     const localDoc = extractOoxmlLocal(fmt, bytes);
     if (localDoc) return localDoc;
   }
-  if (fmt === 'pdf' && !forceOcr) {
+  if (!forceDocling && fmt === 'pdf' && !forceOcr) {
     const localPdf = await extractPdfLocal(bytes, { signal, pdftotextPath });
     if (signal?.aborted) throw pErr('aborted', '解析已取消');
     if (localPdf) return localPdf;
   }
-  if (fmt === 'docling' || fmt === 'docx' || fmt === 'xlsx' || fmt === 'pptx' || fmt === 'pdf') {
+  if (forceDocling || fmt === 'docling' || fmt === 'docx' || fmt === 'xlsx' || fmt === 'pptx' || fmt === 'pdf') {
     if (!parserUrl) throw pErr('parser_unavailable', `${filename}（${mimeType}）需要配置 Docling 解析服务`);
     return parseWithDocling({
       bytes,

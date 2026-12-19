@@ -400,6 +400,11 @@ export function diffLinesOrdered(from: string, to: string): { added: string[]; r
   return { added: [...added, ...b.slice(j)], removed: [...removed, ...a.slice(i)] };
 }
 
+export const composeChunkIndexText = (content: string, generatedQuestions?: readonly string[] | null): string => {
+  const qs = generatedQuestions?.map((q) => q.trim()).filter(Boolean) ?? [];
+  return qs.length ? `${content}\n${qs.join('\n')}` : content;
+};
+
 export const visibleDocumentSummary = (row: {
   currentVersionId: string | null;
   summary: string | null;

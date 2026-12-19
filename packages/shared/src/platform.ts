@@ -1,6 +1,6 @@
-import { businessIdSchema, resourceKindSchema } from './access.js';
+import { accountNameSchema, businessIdSchema, passwordSchema, resourceKindSchema, usernameSchema } from './access.js';
 import { apiToolApprovalModeSchema, NATIVE_PLUGINS_QUEUE, RUNTIME_ENVIRONMENT_BUILDS_QUEUE } from './agent.js';
-import { cronSchema, runErrorKindSchema, runStatusSchema } from './base.js';
+import { cronSchema, runErrorKindSchema, runStatusSchema, userEnvVarKeySchema } from './base.js';
 import { channelRoleSchema } from './channels.js';
 import { SANDBOX_PROBES_QUEUE, SCHEDULE_TRIGGERS_QUEUE } from './chat.js';
 import {
@@ -8,9 +8,10 @@ import {
   DATA_DOMAIN_ENRICHMENTS_QUEUE,
   KNOWLEDGE_JOBS_QUEUE,
   KNOWLEDGE_SYNC_TRIGGERS_QUEUE,
+  knowledgeRetrievalDefaultsSchema,
 } from './knowledge.js';
 import { EVAL_RUNS_QUEUE, RUNS_QUEUE } from './run-stream.js';
-import { arr, b, du, E, F, type Inf, obj, patchOf, s, T, tr, TS } from './z.js';
+import { arr, b, du, E, F, type Inf, obj, patchOf, posInt, s, T, tr, TS } from './z.js';
 
 export const governanceIdentitySchema = T('name,accountActive:b', { businessId: businessIdSchema });
 export type GovernanceIdentity = Inf<typeof governanceIdentitySchema>;
@@ -289,3 +290,111 @@ export const QUEUE_REGISTRY = [
   { name: DATA_DOMAIN_ENRICHMENTS_QUEUE, apiMonitored: null },
 ] as const;
 export type MonitoredQueueName = Extract<(typeof QUEUE_REGISTRY)[number], { apiMonitored: true }>['name'];
+
+export const userEnvVarScopeSchema = E('sandbox,mcp_header,all');
+export type UserEnvVarScope = Inf<typeof userEnvVarScopeSchema>;
+
+const RESERVED_SANDBOX_ENV_KEYS = new Set([
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'TERM',
+  'PWD',
+  'TMPDIR',
+  'LANG',
+  'LC_ALL',
+  'NODE_ENV',
+  'BUN_INSTALL',
+  'SANDBOX_API_URL',
+  'CLAUDE_CONFIG_DIR',
+  'HTTPS_PROXY',
+  'HTTP_PROXY',
+  'NO_PROXY',
+  'ALL_PROXY',
+  'NODE_OPTIONS',
+  'BUN_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'BASH_ENV',
+  'ENV',
+  'ZDOTDIR',
+  'PYTHONSTARTUP',
+  'PYTHONPATH',
+  'GIT_SSH_COMMAND',
+  'GIT_EXEC_PATH',
+]);
+const RESERVED_SANDBOX_ENV_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_', 'AGENTPORT_', 'LD_', 'DYLD_'] as const;
+
+export function isReservedSandboxEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  if (RESERVED_SANDBOX_ENV_KEYS.has(upper)) return true;
+  return RESERVED_SANDBOX_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
+export const userEnvVarSchema = T(
+  'id,key,maskedValue,hasValue:b,description:sn,scope:e:sandbox|mcp_header|all,createdAt,updatedAt',
+);
+export type UserEnvVar = Inf<typeof userEnvVarSchema>;
+export const userEnvVarUpsertInputSchema = TS(
+  'value:ne:16384,description:sn0:500,scope:e=sandbox:sandbox|mcp_header|all',
+  {
+    key: userEnvVarKeySchema,
+  },
+);
+export type UserEnvVarUpsertInput = Inf<typeof userEnvVarUpsertInputSchema>;
+
+export const onboardingStatusSchema = T(
+  'hasModelProvider:b,hasKnowledgeProfile:b,hasKnowledgeBase:b,hasIndexedDocument:b,hasPublishedAgent:b,hasConversation:b',
+);
+export type OnboardingStatus = Inf<typeof onboardingStatusSchema>;
+
+export const modelProviderDebugInputSchema = TS('prompt:tne:16000,model:tneo:200,maxTokens:io:1..8192');
+export type ModelProviderDebugInput = Inf<typeof modelProviderDebugInputSchema>;
+export const modelProviderDebugResultSchema = T('text,model,latencyMs:ni,inputTokens:nio,outputTokens:nio');
+export type ModelProviderDebugResult = Inf<typeof modelProviderDebugResultSchema>;
+export const modelProviderFailoverStateSchema = E('closed,open,half_open');
+export type ModelProviderFailoverState = Inf<typeof modelProviderFailoverStateSchema>;
+export const modelProviderFailoverItemSchema = T(
+  'providerId,name,enabled:b,priority:i,state:e:closed|open|half_open,consecutiveFailures:ni,recentRequests:ni,recentErrors:ni,errorRate:n,lastError:sn,lastErrorAt:sn,lastSuccessAt:sn,cooldownUntil:sn',
+);
+export type ModelProviderFailoverItem = Inf<typeof modelProviderFailoverItemSchema>;
+export const modelProviderFailoverStatusSchema = T('generatedAt,totalFailovers24h:ni', {
+  providers: arr(modelProviderFailoverItemSchema),
+});
+export type ModelProviderFailoverStatus = Inf<typeof modelProviderFailoverStatusSchema>;
+
+export const platformSystemSettingsSchema = T(
+  'defaultChatModel:sn,defaultSummaryModel:sn,defaultVisionModel:sn,inviteRegisterEnabled:b,updatedAt:sn,updatedBy:sn',
+  {
+    defaultRetrievalSettings: knowledgeRetrievalDefaultsSchema.nullable(),
+  },
+);
+export type PlatformSystemSettings = Inf<typeof platformSystemSettingsSchema>;
+export const platformSystemSettingsUpdateSchema = TS(
+  'defaultChatModel:tneno:200,defaultSummaryModel:tneno:200,defaultVisionModel:tneno:200,inviteRegisterEnabled:bo',
+  {
+    defaultRetrievalSettings: knowledgeRetrievalDefaultsSchema.nullable().optional(),
+  },
+).refine((v) => Object.keys(v).length > 0, { message: '至少提供一项修改' });
+export type PlatformSystemSettingsUpdate = Inf<typeof platformSystemSettingsUpdateSchema>;
+
+export const inviteLinkSchema = T(
+  'id,code,label:sn,roleId,roleName:sn0,departmentId:sn,departmentName:sn0,maxUses:in,usedCount:ni,expiresAt:sn,revokedAt:sn,createdBy,createdAt',
+);
+export type InviteLink = Inf<typeof inviteLinkSchema>;
+export const inviteLinkCreateInputSchema = TS('label:tnen0:120,roleId:ne,departmentId:nen0,expiresAt:ison0', {
+  maxUses: posInt.max(100_000).nullable().default(null),
+});
+export type InviteLinkCreateInput = Inf<typeof inviteLinkCreateInputSchema>;
+export const publicInviteInfoSchema = T('valid:b,label:sn,roleName:sn,remainingUses:in,expiresAt:sn');
+export type PublicInviteInfo = Inf<typeof publicInviteInfoSchema>;
+export const registerByInviteInputSchema = TS('code:tne:128', {
+  username: usernameSchema,
+  password: passwordSchema,
+  name: accountNameSchema,
+});
+export type RegisterByInviteInput = Inf<typeof registerByInviteInputSchema>;
+export const registerByInviteResultSchema = T('userId,username');
+export type RegisterByInviteResult = Inf<typeof registerByInviteResultSchema>;

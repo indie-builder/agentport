@@ -60,6 +60,7 @@ export const knowledgeDocuments = pgTable(
     summaryStatus: enumDef('summary_status', S.knowledgeDocumentSummaryStatusSchema, 'none'),
     ...tsCols('summaryGeneratedAt lastSyncedAt'),
     metadata: jsonObj('metadata'),
+    customMetadata: jsonObj<Record<string, string>>('custom_metadata'),
     ...timestamps(),
   },
   (t) => [
@@ -68,6 +69,7 @@ export const knowledgeDocuments = pgTable(
     idx('knowledge_documents_base_folder_idx', [t.baseId, t.folderId]),
     idx('knowledge_documents_base_kind_updated_idx', [t.baseId, t.contentKind, t.updatedAt]),
     idx('knowledge_documents_source_connection_idx', t.sourceConnectionId),
+    index('knowledge_documents_custom_metadata_idx').using('gin', t.customMetadata),
     uidx('knowledge_documents_source_idx', [t.baseId, t.sourceType, t.sourceId], isNotNull(t.sourceId)),
     uidx(
       'knowledge_documents_wiki_page_idx',
@@ -136,6 +138,7 @@ export const knowledgeChunks = pgTable(
     locator: jsonCol<S.KnowledgeLocator>('locator'),
     tokenCount: intDef('token_count'),
     metadata: jsonObj('metadata'),
+    generatedQuestions: jsonArr('generated_questions'),
     ...timestamps(),
   },
   (t) => [
@@ -281,6 +284,7 @@ export const knowledgeJobs = pgTable(
     ...nTxts('step error'),
     ...intDefs('progress attempts'),
     result: jsonCol<S.KnowledgeSourceProbeResult>('result'),
+    spans: jsonArr<S.KnowledgeJobSpan>('spans'),
     payload: jsonReq<S.KnowledgeJobPayload & Record<string, unknown>>('payload'),
     ...createdAtCol(),
     ...tsCols('startedAt endedAt'),

@@ -3,11 +3,12 @@ import { sql } from 'drizzle-orm';
 import { check, integer, pgTable, text } from 'drizzle-orm/pg-core';
 
 import { agents } from './agents.js';
+import { conversations } from './chat.js';
 import * as H from './helpers.js';
 import { apiTools, servers } from './platform.js';
 
-const { boolDef, createdAtCol, enumCol, enumDef, enumReq, fk, fkNull, idPk, idx, inCheck, intDef } = H;
-const { nInts, nn, nTxts, ownerColsReq, sqlList, timestamps, ts, tsCols, tsNow, txtDef, txts, uidx } = H;
+const { boolDef, createdAtCol, enumCol, enumDef, enumReq, fk, fkNull, idPk, idx, inCheck, intDef, jsonObj } = H;
+const { nInts, nn, nTxts, ownerColsReq, sqlList, timestamps, ts, tsCols, tsNow, txt, txtDef, txts, uidx } = H;
 
 const DELIVERY_STATUSES = ['pending', 'delivering', 'succeeded', 'failed'] as const;
 
@@ -19,6 +20,7 @@ export const apiTokens = pgTable(
     ...ownerColsReq(),
     scopes: enumCol('scopes', S.integrationScopeSchema).array().notNull(),
     allowedAgentIds: text('allowed_agent_ids').array(),
+    allowedKnowledgeBaseIds: text('allowed_knowledge_base_ids').array(),
     maxConcurrentRuns: integer('max_concurrent_runs'),
     previousTokenHash: text('previous_token_hash'),
     ...tsCols('previousTokenExpiresAt expiresAt revokedAt lastUsedAt'),
@@ -128,5 +130,67 @@ export const toolApprovalPolicies = pgTable(
       'tool_approval_policies_role_check',
       sql`${t.role} is null or ${t.role} ~ '^(platform:[A-Za-z0-9_]+|agent:(owner|maintainer|user)|channel:(owner|admin|member|viewer)|service:(system|mcp))$'`,
     ),
+  ],
+);
+
+export const embedChannels = pgTable(
+  'embed_channels',
+  {
+    id: idPk(),
+    agentId: fk('agent_id', () => agents.id, 'cascade'),
+    ...txts('name publicToken createdBy'),
+    enabled: boolDef('enabled', true),
+    allowedOrigins: text('allowed_origins').array().notNull().default([]),
+    welcomeMessage: text('welcome_message'),
+    theme: enumDef('theme', S.embedChannelThemeSchema, 'system'),
+    rateLimitPerMinute: intDef('rate_limit_per_minute', 20),
+    rateLimitPerDay: intDef('rate_limit_per_day', 500),
+    ...timestamps(),
+  },
+  (t) => [
+    uidx('embed_channels_public_token_idx', t.publicToken),
+    idx('embed_channels_agent_idx', t.agentId),
+    idx('embed_channels_created_by_idx', t.createdBy),
+    inCheck('embed_channels_theme_check', t.theme, S.embedChannelThemeSchema),
+    check('embed_channels_rate_limit_min_check', sql`${t.rateLimitPerMinute} >= 1`),
+    check('embed_channels_rate_limit_day_check', sql`${t.rateLimitPerDay} >= 1`),
+  ],
+);
+
+export const imChannels = pgTable(
+  'im_channels',
+  {
+    id: idPk(),
+    agentId: fk('agent_id', () => agents.id, 'cascade'),
+    platform: enumReq('platform', S.imPlatformSchema),
+    name: txt('name'),
+    enabled: boolDef('enabled', true),
+    sessionMode: enumDef('session_mode', S.imSessionModeSchema, 'user'),
+    config: jsonObj<S.ImChannelConfig>('config'),
+    ...nTxts('encryptedSecrets welcomeMessage'),
+    createdBy: txt('created_by'),
+    ...timestamps(),
+  },
+  (t) => [
+    idx('im_channels_agent_idx', t.agentId),
+    idx('im_channels_platform_idx', t.platform),
+    idx('im_channels_created_by_idx', t.createdBy),
+    inCheck('im_channels_platform_check', t.platform, S.imPlatformSchema),
+    inCheck('im_channels_session_mode_check', t.sessionMode, S.imSessionModeSchema),
+  ],
+);
+
+export const imChannelBindings = pgTable(
+  'im_channel_bindings',
+  {
+    id: idPk(),
+    channelId: fk('channel_id', () => imChannels.id, 'cascade'),
+    externalSessionKey: txt('external_session_key'),
+    conversationId: fk('conversation_id', () => conversations.id, 'cascade'),
+    updatedAt: tsNow('updated_at'),
+  },
+  (t) => [
+    uidx('im_channel_bindings_channel_session_idx', [t.channelId, t.externalSessionKey]),
+    idx('im_channel_bindings_conversation_idx', t.conversationId),
   ],
 );

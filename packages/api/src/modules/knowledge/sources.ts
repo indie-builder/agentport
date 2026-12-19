@@ -85,6 +85,10 @@ const RULES: Partial<Record<SrcType, ReturnType<typeof sr>>> = {
     (p) => p === '/' || (p.startsWith('/') && safeRel(p.slice(1))),
     '必须是账号根目录下的绝对路径',
   ]),
+  wecom_drive: sr('corpId', 'corpSecret', 'opt', 'wecom_drive_space wecom_drive_folder', 'corpId', [
+    (i) => SAFE_TOKEN.test(i),
+    '不是合法的企业微信微盘空间或目录 ID',
+  ]),
 };
 
 const toSource = ({ secretsEncrypted, config, ...r }: SourceRow, ranges: RangeRow[]) => ({
