@@ -1,23 +1,29 @@
-import { type ModelProvider, modelProviderCreateSchema } from '@agentport/shared';
+import type { ModelProvider } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate, useSearch } from '@tanstack/react-router';
+import { useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
-import { type ComponentProps, type ReactNode, type RefObject, useState } from 'react';
-import type { Control, FieldPath, FieldValues } from 'react-hook-form';
-import { z } from 'zod';
+import { type ComponentProps, type ReactNode, useState } from 'react';
 
+import { ConfirmDialog } from '../components/confirm-dialog.js';
 import { CopyButton } from '../components/copy-button.js';
 import * as CC from '../components/crud-collection.js';
-import { type InspectorSectionSpec, useInspector } from '../components/detail-inspector.js';
+import { DataTable } from '../components/data-table.js';
+import { DetailInspector, type InspectorSectionSpec, useInspector } from '../components/detail-inspector.js';
 import { FilterSelect } from '../components/filter-select.js';
-import { FormDialog, FormField, SwitchField } from '../components/form-dialog.js';
-import type { RecordRow } from '../components/record-rows.js';
+import { KnowledgeProfilesManager } from '../components/knowledge/knowledge-profiles.js';
+import { FailoverStatusCard } from '../components/models/failover-status-card.js';
+import { ModelDebugDrawer } from '../components/models/model-debug-drawer.js';
+import { ProviderDialog } from '../components/models/provider-dialog.js';
+import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from '../components/page.js';
+import { type RecordRow, RecordRows } from '../components/record-rows.js';
+import { SearchInput } from '../components/search-input.js';
+import { ActiveFilterChips, EmptyState, ErrorState, LoadingState } from '../components/states.js';
 import { StatusBadge } from '../components/status-badge.js';
 import { Button } from '../components/ui/button.js';
-import * as NI from '../components/ui/number-input.js';
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '../components/ui/card.js';
 import { defined } from '../components/ui/part-class.js';
-import * as PW from '../components/ui/password-input.js';
-import type { ListView } from '../components/view-toggle.js';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs.js';
+import { type ListView, ViewToggle } from '../components/view-toggle.js';
 import { can } from '../lib/access.js';
 import { useTriggerFocus } from '../lib/dialog-guard.js';
 import * as fmt from '../lib/format.js';
@@ -26,6 +32,8 @@ import { toastError, toastSuccess } from '../lib/toast.js';
 import { mkCols } from './_shared-columns.js';
 
 type MP = ModelProvider;
+type ModelsTab = 'providers' | 'knowledge';
+
 const {
   formatCost: cost,
   formatDateTime: dt,
@@ -36,16 +44,12 @@ const {
 } = fmt;
 const HLTH = { unknown: ['未检测', 'default'], healthy: ['正常', 'success'], unhealthy: ['异常', 'danger'] } as const;
 const STATUS_OPTS = CC.toOpts({ enabled: '已启用', disabled: '已停用' }, '全部状态');
+const INTERACTIVE_SEL = 'button,a,input,select,textarea,[role="menuitem"]';
 const cap = (ms: readonly string[]) => {
   const e = ms.some((m) => /embed/i.test(m));
   return ms.some((m) => !/embed/i.test(m)) && e ? '对话 · 向量' : e ? '向量' : '对话';
 };
 const host = (v: string) => (URL.canParse(v) ? new URL(v).host : v);
-const splitModels = (v: string) =>
-  v
-    .split(/[,，\n]/)
-    .map((m) => m.trim())
-    .filter(Boolean);
 const rec = (xs: ([string, ReactNode, boolean?] | false)[]): RecordRow[] =>
   xs
     .filter((x): x is [string, ReactNode, boolean?] => Boolean(x))
@@ -197,10 +201,29 @@ function providerSections(p: MP): InspectorSectionSpec[] {
   ];
 }
 
+function readInitialTab(searchStr: string, hash: string): ModelsTab {
+  if (hash.replace(/^#/, '') === 'knowledge') return 'knowledge';
+  if (new URLSearchParams(searchStr).get('tab') === 'knowledge') return 'knowledge';
+  return 'providers';
+}
+
 export function ModelsPage() {
+  const location = useLocation();
   const search = useSearch({ from: '/_shell/models' });
   const navigate = useNavigate({ from: '/models' });
-  const canManage = can(useQuery(Q.meQuery).data, 'models.manage');
+  const me = useQuery(Q.meQuery);
+  const canManage = can(me.data, 'models.manage');
+  const canManageKbModels = can(me.data, 'knowledge.models.manage');
+
+  const [tab, setTab] = useState<ModelsTab>(() => readInitialTab(location.searchStr, location.hash));
+  const [prevLocKey, setPrevLocKey] = useState(() => `${location.searchStr}#${location.hash}`);
+  const locKey = `${location.searchStr}#${location.hash}`;
+  if (locKey !== prevLocKey) {
+    setPrevLocKey(locKey);
+    const derived = readInitialTab(location.searchStr, location.hash);
+    if (derived === 'knowledge' && tab !== 'knowledge') setTab('knowledge');
+  }
+
   const [providers, remove, test, update] = [
     Q.useModelProviders(),
     Q.useDeleteModelProvider(),
@@ -209,8 +232,14 @@ export function ModelsPage() {
   ];
   const [rowMenu, insp] = [CC.useRowActionsMenu<MP>(), useInspector<MP>()];
   const [dialog, setDialog] = useState<'create' | MP | null>(null);
+  const [debugging, setDebugging] = useState<MP | null>(null);
   const [deleting, setDeleting] = useState<MP | null>(null);
-  const [menuFocus, dialogFocus, delFocus] = [useTriggerFocus(), useTriggerFocus(), useTriggerFocus()];
+  const [menuFocus, dialogFocus, debugFocus, delFocus] = [
+    useTriggerFocus(),
+    useTriggerFocus(),
+    useTriggerFocus(),
+    useTriggerFocus(),
+  ];
 
   const rows = providers.data ?? [];
   const trimmedQ = (search.q ?? '').trim();
@@ -234,6 +263,7 @@ export function ModelsPage() {
       patch({ status: undefined }),
     ),
   ];
+  const hasFilters = Boolean(trimmedQ || chips.length > 0);
   const inspected = insp.item ? (rows.find((p) => p.id === insp.item?.id) ?? null) : null;
   const totalCost = rows.reduce((s, p) => s + p.usage.costUsd, 0);
   const budgets = rows.flatMap((p) => (p.monthlyBudgetUsd === null ? [] : [p.monthlyBudgetUsd]));
@@ -258,6 +288,11 @@ export function ModelsPage() {
     dialogFocus.capture(ref);
     if (close) insp.close();
     setDialog(p);
+  };
+  const openDebug = (p: MP, ref: HTMLElement | null, close?: boolean) => {
+    debugFocus.capture(ref);
+    if (close) insp.close();
+    setDebugging(p);
   };
   const openDel = (p: MP, ref: HTMLElement | null, close?: boolean) => {
     delFocus.capture(ref);
@@ -288,330 +323,282 @@ export function ModelsPage() {
       '操作',
       (p) => (
         <div className="flex items-center justify-end gap-1">
+          {canManage && (
+            <SmBtn variant="ghost" label={`调试供应商 ${p.name}`} onClick={(e) => openDebug(p, e.currentTarget)}>
+              调试
+            </SmBtn>
+          )}
           {detailBtn(p)}
           {canManage && menuBtn(p)}
         </div>
       ),
-      canManage ? '116' : '84',
+      canManage ? '164' : '84',
       'LE',
     ],
   ]);
 
+  const cardRows = (p: MP): RecordRow[] => [
+    { label: '能力/类型', value: capCell(p) },
+    { label: '优先级', value: p.priority, mono: true },
+    {
+      label: '月预算',
+      value:
+        p.monthlyBudgetUsd === null ? (
+          <span className="text-muted-foreground">未设预算</span>
+        ) : (
+          cost(p.monthlyBudgetUsd)
+        ),
+      mono: p.monthlyBudgetUsd !== null,
+    },
+    { label: '本月用量', value: usageCell(p), mono: true },
+  ];
+
+  const handleTabChange = (next: string) => {
+    if (next !== 'providers' && next !== 'knowledge') return;
+    setTab(next);
+    void navigate({
+      to: '/models',
+      search,
+      hash: next === 'knowledge' ? 'knowledge' : '',
+      replace: true,
+    });
+  };
+
   return (
-    <CC.CrudCollection
-      title="模型供应商"
-      description={
-        rows.length ? `本月成本 ${cost(totalCost)}${budgets.length ? ` / 预算 ${cost(totalBudget)}` : ''}` : undefined
-      }
-      headerActions={createBtn}
-      rows={filtered}
-      rowKey={(p) => p.id}
-      rowLabel={(p) => p.name}
-      columns={[...STATIC_COLS, ...actCol]}
-      tableLabel="模型供应商"
-      storageKey="pace.models.columns"
-      onRowClick={insp.open}
-      view={view}
-      onViewChange={(v) => patch({ view: v === 'cards' ? undefined : v }, false)}
-      cardGridClassName="grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))]"
-      card={{
-        hover: 'shadow',
-        actions: () => null,
-        footer: (p) => (
-          <div className="ml-auto flex items-center gap-1">
-            {detailBtn(p)}
-            {canManage && (
-              <>
-                <SmBtn
-                  variant="ghost"
-                  label={`测试供应商 ${p.name} 连通性`}
-                  disabled={testing(p.id)}
-                  onClick={() => runTest(p)}
-                >
-                  测试连通
-                </SmBtn>
-                {menuBtn(p)}
-              </>
-            )}
-          </div>
-        ),
-      }}
-      search={search.q ?? ''}
-      onSearchChange={(v) => patch({ q: v || undefined })}
-      searchPlaceholder="名称、地址或模型…"
-      filters={
-        <FilterSelect
-          value={status}
-          onValueChange={(v) => patch({ status: v === 'all' ? undefined : (v as 'enabled' | 'disabled') })}
-          options={STATUS_OPTS}
-          label="按启用状态筛选"
-          className="w-32"
-        />
-      }
-      filterChips={chips}
-      onClearFilters={clear}
-      status={providers.status}
-      error={providers.error}
-      onRetry={() => void providers.refetch()}
-      countLabel="个供应商"
-      empty={{
-        variant: 'stage',
-        scale: 'page',
-        specimen: 'models',
-        title: '配置模型供应商',
-        description: '接入 LLM 与向量模型端点后，专家运行与知识库检索即可生效。',
-        action: createBtn,
-        footer: canManage ? undefined : '当前账户没有管理模型供应商的权限。',
-      }}
-      filteredEmpty={{
-        variant: 'filter',
-        scale: 'section',
-        title: '没有匹配的模型供应商',
-        action: (
-          <SmBtn variant="outline" onClick={clear}>
-            清除全部筛选
-          </SmBtn>
-        ),
-      }}
-      inspector={{
-        item: inspected,
-        onClose: insp.close,
-        triggerRef: insp.triggerRef,
-        title: (p) => p.name,
-        eyebrow: (p) => <On on={p.enabled} />,
-        description: (p) => `${host(p.baseUrl)} · 优先级 ${p.priority}`,
-        sections: providerSections,
-        footer: canManage
-          ? (p) => (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <SmBtn variant="destructive" onClick={() => openDel(p, insp.triggerRef.current, true)}>
-                  <I.Trash2 data-icon="inline-start" aria-hidden="true" /> 删除
-                </SmBtn>
-                <div className="flex flex-wrap items-center gap-2">
-                  <SmBtn variant="outline" disabled={toggling(p.id)} onClick={() => toggleOn(p)}>
-                    {p.enabled ? '停用' : '启用'}
-                  </SmBtn>
-                  <SmBtn variant="outline" disabled={testing(p.id)} onClick={() => runTest(p)}>
-                    测试连通
-                  </SmBtn>
-                  <SmBtn onClick={() => openEdit(p, insp.triggerRef.current, true)}>编辑</SmBtn>
-                </div>
+    <Page>
+      <Tabs value={tab} onValueChange={handleTabChange} className="min-h-0 flex-1 gap-4">
+        <PageTopbar>
+          <PageHeader
+            title="模型管理"
+            {...defined({
+              description:
+                tab === 'providers' && rows.length
+                  ? `本月成本 ${cost(totalCost)}${budgets.length ? ` / 预算 ${cost(totalBudget)}` : ''}`
+                  : undefined,
+            })}
+            actions={tab === 'providers' ? createBtn : undefined}
+          />
+          <TabsList variant="line" bordered aria-label="模型管理分区">
+            <TabsTrigger value="providers">对话模型供应商</TabsTrigger>
+            <TabsTrigger value="knowledge">知识库模型配置 (Embedding / Rerank / ASR)</TabsTrigger>
+          </TabsList>
+          {tab === 'providers' && (
+            <PageToolbar>
+              <SearchInput
+                label="搜索模型供应商"
+                placeholder="名称、地址或模型…"
+                value={search.q ?? ''}
+                onChange={(v) => patch({ q: v || undefined })}
+                className="w-56 min-w-0"
+              />
+              <FilterSelect
+                value={status}
+                onValueChange={(v) => patch({ status: v === 'all' ? undefined : (v as 'enabled' | 'disabled') })}
+                options={STATUS_OPTS}
+                label="按启用状态筛选"
+                className="w-32"
+              />
+              <div className="ml-auto flex min-w-0 flex-wrap items-center gap-3">
+                {providers.status === 'success' && (
+                  <span role="status" className="text-xs text-muted-foreground">
+                    共 {filtered.length} 个供应商
+                  </span>
+                )}
+                <ViewToggle value={view} onChange={(v) => patch({ view: v === 'cards' ? undefined : v }, false)} />
               </div>
-            )
-          : undefined,
-      }}
-      confirm={
-        deleting && {
-          open: true,
-          title: '删除模型供应商',
-          triggerRef: delFocus.ref,
-          onClose: () => setDeleting(null),
-          description: `只有未产生请求日志、也未被运行或审批引用的供应商才能删除。如果「${deleting.name}」已有历史记录，请停用。`,
-          onConfirm: async () => {
+            </PageToolbar>
+          )}
+        </PageTopbar>
+
+        <PageBody>
+          <TabsContent value="providers" className="flex min-w-0 flex-col gap-4">
+            <FailoverStatusCard enabled={tab === 'providers'} />
+            {chips.length > 0 && <ActiveFilterChips filters={chips} onClearAll={clear} />}
+            {providers.status === 'pending' ? (
+              <LoadingState rows={4} layout={view === 'cards' ? 'cards' : 'rows'} />
+            ) : providers.status === 'error' && filtered.length === 0 ? (
+              <ErrorState error={providers.error} onRetry={() => void providers.refetch()} />
+            ) : filtered.length === 0 ? (
+              hasFilters ? (
+                <EmptyState
+                  variant="filter"
+                  scale="section"
+                  title="没有匹配的模型供应商"
+                  activeFilters={chips}
+                  action={
+                    <SmBtn variant="outline" onClick={clear}>
+                      清除全部筛选
+                    </SmBtn>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  variant="stage"
+                  scale="page"
+                  specimen="models"
+                  title="配置模型供应商"
+                  description="接入 LLM 与向量模型端点后，专家运行与知识库检索即可生效。"
+                  action={createBtn}
+                  footer={canManage ? undefined : '当前账户没有管理模型供应商的权限。'}
+                />
+              )
+            ) : view === 'cards' ? (
+              <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))] gap-4 pt-2">
+                {filtered.map((p) => (
+                  <li key={p.id} className="min-w-0">
+                    <Card
+                      hover="shadow"
+                      className="h-full"
+                      onClick={(e) => {
+                        if (!(e.target as HTMLElement).closest(INTERACTIVE_SEL)) insp.open(p, e.currentTarget);
+                      }}
+                    >
+                      <CardHeader>
+                        <CardTitle className="min-w-0 truncate">{nameCell(p)}</CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        <RecordRows rows={cardRows(p)} />
+                      </CardContent>
+                      <CardFooter>
+                        <div className="ml-auto flex items-center gap-1">
+                          {detailBtn(p)}
+                          {canManage && (
+                            <>
+                              <SmBtn
+                                variant="ghost"
+                                label={`调试供应商 ${p.name}`}
+                                onClick={(e) => openDebug(p, e.currentTarget)}
+                              >
+                                调试
+                              </SmBtn>
+                              <SmBtn
+                                variant="ghost"
+                                label={`测试供应商 ${p.name} 连通性`}
+                                disabled={testing(p.id)}
+                                onClick={() => runTest(p)}
+                              >
+                                测试连通
+                              </SmBtn>
+                              {menuBtn(p)}
+                            </>
+                          )}
+                        </div>
+                      </CardFooter>
+                    </Card>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <DataTable
+                rows={filtered}
+                columns={[...STATIC_COLS, ...actCol]}
+                rowKey={(p) => p.id}
+                rowLabel={(p) => p.name}
+                label="模型供应商"
+                storageKey="pace.models.columns"
+                onRowClick={insp.open}
+              />
+            )}
+          </TabsContent>
+
+          <TabsContent value="knowledge" className="flex min-w-0 flex-col gap-4">
+            {canManageKbModels ? (
+              <KnowledgeProfilesManager />
+            ) : (
+              <EmptyState
+                variant="permission"
+                scale="section"
+                title="没有知识库模型配置权限"
+                description="管理 Embedding、重排与 ASR Profile 需要 knowledge.models.manage 权限。"
+              />
+            )}
+          </TabsContent>
+        </PageBody>
+      </Tabs>
+
+      <DetailInspector
+        item={inspected}
+        onClose={insp.close}
+        triggerRef={insp.triggerRef}
+        title={(p) => p.name}
+        eyebrow={(p) => <On on={p.enabled} />}
+        description={(p) => `${host(p.baseUrl)} · 优先级 ${p.priority}`}
+        sections={providerSections}
+        footer={
+          canManage
+            ? (p) => (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <SmBtn variant="destructive" onClick={() => openDel(p, insp.triggerRef.current, true)}>
+                    <I.Trash2 data-icon="inline-start" aria-hidden="true" /> 删除
+                  </SmBtn>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SmBtn variant="outline" disabled={toggling(p.id)} onClick={() => toggleOn(p)}>
+                      {p.enabled ? '停用' : '启用'}
+                    </SmBtn>
+                    <SmBtn variant="outline" onClick={() => openDebug(p, insp.triggerRef.current, true)}>
+                      <I.Terminal data-icon="inline-start" aria-hidden="true" /> 调试
+                    </SmBtn>
+                    <SmBtn variant="outline" disabled={testing(p.id)} onClick={() => runTest(p)}>
+                      测试连通
+                    </SmBtn>
+                    <SmBtn onClick={() => openEdit(p, insp.triggerRef.current, true)}>编辑</SmBtn>
+                  </div>
+                </div>
+              )
+            : undefined
+        }
+      />
+
+      <ModelDebugDrawer provider={debugging} onClose={() => setDebugging(null)} finalFocus={debugFocus.finalFocus} />
+
+      {deleting && (
+        <ConfirmDialog
+          open
+          title="删除模型供应商"
+          finalFocus={delFocus.finalFocus}
+          onClose={() => setDeleting(null)}
+          description={`只有未产生请求日志、也未被运行或审批引用的供应商才能删除。如果「${deleting.name}」已有历史记录，请停用。`}
+          onConfirm={async () => {
             await remove.mutateAsync(deleting.id);
             if (insp.item?.id === deleting.id) insp.close();
             toastSuccess('供应商已删除');
-          },
+          }}
+        />
+      )}
+
+      <CC.RowActionsMenu
+        menu={rowMenu}
+        items={(p) =>
+          canManage
+            ? [
+                { label: '调试模型', icon: I.Terminal, onSelect: () => openDebug(p, menuFocus.ref.current) },
+                { label: '测试连通', icon: I.Activity, disabled: testing(p.id), onSelect: () => runTest(p) },
+                { label: '编辑', icon: I.Pencil, onSelect: () => openEdit(p, menuFocus.ref.current) },
+                {
+                  label: p.enabled ? '停用' : '启用',
+                  icon: p.enabled ? I.CirclePause : I.CirclePlay,
+                  disabled: toggling(p.id),
+                  onSelect: () => toggleOn(p),
+                },
+                {
+                  label: '删除',
+                  icon: I.Trash2,
+                  danger: true,
+                  separatorBefore: true,
+                  onSelect: () => openDel(p, menuFocus.ref.current),
+                },
+              ]
+            : []
         }
-      }
-      extra={
-        <>
-          <CC.RowActionsMenu
-            menu={rowMenu}
-            items={(p) =>
-              canManage
-                ? [
-                    { label: '测试连通', icon: I.Activity, disabled: testing(p.id), onSelect: () => runTest(p) },
-                    { label: '编辑', icon: I.Pencil, onSelect: () => openEdit(p, menuFocus.ref.current) },
-                    {
-                      label: p.enabled ? '停用' : '启用',
-                      icon: p.enabled ? I.CirclePause : I.CirclePlay,
-                      disabled: toggling(p.id),
-                      onSelect: () => toggleOn(p),
-                    },
-                    {
-                      label: '删除',
-                      icon: I.Trash2,
-                      danger: true,
-                      separatorBefore: true,
-                      onSelect: () => openDel(p, menuFocus.ref.current),
-                    },
-                  ]
-                : []
-            }
-          />
-          {dialog && (
-            <ProviderDialog
-              {...defined({ provider: dialog === 'create' ? undefined : dialog })}
-              triggerRef={dialogFocus.ref}
-              onClose={() => setDialog(null)}
-            />
-          )}
-        </>
-      }
-    />
-  );
-}
+      />
 
-const providerSchema = (isEdit: boolean) =>
-  modelProviderCreateSchema
-    .pick({ name: true, baseUrl: true, priority: true, enabled: true, monthlyBudgetUsd: true })
-    .extend({
-      models: z.string().refine((v) => splitModels(v).length > 0, '至少填写一个模型。'),
-      credential: z
-        .string()
-        .max(4096)
-        .regex(/^[\x21-\x7E]*$/, '只能包含可见 ASCII 字符')
-        .refine((v) => isEdit || v.trim().length > 0, '请填写凭证。'),
-      alertRatio: z.number().min(0).max(1),
-    });
-
-const NumField = <T extends FieldValues, N extends FieldPath<T>>(p: {
-  control: Control<T>;
-  name: N;
-  label: string;
-  step: number;
-  nullable?: boolean;
-  description?: string;
-  disabled?: boolean;
-}) => (
-  <FormField
-    control={p.control}
-    name={p.name}
-    label={p.label}
-    {...defined({ description: p.description, disabled: p.disabled })}
-  >
-    {(f, m) => (
-      <NI.NumberInput
-        name={f.name}
-        value={f.value !== null && Number.isFinite(f.value) ? f.value : null}
-        onValueChange={(next) => f.onChange(p.nullable ? next : (next ?? Number.NaN))}
-        step={p.step}
-        {...defined({ disabled: p.disabled })}
-      >
-        <NI.NumberInputGroup>
-          <NI.NumberInputDecrement />
-          <NI.NumberInputControl
-            id={m.id}
-            ref={f.ref}
-            inputMode={p.step < 1 ? 'decimal' : 'numeric'}
-            onBlur={f.onBlur}
-            aria-invalid={m.invalid}
-            aria-describedby={m.describedBy}
-          />
-          <NI.NumberInputIncrement />
-        </NI.NumberInputGroup>
-      </NI.NumberInput>
-    )}
-  </FormField>
-);
-
-function ProviderDialog({
-  provider,
-  onClose,
-  triggerRef,
-}: {
-  provider?: MP;
-  onClose: () => void;
-  triggerRef: RefObject<HTMLElement | null>;
-}) {
-  const [create, update] = [Q.useCreateModelProvider(), Q.useUpdateModelProvider()];
-  return (
-    <FormDialog
-      onClose={onClose}
-      triggerRef={triggerRef}
-      title={provider ? '编辑供应商' : '新建供应商'}
-      description={provider ? '凭证留空时保留现有配置。' : '凭证只保存到服务端，不会回显。'}
-      className="max-w-xl sm:max-w-xl"
-      schema={providerSchema(Boolean(provider))}
-      submitLabel={provider ? '保存更改' : '创建供应商'}
-      pendingLabel="正在保存…"
-      draft="填写的内容会丢失。"
-      defaultValues={{
-        name: provider?.name ?? '',
-        baseUrl: provider?.baseUrl ?? '',
-        models: provider?.models.join(', ') ?? '',
-        credential: '',
-        priority: provider?.priority ?? 100,
-        enabled: provider?.enabled ?? true,
-        monthlyBudgetUsd: provider?.monthlyBudgetUsd ?? null,
-        alertRatio: provider?.alertRatio ?? 0.8,
-      }}
-      onSubmit={async ({ credential: raw, models, ...rest }) => {
-        const base = { ...rest, models: splitModels(models) };
-        const credential = raw.trim();
-        await (provider
-          ? update.mutateAsync({ id: provider.id, input: { ...base, ...(credential ? { credential } : {}) } })
-          : create.mutateAsync({ ...base, protocol: 'anthropic', credential }));
-        toastSuccess(provider ? '供应商已更新' : '供应商已创建');
-      }}
-    >
-      {({ control }, { pending }) => {
-        const fp = { control, disabled: pending };
-        return (
-          <>
-            <FormField {...fp} name="name" label="名称" required />
-            <FormField
-              {...fp}
-              name="baseUrl"
-              label="Base URL"
-              type="url"
-              required
-              placeholder="https://api.example.com"
-            />
-            <FormField
-              {...fp}
-              name="credential"
-              label="凭证"
-              required={!provider}
-              description={provider ? '留空保留当前凭证。' : '不会在界面回显。'}
-            >
-              {(f, m) => (
-                <PW.PasswordInput name={f.name} autoComplete="new-password" disabled={pending}>
-                  <PW.PasswordInputControl
-                    id={m.id}
-                    ref={f.ref}
-                    onChange={f.onChange}
-                    onBlur={f.onBlur}
-                    aria-invalid={m.invalid}
-                    aria-describedby={m.describedBy}
-                  />
-                  <PW.PasswordInputToggle />
-                </PW.PasswordInput>
-              )}
-            </FormField>
-            <FormField
-              {...fp}
-              name="models"
-              label="模型"
-              required
-              placeholder="claude-sonnet-4-5, claude-haiku-4-5"
-              description="用逗号分隔多个模型 ID。"
-            />
-            <div className="grid gap-4 sm:grid-cols-2">
-              <NumField {...fp} name="priority" label="优先级" step={1} />
-              <NumField
-                {...fp}
-                name="monthlyBudgetUsd"
-                label="月预算（USD）"
-                step={0.01}
-                nullable
-                description="留空表示不设预算。"
-              />
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <NumField
-                {...fp}
-                name="alertRatio"
-                label="告警比例"
-                step={0.01}
-                description="达到预算的该比例时告警，例如 0.8 表示 80%。"
-              />
-              <SwitchField {...fp} name="enabled" label="启用" className="self-end pb-1" />
-            </div>
-          </>
-        );
-      }}
-    </FormDialog>
+      {dialog && (
+        <ProviderDialog
+          {...defined({ provider: dialog === 'create' ? undefined : dialog })}
+          triggerRef={dialogFocus.ref}
+          onClose={() => setDialog(null)}
+        />
+      )}
+    </Page>
   );
 }

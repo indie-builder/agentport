@@ -1,4 +1,5 @@
 import type { KnowledgeDocument } from '@agentport/shared';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { z } from 'zod';
 
@@ -10,17 +11,22 @@ import { SourceEditor } from '../../../components/source-editor.js';
 import { StatusBadge } from '../../../components/status-badge.js';
 import { Button } from '../../../components/ui/button.js';
 import { Dialog } from '../../../components/ui/dialog.js';
-import { Field, FieldError, FieldGroup, FieldLabel } from '../../../components/ui/field.js';
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '../../../components/ui/field.js';
 import { Input } from '../../../components/ui/input.js';
+import { ToggleGroup, ToggleGroupItem } from '../../../components/ui/toggle-group.js';
 import type { KnowledgeBatchInput, KnowledgeBatchResult, KnowledgeFolder } from '../../../lib/api.js';
 import { guardedOpenChange, useDialogClose } from '../../../lib/dialog-guard.js';
+import { rpc } from '../../../lib/orpc.js';
 import {
+  knowledgeKeys,
   useBatchKnowledgeDocuments,
   useCreateKnowledgeManualDocument,
   useImportKnowledgeUrl,
+  useKnowledgeBases,
   useUpdateKnowledgeDocument,
 } from '../../../lib/queries.js';
 import { toastError, toastSuccess } from '../../../lib/toast.js';
+import { useUploadTasksStore } from '../../../stores/upload-tasks.js';
 
 export type BatchAction = 'move' | 'copy' | 'tag' | 'delete' | 'reprocess';
 const batchLabel: Record<BatchAction, string> = {
@@ -230,32 +236,105 @@ export function BatchActionDialog(p: {
   documentIds: string[];
   titles: Record<string, string>;
   folders: KnowledgeFolder[];
+  initialMoveScope?: 'folder' | 'base';
   onClose: () => void;
 }) {
+  const queryClient = useQueryClient();
   const dialog = useDialogClose(p.onClose);
   const batch = useBatchKnowledgeDocuments(p.baseId);
+  const enqueueTasks = useUploadTasksStore((s) => s.enqueueTasks);
+  const bases = useKnowledgeBases(p.action === 'move');
+  const otherBases = (bases.data ?? []).filter((b) => b.id !== p.baseId);
   const [sel] = useState(() => ({ ids: [...p.documentIds], titles: { ...p.titles } }));
+  const [moveScope, setMoveScope] = useState<'folder' | 'base'>(p.initialMoveScope ?? 'folder');
   const [folder, setFolder] = useState('null');
+  const [targetBaseId, setTargetBaseId] = useState('');
+  const [targetBaseFolder, setTargetBaseFolder] = useState('null');
   const [tagMode, setTagMode] = useState<'add' | 'remove' | 'replace'>('add');
   const [tagsText, setTagsText] = useState('');
   const [results, setResults] = useState<KnowledgeBatchResult[] | null>(null);
+
+  const effectiveTargetBaseId = targetBaseId || otherBases[0]?.id || '';
+  const targetFoldersQuery = useQuery({
+    queryKey: ['knowledge', 'folders', effectiveTargetBaseId] as const,
+    queryFn: ({ signal }) => rpc.knowledge.bases.folders({ params: { id: effectiveTargetBaseId } }, { signal }),
+    enabled: p.action === 'move' && moveScope === 'base' && effectiveTargetBaseId.length > 0,
+  });
+
+  const moveToBase = useMutation({
+    mutationFn: (body: {
+      sourceBaseId: string;
+      targetBaseId: string;
+      documentIds: string[];
+      targetFolderId: string | null;
+    }) => rpc.knowledge.documents.moveToBase({ body }),
+    onSuccess: (res, vars) => {
+      void queryClient.invalidateQueries({ queryKey: knowledgeKeys.documents(p.baseId) });
+      void queryClient.invalidateQueries({ queryKey: knowledgeKeys.documents(vars.targetBaseId) });
+      void queryClient.invalidateQueries({ queryKey: knowledgeKeys.jobs(vars.targetBaseId) });
+      void queryClient.invalidateQueries({ queryKey: ['knowledge', 'base-summary', p.baseId] });
+      void queryClient.invalidateQueries({ queryKey: ['knowledge', 'base-summary', vars.targetBaseId] });
+      const targetBase = otherBases.find((b) => b.id === vars.targetBaseId);
+      if (res.reindexJobId && targetBase) {
+        enqueueTasks([
+          {
+            baseId: targetBase.id,
+            baseName: targetBase.name,
+            filename: `跨库移动重建索引（${res.movedDocumentIds.length} 篇）`,
+            phase: 'processing',
+            progress: 10,
+            jobId: res.reindexJobId,
+          },
+        ]);
+      }
+      toastSuccess(
+        res.reindexJobId
+          ? `已移动 ${res.movedDocumentIds.length} 个文档到「${targetBase?.name ?? '目标知识库'}」，已自动触发向量重建`
+          : `已移动 ${res.movedDocumentIds.length} 个文档到「${targetBase?.name ?? '目标知识库'}」`,
+      );
+      dialog.close();
+    },
+    onError: toastError,
+  });
+
   const tagList = splitCsv(tagsText);
-  const invalid = p.action === 'tag' && !tagList.length;
+  const isCrossBaseMove = p.action === 'move' && moveScope === 'base';
+  const pending = batch.isPending || moveToBase.isPending;
+  const invalid = (p.action === 'tag' && !tagList.length) || (isCrossBaseMove && !effectiveTargetBaseId);
 
   return (
     <Dialog
       open={dialog.open}
       onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(batch.isPending, dialog.close)}
+      onOpenChange={guardedOpenChange(pending, dialog.close)}
     >
       <DialogShell
-        title={`批量${batchLabel[p.action]}`}
+        title={sel.ids.length === 1 && p.action === 'move' ? '移动文档' : `批量${batchLabel[p.action]}`}
         description={`将处理选中的 ${sel.ids.length} 个文档。`}
-        closeDisabled={batch.isPending}
+        closeDisabled={pending}
       >
         {results === null ? (
           <div className="flex flex-col gap-4">
-            {(p.action === 'move' || p.action === 'copy') && (
+            {p.action === 'move' && (
+              <Field className="gap-1.5">
+                <FieldLabel>移动目标</FieldLabel>
+                <ToggleGroup
+                  aria-label="选择移动目标"
+                  multiple={false}
+                  value={[moveScope]}
+                  onValueChange={(vals) => {
+                    const next = vals[0];
+                    if (next === 'folder' || next === 'base') setMoveScope(next);
+                  }}
+                  variant="outline"
+                  size="sm"
+                >
+                  <ToggleGroupItem value="folder">当前库文件夹</ToggleGroupItem>
+                  <ToggleGroupItem value="base">其他知识库</ToggleGroupItem>
+                </ToggleGroup>
+              </Field>
+            )}
+            {((p.action === 'move' && moveScope === 'folder') || p.action === 'copy') && (
               <Field className="gap-1.5">
                 <FieldLabel>目标文件夹</FieldLabel>
                 <FilterSelect
@@ -266,6 +345,42 @@ export function BatchActionDialog(p: {
                   className="w-full"
                 />
               </Field>
+            )}
+            {isCrossBaseMove && (
+              <>
+                <Field className="gap-1.5">
+                  <FieldLabel>目标知识库</FieldLabel>
+                  {otherBases.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">暂无其他可移入的知识库。</p>
+                  ) : (
+                    <FilterSelect
+                      label="目标知识库"
+                      value={effectiveTargetBaseId}
+                      options={otherBases.map((b) => ({ value: b.id, label: b.name }))}
+                      onValueChange={(next) => {
+                        setTargetBaseId(next);
+                        setTargetBaseFolder('null');
+                      }}
+                      className="w-full"
+                    />
+                  )}
+                </Field>
+                {effectiveTargetBaseId && (
+                  <Field className="gap-1.5">
+                    <FieldLabel>目标文件夹</FieldLabel>
+                    <FilterSelect
+                      label="目标知识库文件夹"
+                      value={targetBaseFolder}
+                      options={folderOptions(targetFoldersQuery.data ?? [])}
+                      onValueChange={setTargetBaseFolder}
+                      className="w-full"
+                    />
+                    <FieldDescription>
+                      若目标知识库使用不同的 Embedding 模型，移动后将自动触发重建向量索引。
+                    </FieldDescription>
+                  </Field>
+                )}
+              </>
             )}
             {p.action === 'copy' && (
               <p className="text-xs text-muted-foreground">
@@ -293,7 +408,7 @@ export function BatchActionDialog(p: {
                   <Input
                     id="kb-batch-tags"
                     value={tagsText}
-                    disabled={batch.isPending}
+                    disabled={pending}
                     aria-invalid={invalid}
                     placeholder="以逗号分隔"
                     onChange={(e) => setTagsText(e.target.value)}
@@ -310,19 +425,29 @@ export function BatchActionDialog(p: {
               <p className="text-xs text-fg">将重新解析选中文档并生成新版本；人工编辑过的分块会被丢弃。</p>
             )}
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={dialog.close} disabled={batch.isPending}>
+              <Button variant="outline" onClick={dialog.close} disabled={pending}>
                 取消
               </Button>
               <Button
                 variant={p.action === 'delete' ? 'destructive' : 'default'}
-                disabled={batch.isPending || invalid || !sel.ids.length}
-                aria-busy={batch.isPending}
+                disabled={pending || invalid || !sel.ids.length}
+                aria-busy={pending}
                 {...(p.action === 'delete'
                   ? { 'data-agent-confirm': `批量删除选中的 ${sel.ids.length} 个文档及其分块` }
                   : p.action === 'reprocess'
                     ? { 'data-agent-confirm': `重新处理选中的 ${sel.ids.length} 个文档并覆盖人工编辑的分块` }
                     : {})}
                 onClick={() => {
+                  if (isCrossBaseMove) {
+                    if (!effectiveTargetBaseId) return;
+                    moveToBase.mutate({
+                      sourceBaseId: p.baseId,
+                      targetBaseId: effectiveTargetBaseId,
+                      documentIds: sel.ids,
+                      targetFolderId: targetBaseFolder === 'null' ? null : targetBaseFolder,
+                    });
+                    return;
+                  }
                   const input: KnowledgeBatchInput = {
                     documentIds: sel.ids,
                     action: p.action,
@@ -343,10 +468,10 @@ export function BatchActionDialog(p: {
                   });
                 }}
               >
-                {batch.isPending ? '处理中…' : batchLabel[p.action]}
+                {pending ? '处理中…' : isCrossBaseMove ? '确认跨库移动' : batchLabel[p.action]}
               </Button>
             </div>
-            {invalid && <FieldError>至少填写一个标签</FieldError>}
+            {p.action === 'tag' && !tagList.length && <FieldError>至少填写一个标签</FieldError>}
           </div>
         ) : (
           <div className="flex flex-col gap-3">

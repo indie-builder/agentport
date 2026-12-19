@@ -68,6 +68,8 @@ export const jobTypeLabel = {
   wiki_generate: 'Wiki 生成',
   summary: '文档摘要',
   tag_generate: '文档标签',
+  question_generate: '生成问题',
+  profile_generate: '生成画像',
   cleanup: '清理',
 } as const;
 export const sourceStatusLabel = {

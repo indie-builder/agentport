@@ -19,8 +19,9 @@ import type { KnowledgeSource } from '../../../lib/api.js';
 export type SourceType = KnowledgeSourceInput['type'];
 export type RangeKind = KnowledgeSourceInput['ranges'][number]['kind'];
 export type AuthMode = 'cloud_basic' | 'cloud_scoped' | 'dc_pat';
-export type FieldKey = 'appId' | 'baseUrl' | 'email' | 'cloudId' | 'username' | 'operatorUnionId' | 'clientId';
-type CredKey = 'token' | 'appSecret' | 'apiKey' | 'apiToken' | 'pat' | 'clientSecret' | 'appPassword';
+export type FieldKey =
+  'appId' | 'baseUrl' | 'email' | 'cloudId' | 'username' | 'operatorUnionId' | 'clientId' | 'corpId';
+type CredKey = 'token' | 'appSecret' | 'apiKey' | 'apiToken' | 'pat' | 'clientSecret' | 'appPassword' | 'corpSecret';
 type CredSpec = { key: CredKey; label: string; desc?: string };
 export type FieldSpec = {
   key: FieldKey;
@@ -139,6 +140,26 @@ export const CONNECTORS: Record<SourceType, ConnectorSpec> = {
     ],
     note: '使用账号的应用密码，不读取网页登录 Cookie。',
   }),
+  wecom_drive: spec(
+    '企业微信微盘',
+    '同步企业微信微盘空间或目录中的文件',
+    Cloud,
+    ['wecom_drive_space', 'wecom_drive_folder'],
+    {
+      cred: { key: 'corpSecret', label: 'Corp Secret' },
+      fields: [
+        { key: 'corpId', label: '企业 ID (Corp ID)', identity: true },
+        {
+          key: 'baseUrl',
+          label: 'Base URL',
+          required: false,
+          placeholder: '留空使用官方地址 (https://qyapi.weixin.qq.com)',
+          colSpan2: true,
+        },
+      ],
+      note: '使用企业微信自建应用凭证，需开通微盘读取权限。',
+    },
+  ),
   feed: spec('RSS', '抓取 Feed 最近窗口内的条目', Rss, ['feed']),
 };
 
@@ -160,6 +181,8 @@ export const RANGE_META: Record<RangeKind, [string, string]> = {
   ima_kb: ['知识库', '知识库 ID'],
   seafile_repo: ['知识库', '库 ID'],
   nextcloud_path: ['目录', '目录路径'],
+  wecom_drive_space: ['微盘空间', '空间 ID'],
+  wecom_drive_folder: ['微盘目录', '目录 File ID'],
 };
 
 const UNKNOWN_CONNECTOR = spec('未知来源', '当前界面不支持这个来源类型', CircleHelp, ['feed']);
