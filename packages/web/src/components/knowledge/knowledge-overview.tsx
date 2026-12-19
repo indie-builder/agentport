@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Copy, Image, ImagePlus, Pencil, Users } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import { formatDateTime, formatRelative } from '../../lib/format.js';
@@ -12,11 +12,13 @@ import {
   agentsQuery,
   useKnowledgeBaseActivity,
   useKnowledgeBaseSummary,
+  useKnowledgeDocuments,
   useKnowledgeImages,
   useKnowledgeModelProfileSelections,
 } from '../../lib/queries.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 import { CursorListFooter } from '../cursor-list-footer.js';
+import { FilterSelect } from '../filter-select.js';
 import { PageSection, PageToolbar } from '../page.js';
 import { SearchInput } from '../search-input.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
@@ -339,6 +341,11 @@ function LazyImg(p: { versionId: string; name: string; alt: string; className: s
   );
 }
 
+const IMAGE_SORT_OPTS = [
+  { value: 'newest', label: '最新上传' },
+  { value: 'document', label: '按所属文档' },
+] as const;
+
 export function ImagesTab({
   baseId,
   base,
@@ -353,17 +360,47 @@ export function ImagesTab({
   onOpenDocument?: (documentId: string) => void;
 }) {
   const [query, setQuery] = useState('');
+  const [docFilter, setDocFilter] = useState<string>('all');
+  const [sort, setSort] = useState<'newest' | 'document'>('newest');
   const settled = useDebouncedValue(query.trim(), 300);
-  const images = useKnowledgeImages(baseId, { q: settled });
-  const items = Array.from(
-    new Map(
-      (images.data?.pages.flatMap((p) => p.items) ?? []).map((a) => [`${a.versionId}:${a.name}`, a] as const),
-    ).values(),
+
+  const docsQuery = useKnowledgeDocuments(baseId, {});
+  const images = useKnowledgeImages(baseId, {
+    q: settled,
+    ...(docFilter !== 'all' ? { documentId: docFilter } : {}),
+    sort,
+  });
+
+  const items = useMemo(
+    () =>
+      Array.from(
+        new Map(
+          (images.data?.pages.flatMap((p) => p.items) ?? []).map((a) => [`${a.versionId}:${a.name}`, a] as const),
+        ).values(),
+      ),
+    [images.data],
   );
+
+  const docOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of docsQuery.data?.pages.flatMap((p) => p.items) ?? []) {
+      map.set(d.id, d.title);
+    }
+    for (const a of items) {
+      if (!map.has(a.documentId)) map.set(a.documentId, a.documentTitle);
+    }
+    return [
+      { value: 'all', label: '全部文档' },
+      ...Array.from(map.entries()).map(([value, label]) => ({ value, label })),
+    ];
+  }, [docsQuery.data, items]);
+
   const [active, setActive] = useState<{ asset: KnowledgeImageAsset; editing: boolean } | null>(null);
   const [imageSearchOpen, setImageSearchOpen] = useState(false);
   const trigger = useTriggerFocus();
   const imageSearchFocus = useTriggerFocus();
+  const hasFilter = settled !== '' || docFilter !== 'all';
+  const activeDocTitle = docFilter === 'all' ? undefined : docOptions.find((o) => o.value === docFilter)?.label;
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -374,7 +411,23 @@ export function ImagesTab({
           value={query}
           onChange={setQuery}
           maxLength={200}
-          className="w-72"
+          className="w-60"
+        />
+        <FilterSelect
+          label="按所属文档筛选图片"
+          value={docFilter}
+          options={docOptions}
+          className="w-44"
+          onValueChange={setDocFilter}
+        />
+        <FilterSelect
+          label="图片排序方式"
+          value={sort}
+          options={IMAGE_SORT_OPTS}
+          className="w-32"
+          onValueChange={(next) => {
+            if (next === 'newest' || next === 'document') setSort(next);
+          }}
         />
         {canExecute && (
           <Button
@@ -390,7 +443,7 @@ export function ImagesTab({
             以图搜图
           </Button>
         )}
-        <span role="status" className="ml-auto text-xs text-muted-foreground">
+        <span role="status" className="ml-auto text-xs tabular-nums text-muted-foreground">
           {images.isPending
             ? '加载中…'
             : images.hasNextPage
@@ -403,7 +456,7 @@ export function ImagesTab({
       ) : images.isError && !images.isFetchNextPageError ? (
         <ErrorState error={images.error} onRetry={() => void images.refetch()} />
       ) : items.length === 0 ? (
-        settled === '' ? (
+        !hasFilter ? (
           <EmptyState
             variant="stage"
             scale="section"
@@ -415,11 +468,30 @@ export function ImagesTab({
           <EmptyState
             variant="filter"
             scale="section"
-            title={`未找到与「${settled}」匹配的图片`}
-            activeFilters={[{ key: 'q', label: '关键词', value: settled, onRemove: () => setQuery('') }]}
+            title="没有匹配的图片"
+            activeFilters={[
+              ...(settled ? [{ key: 'q', label: '关键词', value: settled, onRemove: () => setQuery('') }] : []),
+              ...(docFilter !== 'all'
+                ? [
+                    {
+                      key: 'doc',
+                      label: '文档',
+                      value: activeDocTitle ?? docFilter,
+                      onRemove: () => setDocFilter('all'),
+                    },
+                  ]
+                : []),
+            ]}
             action={
-              <Button variant="outline" size="sm" onClick={() => setQuery('')}>
-                清除搜索
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setQuery('');
+                  setDocFilter('all');
+                }}
+              >
+                清除全部筛选
               </Button>
             }
           />
@@ -484,13 +556,14 @@ export function ImagesTab({
       <CursorListFooter query={images} label="图片" errorTitle="更多图片没有加载出来" className="justify-start" />
       {active && (
         <ImageEvidenceDialog
-          key={`${active.asset.versionId}:${active.asset.name}`}
           baseId={baseId}
           asset={active.asset}
+          items={items}
           canManage={canManage}
           initialEditing={active.editing}
           finalFocus={trigger.finalFocus}
           onClose={() => setActive(null)}
+          onSelectAsset={(next) => setActive((cur) => (cur ? { ...cur, asset: next, editing: false } : null))}
           onUpdated={(next) => setActive((cur) => (cur ? { ...cur, asset: next, editing: false } : null))}
           onOpenDocument={onOpenDocument}
         />

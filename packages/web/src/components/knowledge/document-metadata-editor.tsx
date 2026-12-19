@@ -1,6 +1,6 @@
 import type { KnowledgeDocument, KnowledgeDocumentMetadata } from '@agentport/shared';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Filter, Pencil, Plus, Tag, Trash2 } from 'lucide-react';
+import { Pencil, Plus, Tag, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 
 import { rpc } from '../../lib/orpc.js';
@@ -8,9 +8,8 @@ import { knowledgeKeys } from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { EmptyState } from '../states.js';
 import { Button } from '../ui/button.js';
-import { Field, FieldError, FieldLabel } from '../ui/field.js';
+import { FieldError } from '../ui/field.js';
 import { Input } from '../ui/input.js';
-import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover.js';
 
 const MAX_KEYS = 32;
 const MAX_KEY_LEN = 64;
@@ -188,110 +187,5 @@ export function DocumentMetadataEditor({ document, canManage }: { document: Know
         </Button>
       )}
     </div>
-  );
-}
-
-export function MetadataFilterPopover({
-  value,
-  onChange,
-}: {
-  value: { key: string; value: string } | null;
-  onChange: (next: { key: string; value: string } | null) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [keyDraft, setKeyDraft] = useState(value?.key ?? '');
-  const [valDraft, setValDraft] = useState(value?.value ?? '');
-  const [err, setErr] = useState<string | null>(null);
-
-  const handleOpenChange = (next: boolean) => {
-    if (next) {
-      setKeyDraft(value?.key ?? '');
-      setValDraft(value?.value ?? '');
-      setErr(null);
-    }
-    setOpen(next);
-  };
-
-  const apply = () => {
-    const k = keyDraft.trim();
-    const v = valDraft.trim();
-    if (!k) {
-      if (!v) {
-        onChange(null);
-        setOpen(false);
-        return;
-      }
-      setErr('按元数据筛选时请填写键名');
-      return;
-    }
-    setErr(null);
-    onChange({ key: k, value: v });
-    setOpen(false);
-  };
-
-  return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger
-        render={
-          <Button variant="outline" size="sm" aria-label="按元数据筛选">
-            <Filter data-icon="inline-start" aria-hidden="true" />
-            元数据
-            {value && <span className="ml-1 rounded-full bg-selected px-1.5 text-xs">1</span>}
-          </Button>
-        }
-      />
-      <PopoverContent align="start" className="w-72">
-        <form
-          className="flex flex-col gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            apply();
-          }}
-        >
-          <Field className="gap-1">
-            <FieldLabel htmlFor="doc-meta-filter-key">元数据键名</FieldLabel>
-            <Input
-              id="doc-meta-filter-key"
-              value={keyDraft}
-              maxLength={MAX_KEY_LEN}
-              placeholder="例如 department"
-              className="font-mono text-xs"
-              onChange={(e) => setKeyDraft(e.target.value)}
-            />
-          </Field>
-          <Field className="gap-1">
-            <FieldLabel htmlFor="doc-meta-filter-val">元数据值（可选）</FieldLabel>
-            <Input
-              id="doc-meta-filter-val"
-              value={valDraft}
-              maxLength={MAX_VAL_LEN}
-              placeholder="留空匹配包含该键的所有文档"
-              onChange={(e) => setValDraft(e.target.value)}
-            />
-          </Field>
-          {err && <FieldError>{err}</FieldError>}
-          <div className="flex items-center justify-between gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={!value && !keyDraft && !valDraft}
-              onClick={() => {
-                setKeyDraft('');
-                setValDraft('');
-                setErr(null);
-                onChange(null);
-                setOpen(false);
-              }}
-            >
-              清除
-            </Button>
-            <Button type="submit" size="sm">
-              应用筛选
-            </Button>
-          </div>
-        </form>
-      </PopoverContent>
-    </Popover>
   );
 }

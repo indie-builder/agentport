@@ -168,8 +168,15 @@ export const useRenameKnowledgeTag = F.sPFieldM('tagId', 'name', kr.tags.update,
 export const useDeleteKnowledgeTag = F.sPM('tagId', kr.tags.remove, structKeys);
 export const useKnowledgeDocuments = (id: string, f: Parameters<KB['bases']['documents']>[0]['query']) =>
   F.useIdPage([...K.documents(id), f], id, kb.documents, 50, f, { refetchInterval: pollDocs(3_000) });
-export const useKnowledgeImages = (id: string, f: { q: string }) =>
-  F.useIdPage(kp('images', id, f.q), id, kb.images, 50, f.q ? { q: f.q } : {});
+export const useKnowledgeImages = (
+  id: string,
+  f: { q: string; documentId?: string | undefined; sort?: 'newest' | 'document' | undefined },
+) =>
+  F.useIdPage(kp('images', id, f.q, f.documentId ?? '', f.sort ?? 'newest'), id, kb.images, 50, {
+    ...(f.q ? { q: f.q } : {}),
+    ...(f.documentId ? { documentId: f.documentId } : {}),
+    ...(f.sort ? { sort: f.sort } : {}),
+  });
 export const useKnowledgeDocument = F.nPQ('documentId', kDoc, kd.get, {
   staleTime: 0,
   refetchInterval: F.poll(3_000, (d) => knowledgeShouldPoll([d])),
@@ -218,7 +225,14 @@ export const useDeleteKnowledgeChunk = chunkM((chunkId: string, ev) =>
 );
 export const useReprocessKnowledgeDocument = (b: string) =>
   F.useMut(
-    (documentId: string) => kd.reprocess({ params: { documentId }, body: { confirmOverwriteManualChunks: true } }),
+    (input: string | { documentId: string; overrides?: S.KnowledgeProcessOverrides | undefined }) => {
+      const documentId = typeof input === 'string' ? input : input.documentId;
+      const overrides = typeof input === 'string' ? undefined : input.overrides;
+      return kd.reprocess({
+        params: { documentId },
+        body: { confirmOverwriteManualChunks: true, ...(overrides ? { overrides } : {}) },
+      });
+    },
     [K.documents(b), K.jobs(b)],
   );
 export const useGenerateKnowledgeDocumentSummary = F.sPM('documentId', kd.summary, invGen);
