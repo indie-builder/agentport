@@ -1,5 +1,5 @@
 import type { KnowledgeBase } from '@agentport/shared';
-import { Check, Filter, Plus, Save, Search } from 'lucide-react';
+import { Check, Filter, ImagePlus, Plus, Save, Search } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 
 import type { KnowledgeContentKind, KnowledgeSearchHit, KnowledgeSearchResponse } from '../../lib/api.js';
@@ -14,6 +14,8 @@ import { Checkbox } from '../ui/checkbox.js';
 import { defined } from '../ui/part-class.js';
 import * as Pop from '../ui/popover.js';
 import * as T from '../ui/table.js';
+import { SegmentedToggle } from '../view-toggle.js';
+import { ImageSearchPanel } from './image-search-panel.js';
 import * as Cit from './knowledge-citations.js';
 import * as C from './knowledge-common.js';
 
@@ -402,6 +404,11 @@ function defaultsFromBase(base: KnowledgeBase): KnowledgeSearchDefaults | null {
   return Object.keys(out).length > 0 ? out : null;
 }
 
+const SEARCH_MODES = [
+  { value: 'text', label: '文本检索', icon: Search },
+  { value: 'image', label: '以图搜图', icon: ImagePlus },
+] as const;
+
 export function SearchTab({
   baseId,
   base,
@@ -409,6 +416,7 @@ export function SearchTab({
   canUpdate = false,
   state,
   onChange,
+  onOpenDocument,
   onOpenEvaluations,
 }: {
   baseId: string;
@@ -417,8 +425,10 @@ export function SearchTab({
   canUpdate?: boolean;
   state: KnowledgeSearchState;
   onChange: (patch: Partial<KnowledgeSearchState>, replace?: boolean) => void;
+  onOpenDocument?: ((documentId: string) => void) | undefined;
   onOpenEvaluations?: () => void;
 }) {
+  const [searchMode, setSearchMode] = useState<'text' | 'image'>('text');
   const q = state.q ?? '';
   const [draft, setDraft] = useState(q);
   const [prevQ, setPrevQ] = useState(q);
@@ -515,137 +525,148 @@ export function SearchTab({
   const kindLabel = state.kinds ? state.kinds.map((k) => C.contentKindLabel[k]).join(' / ') : '全部类型';
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <form
-        className="flex min-w-0 flex-wrap items-center gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const next = draft.trim();
-          if (next === terms) return void (next && result.refetch());
-          onChange({ q: next || undefined }, true);
-        }}
-      >
-        <SearchInput
-          label="检索知识库"
-          placeholder="输入问题或关键词…"
-          value={draft}
-          onChange={setDraft}
-          className="min-w-48 flex-1 sm:max-w-md"
-          inputId="knowledge-search"
-        />
-        <Button type="submit" disabled={!draft.trim()}>
-          <Search data-icon="inline-start" aria-hidden="true" /> 检索
-        </Button>
-      </form>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <MultiFilter
-          label="目录"
-          options={(folders.data ?? []).map((f) => ({ value: f.id, label: f.name }))}
-          selected={state.folders}
-          onChange={(folders) => onChange({ folders })}
-        />
-        <MultiFilter
-          label="标签"
-          options={(tags.data ?? []).map((t) => ({ value: t.name, label: t.name }))}
-          selected={state.tags}
-          onChange={(tags) => onChange({ tags })}
-        />
-        <MultiFilter
-          label="按类型筛选"
-          triggerLabel={kindLabel}
-          options={ALL_KINDS.map((k) => ({ value: k, label: C.contentKindLabel[k] }))}
-          selected={state.kinds}
-          onChange={(kinds) => onChange({ kinds })}
-          allByDefault
-        />
-        <C.InlineSwitch
-          label="重排"
-          ariaLabel="启用重排"
-          checked={state.rerank ?? true}
-          onChange={(c) => onChange({ rerank: c ? undefined : false })}
-        />
-        <C.NumericStepField
-          id="knowledge-top-k"
-          label="Top K"
-          value={topK}
-          min={1}
-          max={50}
-          step={1}
-          className="w-28"
-          onChange={(n) => setTopK(n && n >= 1 && n <= 50 ? Math.round(n) : 10)}
-        />
-        <C.NumericStepField
-          id="knowledge-rrf-k"
-          label="RRF K"
-          value={rrfK}
-          min={1}
-          max={500}
-          step={5}
-          className="w-28"
-          onChange={(n) => setRrfK(n && n >= 1 && n <= 500 ? Math.round(n) : 60)}
-        />
-        {scoreStep('knowledge-min-vector', '向量门槛', state.minVectorScore ?? 0.3, (n) =>
-          onChange({ minVectorScore: n ?? undefined }),
-        )}
-        {scoreStep('knowledge-img-min-vector', '图片向量门槛', imageVectorMinScore, (n) =>
-          setImageVectorMinScore(n ?? 0.3),
-        )}
-        <FaqRetrievalControls idPrefix="knowledge-search" value={state} onChange={(p) => onChange(p)} />
-        <span className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Checkbox
-            checked={state.diagnostics === true}
-            onCheckedChange={(c) => onChange({ diagnostics: c ? true : undefined })}
-            aria-label="显示诊断"
-          />{' '}
-          诊断
-        </span>
-        {canUpdate && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="ml-auto"
-            disabled={updateBase.isPending}
-            aria-busy={updateBase.isPending}
-            onClick={() => void applyAsDefaults()}
-          >
-            <Save data-icon="inline-start" aria-hidden="true" />
-            {updateBase.isPending ? '应用中…' : '应用为本库默认检索配置'}
-          </Button>
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <SegmentedToggle label="检索方式" value={searchMode} options={SEARCH_MODES} onChange={setSearchMode} />
       </div>
-      {terms === '' ? (
-        <St.EmptyState
-          variant="idle"
-          scale="section"
-          icon={<Search aria-hidden="true" />}
-          title="输入问题测试知识库召回"
-          description="将按当前分块与向量配置返回匹配片段与得分。"
-        />
-      ) : result.isPending ? (
-        <St.LoadingState />
-      ) : result.isError ? (
-        <St.ErrorState error={result.error} onRetry={() => void result.refetch()} />
+      {searchMode === 'image' ? (
+        <ImageSearchPanel baseId={baseId} base={base} canExecute={canExecute} onOpenDocument={onOpenDocument} />
       ) : (
-        result.data && (
-          <KnowledgeSearchResults
-            result={result.data}
-            emptyTitle="没有匹配的分块"
-            isInEval={(hit) => isHitInEvalCases(evalCases, terms, hit)}
-            onAddToEval={(hit) => {
-              const res = addEvalHit(baseId, terms, hit);
-              if (!res.added) return;
-              toast.success(
-                res.merged ? `已合并到现有评估用例（共 ${res.total} 条）` : `已加入评估集（共 ${res.total} 条用例）`,
-                onOpenEvaluations
-                  ? {
-                      duration: 5000,
-                      action: { label: '去批量评估', onAction: onOpenEvaluations },
-                    }
-                  : undefined,
-              );
+        <>
+          <form
+            className="flex min-w-0 flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const next = draft.trim();
+              if (next === terms) return void (next && result.refetch());
+              onChange({ q: next || undefined }, true);
             }}
-          />
-        )
+          >
+            <SearchInput
+              label="检索知识库"
+              placeholder="输入问题或关键词…"
+              value={draft}
+              onChange={setDraft}
+              className="min-w-48 flex-1 sm:max-w-md"
+              inputId="knowledge-search"
+            />
+            <Button type="submit" disabled={!draft.trim()}>
+              <Search data-icon="inline-start" aria-hidden="true" /> 检索
+            </Button>
+          </form>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <MultiFilter
+              label="目录"
+              options={(folders.data ?? []).map((f) => ({ value: f.id, label: f.name }))}
+              selected={state.folders}
+              onChange={(folders) => onChange({ folders })}
+            />
+            <MultiFilter
+              label="标签"
+              options={(tags.data ?? []).map((t) => ({ value: t.name, label: t.name }))}
+              selected={state.tags}
+              onChange={(tags) => onChange({ tags })}
+            />
+            <MultiFilter
+              label="按类型筛选"
+              triggerLabel={kindLabel}
+              options={ALL_KINDS.map((k) => ({ value: k, label: C.contentKindLabel[k] }))}
+              selected={state.kinds}
+              onChange={(kinds) => onChange({ kinds })}
+              allByDefault
+            />
+            <C.InlineSwitch
+              label="重排"
+              ariaLabel="启用重排"
+              checked={state.rerank ?? true}
+              onChange={(c) => onChange({ rerank: c ? undefined : false })}
+            />
+            <C.NumericStepField
+              id="knowledge-top-k"
+              label="Top K"
+              value={topK}
+              min={1}
+              max={50}
+              step={1}
+              className="w-28"
+              onChange={(n) => setTopK(n && n >= 1 && n <= 50 ? Math.round(n) : 10)}
+            />
+            <C.NumericStepField
+              id="knowledge-rrf-k"
+              label="RRF K"
+              value={rrfK}
+              min={1}
+              max={500}
+              step={5}
+              className="w-28"
+              onChange={(n) => setRrfK(n && n >= 1 && n <= 500 ? Math.round(n) : 60)}
+            />
+            {scoreStep('knowledge-min-vector', '向量门槛', state.minVectorScore ?? 0.3, (n) =>
+              onChange({ minVectorScore: n ?? undefined }),
+            )}
+            {scoreStep('knowledge-img-min-vector', '图片向量门槛', imageVectorMinScore, (n) =>
+              setImageVectorMinScore(n ?? 0.3),
+            )}
+            <FaqRetrievalControls idPrefix="knowledge-search" value={state} onChange={(p) => onChange(p)} />
+            <span className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Checkbox
+                checked={state.diagnostics === true}
+                onCheckedChange={(c) => onChange({ diagnostics: c ? true : undefined })}
+                aria-label="显示诊断"
+              />{' '}
+              诊断
+            </span>
+            {canUpdate && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="ml-auto"
+                disabled={updateBase.isPending}
+                aria-busy={updateBase.isPending}
+                onClick={() => void applyAsDefaults()}
+              >
+                <Save data-icon="inline-start" aria-hidden="true" />
+                {updateBase.isPending ? '应用中…' : '应用为本库默认检索配置'}
+              </Button>
+            )}
+          </div>
+          {terms === '' ? (
+            <St.EmptyState
+              variant="idle"
+              scale="section"
+              icon={<Search aria-hidden="true" />}
+              title="输入问题测试知识库召回"
+              description="将按当前分块与向量配置返回匹配片段与得分。"
+            />
+          ) : result.isPending ? (
+            <St.LoadingState />
+          ) : result.isError ? (
+            <St.ErrorState error={result.error} onRetry={() => void result.refetch()} />
+          ) : (
+            result.data && (
+              <KnowledgeSearchResults
+                result={result.data}
+                emptyTitle="没有匹配的分块"
+                isInEval={(hit) => isHitInEvalCases(evalCases, terms, hit)}
+                onAddToEval={(hit) => {
+                  const res = addEvalHit(baseId, terms, hit);
+                  if (!res.added) return;
+                  toast.success(
+                    res.merged
+                      ? `已合并到现有评估用例（共 ${res.total} 条）`
+                      : `已加入评估集（共 ${res.total} 条用例）`,
+                    onOpenEvaluations
+                      ? {
+                          duration: 5000,
+                          action: { label: '去批量评估', onAction: onOpenEvaluations },
+                        }
+                      : undefined,
+                  );
+                }}
+              />
+            )
+          )}
+        </>
       )}
     </div>
   );
