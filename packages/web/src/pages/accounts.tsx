@@ -3,6 +3,7 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { InviteLinksDialog } from '../components/accounts/invite-links-dialog.js';
 import * as CC from '../components/crud-collection.js';
 import { FilterSelect } from '../components/filter-select.js';
 import { StatusBadge } from '../components/status-badge.js';
@@ -65,6 +66,7 @@ export function AccountsPage() {
     offset: (page - 1) * PAGE_SIZE,
   });
   const [canManage, canManageRoles] = [can(me, 'accounts.manage'), can(me, 'roles.manage')];
+  const [canReadGovernance, canManageGovernance] = [can(me, 'governance.read'), can(me, 'governance.manage')];
   const selfId = me?.authenticated ? me.user.businessId : null;
   const roles = q.useRoleMatrix(can(me, 'roles.read'));
   const roleDir: RoleDir = {
@@ -75,6 +77,7 @@ export function AccountsPage() {
   };
 
   const [creating, setCreating] = useState(false);
+  const [invitesOpen, setInvitesOpen] = useState(false);
   const [inspected, setInspected] = useState<{ businessId: string; snapshot: Account; tab: Tab } | null>(null);
   const [confirmAct, setConfirmAct] = useState<{ kind: 'disable' | 'delete'; account: Account } | null>(null);
   const [remove, setStatus, rowMenu] = [q.useDeleteAccount(), q.useSetAccountStatus(), CC.useRowActionsMenu<Account>()];
@@ -83,6 +86,7 @@ export function AccountsPage() {
   const inspFocus = useTriggerFocus();
   const confirmFocus = useTriggerFocus();
   const createFocus = useTriggerFocus();
+  const inviteFocus = useTriggerFocus();
 
   const total = accounts.data?.total ?? 0;
   const items = useMemo(() => accounts.data?.items ?? [], [accounts.data?.items]);
@@ -139,6 +143,17 @@ export function AccountsPage() {
   const liveInspected = inspected
     ? (items.find((a) => a.businessId === inspected.businessId) ?? inspected.snapshot)
     : null;
+  const inviteBtn = canReadGovernance ? (
+    <Button
+      variant="outline"
+      onClick={(e) => {
+        inviteFocus.track(e);
+        setInvitesOpen(true);
+      }}
+    >
+      <I.Link2 data-icon="inline-start" aria-hidden="true" /> 邀请链接
+    </Button>
+  ) : undefined;
   const createBtn = canManage ? (
     <Button
       onClick={(e) => {
@@ -149,6 +164,13 @@ export function AccountsPage() {
       <I.Plus data-icon="inline-start" aria-hidden="true" /> 新建账户
     </Button>
   ) : undefined;
+  const headerActions =
+    inviteBtn || (!isStageEmpty && createBtn) ? (
+      <>
+        {inviteBtn}
+        {!isStageEmpty && createBtn}
+      </>
+    ) : undefined;
   const cellAcct = (r: Account) => (
     <div className="flex min-w-0 items-center gap-2.5">
       <Avatar aria-hidden="true" className="size-7 shrink-0">
@@ -246,7 +268,7 @@ export function AccountsPage() {
   return (
     <CC.CrudCollection
       title="账户"
-      headerActions={!isStageEmpty ? createBtn : undefined}
+      headerActions={headerActions}
       rows={items}
       rowKey={(a) => a.businessId}
       rowLabel={(a) => a.name}
@@ -335,6 +357,14 @@ export function AccountsPage() {
               roleDir={roleDir}
               finalFocus={createFocus.finalFocus}
               onClose={() => setCreating(false)}
+            />
+          )}
+          {invitesOpen && (
+            <InviteLinksDialog
+              canManage={canManageGovernance}
+              roles={roles.data?.roles ?? []}
+              finalFocus={inviteFocus.finalFocus}
+              onClose={() => setInvitesOpen(false)}
             />
           )}
           {inspected && liveInspected && (

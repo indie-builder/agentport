@@ -1,10 +1,11 @@
-import { useQueryClient } from '@tanstack/react-query';
-import { BookOpen, FileText, GitCompare, History, Link2, Network, Plus } from 'lucide-react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { BookOpen, FileText, GitCompare, History, Link2, Network, Plus, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { KnowledgeWikiVersion } from '../../lib/api.js';
 import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
 import { formatDateTime, formatRelative } from '../../lib/format.js';
+import { rpc } from '../../lib/orpc.js';
 import {
   knowledgeKeys,
   useDrainPages,
@@ -43,6 +44,7 @@ import {
   type WikiPageSummary,
   wikiTreePages,
 } from './knowledge-wiki-dialogs.js';
+import { WikiHealthPanel } from './wiki-health-panel.js';
 
 export function WikiTab({
   baseId,
@@ -55,15 +57,28 @@ export function WikiTab({
   pageId: string | undefined;
   onSelect: (pageId: string) => void;
 }) {
+  const queryClient = useQueryClient();
   const pages = useKnowledgeWikiPages(baseId);
   useDrainPages(pages);
   const [creating, setCreating] = useState(false);
   const createdPageRef = useRef<string | null>(null);
-  const [graphOpen, setGraphOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<'page' | 'graph' | 'health'>('page');
   const [focusId, setFocusId] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
-  const graph = useKnowledgeWikiGraph(baseId, graphOpen);
+  const graph = useKnowledgeWikiGraph(baseId, viewMode === 'graph');
   const pageItems = pages.data ?? [];
+
+  const rebuildLinks = useMutation({
+    mutationFn: () => rpc.knowledge.wiki.rebuildLinks({ params: { baseId } }),
+    onSuccess: (res) => {
+      const brokenNote = res.brokenLinks > 0 ? `（发现 ${res.brokenLinks} 条断链）` : '';
+      toastSuccess(`已更新 ${res.updatedPages} 页，共 ${res.totalLinks} 条链接${brokenNote}`);
+      void queryClient.invalidateQueries({ queryKey: ['knowledge', 'wiki-lint', baseId] });
+      void queryClient.invalidateQueries({ queryKey: ['knowledge', 'wiki-graph', baseId] });
+      void queryClient.invalidateQueries({ queryKey: knowledgeKeys.wikiPages(baseId) });
+    },
+    onError: toastError,
+  });
 
   useEffect(() => {
     if (!focusId || !pageItems.length) return;
@@ -79,21 +94,43 @@ export function WikiTab({
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-medium text-fg">页面</h2>
-          <div className="flex items-center gap-1">
-            <Button variant="ghost" size="sm" aria-pressed={graphOpen} onClick={() => setGraphOpen((o) => !o)}>
-              {graphOpen ? (
-                <BookOpen data-icon="inline-start" aria-hidden="true" />
-              ) : (
-                <Network data-icon="inline-start" aria-hidden="true" />
-              )}
-              {graphOpen ? '页面' : '图谱'}
+          {caps.content && (
+            <Button variant="ghost" size="icon-sm" aria-label="新建 Wiki 页面" onClick={() => setCreating(true)}>
+              <Plus />
             </Button>
-            {caps.content && (
-              <Button variant="ghost" size="icon-sm" aria-label="新建 Wiki 页面" onClick={() => setCreating(true)}>
-                <Plus />
-              </Button>
-            )}
-          </div>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          <Button
+            variant={viewMode === 'graph' ? 'secondary' : 'ghost'}
+            size="sm"
+            aria-pressed={viewMode === 'graph'}
+            onClick={() => setViewMode((m) => (m === 'graph' ? 'page' : 'graph'))}
+          >
+            <Network data-icon="inline-start" aria-hidden="true" />
+            图谱
+          </Button>
+          <Button
+            variant={viewMode === 'health' ? 'secondary' : 'ghost'}
+            size="sm"
+            aria-pressed={viewMode === 'health'}
+            onClick={() => setViewMode((m) => (m === 'health' ? 'page' : 'health'))}
+          >
+            <ShieldCheck data-icon="inline-start" aria-hidden="true" />
+            健康巡检
+          </Button>
+          {caps.content && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={rebuildLinks.isPending}
+              aria-busy={rebuildLinks.isPending}
+              onClick={() => rebuildLinks.mutate()}
+            >
+              <Link2 data-icon="inline-start" aria-hidden="true" />
+              {rebuildLinks.isPending ? '重建中…' : '重建链接'}
+            </Button>
+          )}
         </div>
         {pages.isPending ? (
           <LoadingState rows={3} />
@@ -111,7 +148,7 @@ export function WikiTab({
                   dataPageId={page.id}
                   className="w-full flex-col gap-0.5"
                   onClick={() => {
-                    setGraphOpen(false);
+                    setViewMode('page');
                     onSelect(page.id);
                   }}
                 >
@@ -125,7 +162,18 @@ export function WikiTab({
         <CursorListFooter query={pages} autoDrain label="其余页面" className="justify-start" />
       </div>
       <div className="flex min-w-0 flex-col gap-4">
-        {graphOpen ? (
+        {viewMode === 'health' ? (
+          <WikiHealthPanel
+            baseId={baseId}
+            canManage={caps.content}
+            canExecute={caps.execute}
+            onSelectPage={(id) => {
+              setViewMode('page');
+              onSelect(id);
+              setFocusId(id);
+            }}
+          />
+        ) : viewMode === 'graph' ? (
           graph.isPending ? (
             <LoadingState rows={4} />
           ) : graph.isError ? (
@@ -135,7 +183,7 @@ export function WikiTab({
               <KnowledgeWikiGraph
                 graph={graph.data}
                 onSelectPage={(id) => {
-                  setGraphOpen(false);
+                  setViewMode('page');
                   onSelect(id);
                   setFocusId(id);
                 }}
@@ -179,7 +227,7 @@ export function WikiTab({
             const id = createdPageRef.current;
             createdPageRef.current = null;
             if (id) {
-              setGraphOpen(false);
+              setViewMode('page');
               onSelect(id);
             }
           }}

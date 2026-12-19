@@ -3,7 +3,7 @@ import type { KnowledgeBase } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { Copy, Image, Pencil, Users } from 'lucide-react';
+import { Copy, Image, ImagePlus, Pencil, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { useTriggerFocus } from '../../lib/dialog-guard.js';
@@ -23,6 +23,7 @@ import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { StatusBadge } from '../status-badge.js';
 import { Button, buttonVariants } from '../ui/button.js';
 import { ImageEvidenceDialog } from './image-evidence-dialog.js';
+import { ImageSearchDialog } from './image-search-panel.js';
 import { KnowledgeImage } from './knowledge-citations.js';
 import { jobStatusLabel, jobStatusTone, jobTypeLabel } from './knowledge-common.js';
 import { KnowledgeProfileSection } from './knowledge-profile-section.js';
@@ -340,11 +341,15 @@ function LazyImg(p: { versionId: string; name: string; alt: string; className: s
 
 export function ImagesTab({
   baseId,
+  base,
   canManage = false,
+  canExecute = false,
   onOpenDocument,
 }: {
   baseId: string;
+  base?: KnowledgeBase | undefined;
   canManage?: boolean;
+  canExecute?: boolean;
   onOpenDocument?: (documentId: string) => void;
 }) {
   const [query, setQuery] = useState('');
@@ -356,7 +361,9 @@ export function ImagesTab({
     ).values(),
   );
   const [active, setActive] = useState<{ asset: KnowledgeImageAsset; editing: boolean } | null>(null);
+  const [imageSearchOpen, setImageSearchOpen] = useState(false);
   const trigger = useTriggerFocus();
+  const imageSearchFocus = useTriggerFocus();
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -369,6 +376,20 @@ export function ImagesTab({
           maxLength={200}
           className="w-72"
         />
+        {canExecute && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={(e) => {
+              imageSearchFocus.capture(e.currentTarget);
+              setImageSearchOpen(true);
+            }}
+          >
+            <ImagePlus data-icon="inline-start" aria-hidden="true" />
+            以图搜图
+          </Button>
+        )}
         <span role="status" className="ml-auto text-xs text-muted-foreground">
           {images.isPending
             ? '加载中…'
@@ -472,6 +493,16 @@ export function ImagesTab({
           onClose={() => setActive(null)}
           onUpdated={(next) => setActive((cur) => (cur ? { ...cur, asset: next, editing: false } : null))}
           onOpenDocument={onOpenDocument}
+        />
+      )}
+      {imageSearchOpen && (
+        <ImageSearchDialog
+          baseId={baseId}
+          base={base}
+          canExecute={canExecute}
+          finalFocus={imageSearchFocus.finalFocus}
+          onOpenDocument={onOpenDocument}
+          onClose={() => setImageSearchOpen(false)}
         />
       )}
     </div>

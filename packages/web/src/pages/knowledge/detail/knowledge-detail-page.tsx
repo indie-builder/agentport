@@ -1,11 +1,12 @@
 import type { KnowledgeJob } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { ArrowLeft, EllipsisVertical, Users } from 'lucide-react';
+import { ArrowLeft, Clock, EllipsisVertical, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { CursorListFooter } from '../../../components/cursor-list-footer.js';
 import { col, DataTable } from '../../../components/data-table.js';
+import { InspectorSheet } from '../../../components/inspector-sheet.js';
 import {
   jobStatusLabel,
   jobStatusTone,
@@ -19,6 +20,7 @@ import { ImagesTab, KnowledgeOverview } from '../../../components/knowledge/know
 import { KnowledgeEvaluations, SearchTab } from '../../../components/knowledge/knowledge-search.js';
 import { BaseInfoDialog, KnowledgeSettingsDialog } from '../../../components/knowledge/knowledge-settings.js';
 import { WikiTab } from '../../../components/knowledge/knowledge-wiki.js';
+import { ProcessingTimeline } from '../../../components/knowledge/processing-timeline.js';
 import { Page, PageBody, PageHeader, PageNote, PageTopbar } from '../../../components/page.js';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/states.js';
 import { StatusBadge } from '../../../components/status-badge.js';
@@ -255,7 +257,13 @@ export function KnowledgeDetailPage() {
                 />
               </TabsContent>
               <TabsContent value="images">
-                <ImagesTab baseId={baseId} canManage={caps.content} onOpenDocument={openDoc} />
+                <ImagesTab
+                  baseId={baseId}
+                  base={base.data}
+                  canManage={caps.content}
+                  canExecute={caps.execute}
+                  onOpenDocument={openDoc}
+                />
               </TabsContent>
               <TabsContent value="sources">
                 <SourcesTab
@@ -274,6 +282,7 @@ export function KnowledgeDetailPage() {
                   canUpdate={caps.update}
                   state={search}
                   onChange={(p, r) => go(p, r)}
+                  onOpenDocument={openDoc}
                   onOpenEvaluations={() => void go({ panel: 'evaluations', q: undefined }, true)}
                 />
               </TabsContent>
@@ -341,12 +350,15 @@ function JobsTab(p: {
   const isActive = (j: KnowledgeJob) => j.status === 'queued' || j.status === 'running';
   const hasActive = rows.some((j) => isActive(j) && j.startedAt);
   const [tickNow, setTickNow] = useState(0);
+  const [inspectedJobId, setInspectedJobId] = useState<string | null>(null);
+  const jobFocus = useTriggerFocus();
   useEffect(() => {
     if (!hasActive) return;
     const id = window.setInterval(() => setTickNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [hasActive]);
   const elapsedNow = Math.max(tickNow, jobs.dataUpdatedAt);
+  const inspectedJob = inspectedJobId ? (rows.find((j) => j.id === inspectedJobId) ?? null) : null;
 
   const columns = [
     col<KnowledgeJob>('type', '类型', (j) => jobTypeLabel[j.type], { width: '120px' }),
@@ -429,22 +441,49 @@ function JobsTab(p: {
     col<KnowledgeJob>(
       'actions',
       '操作',
-      (j) =>
-        !p.canExecute ? null : isActive(j) ? (
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => cancel.mutate(j.id, toastMut('已请求取消'))}>
-            取消
-          </Button>
-        ) : j.status === 'failed' || j.status === 'cancelled' ? (
+      (j) => (
+        <div className="flex items-center justify-end gap-1">
           <Button
             variant="ghost"
             size="sm"
-            disabled={busy}
-            onClick={() => retry.mutate(j.id, toastMut('已重新提交任务'))}
+            onClick={(e) => {
+              e.stopPropagation();
+              jobFocus.capture(e.currentTarget);
+              setInspectedJobId(j.id);
+            }}
           >
-            重试
+            <Clock data-icon="inline-start" aria-hidden="true" />
+            {j.spans.length > 0 ? `耗时 (${j.spans.length})` : '详情'}
           </Button>
-        ) : null,
-      { width: '80px', align: 'end' },
+          {p.canExecute && isActive(j) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={(e) => {
+                e.stopPropagation();
+                cancel.mutate(j.id, toastMut('已请求取消'));
+              }}
+            >
+              取消
+            </Button>
+          )}
+          {p.canExecute && (j.status === 'failed' || j.status === 'cancelled') && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={(e) => {
+                e.stopPropagation();
+                retry.mutate(j.id, toastMut('已重新提交任务'));
+              }}
+            >
+              重试
+            </Button>
+          )}
+        </div>
+      ),
+      { width: '160px', align: 'end' },
     ),
   ];
 
@@ -513,9 +552,61 @@ function JobsTab(p: {
           />
         )
       ) : (
-        <DataTable rows={rows} columns={columns} rowKey={(j) => j.id} label="知识库任务" hideRowCount />
+        <DataTable
+          rows={rows}
+          columns={columns}
+          rowKey={(j) => j.id}
+          label="知识库任务"
+          hideRowCount
+          onRowClick={(j, el) => {
+            jobFocus.capture(el);
+            setInspectedJobId(j.id);
+          }}
+        />
       )}
       <CursorListFooter query={jobs} label="处理记录" errorTitle="更多处理记录没有加载出来" className="justify-start" />
+      <InspectorSheet
+        open={inspectedJob !== null}
+        onOpenChange={(open) => {
+          if (!open) setInspectedJobId(null);
+        }}
+        title={inspectedJob ? `${jobTypeLabel[inspectedJob.type]} · ${jobTarget(inspectedJob)}` : '任务详情'}
+        eyebrow={
+          inspectedJob ? (
+            <StatusBadge tone={jobStatusTone[inspectedJob.status]}>{jobStatusLabel[inspectedJob.status]}</StatusBadge>
+          ) : undefined
+        }
+        description={
+          inspectedJob
+            ? `创建于 ${formatDateTime(inspectedJob.createdAt)} · 尝试 ${inspectedJob.attempts} 次 · 进度 ${inspectedJob.progress}%`
+            : undefined
+        }
+        size="lg"
+        finalFocus={jobFocus.finalFocus}
+      >
+        {inspectedJob && (
+          <div className="flex min-w-0 flex-col gap-4">
+            {inspectedJob.step && (
+              <div className="flex flex-col gap-0.5 text-xs">
+                <span className="text-muted-foreground">当前步骤</span>
+                <span className="text-sm text-fg">{inspectedJob.step}</span>
+              </div>
+            )}
+            {inspectedJob.error && (
+              <div
+                role="alert"
+                className="rounded-item border border-line bg-danger-soft/50 px-3 py-2 text-xs text-danger"
+              >
+                {knowledgeJobErrorText(inspectedJob.error) ?? inspectedJob.error}
+              </div>
+            )}
+            <div className="flex flex-col gap-2">
+              <h3 className="text-sm font-medium text-fg">阶段耗时时间线</h3>
+              <ProcessingTimeline spans={inspectedJob.spans} />
+            </div>
+          </div>
+        )}
+      </InspectorSheet>
     </div>
   );
 }

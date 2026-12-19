@@ -7,7 +7,7 @@ import {
   type HandoverTransferResult,
 } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate, useSearch } from '@tanstack/react-router';
+import { useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Activity, ArrowRight, ArrowRightLeft, Coins, Cpu, Layers, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { Controller } from 'react-hook-form';
@@ -15,6 +15,7 @@ import { Controller } from 'react-hook-form';
 import { ConfirmDialog } from '../components/confirm-dialog.js';
 import { DataTable } from '../components/data-table.js';
 import { FilterSelect } from '../components/filter-select.js';
+import { SystemSettingsSection } from '../components/governance/system-settings-section.js';
 import { MetricCard, MetricGrid } from '../components/metric-card.js';
 import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from '../components/page.js';
 import * as St from '../components/states.js';
@@ -41,13 +42,16 @@ import { AccountCombobox, BudgetsSection, NumInput } from './governance/budgets.
 import { DepartmentsSection } from './governance/depts.js';
 import { GrantsSection } from './governance/grants.js';
 
-const TABS: readonly [GovernanceTab, string][] = [
+type ActiveGovernanceTab = GovernanceTab | 'system';
+
+const TABS: readonly [ActiveGovernanceTab, string][] = [
   ['cost', '成本'],
   ['budgets', '预算'],
   ['departments', '部门'],
   ['grants', '授权'],
   ['handover', '交接'],
   ['alerts', '告警'],
+  ['system', '系统设置'],
 ];
 const COST_GROUPS: readonly { value: CostGroupBy; label: string }[] = [
   { value: 'user', label: '按人' },
@@ -487,17 +491,22 @@ function AlertsSection({ canManage }: { canManage: boolean }) {
 
 export function GovernancePage() {
   const search = useSearch({ from: '/_shell/governance' });
+  const location = useLocation();
   const navigate = useNavigate({ from: '/governance' });
   const me = useQuery(Q.meQuery);
   const canManage = can(me.data, 'governance.manage');
-  const tab = search.tab ?? 'cost';
+  const urlTab = search.tab ?? 'cost';
+  const hashIsSystem = location.hash.replace(/^#/, '') === 'system';
+  const [systemOpen, setSystemOpen] = useState(false);
+  const tab: ActiveGovernanceTab = systemOpen || hashIsSystem ? 'system' : urlTab;
   const days = search.days ?? 30;
   const groupBy = search.groupBy ?? 'user';
   const [creatingBudget, setCreatingBudget] = useState(false);
   const [creatingDepartment, setCreatingDepartment] = useState(false);
   const { capture: captureCreateFocus, finalFocus: createFinalFocus } = useTriggerFocus();
-  const go = (patch: Partial<typeof search>) =>
-    navigate({ to: '/governance', search: { ...search, ...patch }, replace: true });
+  const go = (patch: Partial<typeof search>, hash = '') =>
+    navigate({ to: '/governance', search: { ...search, ...patch }, hash, replace: true });
+
   const actions =
     canManage && (tab === 'budgets' || tab === 'departments') ? (
       <Button
@@ -514,8 +523,13 @@ export function GovernancePage() {
         value={tab}
         onValueChange={(next, details) => {
           details.cancel();
+          if (next === 'system') {
+            setSystemOpen(true);
+            return;
+          }
+          setSystemOpen(false);
           const parsed = parseGovernanceTab(next);
-          if (parsed !== undefined && parsed !== tab) void go({ tab: parsed });
+          if (parsed !== undefined && (parsed !== urlTab || location.hash)) void go({ tab: parsed }, '');
         }}
         className="min-h-0 flex-1"
       >
@@ -570,6 +584,7 @@ export function GovernancePage() {
             {tab === 'grants' && <GrantsSection canManage={canManage} />}
             {tab === 'handover' && <HandoverSection canManage={canManage} />}
             {tab === 'alerts' && <AlertsSection canManage={canManage} />}
+            {tab === 'system' && <SystemSettingsSection canManage={canManage} />}
           </TabsContent>
         </PageBody>
       </Tabs>

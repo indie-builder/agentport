@@ -7,6 +7,7 @@ import { CodeBlock } from '../../../components/code-block.js';
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
 import { DialogShell } from '../../../components/dialog-shell.js';
 import { FilterSelect } from '../../../components/filter-select.js';
+import { DocumentMetadataEditor } from '../../../components/knowledge/document-metadata-editor.js';
 import { KnowledgeImage, stripImageReferences } from '../../../components/knowledge/knowledge-citations.js';
 import {
   documentStatusLabel,
@@ -17,6 +18,7 @@ import {
   TreeItemButton,
   versionLabel,
 } from '../../../components/knowledge/knowledge-common.js';
+import { DocumentProcessingTimeline } from '../../../components/knowledge/processing-timeline.js';
 import { Markdown } from '../../../components/markdown.js';
 import { BlobPdf } from '../../../components/media/blob-pdf.js';
 import { PageSection } from '../../../components/page.js';
@@ -333,6 +335,12 @@ export function DocumentViewer(p: {
                     {tagBusy ? '生成中…' : doc.tags.length > 0 ? '重新生成标签' : 'AI 生成标签'}
                   </Button>
                 )}
+              </PageSection>
+              <PageSection title="自定义元数据">
+                <DocumentMetadataEditor document={doc} canManage={p.canManage} />
+              </PageSection>
+              <PageSection title="处理时间线">
+                <DocumentProcessingTimeline baseId={doc.baseId} documentId={doc.id} />
               </PageSection>
               {isCurrent && verId && verId === doc.currentVersionId && (
                 <PageSection title="摘要">
