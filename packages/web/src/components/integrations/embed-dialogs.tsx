@@ -35,7 +35,7 @@ export function buildIframeSnippet(ch: Pick<EmbedChannel, 'name' | 'publicToken'
   return `<iframe
   src="${url}"
   title="${title}"
-  style="width: 100%; height: 640px; border: 1px solid rgba(0, 0, 0, 0.1); border-radius: 12px;"
+  style="width: 100%; height: 640px; border: 1px solid color-mix(in srgb, currentColor 12%, transparent); border-radius: 12px;"
   allow="clipboard-write"
 ></iframe>`;
 }
@@ -50,12 +50,12 @@ export function buildFloatingWidgetSnippet(ch: Pick<EmbedChannel, 'name' | 'publ
   var btn = document.createElement('button');
   btn.type = 'button';
   btn.textContent = ${safeName};
-  btn.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:99999;padding:10px 16px;border-radius:9999px;border:1px solid rgba(0,0,0,.15);background:#0B0B0B;color:#fff;font:500 14px/1 sans-serif;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.18)';
+  btn.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:99999;padding:10px 16px;border-radius:9999px;border:1px solid color-mix(in srgb,CanvasText 16%,transparent);background:CanvasText;color:Canvas;font:500 14px/1 sans-serif;cursor:pointer;box-shadow:0 6px 20px color-mix(in srgb,CanvasText 18%,transparent)';
   var box = document.createElement('iframe');
   box.src = ${safeUrl};
   box.title = ${safeName};
   box.allow = 'clipboard-write';
-  box.style.cssText = 'display:none;position:fixed;right:20px;bottom:72px;z-index:99999;width:400px;max-width:calc(100vw - 32px);height:620px;max-height:calc(100vh - 96px);border:1px solid rgba(0,0,0,.12);border-radius:14px;background:#fff;box-shadow:0 12px 32px rgba(0,0,0,.18)';
+  box.style.cssText = 'display:none;position:fixed;right:20px;bottom:72px;z-index:99999;width:400px;max-width:calc(100vw - 32px);height:620px;max-height:calc(100vh - 96px);border:1px solid color-mix(in srgb,CanvasText 14%,transparent);border-radius:14px;background:Canvas;box-shadow:0 12px 32px color-mix(in srgb,CanvasText 18%,transparent)';
   btn.onclick = function () { open = !open; box.style.display = open ? 'block' : 'none'; };
   document.body.appendChild(box);
   document.body.appendChild(btn);
