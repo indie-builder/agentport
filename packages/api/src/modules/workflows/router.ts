@@ -3,14 +3,12 @@ import { fail, notFound, parseWorkflowMeta } from '@agentport/core';
 import { repo } from '@agentport/db';
 import { agentWorkflowInputSchema, type PermissionId } from '@agentport/shared';
 
-import { auditedMutation, domainAudit } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
-import { authorizedAgent, draftTx } from '../agents/access.js';
+import { authorizedAgent, draftAuditedTx } from '../agents/access.js';
 
 const os = routerFor(workflowsContract);
 const agents = repo.agents;
-const audit = domainAudit('agent.workflow');
 
 async function rootAgent(c: RequestContext, id: string, perm: PermissionId) {
   const agent = await authorizedAgent(c, id, perm);
@@ -30,38 +28,53 @@ export const workflowsRouter = os.router({
       ...parseWorkflowMeta(body.content),
       content: body.content,
     });
-    return auditedMutation(
+    return draftAuditedTx(
       c,
+      a.id,
       {
         domain: 'agent.workflow',
         action: 'created',
-        target: (r) => r.id,
+        target: (r: { id: string }) => r.id,
         input: (r: { slug: string }) => ({ agentId: a.id, slug: r.slug }),
         conflict: { unique: '该 slug 已被其他工作流占用，请换一个' },
       },
-      () => draftTx(c, a.id, (tx) => agents.createWorkflow(tx, a.id, data)),
+      (tx) => agents.createWorkflow(tx, a.id, data),
     );
   }),
   update: os.update.handler(async ({ context: c, input: { params, body } }) => {
     const a = await rootAgent(c, params.id, 'agents.workflows.write');
-    const r = requireFound(
-      await draftTx(c, a.id, (tx) =>
-        agents.updateWorkflow(
-          tx,
-          a.id,
-          params.workflowId,
-          { ...parseWorkflowMeta(body.content), content: body.content },
-          body.expectedUpdatedAt ? new Date(body.expectedUpdatedAt) : undefined,
+    return draftAuditedTx(
+      c,
+      a.id,
+      {
+        domain: 'agent.workflow',
+        action: 'updated',
+        target: (r: { id: string }) => r.id,
+        input: (r: { slug: string }) => ({ agentId: a.id, slug: r.slug }),
+      },
+      async (tx) =>
+        requireFound(
+          await agents.updateWorkflow(
+            tx,
+            a.id,
+            params.workflowId,
+            { ...parseWorkflowMeta(body.content), content: body.content },
+            body.expectedUpdatedAt ? new Date(body.expectedUpdatedAt) : undefined,
+          ),
+          'workflow',
         ),
-      ),
-      'workflow',
     );
-    await audit(c, 'updated', r.id, { agentId: a.id, slug: r.slug });
-    return r;
   }),
   delete: os.delete.handler(async ({ context: c, input: { params } }) => {
     const a = await rootAgent(c, params.id, 'agents.workflows.write');
-    if (!(await draftTx(c, a.id, (tx) => agents.deleteWorkflow(tx, a.id, params.workflowId)))) notFound('workflow');
-    await audit(c, 'deleted', params.workflowId, { agentId: a.id });
+    await draftAuditedTx(
+      c,
+      a.id,
+      { domain: 'agent.workflow', action: 'deleted', target: params.workflowId, input: { agentId: a.id } },
+      async (tx) => {
+        if (!(await agents.deleteWorkflow(tx, a.id, params.workflowId))) notFound('workflow');
+        return true;
+      },
+    );
   }),
 });

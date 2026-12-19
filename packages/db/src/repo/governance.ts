@@ -67,12 +67,12 @@ const queryGrants = async (db: DbHandle, kind: SH.ResourceKind, resId: string, b
   ).map(withAcct);
 
 export const listResourceGrants = (db: DbHandle, kind: SH.ResourceKind, resId: string) => queryGrants(db, kind, resId);
-export async function deleteResourceGrant(db: Database, kind: SH.ResourceKind, resId: string, biz: string) {
+export async function deleteResourceGrant(db: DbHandle, kind: SH.ResourceKind, resId: string, biz: string) {
   if (!(await C.deleteWhere(db, rg, eq(rg.resourceKind, kind), eq(rg.resourceId, resId), eq(rg.businessId, biz))))
     fail('NOT_FOUND', '资源授权不存在');
 }
 
-export function upsertResourceGrant(db: Database, i: SH.ResourceGrantInput) {
+export function upsertResourceGrant(db: DbHandle, i: SH.ResourceGrantInput) {
   if (!i.canUse && !i.canManage) fail('INVALID_INPUT', '至少授予使用或管理权限');
   return db.transaction(async (tx) => {
     const t = resourceTables[i.resourceKind];
@@ -130,23 +130,23 @@ function normDeptName(raw: string) {
   return name;
 }
 
-export async function createDepartment(db: Database, i: SH.DepartmentInput) {
+export async function createDepartment(db: DbHandle, i: SH.DepartmentInput) {
   const row = await C.insertIgnore(db, dep, { id: newId('department'), name: normDeptName(i.name) });
   return row ? toDept(row, []) : fail('CONFLICT', '部门名称已存在');
 }
 
-export async function updateDepartment(db: Database, id: string, i: SH.DepartmentInput) {
+export async function updateDepartment(db: DbHandle, id: string, i: SH.DepartmentInput) {
   const name = normDeptName(i.name);
   if (await C.existsWhere(db, dep, eq(dep.name, name), ne(dep.id, id))) fail('CONFLICT', '部门名称已存在');
   const row = (await depC.update(db, id, { name, updatedAt: new Date() })) ?? fail('NOT_FOUND', '部门不存在');
   return toDept(row, await deptMembersFor(db, [id]));
 }
 
-export async function deleteDepartment(db: Database, id: string) {
+export async function deleteDepartment(db: DbHandle, id: string) {
   if (!(await depC.del(db, id))) fail('NOT_FOUND', '部门不存在');
 }
 
-export async function setDepartmentMembers(db: Database, id: string, i: SH.DepartmentMembersInput) {
+export async function setDepartmentMembers(db: DbHandle, id: string, i: SH.DepartmentMembersInput) {
   const members = [...i.members].sort((a, b) =>
     a.businessId < b.businessId ? -1 : a.businessId > b.businessId ? 1 : 0,
   );
@@ -278,7 +278,7 @@ export async function listBudgetStatuses(
   };
 }
 
-export async function upsertBudget(db: Database, i: SH.BudgetInput) {
+export async function upsertBudget(db: DbHandle, i: SH.BudgetInput) {
   const expected =
     i.scopeKind === 'knowledge_base' ? 'documents' : i.scopeKind === 'data_domain' ? 'queries_month' : 'cost_usd_month';
   if (i.metric !== expected) fail('INVALID_INPUT', '预算范围与指标不匹配');
@@ -297,7 +297,7 @@ export async function upsertBudget(db: Database, i: SH.BudgetInput) {
   return formatBudget(row, scopeName, await usedBudget(db, row.scopeKind, row.scopeId));
 }
 
-export async function deleteBudget(db: Database, id: string) {
+export async function deleteBudget(db: DbHandle, id: string) {
   if (!(await blC.del(db, id))) fail('NOT_FOUND', '预算不存在');
 }
 
@@ -495,7 +495,7 @@ export async function handoverChecklist(db: DbHandle, businessId: string) {
   return { businessId, name: identity.name, status, counts, items, departments };
 }
 
-export function transferAll(db: Database, fromBiz: string, toBiz: string): Promise<SH.HandoverTransferResult> {
+export function transferAll(db: DbHandle, fromBiz: string, toBiz: string): Promise<SH.HandoverTransferResult> {
   if (fromBiz === toBiz) fail('INVALID_INPUT', '接收人不能与原负责人相同');
   return db.transaction(async (tx) => {
     if (!(await getIdentity(tx, fromBiz))) fail('NOT_FOUND', '原业务身份不存在');

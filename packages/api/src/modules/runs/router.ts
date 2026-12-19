@@ -114,11 +114,11 @@ export const runsRouter = os.router({
       {
         domain: 'skill.draft',
         action: 'created',
-        target: (r) => r.id,
+        target: (r: { id: string }) => r.id,
         input: (r: { slug: string; status: string }) => ({ fromRun: d.run.id, slug: r.slug, status: r.status }),
         conflict: { unique: '同名技能已存在，请先重命名或删除后重试' },
       },
-      () => repo.servers.createSkill(c.db, { ...draft, ownerBusinessId: requireUser(c).businessId, status: 'draft' }),
+      (tx) => repo.servers.createSkill(tx, { ...draft, ownerBusinessId: requireUser(c).businessId, status: 'draft' }),
     );
     return toApiSkill(row);
   }),

@@ -31,7 +31,7 @@ export const countViolationCasesByStatus = (db: DbHandle, s: SH.ViolationCaseSta
   C.countWhere(db, vc, eq(vc.status, s));
 export const countPolicyApprovalsByStatus = (db: DbHandle, s: SH.PolicyApprovalStatus) =>
   C.countWhere(db, pa, approvalWhere(s));
-export const updateViolationCase = (db: Database, id: string, patch: SH.ViolationCaseUpdate) =>
+export const updateViolationCase = (db: DbHandle, id: string, patch: SH.ViolationCaseUpdate) =>
   vcC.update(db, id, C.patchFields(patch, { updatedAt: new Date() }));
 export const listViolationCases = (
   db: Database,

@@ -1,5 +1,5 @@
 import { fail, notFound } from '@agentport/core';
-import { type Database, plugins as pluginsTable, repo as allRepo, schema } from '@agentport/db';
+import { type Database, plugins as pluginsTable, repo as allRepo, schema, type Transaction } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 
@@ -13,7 +13,7 @@ import {
 } from '../../http/access.js';
 import { auditedMutation, domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
-import { AppError } from '../../http/errors.js';
+import { AppError, rethrowConflict } from '../../http/errors.js';
 import { requireFound } from '../../http/orpc.js';
 import { requireRunQueueCapacity } from '../runs/capacity.js';
 import { enqueueRunOrRollback } from '../runs/enqueue.js';
@@ -180,23 +180,28 @@ export async function transferAgent(c: Ctx, row: allRepo.agents.AgentRow, ownerI
   const { grants } = await getCachedUserAccess(c.db, ownerId);
   if (!grants.some((g) => g.permissionId === 'agents.create' && (g.scope === 'own_data' || g.scope === 'platform')))
     return fail('INVALID_INPUT', '新负责人需要具备「创建专家」权限');
-  if (!(await allRepo.access.transferAgent(c.db, row.id, ownerId))) return notFound('agent');
-  await auditAgent(c, 'transferred', row.id, ownerId);
+  await auditedMutation(c, { domain: 'agent', action: 'transferred', target: row.id, input: ownerId }, async (tx) => {
+    if (!(await allRepo.access.transferAgent(tx, row.id, ownerId))) return notFound('agent');
+  });
   return agentDetail(c.db, requireFound(await repo.getAgent(c.db, row.id), 'agent'));
 }
 
-const runRollback = (c: Ctx, version: number, run: () => Promise<allRepo.agents.AgentRow | null>) =>
-  auditedMutation(
-    c,
-    { domain: 'agent', action: 'rolled_back', target: (r) => r.id, input: { version }, conflict: agentConflict },
-    async () => requireFound(await run(), 'agent'),
-  );
+const runRollback = (c: Ctx, version: number, run: (tx: Transaction) => Promise<allRepo.agents.AgentRow | null>) =>
+  repo
+    .retryOnVersionConflict(() =>
+      auditedMutation(
+        c,
+        { domain: 'agent', action: 'rolled_back', target: (r: { id: string }) => r.id, input: { version } },
+        async (tx) => requireFound(await run(tx), 'agent'),
+      ),
+    )
+    .catch((err) => rethrowConflict(err, agentConflict.unique, agentConflict.reference));
 
 export const publishAgentDefinitionRollback = (
   c: Ctx,
   cur: allRepo.agents.AgentRow,
   t: { version: number; definition: S.AgentDefinition },
-) => runRollback(c, t.version, () => repo.publishDefinition(c.db, cur.id, t.definition, `rollback to v${t.version}`));
+) => runRollback(c, t.version, (tx) => repo.publishDefinitionTx(tx, cur.id, t.definition, `rollback to v${t.version}`));
 
 export async function loadAgentBindingOptions(c: Ctx) {
   if (!hasPermission(c, 'agents.bindings.manage')) throw new AppError('FORBIDDEN', '没有管理专家资源绑定的权限');
