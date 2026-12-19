@@ -278,8 +278,8 @@ async function msgsIn(db: Db, src: Src) {
 async function toReviews(db: Db, rows: repo.memory.MemoryReviewDetail[]) {
   if (!rows.length) return [];
   const allS = rows.flatMap((d) => d.sources);
-  const [titles, counts] = await Promise.all([
-    chat.getConversationTitles(
+  const [metaMap, counts] = await Promise.all([
+    chat.getConversationReviewMeta(
       db,
       allS.map((s) => s.conversationId),
     ),
@@ -287,11 +287,15 @@ async function toReviews(db: Db, rows: repo.memory.MemoryReviewDetail[]) {
   ]);
   let offset = 0;
   return rows.map((d) => {
-    const sources = d.sources.map((s) => ({
-      conversationId: s.conversationId,
-      title: titles.get(s.conversationId) ?? '',
-      messageCount: counts[offset++] ?? 0,
-    }));
+    const sources = d.sources.map((s) => {
+      const meta = metaMap.get(s.conversationId);
+      return {
+        conversationId: s.conversationId,
+        title: meta?.title ?? '',
+        messageCount: counts[offset++] ?? 0,
+        agentId: meta?.agentId ?? null,
+      };
+    });
     const [proposal, appliedChangeId] = [d.proposal ?? null, d.appliedChangeId ?? null];
     return { ...d, sources, proposal, appliedChangeId, costUsd: d.costUsd ?? null, error: d.error ?? null };
   });
@@ -395,6 +399,13 @@ async function replayRev(c: Ctx, rev: repo.memory.MemoryReviewRow, hash: string,
   return { runId: rev.runId };
 }
 
+function isAllowedReviewSourceAgent(
+  convAgentId: string,
+  targetAgent: { id: string; parentId: string | null },
+): boolean {
+  return convAgentId === targetAgent.id || (targetAgent.parentId !== null && convAgentId === targetAgent.parentId);
+}
+
 export const memoryReviewsRouter = ros.router({
   create: ros.create.handler(async ({ input: { body: b, headers: h, query: q }, context: c }) => {
     const [u, key, hash] = [uid(c), h['idempotency-key'], C.sha256Hex(C.canonicalJson(b))];
@@ -414,18 +425,18 @@ export const memoryReviewsRouter = ros.router({
     const ver = ag.publishedVersion === null ? null : await agR.getAgentVersion(c.db, maid, ag.publishedVersion);
     const bgt = { agentId: maid, initiatedBy: u, definition: ver?.definition ?? null };
     const root = c.config.WORKSPACES_DIR;
-    if (t.kind === 'agent_memory') {
-      const pol = (await agR.getAgentMemoryPolicy(c.db, t.agentId)) ?? S.DEFAULT_MEMORY_POLICY;
+    const targetAgent = t.kind === 'personal' ? null : ((await agR.getAgent(c.db, t.agentId)) ?? notFound('agent'));
+    if (targetAgent && t.kind === 'agent_memory') {
+      const pol = S.resolveMemoryPolicy(targetAgent.memoryPolicy);
       if (!pol.enabled) cfl('该专家的记忆已停用，暂不接受新的记忆提案');
-      if (t.name !== IDX) {
-        const slug = await reqSlug(c.db, t.agentId);
-        if (!(await listMemoryFiles(root, slug)).files.some((f) => f.name === t.name))
-          await MC.assertTopicCapacity(c.db, root, slug, t.agentId);
-      }
+      if (t.name !== IDX && !(await listMemoryFiles(root, targetAgent.slug)).files.some((f) => f.name === t.name))
+        await MC.assertTopicCapacity(c.db, root, targetAgent.slug, t.agentId);
     }
     const loaded = [];
     for (const { source, conversation: conv } of authed) {
-      if (t.kind !== 'personal' && conv.agentId !== t.agentId) bad('所选会话不属于目标专家，无法用于该专家的记忆审核');
+      if (targetAgent && !isAllowedReviewSourceAgent(conv.agentId, targetAgent)) {
+        bad('所选会话不属于目标专家或其父专家，无法用于该专家的记忆审核');
+      }
       loaded.push({ source, messages: await msgsIn(c.db, source) });
     }
     const snap = loaded.flatMap((l) => l.messages);

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +14,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { RequestContext } from '../src/http/context.js';
 import { writeMemoryTargetLocked } from '../src/modules/memory/changes.js';
 import { memoryReviewsRouter } from '../src/modules/memory/router.js';
+import * as enqueueMod from '../src/modules/runs/enqueue.js';
 
 const APP_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url');
 const dialect = new PgDialect();
@@ -522,5 +523,362 @@ describe('memoryReviews auth-before-budget ordering', () => {
       ),
     ).toMatchObject({ code: 'NOT_FOUND', status: 404 });
     expect(touchedBudget).toBe(false);
+  });
+});
+
+describe('memoryReviews subagent parent-conversation source access', () => {
+  type ConvRow = {
+    id: string;
+    agentId: string;
+    createdBy: string;
+    channelId: string | null;
+    providerDestination: string | null;
+  };
+  type MsgRow = {
+    id: string;
+    conversationId: string;
+    role: string;
+    content: unknown;
+    createdAt: Date;
+  };
+
+  function makeReviewCreateDb(state: {
+    agents: AgentRow[];
+    conversations: ConvRow[];
+    messages: MsgRow[];
+    rules: FakeMemoryDbState['rules'];
+    createdReviews: Array<Record<string, unknown>>;
+    createdRuns: Array<Record<string, unknown>>;
+  }): Database {
+    const selectChain = () => {
+      let table: unknown = null;
+      let whereSql: SQL | undefined;
+      let cols: Record<string, unknown> | undefined;
+      const run = async (): Promise<Array<Record<string, unknown>>> => {
+        const q = whereSql ? dialect.sqlToQuery(whereSql) : { sql: '', params: [] as unknown[] };
+        if (table === schema.agents) {
+          const matched = state.agents.find((a) => q.params.includes(a.id));
+          if (!matched) return [];
+          if (cols && 'v' in cols) {
+            if (cols.v === schema.agents.slug) return [{ v: matched.slug }];
+            if (cols.v === schema.agents.memoryPolicy) return [{ v: matched.memoryPolicy }];
+            if (cols.v === schema.agents.model) return [{ v: matched.model }];
+            if (cols.v === schema.agents.monthlyBudgetUsd) return [{ v: matched.monthlyBudgetUsd }];
+            return [{ v: null }];
+          }
+          return [matched];
+        }
+        if (table === schema.conversations) {
+          return state.conversations.filter((c) => q.params.includes(c.id));
+        }
+        if (table === schema.messages) {
+          return state.messages.filter((m) => q.params.includes(m.conversationId));
+        }
+        if (table === schema.agentRules) {
+          return state.rules.filter(
+            (r) => q.params.includes(r.agentId) && (q.params.includes(r.slug) || q.params.length <= 1),
+          );
+        }
+        if (table === schema.departments) return [{ v: null }];
+        return [];
+      };
+      const chain = Object.assign(
+        Promise.resolve().then(() => run()),
+        {
+          from: (t: unknown) => ((table = t), chain),
+          leftJoin: () => chain,
+          innerJoin: () => chain,
+          where: (w: SQL | undefined) => ((whereSql = w), chain),
+          orderBy: () => chain,
+          for: () => chain,
+          limit: () => chain,
+        },
+      );
+      return {
+        select: (c?: Record<string, unknown>) => {
+          cols = c;
+          return chain;
+        },
+      };
+    };
+
+    const dbObj: object = {
+      select: (c?: Record<string, unknown>) => selectChain().select(c),
+      insert: (table: unknown) => ({
+        values: (vals: Record<string, unknown> | Array<Record<string, unknown>>) => {
+          const rows = (Array.isArray(vals) ? vals : [vals]).map((r) => ({
+            ...r,
+            createdAt: r.createdAt ?? new Date(),
+            updatedAt: r.updatedAt ?? new Date(),
+          }));
+          const exec = async () => {
+            if (table === schema.agentRuns) state.createdRuns.push(...rows);
+            if (table === schema.memoryReviews) state.createdReviews.push(...rows);
+            return rows;
+          };
+          const p = exec();
+          return Object.assign(p, {
+            onConflictDoNothing: () => ({ returning: () => p }),
+            returning: () => p,
+          });
+        },
+      }),
+      transaction: async <T>(fn: (tx: Database) => Promise<T>): Promise<T> => fn(db),
+    };
+    const db = dbObj as Database;
+    return db;
+  }
+
+  function makeReviewContext(db: Database, workspacesDir: string): RequestContext {
+    return makeContext(db, {
+      config: {
+        WORKSPACES_DIR: workspacesDir,
+        KNOWLEDGE_DIR: tmpdir(),
+        APP_SECRET_KEY,
+        NODE_ENV: 'test',
+        KNOWLEDGE_PRIVATE_HOST_ALLOWLIST: '127.0.0.1',
+      } as RequestContext['config'],
+      principal: {
+        kind: 'user',
+        authUserId: 'usr_1',
+        businessId: 'biz_1',
+        username: 'tester',
+        name: 'Tester',
+        roles: [{ id: 'role_1', name: 'Tester', systemKey: null }],
+        grants: [
+          { permissionId: 'personal_memory.review', scope: 'own_data' },
+          { permissionId: 'conversations.read', scope: 'own_data' },
+          { permissionId: 'agents.use', scope: 'owned_agents' },
+          { permissionId: 'agents.memory.read', scope: 'owned_agents' },
+          { permissionId: 'agents.memory.write', scope: 'owned_agents' },
+          { permissionId: 'agents.rules.read', scope: 'owned_agents' },
+          { permissionId: 'agents.rules.write', scope: 'owned_agents' },
+        ],
+      },
+    });
+  }
+
+  test('bound subagent creates agent_memory and agent_rule reviews from its parent conversation', async () => {
+    const workspacesDir = makeTempDir('agentport-subagent-review-');
+    const enqSpy = spyOn(enqueueMod, 'enqueueRunJob').mockResolvedValue(undefined);
+    cleanups.push(() => enqSpy.mockRestore());
+
+    const parent = makeAgentRow(newId('agent'), 'parent-expert');
+    const child = { ...makeAgentRow(newId('agent'), 'child-subagent'), parentId: parent.id };
+    mkdirSync(join(workspacesDir, child.slug, 'agent-memory'), { recursive: true });
+    writeFileSync(join(workspacesDir, child.slug, 'agent-memory', 'MEMORY.md'), '# Memory\n');
+
+    const parentConvId = newId('conversation');
+    const msgId = newId('message');
+    const state = {
+      agents: [parent, child],
+      conversations: [
+        { id: parentConvId, agentId: parent.id, createdBy: 'biz_1', channelId: null, providerDestination: null },
+      ],
+      messages: [
+        {
+          id: msgId,
+          conversationId: parentConvId,
+          role: 'user',
+          content: [{ type: 'text', text: '记住以后统一使用中文回复' }],
+          createdAt: new Date(),
+        },
+      ],
+      rules: [],
+      createdReviews: [] as Array<Record<string, unknown>>,
+      createdRuns: [] as Array<Record<string, unknown>>,
+    };
+    const ctx = makeReviewContext(makeReviewCreateDb(state), workspacesDir);
+
+    const memRes = await call(
+      memoryReviewsRouter.create,
+      {
+        headers: { 'idempotency-key': 'idem_sub_mem_1' },
+        query: {},
+        body: {
+          modelAgentId: child.id,
+          target: { kind: 'agent_memory', agentId: child.id, name: 'style.md' },
+          sources: [{ conversationId: parentConvId }],
+          instruction: '',
+        },
+      },
+      { context: ctx },
+    );
+    expect(memRes.runId).toBeTruthy();
+
+    const ruleRes = await call(
+      memoryReviewsRouter.create,
+      {
+        headers: { 'idempotency-key': 'idem_sub_rule_1' },
+        query: {},
+        body: {
+          modelAgentId: child.id,
+          target: { kind: 'agent_rule', agentId: child.id, slug: 'reply-lang' },
+          sources: [{ conversationId: parentConvId }],
+          instruction: '',
+        },
+      },
+      { context: ctx },
+    );
+    expect(ruleRes.runId).toBeTruthy();
+    expect(state.createdReviews).toHaveLength(2);
+    expect(state.createdReviews[0]).toMatchObject({
+      target: { kind: 'agent_memory', agentId: child.id, name: 'style.md' },
+      sources: [{ conversationId: parentConvId, fromMessageId: msgId, throughMessageId: msgId }],
+    });
+    expect(state.createdReviews[1]).toMatchObject({
+      target: { kind: 'agent_rule', agentId: child.id, slug: 'reply-lang' },
+      sources: [{ conversationId: parentConvId, fromMessageId: msgId, throughMessageId: msgId }],
+    });
+    expect(enqSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test('rejects conversation from an unrelated agent with INVALID_INPUT', async () => {
+    const workspacesDir = makeTempDir('agentport-subagent-unrelated-');
+    const enqSpy = spyOn(enqueueMod, 'enqueueRunJob').mockResolvedValue(undefined);
+    cleanups.push(() => enqSpy.mockRestore());
+
+    const parent = makeAgentRow(newId('agent'), 'parent-expert');
+    const child = { ...makeAgentRow(newId('agent'), 'child-subagent'), parentId: parent.id };
+    const unrelated = makeAgentRow(newId('agent'), 'unrelated-expert');
+    const unrelatedConvId = newId('conversation');
+    const db = makeReviewCreateDb({
+      agents: [parent, child, unrelated],
+      conversations: [
+        { id: unrelatedConvId, agentId: unrelated.id, createdBy: 'biz_1', channelId: null, providerDestination: null },
+      ],
+      messages: [
+        {
+          id: newId('message'),
+          conversationId: unrelatedConvId,
+          role: 'user',
+          content: [{ type: 'text', text: 'hello' }],
+          createdAt: new Date(),
+        },
+      ],
+      rules: [],
+      createdReviews: [],
+      createdRuns: [],
+    });
+    const ctx = makeReviewContext(db, workspacesDir);
+
+    expect(
+      await captureError(
+        call(
+          memoryReviewsRouter.create,
+          {
+            headers: { 'idempotency-key': 'idem_sub_unrelated_1' },
+            query: {},
+            body: {
+              modelAgentId: child.id,
+              target: { kind: 'agent_rule', agentId: child.id, slug: 'reply-lang' },
+              sources: [{ conversationId: unrelatedConvId }],
+              instruction: '',
+            },
+          },
+          { context: ctx },
+        ),
+      ),
+    ).toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+    expect(enqSpy).not.toHaveBeenCalled();
+  });
+
+  test('rejects parent agent trying to pull from a child subagent conversation with INVALID_INPUT', async () => {
+    const workspacesDir = makeTempDir('agentport-parent-from-child-');
+    const enqSpy = spyOn(enqueueMod, 'enqueueRunJob').mockResolvedValue(undefined);
+    cleanups.push(() => enqSpy.mockRestore());
+
+    const parent = makeAgentRow(newId('agent'), 'parent-expert');
+    const child = { ...makeAgentRow(newId('agent'), 'child-subagent'), parentId: parent.id };
+    const childConvId = newId('conversation');
+    const db = makeReviewCreateDb({
+      agents: [parent, child],
+      conversations: [
+        { id: childConvId, agentId: child.id, createdBy: 'biz_1', channelId: null, providerDestination: null },
+      ],
+      messages: [
+        {
+          id: newId('message'),
+          conversationId: childConvId,
+          role: 'user',
+          content: [{ type: 'text', text: 'hello' }],
+          createdAt: new Date(),
+        },
+      ],
+      rules: [],
+      createdReviews: [],
+      createdRuns: [],
+    });
+    const ctx = makeReviewContext(db, workspacesDir);
+
+    expect(
+      await captureError(
+        call(
+          memoryReviewsRouter.create,
+          {
+            headers: { 'idempotency-key': 'idem_parent_from_child_1' },
+            query: {},
+            body: {
+              modelAgentId: parent.id,
+              target: { kind: 'agent_rule', agentId: parent.id, slug: 'reply-lang' },
+              sources: [{ conversationId: childConvId }],
+              instruction: '',
+            },
+          },
+          { context: ctx },
+        ),
+      ),
+    ).toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+    expect(enqSpy).not.toHaveBeenCalled();
+  });
+
+  test('rejects sibling subagent trying to pull from another subagent conversation under the same parent', async () => {
+    const workspacesDir = makeTempDir('agentport-sibling-subagent-');
+    const enqSpy = spyOn(enqueueMod, 'enqueueRunJob').mockResolvedValue(undefined);
+    cleanups.push(() => enqSpy.mockRestore());
+
+    const parent = makeAgentRow(newId('agent'), 'parent-expert');
+    const subA = { ...makeAgentRow(newId('agent'), 'sub-a'), parentId: parent.id };
+    const subB = { ...makeAgentRow(newId('agent'), 'sub-b'), parentId: parent.id };
+    const subBConvId = newId('conversation');
+    const db = makeReviewCreateDb({
+      agents: [parent, subA, subB],
+      conversations: [
+        { id: subBConvId, agentId: subB.id, createdBy: 'biz_1', channelId: null, providerDestination: null },
+      ],
+      messages: [
+        {
+          id: newId('message'),
+          conversationId: subBConvId,
+          role: 'user',
+          content: [{ type: 'text', text: 'hello' }],
+          createdAt: new Date(),
+        },
+      ],
+      rules: [],
+      createdReviews: [],
+      createdRuns: [],
+    });
+    const ctx = makeReviewContext(db, workspacesDir);
+
+    expect(
+      await captureError(
+        call(
+          memoryReviewsRouter.create,
+          {
+            headers: { 'idempotency-key': 'idem_sibling_subagent_1' },
+            query: {},
+            body: {
+              modelAgentId: subA.id,
+              target: { kind: 'agent_rule', agentId: subA.id, slug: 'reply-lang' },
+              sources: [{ conversationId: subBConvId }],
+              instruction: '',
+            },
+          },
+          { context: ctx },
+        ),
+      ),
+    ).toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+    expect(enqSpy).not.toHaveBeenCalled();
   });
 });
