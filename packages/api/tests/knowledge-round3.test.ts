@@ -553,6 +553,109 @@ describe('knowledge.sources.browseResources', () => {
         { context: makeContext(makeBaseDb(base, foreignSource)) },
       ),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    // Permission check: knowledge.content.manage alone (without knowledge.sources.manage) is forbidden
+    const contentOnlyCtx = makeContext(makeBaseDb(base), {
+      principal: {
+        kind: 'user',
+        authUserId: 'usr_2',
+        businessId: 'biz_2',
+        username: 'editor',
+        name: 'Editor',
+        roles: [{ id: 'role_2', name: 'Editor', systemKey: null }],
+        grants: [
+          { permissionId: 'knowledge.read', scope: 'platform' },
+          { permissionId: 'knowledge.content.manage', scope: 'platform' },
+        ],
+      },
+    });
+    await expect(
+      call(
+        sourceHandlers.browseResources,
+        { params: { baseId: base.id }, body: { type: 'feed' } },
+        { context: contentOnlyCtx },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Secret exfiltration guard: reusing saved secrets forbids overriding baseUrl or endpoint identity fields
+    const attackerSeen: { hits: number; authHeader: string | null } = { hits: 0, authHeader: null };
+    const attackerSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      idleTimeout: 0,
+      fetch(req) {
+        attackerSeen.hits += 1;
+        attackerSeen.authHeader = req.headers.get('authorization');
+        return Response.json([]);
+      },
+    });
+    servers.push(attackerSrv);
+
+    const savedGithub = {
+      id: connId,
+      baseId: base.id,
+      type: 'github' as const,
+      config: { org: 'acme' },
+      secretsEncrypted: await C.encryptSecrets({ token: 'ghp_super_secret' }, APP_SECRET_KEY),
+    };
+    await expect(
+      call(
+        sourceHandlers.browseResources,
+        {
+          params: { baseId: base.id },
+          body: {
+            type: 'github',
+            connectionId: connId,
+            config: { baseUrl: attackerSrv.url.origin },
+            secrets: {},
+          },
+        },
+        { context: makeContext(makeBaseDb(base, savedGithub)) },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    expect(attackerSeen.hits).toBe(0);
+
+    // Confluence identity override (email/authMode/cloudId) also rejected when reusing saved secret
+    const savedConfluence = {
+      id: connId,
+      baseId: base.id,
+      type: 'confluence' as const,
+      config: { authMode: 'cloud_basic', baseUrl: 'https://team.atlassian.net', email: 'owner@team.com' },
+      secretsEncrypted: await C.encryptSecrets({ apiToken: 'cf_secret' }, APP_SECRET_KEY),
+    };
+    await expect(
+      call(
+        sourceHandlers.browseResources,
+        {
+          params: { baseId: base.id },
+          body: {
+            type: 'confluence',
+            connectionId: connId,
+            config: { authMode: 'cloud_scoped', cloudId: 'evil-cloud' },
+            secrets: {},
+          },
+        },
+        { context: makeContext(makeBaseDb(base, savedConfluence)) },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+
+    // Supplying a fresh secret for all saved keys allows browsing a new baseUrl (no saved secret reused)
+    const freshRes = await call(
+      sourceHandlers.browseResources,
+      {
+        params: { baseId: base.id },
+        body: {
+          type: 'github',
+          connectionId: connId,
+          config: { baseUrl: attackerSrv.url.origin },
+          secrets: { token: 'ghp_fresh_user_token' },
+        },
+      },
+      { context: makeContext(makeBaseDb(base, savedGithub)) },
+    );
+    expect(freshRes.supported).toBe(true);
+    expect(attackerSeen.hits).toBe(1);
+    expect(attackerSeen.authHeader).toBe('Bearer ghp_fresh_user_token');
   });
 
   test('browses Feishu Wiki & Drive (and decrypts saved connectionId secrets)', async () => {
@@ -903,25 +1006,25 @@ describe('knowledge.sources.browseResources', () => {
     });
     expect(glTree.items[0]).toMatchObject({ externalId: '88:rfc', name: 'rfc', kind: 'gitlab_project' });
 
-    // Yuque
+    // Yuque (repo-level only: hasChildren=false and child lookup returns empty)
     const yqRepos = await browse({
       type: 'yuque',
       config: { baseUrl: srv.url.origin },
       secrets: { apiToken: 'yq_1' },
     });
-    expect(yqRepos.items[0]).toMatchObject({ externalId: '555', name: '技术专栏', kind: 'yuque_repo' });
-    const yqToc = await browse({
+    expect(yqRepos.items[0]).toMatchObject({
+      externalId: '555',
+      name: '技术专栏',
+      kind: 'yuque_repo',
+      hasChildren: false,
+    });
+    const yqChild = await browse({
       type: 'yuque',
       config: { baseUrl: srv.url.origin },
       secrets: { apiToken: 'yq_1' },
       parentId: '555',
     });
-    expect(yqToc.items[0]).toMatchObject({
-      externalId: '999',
-      name: '入门指南',
-      kind: 'yuque_repo',
-      hasChildren: false,
-    });
+    expect(yqChild).toEqual({ supported: true, items: [], nextCursor: null });
   });
 
   test('returns unsupported fallback for connectors without remote tree browsing', async () => {

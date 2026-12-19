@@ -457,7 +457,7 @@ const src = scope('/knowledge/sources/{sourceId}', {
 const sources = {
   browseResources: ep(
     'POST /knowledge/bases/{baseId}/sources/browse',
-    'knowledge.content.manage',
+    'knowledge.sources.manage',
     S.knowledgeSourceBrowseResultSchema,
     { p: baseIdP, b: S.knowledgeSourceBrowseInputSchema, e: C },
   ),

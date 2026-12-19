@@ -12,11 +12,13 @@ const BROWSE_TIMEOUT_MS = 10_000;
 const BROWSE_MAX_BYTES = 2 * 1024 * 1024;
 const NOTION_VERSION = '2026-03-11';
 const FEISHU_AUTH_CODES = new Set([99991661, 99991663, 99991668]);
+const ENDPOINT_IDENTITY_FIELDS = ['baseUrl', 'authMode', 'cloudId', 'email', 'appId'] as const;
 const UNSUPPORTED_MESSAGE = '该连接器暂不支持远端目录浏览，请直接填写范围标识';
 
 const enc = encodeURIComponent;
 const trimSlash = (u: string) => u.replace(/\/+$/, '');
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+const normEndpointVal = (v: unknown) => (typeof v === 'string' ? v.trim() || null : (v ?? null));
 const rec = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined);
 const idText = (v: unknown): string | undefined =>
   typeof v === 'string' && v.trim() ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : undefined;
@@ -658,7 +660,7 @@ async function browseYuque(ctx: BrowseCtx): Promise<S.KnowledgeSourceBrowseResul
         externalId: id,
         name: optStr(r.name) ?? optStr(r.slug) ?? id,
         kind: 'yuque_repo',
-        hasChildren: true,
+        hasChildren: false,
         parentId: null,
         url: ns ? `${base}/${encodePathSegments(ns)}` : null,
       });
@@ -666,22 +668,7 @@ async function browseYuque(ctx: BrowseCtx): Promise<S.KnowledgeSourceBrowseResul
     return { supported: true, items, nextCursor: rows.length >= 50 ? String(offset + rows.length) : null };
   }
 
-  const { data } = await fetchRemoteJson(ctx.c, `${base}/api/v2/repos/${enc(ctx.parentId)}/toc`, { headers });
-  const items: S.KnowledgeSourceResourceItem[] = [];
-  for (const raw of asArr(rec(data)?.data)) {
-    const node = rec(raw);
-    const id = idText(node?.doc_id) ?? idText(node?.id) ?? optStr(node?.uuid);
-    if (!node || !id) continue;
-    items.push({
-      externalId: id,
-      name: optStr(node.title) ?? id,
-      kind: 'yuque_repo',
-      hasChildren: false,
-      parentId: ctx.parentId,
-      url: null,
-    });
-  }
-  return { supported: true, items, nextCursor: null };
+  return { supported: true, items: [], nextCursor: null };
 }
 
 function nonEmptySecrets(raw: Record<string, string> | undefined): Record<string, string> {
@@ -696,23 +683,38 @@ export async function browseSourceResources(
   baseId: string,
   input: S.KnowledgeSourceBrowseInput,
 ): Promise<S.KnowledgeSourceBrowseResult> {
-  const base = await M.authBase(c, baseId, 'knowledge.content.manage');
-  let config: Record<string, unknown> = { ...input.config };
-  let secrets: Record<string, string> = nonEmptySecrets(input.secrets);
+  const base = await M.authBase(c, baseId, 'knowledge.sources.manage');
+  const draftConfig = input.config ?? {};
+  let config: Record<string, unknown> = { ...draftConfig };
+  const draftSecrets = nonEmptySecrets(input.secrets);
+  let secrets: Record<string, string> = { ...draftSecrets };
 
   if (input.connectionId) {
     const saved = await K.getSource(c.db, input.connectionId);
     if (!saved || saved.baseId !== base.id) M.notFound('来源');
     if (saved.type !== input.type) M.bad('来源连接类型与请求不一致');
-    config = { ...saved.config, ...config };
     if (saved.secretsEncrypted) {
+      let stored: Record<string, string>;
       try {
-        const stored = await C.decryptSecrets(saved.secretsEncrypted, c.config.APP_SECRET_KEY);
-        secrets = { ...stored, ...secrets };
+        stored = await C.decryptSecrets(saved.secretsEncrypted, c.config.APP_SECRET_KEY);
       } catch {
         M.bad('已保存的凭证无法解密，请重新填写');
       }
+      const reusedSavedSecret = Object.keys(stored).some((k) => !(k in draftSecrets));
+      if (reusedSavedSecret) {
+        for (const field of ENDPOINT_IDENTITY_FIELDS) {
+          if (
+            field in draftConfig &&
+            draftConfig[field] !== undefined &&
+            normEndpointVal(draftConfig[field]) !== normEndpointVal(saved.config[field])
+          ) {
+            M.bad(`复用已保存凭证时不能修改 config.${field}，请重新填写完整凭证`);
+          }
+        }
+      }
+      secrets = { ...stored, ...draftSecrets };
     }
+    config = { ...saved.config, ...draftConfig };
   }
 
   const ctx: BrowseCtx = {
