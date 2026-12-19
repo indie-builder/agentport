@@ -39,6 +39,8 @@ export const SCOPE_LABEL: Record<IntegrationScope, string> = {
   'runs.read': '读取运行',
   'runs.cancel': '取消运行',
   'mcp.invoke': '调用 MCP',
+  'knowledge.read': '读取知识库',
+  'knowledge.write': '写入知识库',
 };
 export const DIR_LABEL: Record<WebhookDirection, string> = { inbound: '入站', outbound: '出站' };
 export const EVENT_LABEL: Record<WebhookEventType, string> = {

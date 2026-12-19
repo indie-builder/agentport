@@ -19,6 +19,7 @@ import { ErrorState, LoadingState } from '../../states.js';
 import { Button } from '../../ui/button.js';
 import * as MS from '../../ui/message-scroller.js';
 import { defined } from '../../ui/part-class.js';
+import { type MinimapEntry, QuestionMinimap } from './question-minimap.js';
 import * as TR from './trace.js';
 import {
   type ChatPaneFeatures,
@@ -140,6 +141,13 @@ function VisibleTracker({ onChange }: { onChange: (ids: string[]) => void }) {
   return null;
 }
 
+function MinimapOverlay(p: { entries: readonly MinimapEntry[]; onJump: (entry: MinimapEntry) => void }) {
+  const { visibleMessageIds } = MS.useMessageScrollerVisibility();
+  const visibleSet = useMemo(() => new Set(visibleMessageIds), [visibleMessageIds]);
+  const activeTurnId = p.entries.find((e) => visibleSet.has(e.turnId))?.turnId ?? p.entries.at(-1)?.turnId ?? null;
+  return <QuestionMinimap entries={p.entries} activeTurnId={activeTurnId} onJump={p.onJump} />;
+}
+
 function ScrollToLatest({ userItem }: { userItem: UserItem | null }) {
   const { scrollToEnd } = MS.useMessageScroller();
   const seen = useRef(userItem);
@@ -190,6 +198,9 @@ export function MessagePane(p: MessagePaneProps) {
     onCreateSkillDraft,
     creatingSkillDraftRunId,
     onCreateEvalCase,
+    onSaveToKnowledge,
+    conversationTitle,
+    canEvaluate,
     openUi,
     onAction,
     openUiSnapshot,
@@ -247,6 +258,9 @@ export function MessagePane(p: MessagePaneProps) {
             onCreateSkillDraft,
             creatingSkillDraftRunId,
             onCreateEvalCase,
+            onSaveToKnowledge,
+            conversationTitle,
+            canEvaluate,
             openUi,
             onAction,
             openUiSnapshot,
@@ -262,6 +276,9 @@ export function MessagePane(p: MessagePaneProps) {
       onCreateSkillDraft,
       creatingSkillDraftRunId,
       onCreateEvalCase,
+      onSaveToKnowledge,
+      conversationTitle,
+      canEvaluate,
       openUi,
       onAction,
       openUiSnapshot,
@@ -392,6 +409,29 @@ export function MessagePane(p: MessagePaneProps) {
     );
   };
 
+  const userTurnEntries = useMemo<MinimapEntry[]>(() => {
+    const out: MinimapEntry[] = [];
+    for (let i = 0; i < turns.length; i += 1) {
+      const t = turns[i];
+      if (!t?.user) continue;
+      const label = t.items.find((it): it is UserItem => it.kind === 'user')?.text ?? '';
+      out.push({ turnId: t.id, turnIndex: i, label });
+    }
+    return out;
+  }, [turns]);
+
+  const jumpToTurn = useCallback(
+    (entry: MinimapEntry) => {
+      if (virtualized && entry.turnIndex < virtualCount) {
+        historyVirtualizer.scrollToIndex(entry.turnIndex, { align: 'start' });
+        return;
+      }
+      const target = viewportEl?.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(entry.turnId)}"]`);
+      target?.scrollIntoView({ behavior: reduce ? 'instant' : 'smooth', block: 'start' });
+    },
+    [virtualized, virtualCount, historyVirtualizer, reduce, viewportEl],
+  );
+
   return (
     <MS.MessageScrollerProvider
       autoScroll
@@ -400,7 +440,8 @@ export function MessagePane(p: MessagePaneProps) {
       {...defined({ scrollPreviousItemPeek: p.scrollPreviousItemPeek })}
     >
       {p.onVisibleMessageIdsChange && <VisibleTracker onChange={p.onVisibleMessageIdsChange} />}
-      <MS.MessageScroller className="h-auto flex-1">
+      <MS.MessageScroller className="relative h-auto flex-1">
+        {userTurnEntries.length >= 3 && <MinimapOverlay entries={userTurnEntries} onJump={jumpToTurn} />}
         <MS.MessageScrollerViewport ref={setViewportEl} aria-label="对话消息">
           {p.onLoadOlder && (p.hasOlder || p.loadingOlder) && (
             <div className="mx-auto flex w-full max-w-220 justify-center px-6 pt-4">

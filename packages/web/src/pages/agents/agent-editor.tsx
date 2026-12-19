@@ -24,13 +24,16 @@ import { AgentConfigSection } from './agent-config-sections.js';
 import { AgentEditorOverlays, type EditorOverlay } from './agent-editor-overlays.js';
 import { AgentEditorToolbar } from './agent-editor-toolbar.js';
 import { AgentInstructions } from './agent-panels.js';
+import { AgentPublishCard } from './agent-publish-card.js';
 import { WorkspaceFilesBrowser } from './agent-workspace-preview.js';
 import { LiveTrialDrawer } from './live-trial-drawer.js';
 import * as Sh from './shared.js';
 
 export function AgentEditor(p: {
   agentId: string;
-  summary: Pick<AgentSummary, 'name' | 'description' | 'enabled' | 'parentId'> & { updatedAt?: string | undefined };
+  summary: Pick<AgentSummary, 'name' | 'slug' | 'description' | 'enabled' | 'parentId'> & {
+    updatedAt?: string | undefined;
+  };
   full: Agent | null;
   permissions: readonly PermissionId[];
   canViewRuns?: boolean;
@@ -327,18 +330,27 @@ export function AgentEditor(p: {
 
       <PageBody className="-mx-4 gap-5 px-4 pt-2">
         {tab === 'overview' && (
-          <AgentOverview
-            agentId={agentId}
-            agent={summary}
-            config={full}
-            permissions={permissions}
-            canReadKnowledge={can(me.data, 'knowledge.read')}
-            canReadGovernance={can(me.data, 'governance.read')}
-            canManageGovernance={can(me.data, 'governance.manage')}
-            canViewRuns={Boolean(p.canViewRuns)}
-            usageDays={search.usageDays ?? 30}
-            onNavigate={navigateSearch}
-          />
+          <>
+            <AgentOverview
+              agentId={agentId}
+              agent={summary}
+              config={full}
+              permissions={permissions}
+              canReadKnowledge={can(me.data, 'knowledge.read')}
+              canReadGovernance={can(me.data, 'governance.read')}
+              canManageGovernance={can(me.data, 'governance.manage')}
+              canViewRuns={Boolean(p.canViewRuns)}
+              usageDays={search.usageDays ?? 30}
+              onNavigate={navigateSearch}
+            />
+            {!isSubAgent && (
+              <AgentPublishCard
+                agentId={agentId}
+                agentSlug={full?.slug ?? summary.slug ?? agentId}
+                canReadIntegrations={can(me.data, 'integrations.read')}
+              />
+            )}
+          </>
         )}
         {full && tab === 'config' && (
           <div className="flex min-w-0 flex-col items-start gap-5 xl:flex-row">

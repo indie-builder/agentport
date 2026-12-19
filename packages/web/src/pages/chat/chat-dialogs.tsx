@@ -2,6 +2,10 @@ import { conversationRenameSchema, type ConversationSearchItem } from '@agentpor
 import { Controller, Watch } from 'react-hook-form';
 import { z } from 'zod';
 
+import {
+  SaveToKnowledgeDialog,
+  type SaveToKnowledgeTarget,
+} from '../../components/chat/chat-thread/save-to-knowledge-dialog.js';
 import { ConversationSearch } from '../../components/chat/conversation-search.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { toOpts } from '../../components/filter-select.js';
@@ -45,6 +49,8 @@ export function ChatDialogs(p: {
   evalTarget: ChatEvalTarget | null;
   onCloseEval: () => void;
   onCreatedEvalCase: (created: { name: string; agentId: string }) => void;
+  saveKbTarget: SaveToKnowledgeTarget | null;
+  onCloseSaveKb: () => void;
   fallbackFocus: () => HTMLElement | null;
 }) {
   const createEvalCase = useCreateEvalCaseFromRun();
@@ -183,6 +189,9 @@ export function ChatDialogs(p: {
             );
           }}
         </FormDialog>
+      )}
+      {p.saveKbTarget && (
+        <SaveToKnowledgeDialog target={p.saveKbTarget} fallbackFocus={p.fallbackFocus} onClose={p.onCloseSaveKb} />
       )}
       <ConfirmDialog
         open={p.deleteBlocker.status === 'blocked'}

@@ -551,12 +551,13 @@ export function useChatStream({
     async (
       text?: string,
       action?: ChatRequest['openuiAction'],
-      override?: Pick<QueuedMessage, 'text' | 'attachments' | 'outputRef'> & { id?: string },
+      override?: Pick<QueuedMessage, 'text' | 'attachments' | 'outputRef' | 'contextRefs'> & { id?: string },
     ) => {
       const s = gs();
       const { input, items, phase, conversationId: cid } = s;
       const fromComposer = text === undefined && override === undefined;
       const outputRef: OutputRef | null = override ? override.outputRef : fromComposer ? s.outputRef : null;
+      const contextRefs = override ? (override.contextRefs ?? []) : fromComposer ? s.contextRefs : [];
       const atts = override ? override.attachments : fromComposer ? s.pendingAttachments : [];
       const body = (override ? override.text : (text ?? input)).trim();
       if (!mounted.current || (!body && !atts.length) || phase.kind !== 'idle') return;
@@ -584,11 +585,13 @@ export function useChatStream({
           ...(action ? { openuiAction: action } : {}),
           ...(attachmentIds.length ? { attachmentIds } : {}),
           ...(outputRef ? { output: outputRef } : {}),
+          ...(contextRefs.length ? { contextRefs } : {}),
         });
         if (!isGen(gen)) return;
         if (fromComposer && gs().input === '') s.clearDraft(cid, input);
         s.setConversationId(acc.conversationId);
         if (fromComposer && outputRef && gs().outputRef === outputRef) s.setOutputRef(null);
+        if (fromComposer && contextRefs.length && gs().contextRefs === contextRefs) s.setContextRefs([]);
         if (fromComposer && atts.length && gs().pendingAttachments === atts) s.setPendingAttachments([]);
         onAcceptedRef.current(acc, body);
         attachAccepted(acc, gen, true);
@@ -602,6 +605,7 @@ export function useChatStream({
             text: override.text,
             attachments: override.attachments,
             outputRef: override.outputRef,
+            ...(override.contextRefs ? { contextRefs: override.contextRefs } : {}),
           });
         s.setItems([...items, { kind: 'notice', tone: 'error', text: errorMessage(e) }]);
         toastError(e);
