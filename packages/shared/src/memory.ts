@@ -1,14 +1,21 @@
 import { runStatusSchema, slugSchema } from './base.js';
 import { arr, cursorQuerySchema, du, E, type Inf, lit, obj, s, T, TS, utf8Bytes } from './z.js';
 
-export const memoryFileNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.md$/;
-export const MEMORY_FILE_NAME_INVALID_MESSAGE = '记忆文件名非法：只允许 <name>.md';
+export const MEMORY_FILE_NAME_MAX_LENGTH = 160;
+export const MEMORY_SUBDIR_MAX_DEPTH = 4;
+export const MEMORY_SUBDIR_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+export const memoryFileNamePattern = /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,39}\/){0,4}[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.md$/;
+export const MEMORY_FILE_NAME_INVALID_MESSAGE =
+  '记忆文件名非法：只允许 <name>.md 或 <dir>/<name>.md（最多 4 层子目录）';
 export const MEMORY_REVIEW_NOT_FOUND_MESSAGE = '记忆审核不存在，可能已被清理';
 export const MEMORY_REVIEW_REJECTED_MESSAGE = '该审核已被拒绝，不能采纳';
 export const MEMORY_VERSION_NOT_FOUND_MESSAGE = '记忆版本不存在，可能已被清理';
 export const PERSONAL_MEMORY_STALE_MESSAGE = '个人记忆已被其他编辑更新，请刷新后重试';
 export const MEMORY_ROLLBACK_STALE_MESSAGE = '目标内容已变化，无法回滚';
-export const memoryFileNameSchema = s.regex(memoryFileNamePattern, MEMORY_FILE_NAME_INVALID_MESSAGE);
+export const memoryFileNameSchema = s
+  .max(MEMORY_FILE_NAME_MAX_LENGTH, MEMORY_FILE_NAME_INVALID_MESSAGE)
+  .regex(memoryFileNamePattern, MEMORY_FILE_NAME_INVALID_MESSAGE);
+export const isValidMemoryFileName = (name: string): boolean => memoryFileNameSchema.safeParse(name).success;
 export const AGENT_MEMORY_MAX_LINES = 200;
 export const AGENT_MEMORY_MAX_BYTES = 25 * 1024;
 export const MEMORY_FILE_MAX_BYTES = 200_000;
@@ -95,6 +102,49 @@ export function memoryReviewHasChanges(
     (before.index?.content ?? null) !== (after.index?.content ?? null) ||
     (before.index === null) !== (after.index === null)
   );
+}
+
+export type AgentMemoryDiffEntry = {
+  name: string;
+  before: MemoryContentSnapshot;
+  after: MemoryContentSnapshot;
+};
+
+export function diffAgentMemorySnapshots(
+  before: ReadonlyMap<string, string>,
+  after: ReadonlyMap<string, string>,
+  skipped?: ReadonlySet<string>,
+): AgentMemoryDiffEntry[] {
+  const names = new Set<string>();
+  for (const name of before.keys()) if (isValidMemoryFileName(name) && !skipped?.has(name)) names.add(name);
+  for (const name of after.keys()) if (isValidMemoryFileName(name) && !skipped?.has(name)) names.add(name);
+
+  const beforeIndex = before.get(INDEX_FILE_NAME) ?? null;
+  const afterIndex = after.get(INDEX_FILE_NAME) ?? null;
+  const topicNames = [...names].filter((name) => name !== INDEX_FILE_NAME).sort((a, b) => a.localeCompare(b));
+
+  const entries: AgentMemoryDiffEntry[] = [];
+  for (const name of topicNames) {
+    const prev = before.get(name) ?? null;
+    const next = after.get(name) ?? null;
+    if (prev === next) continue;
+    // Topic rows keep before.index === after.index so rolling back a topic file does not clobber MEMORY.md.
+    entries.push({
+      name,
+      before: { content: prev, globs: null, index: { content: beforeIndex } },
+      after: { content: next, globs: null, index: { content: beforeIndex } },
+    });
+  }
+
+  if (!skipped?.has(INDEX_FILE_NAME) && beforeIndex !== afterIndex) {
+    entries.push({
+      name: INDEX_FILE_NAME,
+      before: { content: beforeIndex, globs: null, index: null },
+      after: { content: afterIndex, globs: null, index: null },
+    });
+  }
+
+  return entries;
 }
 export const countMemoryLines = (c: string): number =>
   c === '' ? 0 : (c.endsWith('\n') ? c.slice(0, -1) : c).split('\n').length;

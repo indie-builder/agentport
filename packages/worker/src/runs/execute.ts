@@ -12,6 +12,12 @@ import { and, eq, or } from 'drizzle-orm';
 import type { Config } from '../config.js';
 import * as H from '../handlers.js';
 import { executeMemoryReview } from '../memory/memory-review.js';
+import {
+  captureNativeMemorySnapshots,
+  type NativeMemoryCapture,
+  type NativeMemoryTarget,
+  recordNativeMemoryChanges,
+} from '../memory/native-memory-ledger.js';
 import { MESSAGES_NOT_SAVED_MARKER, persistRunMessages } from '../messages.js';
 import type { ModelProxy } from '../model-proxy.js';
 import * as Fin from '../run-finish.js';
@@ -151,6 +157,9 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
   let [slug, uiFormat]: [string, 'markdown' | 'openui'] = ['', 'markdown'];
   let [sessionsDir, userMsgId, outputsHostPath]: [string | null, string | null, string | null] = [null, null, null];
   let latencyMs: number | null = null;
+  let memoryBusinessId = subject.kind === 'user' ? subject.businessId : '';
+  let nativeMemoryTargets: NativeMemoryTarget[] = [];
+  let beforeMemoryCapture: NativeMemoryCapture | undefined;
   const hp = (d: string) => WS.toHostWorkspacePath({ workspacesDir, hostWorkspacesDir }, d);
   const outId = () => ({ workspacesDir, hostWorkspacesDir, slug, conversationId, runId });
   const releaseNoReuse = async (target: RC.SandboxRunOutcome, logErr = false) => {
@@ -167,6 +176,7 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       H.resolveAgentVersionSnapshot(db, defRef, { requireVersion: true, logger: runLog }),
     ]);
     if (!agent) throw new Error(`agent ${agentId} not found`);
+    if (subject.kind !== 'user') memoryBusinessId = agent.ownerBusinessId;
     if (def && !def.resources.runtimeEnvironment) throw new Error('运行定义缺少固定的运行环境');
     const eff = def ? H.applyAgentDef(def) : agent;
     slug = eff.slug;
@@ -363,6 +373,10 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         await R.setRunModelTokenHash(db, runId, core.hashMcpToken(authToken));
       }
       const env = H.buildSandboxEnv(config, modelProxy, apiUrl, authToken);
+      if (S.memoryWritable(memoryPolicy)) {
+        nativeMemoryTargets = [{ agentId, slug }, ...effChildren.map((r) => ({ agentId: r.id, slug: r.slug }))];
+        beforeMemoryCapture = await captureNativeMemorySnapshots(workspacesDir, nativeMemoryTargets, runLog);
+      }
       let outcome: RC.SandboxRunOutcome;
       try {
         const runOpts = { db, run, timeoutMs: eff.timeoutMs, task, lease: l, cancel, env, logger: runLog };
@@ -425,6 +439,17 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
         outSettleErr = S.errorText(err);
         runLog.error({ err }, 'failed to record output sandbox settlement');
       }
+    }
+    if (outcome.settlement.state === 'stopped' && beforeMemoryCapture) {
+      await recordNativeMemoryChanges({
+        db,
+        client,
+        workspacesDir,
+        businessId: memoryBusinessId,
+        targets: nativeMemoryTargets,
+        beforeCapture: beforeMemoryCapture,
+        logger: runLog,
+      });
     }
 
     const retryable = RC.isRetryable(outcome);

@@ -1,5 +1,5 @@
 import * as SH from '@agentport/shared';
-import { and, eq, exists, getTableColumns, or, type SQL, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, getTableColumns, gte, or, type SQL, sql } from 'drizzle-orm';
 
 import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
@@ -66,6 +66,32 @@ export async function latestChangeCreatedAtByTarget(db: Database, agentId: strin
     r.name === null ? [] : [[r.name, r.latest instanceof Date ? r.latest : new Date(r.latest)] as const],
   );
   return new Map(entries);
+}
+
+export async function latestAgentMemoryContentsSince(
+  db: DbHandle,
+  agentId: string,
+  since: Date,
+): Promise<Map<string, string | null>> {
+  const rows = await db
+    .select({ target: mc.target, before: mc.before, after: mc.after })
+    .from(mc)
+    .where(and(eq(mc.agentId, agentId), sql`${mc.target}->>'kind' = 'agent_memory'`, gte(mc.createdAt, since)))
+    .orderBy(asc(mc.createdAt), asc(mc.id));
+
+  const map = new Map<string, string | null>();
+  for (const row of rows) {
+    if (row.target.kind !== 'agent_memory') continue;
+    map.set(row.target.name, row.after.content);
+    if (
+      row.target.name !== SH.INDEX_FILE_NAME &&
+      (row.before.index?.content !== row.after.index?.content ||
+        (row.before.index === null) !== (row.after.index === null))
+    ) {
+      map.set(SH.INDEX_FILE_NAME, row.after.index?.content ?? null);
+    }
+  }
+  return map;
 }
 
 export const toMemoryChange = (r: MemoryChangeRow): SH.MemoryChange => ({

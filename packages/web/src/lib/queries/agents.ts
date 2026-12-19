@@ -75,19 +75,22 @@ export function prependAgentToBrowsePages(
   };
 }
 
-export function buildScopedDeleteParams<K extends 'name' | 'slug'>(
+type DeleteBeforeBody = { before?: string | null | undefined };
+type MemoryDeleteParams = { params: { id: string }; query: { name: string }; body?: DeleteBeforeBody };
+type RuleDeleteParams = { params: { id: string; slug: string }; body?: DeleteBeforeBody };
+
+export function buildScopedDeleteParams(id: string, key: 'name', input: ScopedBeforeInput<'name'>): MemoryDeleteParams;
+export function buildScopedDeleteParams(id: string, key: 'slug', input: ScopedBeforeInput<'slug'>): RuleDeleteParams;
+export function buildScopedDeleteParams(
   id: string,
-  key: K,
-  input: ScopedBeforeInput<K>,
-): { params: { id: string } & Record<K, string>; body?: { before?: string | null | undefined } } {
-  if (typeof input === 'string') {
-    return { params: { id, [key]: input } as { id: string } & Record<K, string> };
-  }
-  const value = (input as Record<K, string>)[key];
-  return {
-    params: { id, [key]: value } as { id: string } & Record<K, string>,
-    ...(input.before !== undefined ? { body: { before: input.before } } : {}),
-  };
+  key: 'name' | 'slug',
+  input: ScopedBeforeInput<'name'> | ScopedBeforeInput<'slug'>,
+): MemoryDeleteParams | RuleDeleteParams {
+  const value = typeof input === 'string' ? input : 'name' in input ? input.name : input.slug;
+  const body = typeof input !== 'string' && input.before !== undefined ? { body: { before: input.before } } : {};
+  return key === 'name'
+    ? { params: { id }, query: { name: value }, ...body }
+    : { params: { id, slug: value }, ...body };
 }
 
 export const agentStatsQuery = (id: string, days: number) =>
@@ -281,7 +284,7 @@ export const useUpdateAgentMemoryPolicy = F.asIdBodyM('agentId', m.updateAgentMe
   F.inv(c, AM.overview(v.agentId), AM.assembly(v.agentId)),
 );
 export const agentMemoryFileQuery = (id: string, name: string) =>
-  F.qO(AM.file(id, name), ({ signal }) => a.memoryFile({ params: { id, name } }, F.sig(signal)));
+  F.qO(AM.file(id, name), ({ signal }) => a.memoryFile({ params: { id }, query: { name } }, F.sig(signal)));
 export const memoryVersionsQuery = (t: S.MemoryReviewTarget, enabled = true) =>
   F.qO(
     ['memory-versions', t],
@@ -289,7 +292,7 @@ export const memoryVersionsQuery = (t: S.MemoryReviewTarget, enabled = true) =>
       t.kind === 'personal'
         ? m.personalVersions({ query: {} }, F.sig(signal))
         : t.kind === 'agent_memory'
-          ? m.agentFileVersions({ params: { id: t.agentId, name: t.name }, query: {} }, F.sig(signal))
+          ? m.agentFileVersions({ params: { id: t.agentId }, query: { name: t.name } }, F.sig(signal))
           : m.agentRuleVersions({ params: { id: t.agentId, slug: t.slug }, query: {} }, F.sig(signal)),
     { enabled, staleTime: 0 },
   );
@@ -332,7 +335,7 @@ const staleErr = (onStale: () => void) => ({
 export const useWriteAgentMemoryFile = (id: string) => {
   const client = useQueryClient();
   return F.useMut(
-    ({ name, ...body }: WriteMemoryInput) => a.writeMemory({ params: { id, name }, body }),
+    ({ name, ...body }: WriteMemoryInput) => a.writeMemory({ params: { id }, query: { name }, body }),
     (c, file) => {
       c.setQueryData(AM.file(id, file.name), file);
       invMem(c, id);

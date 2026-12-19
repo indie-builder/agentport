@@ -1,11 +1,20 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { agentsContract } from '@agentport/contract/agents';
 import { createServiceLogger } from '@agentport/core/logger';
-import { type Database, newId, schema } from '@agentport/db';
+import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { call } from '@orpc/server';
 import type { SQL } from 'drizzle-orm';
@@ -13,7 +22,14 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { RequestContext } from '../src/http/context.js';
 import { writeMemoryTargetLocked } from '../src/modules/memory/changes.js';
-import { memoryReviewsRouter } from '../src/modules/memory/router.js';
+import {
+  deleteMemoryFile,
+  listMemoryFiles,
+  listMemoryJournals,
+  readMemoryFile,
+  writeMemoryFile,
+} from '../src/modules/memory/memory-files.js';
+import { memoryReviewsRouter, memoryRouter } from '../src/modules/memory/router.js';
 import * as enqueueMod from '../src/modules/runs/enqueue.js';
 
 const APP_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url');
@@ -275,31 +291,36 @@ describe('agents contract before baseline schema', () => {
     };
     expect(
       parseIn(agentsContract.writeMemory, {
-        params: { id: newId('agent'), name: 'MEMORY.md' },
+        params: { id: newId('agent') },
+        query: { name: 'MEMORY.md' },
         body: { content: 'next', before: null },
       }),
     ).toBeDefined();
     expect(
       parseIn(agentsContract.writeMemory, {
-        params: { id: newId('agent'), name: 'topic.md' },
+        params: { id: newId('agent') },
+        query: { name: 'topics/deploy.md' },
         body: { content: 'next', before: 'prev' },
       }),
     ).toBeDefined();
     expect(
       parseIn(agentsContract.writeMemory, {
-        params: { id: newId('agent'), name: 'topic.md' },
+        params: { id: newId('agent') },
+        query: { name: 'topic.md' },
         body: { content: 'next' },
       }),
     ).toBeDefined();
 
     expect(
       parseIn(agentsContract.deleteMemory, {
-        params: { id: newId('agent'), name: 'topic.md' },
+        params: { id: newId('agent') },
+        query: { name: 'topic.md' },
       }),
     ).toBeDefined();
     expect(
       parseIn(agentsContract.deleteMemory, {
-        params: { id: newId('agent'), name: 'topic.md' },
+        params: { id: newId('agent') },
+        query: { name: 'topics/deploy.md' },
         body: { before: 'prev' },
       }),
     ).toBeDefined();
@@ -880,5 +901,374 @@ describe('memoryReviews subagent parent-conversation source access', () => {
       ),
     ).toMatchObject({ code: 'INVALID_INPUT', status: 400 });
     expect(enqSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('agent-memory nested subdirectories', () => {
+  test('writes, reads, and lists nested files up to depth 4 with MEMORY.md first', async () => {
+    const workspacesDir = makeTempDir('agentport-mem-nested-');
+    const slug = 'nested-agent';
+
+    await writeMemoryFile(workspacesDir, slug, 'topics/deploy.md', 'deploy steps');
+    await writeMemoryFile(workspacesDir, slug, 'a/b/c/d/deep.md', 'deep content');
+    await writeMemoryFile(workspacesDir, slug, 'alpha.md', 'alpha content');
+    await writeMemoryFile(workspacesDir, slug, 'MEMORY.md', '# Memory\n');
+
+    expect(await readMemoryFile(workspacesDir, slug, 'topics/deploy.md')).toMatchObject({
+      name: 'topics/deploy.md',
+      content: 'deploy steps',
+    });
+    expect(await readMemoryFile(workspacesDir, slug, 'a/b/c/d/deep.md')).toMatchObject({
+      name: 'a/b/c/d/deep.md',
+      content: 'deep content',
+    });
+    expect(await readMemoryFile(workspacesDir, slug, 'topics/missing.md')).toBeNull();
+    expect(await readMemoryFile(workspacesDir, slug, 'missing/sub/file.md')).toBeNull();
+
+    const listing = await listMemoryFiles(workspacesDir, slug);
+    expect(listing.initialized).toBe(true);
+    expect(listing.files.map((f) => f.name)).toEqual(['MEMORY.md', 'a/b/c/d/deep.md', 'alpha.md', 'topics/deploy.md']);
+  });
+
+  test('deletes nested files and prunes empty parent subdirs without removing agent-memory or siblings', async () => {
+    const workspacesDir = makeTempDir('agentport-mem-prune-');
+    const slug = 'prune-agent';
+    const memRoot = join(workspacesDir, slug, 'agent-memory');
+
+    await writeMemoryFile(workspacesDir, slug, 'alpha.md', 'keep me');
+    await writeMemoryFile(workspacesDir, slug, 'topics/sub/only.md', 'remove me');
+    await writeMemoryFile(workspacesDir, slug, 'shared/one/a.md', 'one');
+    await writeMemoryFile(workspacesDir, slug, 'shared/two/b.md', 'two');
+
+    expect(await deleteMemoryFile(workspacesDir, slug, 'topics/sub/only.md')).toBe(true);
+    expect(existsSync(join(memRoot, 'topics', 'sub', 'only.md'))).toBe(false);
+    expect(existsSync(join(memRoot, 'topics', 'sub'))).toBe(false);
+    expect(existsSync(join(memRoot, 'topics'))).toBe(false);
+    expect(existsSync(memRoot)).toBe(true);
+    expect(existsSync(join(memRoot, 'alpha.md'))).toBe(true);
+
+    expect(await deleteMemoryFile(workspacesDir, slug, 'topics/sub/only.md')).toBe(false);
+
+    expect(await deleteMemoryFile(workspacesDir, slug, 'shared/one/a.md')).toBe(true);
+    expect(existsSync(join(memRoot, 'shared', 'one'))).toBe(false);
+    expect(existsSync(join(memRoot, 'shared'))).toBe(true);
+    expect(existsSync(join(memRoot, 'shared', 'two', 'b.md'))).toBe(true);
+  });
+
+  test('rejects path traversal, hidden directories, and depth > 4', async () => {
+    const workspacesDir = makeTempDir('agentport-mem-invalid-');
+    const slug = 'invalid-agent';
+    const memRoot = join(workspacesDir, slug, 'agent-memory');
+
+    mkdirSync(join(memRoot, '.hidden'), { recursive: true });
+    writeFileSync(join(memRoot, '.hidden', 'secret.md'), 'hidden');
+    mkdirSync(join(memRoot, 'a', 'b', 'c', 'd', 'e'), { recursive: true });
+    writeFileSync(join(memRoot, 'a', 'b', 'c', 'd', 'e', 'too-deep.md'), 'deep');
+    writeFileSync(join(memRoot, 'valid.md'), 'ok');
+
+    const listing = await listMemoryFiles(workspacesDir, slug);
+    expect(listing.files.map((f) => f.name)).toEqual(['valid.md']);
+
+    for (const badPath of [
+      '../escape.md',
+      'topics/../escape.md',
+      '.hidden/a.md',
+      'topics/.hidden/a.md',
+      'a/b/c/d/e/too-deep.md',
+    ]) {
+      expect(await captureError(readMemoryFile(workspacesDir, slug, badPath))).toMatchObject({
+        code: 'INVALID_INPUT',
+        status: 400,
+      });
+      expect(await captureError(writeMemoryFile(workspacesDir, slug, badPath, 'x'))).toMatchObject({
+        code: 'INVALID_INPUT',
+        status: 400,
+      });
+      expect(await captureError(deleteMemoryFile(workspacesDir, slug, badPath))).toMatchObject({
+        code: 'INVALID_INPUT',
+        status: 400,
+      });
+    }
+  });
+
+  test('skips symlinks during listing and rejects symlinked subdirs or files on read/write/delete', async () => {
+    const workspacesDir = makeTempDir('agentport-mem-symlink-');
+    const outsideDir = makeTempDir('agentport-mem-outside-');
+    const slug = 'symlink-agent';
+    const memRoot = join(workspacesDir, slug, 'agent-memory');
+    const outsideFile = join(outsideDir, 'secret.md');
+    writeFileSync(outsideFile, 'outside-secret');
+
+    await writeMemoryFile(workspacesDir, slug, 'valid/ok.md', 'safe');
+    mkdirSync(join(memRoot, 'real'), { recursive: true });
+    symlinkSync(outsideDir, join(memRoot, 'linkdir'), 'dir');
+    symlinkSync(outsideFile, join(memRoot, 'linkfile.md'), 'file');
+    symlinkSync(outsideFile, join(memRoot, 'real', 'nested-link.md'), 'file');
+    symlinkSync(outsideDir, join(memRoot, 'real', 'nested-linkdir'), 'dir');
+
+    const listing = await listMemoryFiles(workspacesDir, slug);
+    expect(listing.files.map((f) => f.name)).toEqual(['valid/ok.md']);
+
+    for (const symTarget of [
+      'linkdir/secret.md',
+      'linkfile.md',
+      'real/nested-link.md',
+      'real/nested-linkdir/secret.md',
+    ]) {
+      expect(await captureError(readMemoryFile(workspacesDir, slug, symTarget))).toMatchObject({
+        code: 'INVALID_INPUT',
+        status: 400,
+      });
+      expect(await captureError(writeMemoryFile(workspacesDir, slug, symTarget, 'overwrite'))).toMatchObject({
+        code: 'INVALID_INPUT',
+        status: 400,
+      });
+      expect(await captureError(deleteMemoryFile(workspacesDir, slug, symTarget))).toMatchObject({
+        code: 'INVALID_INPUT',
+        status: 400,
+      });
+    }
+    expect(readFileSync(outsideFile, 'utf8')).toBe('outside-secret');
+  });
+
+  test('writeMemoryTargetLocked supports nested target end-to-end', async () => {
+    const workspacesDir = makeTempDir('agentport-mem-nested-lock-');
+    const agentId = newId('agent');
+    const slug = 'nested-lock-agent';
+    const state: FakeMemoryDbState = {
+      agent: makeAgentRow(agentId, slug),
+      rules: [],
+      memoryChanges: [],
+    };
+    const db = makeMemoryFakeDb(state);
+    const indexPath = join(workspacesDir, slug, 'agent-memory', 'MEMORY.md');
+    const topicPath = join(workspacesDir, slug, 'agent-memory', 'topics', 'deploy.md');
+
+    mkdirSync(join(workspacesDir, slug, 'agent-memory'), { recursive: true });
+    writeFileSync(indexPath, '# Memory\n');
+
+    await writeMemoryTargetLocked(db, {
+      workspacesDir,
+      businessId: 'biz_1',
+      target: { kind: 'agent_memory', agentId, name: 'topics/deploy.md' },
+      manualContent: 'deploy steps\n',
+      beforeContent: null,
+    });
+
+    expect(readFileSync(topicPath, 'utf8')).toBe('deploy steps\n');
+    expect(readFileSync(indexPath, 'utf8')).toContain('- [topics/deploy.md](topics/deploy.md)');
+    expect(state.memoryChanges).toHaveLength(1);
+    expect(state.memoryChanges[0]).toMatchObject({
+      target: { kind: 'agent_memory', agentId, name: 'topics/deploy.md' },
+      after: {
+        content: 'deploy steps\n',
+        index: { content: expect.stringContaining('- [topics/deploy.md](topics/deploy.md)') },
+      },
+    });
+    expect(await listMemoryJournals(workspacesDir, slug)).toEqual([]);
+  });
+
+  test('handles ENOTDIR when parent segment is a regular file on read, delete, list, and write', async () => {
+    const workspacesDir = makeTempDir('agentport-mem-enotdir-');
+    const slug = 'enotdir-agent';
+    const memRoot = join(workspacesDir, slug, 'agent-memory');
+
+    mkdirSync(memRoot, { recursive: true });
+    writeFileSync(join(memRoot, 'topics'), 'regular-file-blocking-dir');
+
+    expect(await readMemoryFile(workspacesDir, slug, 'topics/deploy.md')).toBeNull();
+    expect(await deleteMemoryFile(workspacesDir, slug, 'topics/deploy.md')).toBe(false);
+    expect(await captureError(writeMemoryFile(workspacesDir, slug, 'topics/deploy.md', 'steps'))).toMatchObject({
+      code: 'INVALID_INPUT',
+      status: 400,
+    });
+    expect(readFileSync(join(memRoot, 'topics'), 'utf8')).toBe('regular-file-blocking-dir');
+
+    const rootBlockedSlug = 'enotdir-root-agent';
+    mkdirSync(join(workspacesDir, rootBlockedSlug), { recursive: true });
+    writeFileSync(join(workspacesDir, rootBlockedSlug, 'agent-memory'), 'not-a-dir');
+
+    expect(await listMemoryFiles(workspacesDir, rootBlockedSlug)).toEqual({ files: [], initialized: false });
+    expect(await readMemoryFile(workspacesDir, rootBlockedSlug, 'MEMORY.md')).toBeNull();
+    expect(await deleteMemoryFile(workspacesDir, rootBlockedSlug, 'MEMORY.md')).toBe(false);
+    expect(await captureError(writeMemoryFile(workspacesDir, rootBlockedSlug, 'MEMORY.md', '# M\n'))).toMatchObject({
+      code: 'INVALID_INPUT',
+      status: 400,
+    });
+  });
+});
+
+describe('memoryRouter.rollback multi-maintainer and personal isolation', () => {
+  function makeRollbackFakeDb(state: {
+    agent: AgentRow;
+    changes: Array<typeof schema.memoryChanges.$inferSelect>;
+    members?: Array<{ agentId: string; businessId: string; canUse: boolean; canMaintain: boolean }>;
+  }): Database {
+    const selectChain = () => {
+      let table: unknown = null;
+      let whereSql: SQL | undefined;
+      let cols: Record<string, unknown> | undefined;
+      const run = async (): Promise<Array<Record<string, unknown>>> => {
+        const q = whereSql ? dialect.sqlToQuery(whereSql) : { sql: '', params: [] as unknown[] };
+        if (table === schema.memoryChanges) {
+          return state.changes.filter((c) => q.params.includes(c.id));
+        }
+        if (table === schema.agents) {
+          if (!q.params.includes(state.agent.id)) return [];
+          if (cols && 'v' in cols) {
+            return [{ v: cols.v === schema.agents.slug ? state.agent.slug : state.agent.memoryPolicy }];
+          }
+          return [state.agent];
+        }
+        if (table === schema.agentMembers) {
+          return (state.members ?? []).filter((m) => q.params.includes(m.agentId) && q.params.includes(m.businessId));
+        }
+        return [];
+      };
+      const chain = Object.assign(
+        Promise.resolve().then(() => run()),
+        {
+          from: (t: unknown) => ((table = t), chain),
+          leftJoin: () => chain,
+          innerJoin: () => chain,
+          where: (w: SQL | undefined) => ((whereSql = w), chain),
+          orderBy: () => chain,
+          for: () => chain,
+          limit: () => chain,
+        },
+      );
+      return {
+        select: (c?: Record<string, unknown>) => {
+          cols = c;
+          return chain;
+        },
+      };
+    };
+
+    const dbObj: object = {
+      select: (c?: Record<string, unknown>) => selectChain().select(c),
+      insert: (table: unknown) => ({
+        values: (vals: Record<string, unknown>) => {
+          const row = {
+            ...vals,
+            createdAt: vals.createdAt ?? new Date(),
+          } as typeof schema.memoryChanges.$inferSelect;
+          const p = Promise.resolve().then(() => {
+            if (table === schema.memoryChanges) state.changes.push(row);
+            return [row];
+          });
+          return Object.assign(p, { returning: () => p });
+        },
+      }),
+      transaction: async <T>(fn: (tx: Database) => Promise<T>): Promise<T> => fn(db),
+    };
+    const db = dbObj as Database;
+    return db;
+  }
+
+  test('allows another maintainer with agents.memory.write to roll back shared agent_memory changes', async () => {
+    const workspacesDir = makeTempDir('agentport-rollback-shared-');
+    const lockSpy = spyOn(repo.locks, 'withAdvisoryLock').mockImplementation(async (_client, _key, fn) =>
+      fn({} as Database),
+    );
+    cleanups.push(() => lockSpy.mockRestore());
+
+    const agentId = newId('agent');
+    const slug = 'shared-mem-agent';
+    const agent = makeAgentRow(agentId, slug);
+    const topicPath = join(workspacesDir, slug, 'agent-memory', 'topics', 'deploy.md');
+    mkdirSync(join(workspacesDir, slug, 'agent-memory', 'topics'), { recursive: true });
+    writeFileSync(topicPath, 'v2-by-author');
+
+    const changeId = newId('memoryChange');
+    const state = {
+      agent,
+      members: [{ agentId, businessId: 'biz_maintainer', canUse: true, canMaintain: true }],
+      changes: [
+        {
+          id: changeId,
+          businessId: 'biz_author',
+          agentId,
+          target: { kind: 'agent_memory' as const, agentId, name: 'topics/deploy.md' },
+          before: { content: 'v1-before', globs: null, index: { content: null } },
+          after: { content: 'v2-by-author', globs: null, index: { content: null } },
+          sourceReviewRunId: null,
+          reversesChangeId: null,
+          state: 'applied' as const,
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      ],
+    };
+    const ctx = makeContext(makeRollbackFakeDb(state), {
+      config: {
+        WORKSPACES_DIR: workspacesDir,
+        KNOWLEDGE_DIR: tmpdir(),
+        APP_SECRET_KEY,
+        NODE_ENV: 'test',
+        KNOWLEDGE_PRIVATE_HOST_ALLOWLIST: '127.0.0.1',
+      } as RequestContext['config'],
+      principal: {
+        kind: 'user',
+        authUserId: 'usr_maintainer',
+        businessId: 'biz_maintainer',
+        username: 'maintainer',
+        name: 'Maintainer',
+        roles: [{ id: 'role_1', name: 'Maintainer', systemKey: null }],
+        grants: [{ permissionId: 'agents.memory.write', scope: 'maintained_agents' }],
+      },
+    });
+
+    const reverted = await call(memoryRouter.rollback, { params: { id: changeId } }, { context: ctx });
+    expect(reverted.reversesChangeId).toBe(changeId);
+    expect(reverted.after.content).toBe('v1-before');
+    expect(readFileSync(topicPath, 'utf8')).toBe('v1-before');
+  });
+
+  test('still rejects cross-user personal memory rollback with 404 NOT_FOUND', async () => {
+    const workspacesDir = makeTempDir('agentport-rollback-personal-');
+    const changeId = newId('memoryChange');
+    const db = makeRollbackFakeDb({
+      agent: makeAgentRow(newId('agent'), 'unused-agent'),
+      changes: [
+        {
+          id: changeId,
+          businessId: 'biz_owner',
+          agentId: null,
+          target: { kind: 'personal' as const },
+          before: { content: 'old', globs: null, index: null },
+          after: { content: 'new', globs: null, index: null },
+          sourceReviewRunId: null,
+          reversesChangeId: null,
+          state: 'applied' as const,
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      ],
+    });
+    const ctx = makeContext(db, {
+      config: {
+        WORKSPACES_DIR: workspacesDir,
+        KNOWLEDGE_DIR: tmpdir(),
+        APP_SECRET_KEY,
+        NODE_ENV: 'test',
+        KNOWLEDGE_PRIVATE_HOST_ALLOWLIST: '127.0.0.1',
+      } as RequestContext['config'],
+      principal: {
+        kind: 'user',
+        authUserId: 'usr_other',
+        businessId: 'biz_other',
+        username: 'other',
+        name: 'Other',
+        roles: [{ id: 'role_1', name: 'Other', systemKey: null }],
+        grants: [{ permissionId: 'personal_memory.write', scope: 'platform' }],
+      },
+    });
+
+    expect(
+      await captureError(call(memoryRouter.rollback, { params: { id: changeId } }, { context: ctx })),
+    ).toMatchObject({
+      code: 'NOT_FOUND',
+      status: 404,
+      message: S.MEMORY_VERSION_NOT_FOUND_MESSAGE,
+    });
   });
 });
