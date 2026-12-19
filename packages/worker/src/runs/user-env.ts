@@ -14,7 +14,7 @@ export function shouldInjectPersonalContext(
   if (subject.kind !== 'user') return false;
   if (run.channelId !== null) return false;
   if (run.trigger !== 'chat') return false;
-  if (run.metadata?.embedChannelId) return false;
+  if (run.metadata?.embedChannelId || run.metadata?.imChannelId) return false;
   return true;
 }
 

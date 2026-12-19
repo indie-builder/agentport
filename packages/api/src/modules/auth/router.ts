@@ -50,6 +50,65 @@ export const authRouter = os.router({
     const user = { businessId: p.businessId, username: p.username, name: p.name };
     return { authenticated: true, user, roles: p.roles, grants: p.grants };
   }),
+  getInviteInfo: os.getInviteInfo.handler(async ({ input: { params }, context: c }) => {
+    const settings = await repo.governance.getSystemSettings(c.db);
+    if (!settings.inviteRegisterEnabled) {
+      return { valid: false, label: null, roleName: null, remainingUses: null, expiresAt: null };
+    }
+    const invite = await repo.inviteLinks.findActiveInviteByCode(c.db, params.code);
+    if (!invite) {
+      return { valid: false, label: null, roleName: null, remainingUses: null, expiresAt: null };
+    }
+    return {
+      valid: true,
+      label: invite.label,
+      roleName: invite.roleName ?? null,
+      remainingUses: invite.maxUses === null ? null : Math.max(0, invite.maxUses - invite.usedCount),
+      expiresAt: invite.expiresAt?.toISOString() ?? null,
+    };
+  }),
+  registerByInvite: os.registerByInvite.handler(async ({ input: { body }, context: c }) => {
+    const settings = await repo.governance.getSystemSettings(c.db);
+    if (!settings.inviteRegisterEnabled) {
+      fail('FORBIDDEN', '平台当前未开启邀请链接自助注册');
+    }
+    const passwordHash = await hashPw(c, body.password);
+    const businessId = `usr_${crypto.getRandomValues(new Uint8Array(12)).toBase64({ alphabet: 'base64url', omitPadding: true })}`;
+    const result = await withCfl(() =>
+      c.db.transaction(async (tx) => {
+        const invite = await repo.inviteLinks.consumeInviteAtomic(tx, body.code);
+        if (!invite) fail('CONFLICT', '邀请链接无效、已过期、已撤销或已达使用上限');
+        const created = await acc.createAccount(tx, {
+          businessId,
+          username: body.username,
+          name: body.name,
+          passwordHash,
+          restore: false,
+          roleIds: [invite.roleId],
+        });
+        if (invite.departmentId !== null) {
+          await repo.governance.addDepartmentMember(tx, invite.departmentId, businessId);
+        }
+        await repo.audit.writeAuditInTx(tx, {
+          actor: businessId,
+          actorKind: 'user',
+          action: 'auth.invite.registered',
+          target: businessId,
+          input: {
+            inviteId: invite.id,
+            username: created.username,
+            roleId: invite.roleId,
+            departmentId: invite.departmentId,
+          },
+          status: 'ok',
+          requestId: c.requestId,
+        });
+        return { userId: created.businessId, username: created.username };
+      }),
+    );
+    invalidateUserAccessCache(c.db, result.userId);
+    return result;
+  }),
   changePassword: os.changePassword.handler(async ({ input: { body: b }, context: c }) => {
     const p = requireUser(c);
     try {

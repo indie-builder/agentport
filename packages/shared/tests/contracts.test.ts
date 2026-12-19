@@ -682,9 +682,17 @@ describe('access contracts & scope invariants', () => {
       platform: 'feishu',
       name: '飞书客服机器人',
       config: { appId: 'cli_123', baseUrl: 'https://open.feishu.cn' },
-      secrets: { appSecret: 'sec_xyz' },
+      secrets: { appSecret: 'sec_xyz', encryptKey: 'enc_key_1', verificationToken: 'ver_tok_1' },
     });
     expect(imcCreate).toMatchObject({ enabled: true, sessionMode: 'user', welcomeMessage: null });
+    expect(
+      imChannelCreateInputSchema.safeParse({
+        agentId: `agt_${VALID_SUFFIX}`,
+        platform: 'feishu',
+        name: 'Bad Config',
+        config: { encryptKey: 'should_not_be_in_config' },
+      }).success,
+    ).toBe(false);
     expect(imChannelUpdateInputSchema.safeParse({}).success).toBe(false);
     expect(imChannelUpdateInputSchema.safeParse({ sessionMode: 'thread' }).success).toBe(true);
     expect(

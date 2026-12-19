@@ -279,13 +279,12 @@ export const imPlatformSchema = E('feishu,wecom,dingtalk,slack');
 export type ImPlatform = Inf<typeof imPlatformSchema>;
 export const imSessionModeSchema = E('user,thread,channel');
 export type ImSessionMode = Inf<typeof imSessionModeSchema>;
-export const imChannelConfigSchema = TS(
-  'appId:tneo:200,corpId:tneo:200,agentId:tneo:200,encryptKey:tneo:256,verificationToken:tneo:256,botUserId:tneo:200',
-  { baseUrl: httpUrlSchema.optional() },
-);
+export const imChannelConfigSchema = TS('appId:tneo:200,corpId:tneo:200,agentId:tneo:200,botUserId:tneo:200', {
+  baseUrl: httpUrlSchema.optional(),
+});
 export type ImChannelConfig = Inf<typeof imChannelConfigSchema>;
 export const imChannelSecretsInputSchema = TS(
-  'appSecret:tneo:1024,corpSecret:tneo:1024,token:tneo:1024,encodingAesKey:tneo:1024,signingSecret:tneo:1024,botToken:tneo:1024',
+  'appSecret:tneo:1024,corpSecret:tneo:1024,token:tneo:1024,encodingAesKey:tneo:1024,signingSecret:tneo:1024,botToken:tneo:1024,encryptKey:tneo:256,verificationToken:tneo:256',
 );
 export type ImChannelSecretsInput = Inf<typeof imChannelSecretsInputSchema>;
 export const imChannelSchema = T(

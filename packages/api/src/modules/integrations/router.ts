@@ -1,5 +1,5 @@
 import { integrationsContract } from '@agentport/contract';
-import { AGENT_SELECTION_MISSING_MESSAGE, encryptSecrets, fail, sha256Hex } from '@agentport/core';
+import { AGENT_SELECTION_MISSING_MESSAGE, decryptSecrets, encryptSecrets, fail, sha256Hex } from '@agentport/core';
 import { assertServerEndpoint } from '@agentport/core/net-guard';
 import { newId, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
@@ -10,13 +10,52 @@ import type { RequestContext as Ctx } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 import { normalizeAllowedOrigins } from './embed-http.js';
+import { testImChannelConnection } from './im-adapters.js';
 
 const os = routerFor(integrationsContract);
 const sec = repo.security;
 const emb = repo.embedChannels;
+const imc = repo.imChannels;
 const audit = domainAudit('integration');
 const WEBHOOK_MISSING_MESSAGE = 'Webhook 端点不存在';
 const EMBED_MISSING_MESSAGE = '嵌入渠道不存在';
+const IM_CHANNEL_MISSING_MESSAGE = 'IM 机器人渠道不存在';
+
+function cleanSecretEntries(secrets: S.ImChannelSecretsInput | undefined): Record<string, string> {
+  if (!secrets) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(secrets)) {
+    if (typeof v === 'string' && v.trim().length > 0) out[k] = v.trim();
+  }
+  return out;
+}
+
+function toWireImChannel(row: repo.imChannels.ImChannelRow): S.ImChannel {
+  const { appId, corpId, agentId, botUserId, baseUrl } = row.config;
+  const publicConfig: S.ImChannelConfig = {
+    ...(appId !== undefined && { appId }),
+    ...(corpId !== undefined && { corpId }),
+    ...(agentId !== undefined && { agentId }),
+    ...(botUserId !== undefined && { botUserId }),
+    ...(baseUrl !== undefined && { baseUrl }),
+  };
+  return {
+    id: row.id,
+    agentId: row.agentId,
+    agentName: row.agentName ?? null,
+    platform: row.platform,
+    name: row.name,
+    enabled: row.enabled,
+    sessionMode: row.sessionMode,
+    config: publicConfig,
+    hasSecrets: Boolean(row.encryptedSecrets),
+    callbackPath: `/api/im/callback/${row.id}`,
+    welcomeMessage: row.welcomeMessage,
+    createdBy: row.createdBy,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
 const randSec = (pfx: string) =>
   `${pfx}_${crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true })}`;
 const graceExpiry = (hours: number) => (hours > 0 ? new Date(Date.now() + hours * 3_600_000) : null);
@@ -109,6 +148,133 @@ export const integrationsRouter = os.router({
     revoke: os.tokens.revoke.handler(async ({ input: i, context: c }) => {
       if (await sec.revokeApiToken(c.db, requireUser(c).businessId, i.params.id))
         await audit(c, 'token.revoked', i.params.id);
+    }),
+  },
+  imChannels: {
+    list: os.imChannels.list.handler(async ({ input: { query: q }, context: c }) => {
+      const page = requireCursorPage(
+        await imc.listImChannels(c.db, {
+          ...(q.agentId !== undefined && { agentId: q.agentId }),
+          ...(q.platform !== undefined && { platform: q.platform }),
+          access: accessFilter(c, 'integrations.read'),
+          limit: q.limit,
+          ...cursorOption(q.cursor),
+        }),
+      );
+      return { items: page.items.map(toWireImChannel), nextCursor: page.nextCursor };
+    }),
+    create: os.imChannels.create.handler(async ({ input: { body: b }, context: c }) => {
+      const { businessId: createdBy } = requireUser(c);
+      if (!S.isTypeId('agent', b.agentId))
+        fail('INVALID_INPUT', 'agentId 必须为合法的专家 ID', { path: '/body/agentId' });
+      await authorizeObject(c, 'agents.use', { agentId: b.agentId }, AGENT_SELECTION_MISSING_MESSAGE);
+      if (b.config.baseUrl) await assertOutbound(c, b.config.baseUrl);
+      const secretMap = cleanSecretEntries(b.secrets);
+      const encryptedSecrets =
+        Object.keys(secretMap).length > 0 ? await encryptSecrets(secretMap, c.config.APP_SECRET_KEY) : null;
+      const row = await auditedMutation<repo.imChannels.ImChannelRow>(
+        c,
+        {
+          domain: 'integration',
+          action: 'im_channel.created',
+          target: (r) => r.id,
+          input: {
+            agentId: b.agentId,
+            platform: b.platform,
+            name: b.name,
+            enabled: b.enabled,
+            sessionMode: b.sessionMode,
+            hasSecrets: encryptedSecrets !== null,
+          },
+        },
+        (tx) =>
+          imc.createImChannel(tx, {
+            agentId: b.agentId,
+            platform: b.platform,
+            name: b.name,
+            enabled: b.enabled,
+            sessionMode: b.sessionMode,
+            config: b.config,
+            encryptedSecrets,
+            welcomeMessage: b.welcomeMessage,
+            createdBy,
+          }),
+      );
+      return toWireImChannel(row);
+    }),
+    update: os.imChannels.update.handler(async ({ input: { params, body: b }, context: c }) => {
+      const access = accessFilter(c, 'integrations.manage');
+      const existing =
+        (await imc.getImChannel(c.db, params.id, access)) ?? fail('NOT_FOUND', IM_CHANNEL_MISSING_MESSAGE);
+      if (b.config?.baseUrl) await assertOutbound(c, b.config.baseUrl);
+      let encryptedSecrets: string | null | undefined;
+      if (b.secrets !== undefined) {
+        const prev = existing.encryptedSecrets
+          ? await decryptSecrets(existing.encryptedSecrets, c.config.APP_SECRET_KEY)
+          : {};
+        const merged = { ...prev, ...cleanSecretEntries(b.secrets) };
+        encryptedSecrets =
+          Object.keys(merged).length > 0 ? await encryptSecrets(merged, c.config.APP_SECRET_KEY) : null;
+      }
+      const patch: repo.imChannels.ImChannelPatch = {
+        ...(b.name !== undefined && { name: b.name }),
+        ...(b.enabled !== undefined && { enabled: b.enabled }),
+        ...(b.sessionMode !== undefined && { sessionMode: b.sessionMode }),
+        ...(b.config !== undefined && { config: b.config }),
+        ...(b.welcomeMessage !== undefined && { welcomeMessage: b.welcomeMessage }),
+        ...(encryptedSecrets !== undefined && { encryptedSecrets }),
+      };
+      const row = await auditedMutation(
+        c,
+        {
+          domain: 'integration',
+          action: 'im_channel.updated',
+          target: params.id,
+          input: {
+            ...(b.name !== undefined && { name: b.name }),
+            ...(b.enabled !== undefined && { enabled: b.enabled }),
+            ...(b.sessionMode !== undefined && { sessionMode: b.sessionMode }),
+            updatedSecrets: b.secrets !== undefined,
+          },
+        },
+        async (tx) =>
+          (await imc.updateImChannel(tx, params.id, patch, access)) ?? fail('NOT_FOUND', IM_CHANNEL_MISSING_MESSAGE),
+      );
+      return toWireImChannel(row);
+    }),
+    remove: os.imChannels.remove.handler(async ({ input: { params }, context: c }) => {
+      const access = accessFilter(c, 'integrations.manage');
+      await c.db.transaction(async (tx) => {
+        const deleted = await imc.deleteImChannel(tx, params.id, access);
+        if (deleted) {
+          await repo.audit.writeAuditInTx(tx, {
+            actor: requireUser(c).businessId,
+            action: 'integration.im_channel.deleted',
+            target: params.id,
+            status: 'ok',
+            requestId: c.requestId,
+          });
+        }
+      });
+    }),
+    test: os.imChannels.test.handler(async ({ input: { params }, context: c }) => {
+      const access = accessFilter(c, 'integrations.manage');
+      const existing =
+        (await imc.getImChannel(c.db, params.id, access)) ?? fail('NOT_FOUND', IM_CHANNEL_MISSING_MESSAGE);
+      const secrets = existing.encryptedSecrets
+        ? await decryptSecrets(existing.encryptedSecrets, c.config.APP_SECRET_KEY)
+        : {};
+      const result = await testImChannelConnection({
+        platform: existing.platform,
+        config: existing.config,
+        secrets,
+        guard: {
+          nodeEnv: c.config.NODE_ENV,
+          allowlist: c.config.WEBHOOK_PRIVATE_HOST_ALLOWLIST,
+        },
+      });
+      await audit(c, 'im_channel.tested', existing.id, { platform: existing.platform, ok: result.ok });
+      return result;
     }),
   },
   embedChannels: {
