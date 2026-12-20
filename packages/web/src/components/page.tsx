@@ -3,6 +3,9 @@ import type { ReactNode } from 'react';
 import { cn } from '../lib/cn.js';
 import { useDocumentTitle } from '../lib/document-title.js';
 
+const TRAILING_PULL_CLS =
+  '[&>:last-child:is([data-variant=ghost],[data-variant=link])[data-size=icon]]:-mr-2 [&>:last-child:is([data-variant=ghost],[data-variant=link]):is([data-size=icon-sm],[data-size=icon-xs])]:-mr-1.5 [&>:last-child:is([data-variant=ghost],[data-variant=link]):is([data-size=sm],[data-size=default])]:-mr-2.5';
+
 export const Page = ({ children, className }: { children: ReactNode; className?: string }) => (
   <div data-slot="page" className={cn('flex h-full min-h-0 min-w-0 flex-col gap-4', className)}>
     {children}
@@ -69,13 +72,11 @@ export function PageHeader({
         </div>
       )}
       {description && <p className="min-w-0 max-w-[60ch] break-words text-sm text-muted-foreground">{description}</p>}
-      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-3">
-        {actions && (
-          <div className="flex min-w-0 flex-wrap items-center gap-2 [&>:last-child[data-variant=ghost][data-size=icon]]:-mr-2 [&>:last-child[data-variant=ghost][data-size=icon-sm]]:-mr-1.5">
-            {actions}
-          </div>
-        )}
-      </div>
+      {actions && (
+        <div className={cn('ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2', TRAILING_PULL_CLS)}>
+          {actions}
+        </div>
+      )}
     </div>
   );
 }
@@ -108,11 +109,7 @@ export function PageSection({
             {title && <h2 className={cn('text-base font-medium text-fg', titleClassName)}>{title}</h2>}
             {description && <p className="min-w-0 break-words text-sm text-muted-foreground">{description}</p>}
           </div>
-          {actions && (
-            <div className="flex shrink-0 items-center gap-2 [&>:last-child[data-variant=ghost][data-size=icon]]:-mr-2 [&>:last-child[data-variant=ghost][data-size=icon-sm]]:-mr-1.5 [&>:last-child[data-variant=ghost][data-size=icon-xs]]:-mr-1.5 [&>:last-child[data-variant=ghost][data-size=sm]]:-mr-2.5 [&>:last-child[data-variant=ghost][data-size=default]]:-mr-2.5">
-              {actions}
-            </div>
-          )}
+          {actions && <div className={cn('flex shrink-0 items-center gap-2', TRAILING_PULL_CLS)}>{actions}</div>}
         </div>
       )}
       {children}

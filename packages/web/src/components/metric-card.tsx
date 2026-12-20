@@ -15,7 +15,7 @@ export const MetricCard = ({
   hint?: ReactNode;
   icon?: LucideIcon;
 }) => (
-  <Card size="sm" className="min-w-0">
+  <Card size="sm" hover="static" className="min-w-0">
     <CardHeader>
       <CardTitle className="flex items-center justify-between gap-3">
         <span className="text-sm font-normal text-muted-foreground">{label}</span>

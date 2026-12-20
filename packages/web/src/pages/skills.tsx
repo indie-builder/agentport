@@ -196,6 +196,31 @@ export function SkillsPage() {
         focus.capture(el);
         setDialog(s);
       }}
+      card={{
+        title: (s) => (
+          <span className="block truncate" title={s.name}>
+            {s.name}
+          </span>
+        ),
+        subtitle: (s) => s.description || undefined,
+        badge: statusCell,
+        rows: (s) => [
+          ...(s.status === 'rejected' && s.reviewNote
+            ? [
+                {
+                  label: '驳回原因',
+                  value: (
+                    <span className="line-clamp-2 text-danger" title={s.reviewNote}>
+                      {s.reviewNote}
+                    </span>
+                  ),
+                },
+              ]
+            : []),
+          { label: '专家', value: agentCell(s), mono: true },
+          { label: '来源', value: srcCell(s) },
+        ],
+      }}
       view={view}
       onViewChange={visible.length ? (v) => patch({ view: v === 'cards' ? undefined : v }) : undefined}
       leadingFilters={<SegmentedToggle label="技能来源" value="internal" options={SCOPE_OPTS} onChange={openMarket} />}

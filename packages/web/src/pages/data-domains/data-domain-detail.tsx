@@ -14,8 +14,9 @@ import { ErrorState, LoadingState } from '../../components/states.js';
 import { BuildStatusLabel } from '../../components/status-badge.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
+import * as DM from '../../components/ui/dropdown-menu.js';
 import * as Fd from '../../components/ui/field.js';
-import { FileInput, FileInputTrigger, relativePath } from '../../components/ui/file-input.js';
+import { createFileInputController, FileInput, relativePath } from '../../components/ui/file-input.js';
 import { defined } from '../../components/ui/part-class.js';
 import * as Tb from '../../components/ui/tabs.js';
 import { Textarea } from '../../components/ui/textarea.js';
@@ -97,6 +98,8 @@ function DataDomainDetailInner({ dataDomainId }: { dataDomainId: string }) {
   const [reading, setReading] = useState(false);
   const [testSavedRes, setTestSavedRes] = useState<{ ok: boolean; error?: string | undefined } | null>(null);
   const [workbenchVersionId, setWorkbenchVersionId] = useState('');
+  const [filesCtrl] = useState(createFileInputController);
+  const [dirCtrl] = useState(createFileInputController);
   const editRef = useRef<HTMLButtonElement>(null);
   const [delFocus, verFocus] = [useTriggerFocus(), useTriggerFocus()];
   const [headerMenu, verMenu] = [useRowActionsMenu<DataDomain>(), useRowActionsMenu<DataDomainVersion>()];
@@ -239,7 +242,6 @@ function DataDomainDetailInner({ dataDomainId }: { dataDomainId: string }) {
           <PageHeader
             title={current.name}
             eyebrow={onlineBadge(current.onlineVersionId)}
-            description={`${current.slug} · ${current.datasource}`}
             leading={<BackLink to={backTo} label={search.backTo ? '返回来源' : '返回数据域列表'} />}
             actions={
               canBuild || canUpdate || canDelete ? (
@@ -382,28 +384,29 @@ function DataDomainDetailInner({ dataDomainId }: { dataDomainId: string }) {
               <PageSection title="导入 Wren 项目文件并构建">
                 <Fd.Field data-disabled={interacting} data-invalid={Boolean(importError)}>
                   <div className="flex flex-wrap items-center gap-2">
-                    {(['files', 'directory'] as const).map((kind) => (
-                      <FileInput
-                        key={kind}
-                        {...(kind === 'files' ? { multiple: true, accept: BUILD_ACCEPT } : { directory: true })}
-                        disabled={interacting}
-                        className="contents"
-                        onValueChange={(fs, d) => {
-                          d.cancel();
-                          void addFiles(fs);
-                        }}
-                      >
-                        <FileInputTrigger id={`${current.id}-project-${kind}`} variant="outline">
-                          {kind === 'files' ? (
-                            <>
-                              <L.Upload data-icon="inline-start" aria-hidden="true" /> 选择文件
-                            </>
-                          ) : (
-                            '选择文件夹'
-                          )}
-                        </FileInputTrigger>
-                      </FileInput>
-                    ))}
+                    <FileInput
+                      controller={filesCtrl}
+                      aria-label="选择 Wren 项目文件"
+                      multiple
+                      accept={BUILD_ACCEPT}
+                      disabled={interacting}
+                      className="contents"
+                      onValueChange={(fs, d) => {
+                        d.cancel();
+                        void addFiles(fs);
+                      }}
+                    />
+                    <FileInput
+                      controller={dirCtrl}
+                      aria-label="选择 Wren 项目文件夹"
+                      directory
+                      disabled={interacting}
+                      className="contents"
+                      onValueChange={(fs, d) => {
+                        d.cancel();
+                        void addFiles(fs);
+                      }}
+                    />
                     <Button
                       type="button"
                       disabled={interacting || Object.keys(projectFiles).length === 0 || Boolean(importError)}
@@ -412,21 +415,41 @@ function DataDomainDetailInner({ dataDomainId }: { dataDomainId: string }) {
                     >
                       {createVersion.isPending ? '提交中…' : '构建新版本'}
                     </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={interacting}
-                      aria-busy={generateMdl.isPending}
-                      onClick={() =>
-                        generateMdl.mutate(current.id, {
-                          onSuccess: () => toastSuccess('已提交结构反射，正在生成草稿版本'),
-                          onError: toastError,
-                        })
-                      }
-                    >
-                      <L.Database data-icon="inline-start" aria-hidden="true" />{' '}
-                      {generateMdl.isPending ? '提交中…' : '从数据库生成 MDL 草稿'}
-                    </Button>
+                    <DM.DropdownMenu>
+                      <DM.DropdownMenuTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={interacting}
+                            aria-busy={generateMdl.isPending}
+                          >
+                            {generateMdl.isPending ? '提交中…' : '导入项目文件'}
+                            <L.ChevronDown data-icon="inline-end" aria-hidden="true" />
+                          </Button>
+                        }
+                      />
+                      <DM.DropdownMenuContent align="start" sideOffset={4} className="w-52">
+                        <DM.DropdownMenuItem disabled={interacting} onSelect={() => filesCtrl.open()}>
+                          <L.Upload aria-hidden="true" /> 选择文件
+                        </DM.DropdownMenuItem>
+                        <DM.DropdownMenuItem disabled={interacting} onSelect={() => dirCtrl.open()}>
+                          <L.FolderOpen aria-hidden="true" /> 选择文件夹
+                        </DM.DropdownMenuItem>
+                        <DM.DropdownMenuSeparator />
+                        <DM.DropdownMenuItem
+                          disabled={interacting}
+                          onSelect={() =>
+                            generateMdl.mutate(current.id, {
+                              onSuccess: () => toastSuccess('已提交结构反射，正在生成草稿版本'),
+                              onError: toastError,
+                            })
+                          }
+                        >
+                          <L.Database aria-hidden="true" /> 从数据库生成 MDL 草稿
+                        </DM.DropdownMenuItem>
+                      </DM.DropdownMenuContent>
+                    </DM.DropdownMenu>
                   </div>
                   <Fd.FieldDescription>
                     多选文件或选择整个项目文件夹；目录层级会保留。单个文件不超过 {formatBytes(FILE_MAX)}，合计不超过{' '}

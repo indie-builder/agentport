@@ -126,6 +126,7 @@ export function GovList<T extends { id: string }>(p: {
           rowLabel={p.rowLabel}
           label={tableLabel}
           storageKey={storageKey}
+          hideRowCount
           {...defined({ onRowClick: p.onRowClick })}
         />
       )}

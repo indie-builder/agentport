@@ -162,7 +162,7 @@ export function KnowledgeDetailPage() {
   const b = base.data;
   const isActive = b?.status === 'active';
   const bound = b ? (agents.data?.filter((a) => (a.serverIds ?? []).includes(b.serverId)) ?? []) : [];
-  const hasMoreActions = Boolean(caps.export || canCreate || caps.update || canDelete);
+  const hasSecondaryActions = Boolean(caps.export || canCreate || caps.update);
 
   return (
     <Tabs
@@ -213,36 +213,19 @@ export function KnowledgeDetailPage() {
             actions={
               b ? (
                 <>
-                  <Button
-                    variant={activeJobCount > 0 ? 'outline' : 'ghost'}
-                    size="sm"
-                    onClick={(e) => {
-                      modalFocus.capture(e.currentTarget);
-                      setOverlay({ kind: 'jobs' });
-                    }}
-                  >
-                    {activeJobCount > 0 ? (
-                      <>
-                        <Loader2 data-icon="inline-start" className="animate-spin" aria-hidden="true" />
-                        处理中 {activeJobCount}
-                      </>
-                    ) : (
-                      <>
-                        <Activity data-icon="inline-start" aria-hidden="true" />
-                        任务
-                      </>
-                    )}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={(e) => {
-                      modalFocus.capture(e.currentTarget);
-                      setOverlay({ kind: 'info' });
-                    }}
-                  >
-                    <Info data-icon="inline-start" aria-hidden="true" /> 信息
-                  </Button>
+                  {activeJobCount > 0 && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={(e) => {
+                        modalFocus.capture(e.currentTarget);
+                        setOverlay({ kind: 'jobs' });
+                      }}
+                    >
+                      <Loader2 data-icon="inline-start" className="animate-spin" aria-hidden="true" />
+                      处理中 {activeJobCount}
+                    </Button>
+                  )}
                   {canReadGrants && (
                     <Button
                       variant="outline"
@@ -266,101 +249,118 @@ export function KnowledgeDetailPage() {
                       <Settings data-icon="inline-start" aria-hidden="true" /> 设置
                     </Button>
                   )}
-                  {hasMoreActions && (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        render={
-                          <Button ref={moreRef} variant="ghost" size="icon-sm" aria-label="更多操作">
-                            <EllipsisVertical aria-hidden="true" />
-                          </Button>
-                        }
-                      />
-                      <DropdownMenuContent align="end" sideOffset={4} className="w-44">
-                        {caps.export && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button ref={moreRef} variant="ghost" size="icon-sm" aria-label="更多操作">
+                          <EllipsisVertical aria-hidden="true" />
+                        </Button>
+                      }
+                    />
+                    <DropdownMenuContent align="end" sideOffset={4} className="w-44">
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          modalFocus.capture(moreRef.current);
+                          setOverlay({ kind: 'info' });
+                        }}
+                      >
+                        <Info aria-hidden="true" /> 信息
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          modalFocus.capture(moreRef.current);
+                          setOverlay({ kind: 'jobs' });
+                        }}
+                      >
+                        <Activity aria-hidden="true" /> 任务
+                      </DropdownMenuItem>
+                      {hasSecondaryActions && <DropdownMenuSeparator />}
+                      {caps.export && (
+                        <DropdownMenuItem
+                          disabled={exporter.isPending}
+                          onSelect={() =>
+                            exporter.mutate(b.id, {
+                              onSuccess: (blob) => {
+                                downloadBlob(blob, `${b.slug}.zip`);
+                                toastSuccess(`已导出「${b.name}」`);
+                              },
+                              onError: toastError,
+                            })
+                          }
+                        >
+                          <Download aria-hidden="true" /> 导出知识包
+                        </DropdownMenuItem>
+                      )}
+                      {canCreate && (
+                        <DropdownMenuItem
+                          onSelect={() => {
+                            modalFocus.capture(moreRef.current);
+                            setOverlay({ kind: 'duplicate' });
+                          }}
+                        >
+                          <Copy aria-hidden="true" /> 复制知识库
+                        </DropdownMenuItem>
+                      )}
+                      {caps.update && (
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            update.mutate(
+                              { baseId: b.id, patch: { status: isActive ? 'disabled' : 'active' } },
+                              toastMut(isActive ? '知识库已停用' : '知识库已启用'),
+                            )
+                          }
+                        >
+                          {isActive ? (
+                            <>
+                              <CirclePause aria-hidden="true" /> 停用知识库
+                            </>
+                          ) : (
+                            <>
+                              <CirclePlay aria-hidden="true" /> 启用知识库
+                            </>
+                          )}
+                        </DropdownMenuItem>
+                      )}
+                      {canDelete && (
+                        <>
+                          <DropdownMenuSeparator />
                           <DropdownMenuItem
-                            disabled={exporter.isPending}
-                            onSelect={() =>
-                              exporter.mutate(b.id, {
-                                onSuccess: (blob) => {
-                                  downloadBlob(blob, `${b.slug}.zip`);
-                                  toastSuccess(`已导出「${b.name}」`);
-                                },
-                                onError: toastError,
-                              })
-                            }
-                          >
-                            <Download aria-hidden="true" /> 导出知识包
-                          </DropdownMenuItem>
-                        )}
-                        {canCreate && (
-                          <DropdownMenuItem
+                            variant="destructive"
                             onSelect={() => {
                               modalFocus.capture(moreRef.current);
-                              setOverlay({ kind: 'duplicate' });
+                              setOverlay({ kind: 'delete' });
                             }}
                           >
-                            <Copy aria-hidden="true" /> 复制知识库
+                            <Trash2 aria-hidden="true" /> 删除知识库
                           </DropdownMenuItem>
-                        )}
-                        {caps.update && (
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              update.mutate(
-                                { baseId: b.id, patch: { status: isActive ? 'disabled' : 'active' } },
-                                toastMut(isActive ? '知识库已停用' : '知识库已启用'),
-                              )
-                            }
-                          >
-                            {isActive ? (
-                              <>
-                                <CirclePause aria-hidden="true" /> 停用知识库
-                              </>
-                            ) : (
-                              <>
-                                <CirclePlay aria-hidden="true" /> 启用知识库
-                              </>
-                            )}
-                          </DropdownMenuItem>
-                        )}
-                        {canDelete && (
-                          <>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              variant="destructive"
-                              onSelect={() => {
-                                modalFocus.capture(moreRef.current);
-                                setOverlay({ kind: 'delete' });
-                              }}
-                            >
-                              <Trash2 aria-hidden="true" /> 删除知识库
-                            </DropdownMenuItem>
-                          </>
-                        )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  )}
+                        </>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </>
               ) : undefined
             }
           />
           {b && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-2.5">
-              <TabsList aria-label="知识库工作区">
+            <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line">
+              <TabsList variant="line" aria-label="知识库工作区" className="-mb-px">
                 {knowledgePrimaryTabs.map((t) => (
-                  <TabsTrigger key={t.id} value={t.id} padding="sm">
+                  <TabsTrigger key={t.id} value={t.id}>
                     {t.label}
                   </TabsTrigger>
                 ))}
               </TabsList>
               {activeTab === 'documents' && (
-                <SegmentedToggle
-                  label="切换文档与图片视图"
-                  value={search.panel === 'images' ? 'images' : 'documents'}
-                  options={DOC_SUBVIEWS}
-                  onChange={(v) =>
-                    void go({ panel: v === 'documents' ? undefined : 'images', document: undefined }, true)
-                  }
-                />
+                <div className="pb-1.5">
+                  <SegmentedToggle
+                    label="切换文档与图片视图"
+                    value={search.panel === 'images' ? 'images' : 'documents'}
+                    options={DOC_SUBVIEWS}
+                    onChange={(v) =>
+                      void go({ panel: v === 'documents' ? undefined : 'images', document: undefined }, true)
+                    }
+                  />
+                </div>
               )}
             </div>
           )}

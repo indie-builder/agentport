@@ -154,7 +154,6 @@ export function RunDetailPage() {
           <>
             {cancellable && can(me.data, 'runs.cancel') && (
               <Button
-                variant="outline"
                 disabled={cancelMut.isPending}
                 aria-busy={cancelMut.isPending}
                 aria-label="取消运行"
@@ -308,7 +307,7 @@ export function RunDetailPage() {
               <Metric key={label} label={label} value={value} {...(danger ? { danger } : {})} />
             ))}
           </div>
-          <TabsList variant="line" aria-label="运行详情视图">
+          <TabsList variant="line" bordered aria-label="运行详情视图">
             <TabsTrigger value="trace">
               执行轨迹 <span className="text-xs tabular-nums text-muted-foreground">{steps.length}</span>
             </TabsTrigger>
@@ -417,7 +416,7 @@ export function RunDetailPage() {
           )}
 
           <TabsContent value="trace" className="flex flex-col max-xl:flex-none xl:min-h-0 xl:flex-1 xl:overflow-hidden">
-            <div className="grid gap-5 border-t border-line pt-4 xl:min-h-0 xl:flex-1 xl:grid-cols-[320px_minmax(0,1fr)]">
+            <div className="grid gap-5 xl:min-h-0 xl:flex-1 xl:grid-cols-[320px_minmax(0,1fr)]">
               <section className="flex min-w-0 flex-col gap-3 xl:min-h-0" aria-label="步骤">
                 <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
                   <div className="flex items-baseline gap-2">
@@ -497,7 +496,7 @@ export function RunDetailPage() {
             value="delivery"
             className="max-xl:flex-none xl:min-h-0 xl:flex-1 xl:overflow-y-auto xl:overscroll-contain"
           >
-            <div className="flex min-w-0 flex-col gap-6 border-t border-line pt-4">
+            <div className="flex min-w-0 flex-col gap-6">
               <CursorListFooter query={outputs} autoDrain errorTitle="后续成果没有加载完整" className="justify-start" />
               {outputs.isError && !outputs.isFetchNextPageError && (
                 <ErrorState title="成果没有加载出来" error={outputs.error} onRetry={() => void outputs.refetch()} />

@@ -23,7 +23,7 @@ const opsTargets = new Set(A.OPERATIONS_MENU.map((i) => i.to));
 const platTargets = new Set(A.PLATFORM_MENU.map((i) => i.to));
 const isOpsTo = (to: string) => opsTargets.has(to) || platTargets.has(to);
 const COLLAPSE_KEY = 'agentport:nav-collapsed';
-const SHEET_CLS = 'w-73.5! max-w-none! gap-0 p-0 sm:max-w-none! lg:hidden';
+const SHEET_CLS = 'w-(--sidebar-width)! max-w-none! gap-0 p-0 sm:max-w-none! lg:hidden';
 const ERR_GATE_CLS =
   'flex min-h-screen flex-col items-center justify-center gap-3 bg-canvas text-sm text-muted-foreground';
 
@@ -402,9 +402,9 @@ export function AppShell() {
                 variant="nav"
                 size="icon-sm"
                 aria-label="关闭导航"
-                className="absolute right-3 top-6 z-10 justify-center"
+                className="absolute right-3 top-4 z-10 justify-center"
               >
-                <L.X className="size-3 text-muted-foreground" />
+                <L.X className="text-muted-foreground" />
               </Button>
             }
           />

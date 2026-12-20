@@ -38,7 +38,7 @@ export const SheetContent = <Payload = unknown,>({
               data-size="icon-sm"
               className={buttonVariants({ variant: 'ghost', size: 'icon-sm', className: 'absolute top-3 end-3' })}
             >
-              <XIcon className="size-3" aria-hidden="true" />
+              <XIcon aria-hidden="true" />
               <span className="sr-only">关闭</span>
             </SheetClose>
           )}

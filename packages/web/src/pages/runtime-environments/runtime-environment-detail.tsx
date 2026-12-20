@@ -9,7 +9,14 @@ import { BackLink } from '../../components/back-link.js';
 import { CodeBlock } from '../../components/code-block.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { CopyButton } from '../../components/copy-button.js';
-import { col, mkChip, toOpts } from '../../components/crud-collection.js';
+import {
+  col,
+  mkChip,
+  RowActionsMenu,
+  RowActionTrigger,
+  toOpts,
+  useRowActionsMenu,
+} from '../../components/crud-collection.js';
 import { DataTable } from '../../components/data-table.js';
 import { DetailInspector, InspectorSection } from '../../components/detail-inspector.js';
 import { FilterSelect } from '../../components/filter-select.js';
@@ -88,10 +95,7 @@ function VersionInspectorBody({
         ]}
       />
       {sv.error && (
-        <div
-          role="alert"
-          className="flex flex-col gap-1 rounded-item border border-danger/20 bg-danger-soft px-3 py-2.5 text-sm"
-        >
+        <div role="alert" className="flex flex-col gap-1 rounded-item bg-danger-soft px-3 py-2.5 text-sm">
           <p className="font-medium text-danger [overflow-wrap:anywhere]">{sv.error}</p>
           <p className="text-xs text-muted-foreground">检查 Dockerfile 并保存更改，再点「构建新版本」重试。</p>
         </div>
@@ -145,6 +149,7 @@ export function RuntimeEnvironmentDetailPage() {
   const [confirmDel, setConfirmDel] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [view, setView] = useState<InspectorView>('log');
+  const rowMenu = useRowActionsMenu<Ver>();
   const logFocus = useTriggerFocus();
   const { capture: captureDelFocus, finalFocus: delFinalFocus } = useTriggerFocus();
   const baseId = useRef<string | null>(null);
@@ -165,9 +170,9 @@ export function RuntimeEnvironmentDetailPage() {
       search: (prev) => ({ ...prev, ...p }),
       replace: true,
     });
-  const openInspector = (version: string, trigger: HTMLElement) => {
+  const openInspector = (version: string, trigger?: HTMLElement | null) => {
     setView('log');
-    logFocus.capture(trigger);
+    if (trigger) logFocus.capture(trigger);
     patch({ version });
   };
   const publishVer = (v: Ver) => {
@@ -265,34 +270,9 @@ export function RuntimeEnvironmentDetailPage() {
       'actions',
       '操作',
       (v) => (
-        <div className="flex justify-end gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            aria-label={`查看版本 ${shortId(v.id)} 的构建日志`}
-            onClick={(e) => {
-              e.stopPropagation();
-              openInspector(v.id, e.currentTarget);
-            }}
-          >
-            日志
-          </Button>
-          {canPublish && v.status === 'ready' && v.id !== cur.onlineVersionId && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={publish.isPending}
-              onClick={(e) => {
-                e.stopPropagation();
-                publishVer(v);
-              }}
-            >
-              <I.RotateCcw data-icon="inline-start" /> 设为线上
-            </Button>
-          )}
-        </div>
+        <RowActionTrigger menu={rowMenu} row={v} label={`操作版本 ${shortId(v.id)}`} onTrigger={logFocus.capture} />
       ),
-      { locked: true, align: 'end', width: 'minmax(160px,1fr)' },
+      { locked: true, align: 'end', width: '56px' },
     ),
   ];
 
@@ -383,7 +363,7 @@ export function RuntimeEnvironmentDetailPage() {
           <Tb.TabsContent value="versions" className="flex min-w-0 flex-col gap-4">
             {activeTab === 'versions' && (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <P.PageToolbar>
                   <FilterSelect
                     value={search.status ?? 'all'}
                     onValueChange={(v) => patch({ status: v === 'all' ? undefined : (v as BuildStatus) })}
@@ -391,7 +371,7 @@ export function RuntimeEnvironmentDetailPage() {
                     label="按构建状态筛选"
                     className="w-36"
                   />
-                </div>
+                </P.PageToolbar>
                 {versions.isPending ? (
                   <St.LoadingState rows={3} />
                 ) : versions.isError ? (
@@ -506,6 +486,26 @@ export function RuntimeEnvironmentDetailPage() {
           </Tb.TabsContent>
         </P.PageBody>
       </Tb.Tabs>
+
+      <RowActionsMenu
+        menu={rowMenu}
+        items={(v) => [
+          {
+            label: '查看日志',
+            icon: I.ScrollText,
+            onSelect: () => openInspector(v.id, logFocus.ref.current),
+          },
+          canPublish &&
+            v.status === 'ready' &&
+            v.id !== cur.onlineVersionId && {
+              label: '设为线上',
+              icon: I.RotateCcw,
+              disabled: publish.isPending,
+              separatorBefore: true,
+              onSelect: () => publishVer(v),
+            },
+        ]}
+      />
 
       <DetailInspector
         item={search.version ?? null}

@@ -182,7 +182,7 @@ export function EmptyState({
                   'mb-3 flex size-9 items-center justify-center rounded-popover [&_svg]:size-4',
                   variant === 'clear'
                     ? 'bg-success-soft text-success'
-                    : 'border border-line bg-surface text-muted-foreground shadow-xs',
+                    : 'border border-line bg-surface text-muted-foreground',
                 )}
               >
                 {resolvedIcon}

@@ -17,12 +17,18 @@ type StepDef = {
   title: string;
   actionLabel: string;
   to: '/models' | '/knowledge' | '/agents' | '/chat';
-  hash?: string;
+  search?: { tab: 'knowledge' };
 };
 
 const STEPS: readonly StepDef[] = [
   { key: 'hasModelProvider', title: '配置对话模型', actionLabel: '去配置', to: '/models' },
-  { key: 'hasKnowledgeProfile', title: '配置向量模型', actionLabel: '去配置', to: '/models', hash: 'knowledge' },
+  {
+    key: 'hasKnowledgeProfile',
+    title: '配置向量模型',
+    actionLabel: '去配置',
+    to: '/models',
+    search: { tab: 'knowledge' },
+  },
   { key: 'hasKnowledgeBase', title: '创建知识库', actionLabel: '去创建', to: '/knowledge' },
   { key: 'hasIndexedDocument', title: '导入首篇文档', actionLabel: '去导入', to: '/knowledge' },
   { key: 'hasPublishedAgent', title: '发布专家', actionLabel: '去发布', to: '/agents' },
@@ -82,7 +88,11 @@ export function OnboardingChecklist({ enabled = true }: { enabled?: boolean }) {
             return (
               <li
                 key={step.key}
-                className="flex items-center justify-between gap-2 rounded-item border border-line bg-surface px-3 py-2 text-xs"
+                className={
+                  done
+                    ? 'flex items-center justify-between gap-2 rounded-item bg-sunken/40 px-3 py-2 text-xs'
+                    : 'flex items-center justify-between gap-2 rounded-item bg-sunken/60 px-3 py-2 text-xs transition-colors duration-150 ease-out-soft hover:bg-hover'
+                }
               >
                 <span className="flex min-w-0 items-center gap-2">
                   {done ? (
@@ -99,7 +109,7 @@ export function OnboardingChecklist({ enabled = true }: { enabled?: boolean }) {
                 {!done && (
                   <Link
                     to={step.to}
-                    {...(step.hash ? { hash: step.hash } : {})}
+                    {...(step.search ? { search: step.search } : {})}
                     className={buttonVariants({ variant: 'ghost', size: 'xs' })}
                   >
                     {step.actionLabel}

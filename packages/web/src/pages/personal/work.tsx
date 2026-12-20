@@ -118,14 +118,14 @@ export function PersonalWorkPage() {
       >
         <P.PageTopbar>
           <P.PageHeader title="会话与成果" />
+          <T.TabsList variant="line" bordered aria-label="切换会话与成果">
+            {TABS.map((t) => (
+              <T.TabsTrigger key={t.value} value={t.value}>
+                {t.label}
+              </T.TabsTrigger>
+            ))}
+          </T.TabsList>
           <P.PageToolbar>
-            <T.TabsList variant="line" aria-label="切换会话与成果">
-              {TABS.map((t) => (
-                <T.TabsTrigger key={t.value} value={t.value}>
-                  {t.label}
-                </T.TabsTrigger>
-              ))}
-            </T.TabsList>
             <SearchInput
               label={isConv ? '搜索会话' : '搜索成果'}
               placeholder={isConv ? '搜索标题或专家…' : '搜索文件名或来源会话…'}

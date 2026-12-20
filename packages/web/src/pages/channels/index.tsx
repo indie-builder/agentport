@@ -88,7 +88,9 @@ export function ChannelsPage() {
   return (
     <CrudCollection
       title="频道"
-      description={has ? `${chs.hasNextPage ? '已加载' : '共'} ${items.length} 个频道` : undefined}
+      count={items.length}
+      countLabel="个频道"
+      countPartial={chs.hasNextPage}
       headerActions={status !== 'success' || has ? createBtn : undefined}
       rows={items}
       rowKey={(c) => c.id}
@@ -105,9 +107,21 @@ export function ChannelsPage() {
       error={chs.error}
       onRetry={retry}
       card={{
+        hover: 'lift',
         title: chLink,
         subtitle: (c) => c.description || undefined,
-        badge: (c) => (c.archivedAt ? <Badge variant="outline">已关闭</Badge> : null),
+        badge: (c) =>
+          c.archivedAt || c.unreadCount > 0 ? (
+            <span className="inline-flex items-center gap-1.5">
+              {c.unreadCount > 0 && <Badge aria-label={`${c.unreadCount} 条未读`}>{c.unreadCount}</Badge>}
+              {c.archivedAt && <Badge variant="outline">已关闭</Badge>}
+            </span>
+          ) : null,
+        rows: (c) => [
+          { label: '最近消息', value: c.lastMessage?.body ?? muted('尚未发起讨论') },
+          { label: '成员 / 专家', value: `${c.memberCount} 成员 · ${c.agentCount} 专家` },
+          { label: '更新时间', value: formatRelative(c.updatedAt) },
+        ],
       }}
       beforeContent={
         chs.isRefetchError && chs.data ? (

@@ -19,7 +19,7 @@ const TRIGGER_VAR = {
 export const Combobox = P.Combobox;
 export const ComboboxContent = styled(
   P.ComboboxContent,
-  'z-50 max-h-(--available-height) w-(--anchor-width) max-w-(--available-width) min-w-(--anchor-width) overflow-hidden rounded-popover bg-popover text-popover-foreground shadow-md ring-1 ring-line outline-hidden cds-overlay-enter [--combobox-list-height:var(--available-height)]',
+  'z-50 max-h-(--available-height) w-(--anchor-width) max-w-(--available-width) min-w-(--anchor-width) overflow-hidden rounded-popover bg-popover text-popover-foreground shadow-md outline-hidden cds-overlay-enter [--combobox-list-height:var(--available-height)]',
   { side: 'bottom', sideOffset: 6, align: 'start', alignOffset: 0 },
 );
 export const ComboboxList = styled(

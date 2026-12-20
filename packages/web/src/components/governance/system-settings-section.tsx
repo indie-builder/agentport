@@ -192,7 +192,7 @@ function SystemSettingsForm({
         }}
       >
         <PageSection title="默认模型配置" divided={false}>
-          <div className="flex flex-col gap-4 rounded-card border border-line bg-surface p-4">
+          <div className="flex flex-col gap-4">
             <Controller
               control={control}
               name="defaultChatModel"
@@ -251,7 +251,7 @@ function SystemSettingsForm({
         </PageSection>
 
         <PageSection title="成员注册">
-          <div className="flex items-center justify-between gap-4 rounded-card border border-line bg-surface p-4">
+          <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-fg">开启邀请链接自助注册</p>
               <p className="mt-0.5 text-xs text-muted-foreground">
@@ -274,7 +274,7 @@ function SystemSettingsForm({
         </PageSection>
 
         <PageSection title="默认知识库检索参数">
-          <div className="flex flex-col gap-4 rounded-card border border-line bg-surface p-4">
+          <div className="flex flex-col gap-4">
             <div className="grid gap-4 sm:grid-cols-3">
               <Controller
                 control={control}

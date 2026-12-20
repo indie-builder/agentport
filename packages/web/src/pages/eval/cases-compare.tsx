@@ -5,6 +5,7 @@ import {
   Download,
   EllipsisVertical,
   GitCompare,
+  Info,
   Pencil,
   Plus,
   Shuffle,
@@ -224,9 +225,9 @@ export function EvalCasesTab(p: {
       )}
 
       {filtered.length > 0 && (
-        <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_420px]">
+        <div className="grid min-w-0 items-start gap-5 pt-2 xl:grid-cols-[minmax(0,1fr)_420px]">
           <div className="flex min-w-0 flex-col gap-3">
-            <ul className="divide-y overflow-hidden rounded-xl border bg-surface">
+            <ul className="cds-card-surface divide-y overflow-hidden rounded-xl bg-surface">
               {filtered.map((tc) => {
                 const sel = active?.id === tc.id;
                 return (
@@ -260,76 +261,84 @@ export function EvalCasesTab(p: {
             <CursorListFooter query={cursorQuery} errorTitle="下一页加载失败，保留已加载的用例" />
           </div>
 
-          <aside className="min-w-0 rounded-xl border bg-surface p-4 xl:sticky xl:top-0">
-            {!active ? (
-              <span className="text-sm text-muted-foreground">选择左侧用例查看详情</span>
-            ) : (
-              <>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex min-w-0 flex-col gap-1.5">
-                    <h2 className="min-w-0 break-words text-base font-medium text-fg">{active.name}</h2>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge tone="default">{judgeLabel(active.judgeMode)}</StatusBadge>
-                      <span className="text-xs text-muted-foreground">创建于 {formatDateTime(active.createdAt)}</span>
-                    </div>
-                  </div>
-                  {ctx.canManage && (
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        aria-label={`编辑 ${active.name}`}
-                        onClick={(e) => ctx.onEditCase(active, e.currentTarget)}
-                      >
-                        <Pencil data-icon="inline-start" aria-hidden="true" />
-                        编辑
-                      </Button>
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        aria-label={`删除 ${active.name}`}
-                        onClick={(e) => ctx.onDeleteCase(active, e.currentTarget)}
-                      >
-                        <Trash2 data-icon="inline-start" aria-hidden="true" />
-                        删除
-                      </Button>
-                    </div>
-                  )}
-                </div>
-                <div className="mt-4 flex flex-col gap-4 border-t pt-4 text-sm">
-                  <LabeledText label="Prompt" text={active.prompt} box />
-                  <LabeledText
-                    label={active.judgeMode === 'llm' ? '评判标准' : '期望包含'}
-                    text={
-                      active.expectation ||
-                      (active.judgeMode === 'llm' ? '评判标准为空：仅要求有实质文本输出' : '期望为空：只要求有文本输出')
-                    }
-                    box
-                  />
-                  {(
-                    [
-                      ['预期调用工具', active.expectedTools, 'mono'],
-                      ['禁止调用工具', active.forbiddenTools, 'destructive'],
-                    ] as const
-                  ).map(
-                    ([label, tools, variant]) =>
-                      tools &&
-                      tools.length > 0 && (
-                        <div key={label}>
-                          <div className="text-xs text-muted-foreground">{label}</div>
-                          <div className="mt-1.5 flex flex-wrap gap-1.5">
-                            {tools.map((t) => (
-                              <Badge key={t} variant={variant}>
-                                {variant === 'destructive' ? <span className="font-mono">{t}</span> : t}
-                              </Badge>
-                            ))}
-                          </div>
+          <aside className="min-w-0 xl:sticky xl:top-0">
+            <Card hover="static">
+              <CardContent>
+                {!active ? (
+                  <span className="text-sm text-muted-foreground">选择左侧用例查看详情</span>
+                ) : (
+                  <>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 flex-col gap-1.5">
+                        <h2 className="min-w-0 break-words text-base font-medium text-fg">{active.name}</h2>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusBadge tone="default">{judgeLabel(active.judgeMode)}</StatusBadge>
+                          <span className="text-xs text-muted-foreground">
+                            创建于 {formatDateTime(active.createdAt)}
+                          </span>
                         </div>
-                      ),
-                  )}
-                </div>
-              </>
-            )}
+                      </div>
+                      {ctx.canManage && (
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            aria-label={`编辑 ${active.name}`}
+                            onClick={(e) => ctx.onEditCase(active, e.currentTarget)}
+                          >
+                            <Pencil data-icon="inline-start" aria-hidden="true" />
+                            编辑
+                          </Button>
+                          <Button
+                            variant="destructive"
+                            size="sm"
+                            aria-label={`删除 ${active.name}`}
+                            onClick={(e) => ctx.onDeleteCase(active, e.currentTarget)}
+                          >
+                            <Trash2 data-icon="inline-start" aria-hidden="true" />
+                            删除
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="mt-4 flex flex-col gap-4 border-t pt-4 text-sm">
+                      <LabeledText label="Prompt" text={active.prompt} box />
+                      <LabeledText
+                        label={active.judgeMode === 'llm' ? '评判标准' : '期望包含'}
+                        text={
+                          active.expectation ||
+                          (active.judgeMode === 'llm'
+                            ? '评判标准为空：仅要求有实质文本输出'
+                            : '期望为空：只要求有文本输出')
+                        }
+                        box
+                      />
+                      {(
+                        [
+                          ['预期调用工具', active.expectedTools, 'mono'],
+                          ['禁止调用工具', active.forbiddenTools, 'destructive'],
+                        ] as const
+                      ).map(
+                        ([label, tools, variant]) =>
+                          tools &&
+                          tools.length > 0 && (
+                            <div key={label}>
+                              <div className="text-xs text-muted-foreground">{label}</div>
+                              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                {tools.map((t) => (
+                                  <Badge key={t} variant={variant}>
+                                    {variant === 'destructive' ? <span className="font-mono">{t}</span> : t}
+                                  </Badge>
+                                ))}
+                              </div>
+                            </div>
+                          ),
+                      )}
+                    </div>
+                  </>
+                )}
+              </CardContent>
+            </Card>
           </aside>
         </div>
       )}
@@ -509,7 +518,13 @@ export function EvalCompareTab(p: {
                 </StatusBadge>
               ),
           )}
-          <span className="ml-auto">只比较相同冻结输入的结果；专家配置未固定，不构成完整可复现结论。</span>
+          <span
+            className="ml-auto inline-flex items-center text-muted-foreground"
+            title="只比较相同冻结输入的结果；专家配置未固定，不构成完整可复现结论。"
+          >
+            <Info className="size-3.5" aria-hidden="true" />
+            <span className="sr-only">只比较相同冻结输入的结果；专家配置未固定，不构成完整可复现结论。</span>
+          </span>
         </div>
       )}
 
@@ -530,7 +545,6 @@ export function EvalCompareTab(p: {
           scale="inline"
           icon={<GitCompare aria-hidden="true" />}
           title="两次运行都没有结果记录"
-          description="无法比较。"
         />
       )}
       {comp.isSuccess && rows.length > 0 && !visible.length && (

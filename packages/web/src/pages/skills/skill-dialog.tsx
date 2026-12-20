@@ -113,7 +113,7 @@ export function SkillDialog(p: {
                 required
                 mono
                 disabled={pending || Boolean(skill)}
-                description={skill ? '创建后不可修改。' : undefined}
+                description={skill ? '创建后不可修改' : undefined}
               />
             </FieldGroup>
             <FormField
@@ -123,7 +123,7 @@ export function SkillDialog(p: {
               required
               placeholder="一句话说明这个技能解决什么问题"
             />
-            <FormField control={rhf.control} name="body" label="步骤" description="支持 Markdown。" disabled={pending}>
+            <FormField control={rhf.control} name="body" label="步骤" description="支持 Markdown" disabled={pending}>
               {(field, meta) => (
                 <SourceEditor
                   id={meta.id}

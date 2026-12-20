@@ -212,10 +212,9 @@ export function AuditPage() {
   return (
     <CrudCollection
       title="审计"
-      description="输入只保存摘要，不落原文。"
       headerActions={
         <>
-          <Button onClick={() => void audit.refetch()} disabled={audit.isFetching}>
+          <Button variant="outline" onClick={() => void audit.refetch()} disabled={audit.isFetching}>
             <RefreshCw
               data-icon="inline-start"
               className={audit.isFetching ? 'animate-spin' : undefined}
@@ -352,7 +351,15 @@ export function AuditPage() {
                 { label: '耗时', value: fmt.formatDuration(r.durationMs), mono: true },
                 { label: '事件 ID', value: copy(r.id, '复制事件 ID'), mono: true },
                 { label: '请求 ID', value: copy(r.requestId, '复制请求 ID'), mono: true },
-                { label: '输入摘要', value: copy(r.inputDigest, '复制输入摘要'), mono: true },
+                {
+                  label: '输入摘要',
+                  value: (
+                    <div className="flex min-w-0 flex-col items-end gap-0.5">
+                      <span className="max-w-full font-mono">{copy(r.inputDigest, '复制输入摘要')}</span>
+                      <span className="text-2xs font-normal text-muted-foreground">输入只保存摘要，不落原文。</span>
+                    </div>
+                  ),
+                },
               ],
             },
             ...(entries.length > 0

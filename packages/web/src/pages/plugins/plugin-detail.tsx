@@ -173,7 +173,7 @@ function PluginDetailContent(p: {
   const mcpCount = cap.mcpServers.length;
   const readme = rootReadme(files);
   const desc = plugin.description.trim();
-  const subtitle = desc ? `${plugin.slug} · ${desc}` : plugin.slug;
+  const subtitle = plugin.slug;
   const openFromIntro = (path: string) => {
     filesTab.current?.focus();
     markVisited('content');
@@ -207,7 +207,6 @@ function PluginDetailContent(p: {
             r('导入于', formatDate(plugin.createdAt)),
           ],
         ],
-        ['标识', [r('slug', plugin.slug, true)]],
       ] as const
     ).map(([t, rows]): [string, ReactNode] => [t, <RecordRows key={t} rows={[...rows]} />]),
     ...(impact.length

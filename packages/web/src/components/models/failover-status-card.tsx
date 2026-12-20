@@ -59,26 +59,24 @@ export function FailoverStatusCard({ enabled = true }: { enabled?: boolean }) {
         </CardAction>
       </CardHeader>
       <CardContent>
-        <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        <ul className="divide-y">
           {providers.map((item) => {
             const meta = STATE_META[item.state];
             return (
               <li
                 key={item.providerId}
-                className="flex flex-col gap-1 rounded-item border border-line bg-surface px-3 py-2 text-xs"
+                className="flex flex-col gap-1 py-2.5 text-xs first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
               >
-                <div className="flex min-w-0 items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <span className="min-w-0 truncate font-medium text-fg" title={item.name}>
                     {item.name}
                   </span>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <span className="font-mono text-2xs text-muted-foreground">P{item.priority}</span>
-                    <StatusBadge tone={item.enabled ? meta.tone : 'outline'}>
-                      {item.enabled ? meta.label : '已停用'}
-                    </StatusBadge>
-                  </div>
+                  <span className="shrink-0 font-mono text-2xs text-muted-foreground">P{item.priority}</span>
+                  <StatusBadge tone={item.enabled ? meta.tone : 'outline'} className="shrink-0">
+                    {item.enabled ? meta.label : '已停用'}
+                  </StatusBadge>
                 </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs text-muted-foreground tabular-nums">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs text-muted-foreground tabular-nums sm:justify-end">
                   <span>错误率 {formatPercent(item.errorRate)}</span>
                   <span>
                     近期错误 {item.recentErrors}/{item.recentRequests}
@@ -87,12 +85,12 @@ export function FailoverStatusCard({ enabled = true }: { enabled?: boolean }) {
                     <span className="text-danger">连续失败 {item.consecutiveFailures}</span>
                   )}
                   {item.cooldownUntil && <span>冷却至 {formatRelative(item.cooldownUntil)}</span>}
+                  {item.lastError && (
+                    <span className="max-w-56 truncate font-mono text-danger" title={item.lastError}>
+                      {item.lastError}
+                    </span>
+                  )}
                 </div>
-                {item.lastError && (
-                  <p className="truncate font-mono text-2xs text-danger" title={item.lastError}>
-                    {item.lastError}
-                  </p>
-                )}
               </li>
             );
           })}

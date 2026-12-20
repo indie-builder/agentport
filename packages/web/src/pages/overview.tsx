@@ -16,6 +16,7 @@ import * as S from '../components/states.js';
 import { StatusBadge } from '../components/status-badge.js';
 import { Button, buttonVariants } from '../components/ui/button.js';
 import * as C from '../components/ui/card.js';
+import * as DM from '../components/ui/dropdown-menu.js';
 import { defined } from '../components/ui/part-class.js';
 import * as Tb from '../components/ui/tabs.js';
 import { can } from '../lib/access.js';
@@ -325,20 +326,11 @@ export function OverviewPage() {
         数据保留
       </Button>
     ) : section === 'observability' ? (
-      <>
-        <FilterSelect
-          value={String(win)}
-          onValueChange={(v) => patch({ windowMinutes: Number(v) as Obs.ObservabilityWindowMinutes })}
-          options={Obs.OBSERVABILITY_WINDOW_OPTIONS}
-          label="看板统计窗口"
-          className="w-28"
-        />
-        {canMgr && (
-          <Button ref={sloRef} onClick={() => setSloOpen(true)}>
-            <I.Settings2 data-icon="inline-start" aria-hidden="true" /> SLO 设置
-          </Button>
-        )}
-      </>
+      canMgr ? (
+        <Button ref={sloRef} onClick={() => setSloOpen(true)}>
+          <I.Settings2 data-icon="inline-start" aria-hidden="true" /> SLO 设置
+        </Button>
+      ) : undefined
     ) : (
       <>
         <Button
@@ -351,10 +343,25 @@ export function OverviewPage() {
         >
           <I.ListChecks data-icon="inline-start" aria-hidden="true" /> 运行冒烟检查
         </Button>
-        <Button variant="outline" onClick={refreshHealth} disabled={fetching}>
-          <I.RefreshCw data-icon="inline-start" className={fetching ? 'animate-spin' : undefined} aria-hidden="true" />
-          {fetching ? '刷新中…' : '刷新'}
-        </Button>
+        <DM.DropdownMenu>
+          <DM.DropdownMenuTrigger
+            render={
+              <Button variant="ghost" size="icon" aria-label="更多操作" aria-busy={fetching}>
+                {fetching ? (
+                  <I.LoaderCircle className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <I.EllipsisVertical aria-hidden="true" />
+                )}
+              </Button>
+            }
+          />
+          <DM.DropdownMenuContent align="end" sideOffset={4} className="w-40">
+            <DM.DropdownMenuItem disabled={fetching} onSelect={refreshHealth}>
+              <I.RefreshCw className={fetching ? 'animate-spin' : undefined} aria-hidden="true" />
+              {fetching ? '刷新中…' : '刷新指标'}
+            </DM.DropdownMenuItem>
+          </DM.DropdownMenuContent>
+        </DM.DropdownMenu>
       </>
     );
 
@@ -474,16 +481,25 @@ export function OverviewPage() {
         className="min-h-0 flex-1 gap-4"
       >
         <P.PageTopbar>
-          <P.PageHeader title="概况" {...defined({ description: desc })} actions={actions} />
-          <P.PageToolbar>
-            <Tb.TabsList variant="line" aria-label="概况分区">
-              {SECTIONS.map(([v, label]) => (
-                <Tb.TabsTrigger key={v} value={v}>
-                  {label}
-                </Tb.TabsTrigger>
-              ))}
-            </Tb.TabsList>
-          </P.PageToolbar>
+          <P.PageHeader title="概况" {...defined({ description: desc, actions })} />
+          <Tb.TabsList variant="line" bordered aria-label="概况分区">
+            {SECTIONS.map(([v, label]) => (
+              <Tb.TabsTrigger key={v} value={v}>
+                {label}
+              </Tb.TabsTrigger>
+            ))}
+          </Tb.TabsList>
+          {section === 'observability' && (
+            <P.PageToolbar>
+              <FilterSelect
+                value={String(win)}
+                onValueChange={(v) => patch({ windowMinutes: Number(v) as Obs.ObservabilityWindowMinutes })}
+                options={Obs.OBSERVABILITY_WINDOW_OPTIONS}
+                label="看板统计窗口"
+                className="w-28"
+              />
+            </P.PageToolbar>
+          )}
         </P.PageTopbar>
         <P.PageBody className="pt-2">
           <Tb.TabsContent value={section} className="flex min-w-0 flex-col gap-6">

@@ -42,7 +42,7 @@ export const DialogContent = <Payload = unknown,>({
         cn(
           'fixed inset-auto top-1/2 left-1/2 z-50 m-0 grid max-h-(--visual-viewport-height) w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 overflow-visible border-0 text-sm outline-none sm:max-w-sm',
           variant === 'default'
-            ? 'gap-4 rounded-dialog bg-popover p-4 text-popover-foreground shadow-overlay ring-1 ring-line'
+            ? 'gap-4 rounded-dialog bg-popover p-4 text-popover-foreground shadow-overlay'
             : 'gap-0 rounded-none bg-transparent p-0 text-fg shadow-none ring-0',
           animated ? 'cds-overlay-enter' : 'transition-none',
         ),
@@ -55,7 +55,7 @@ export const DialogContent = <Payload = unknown,>({
           {typeof children === 'function' ? children(s) : children}
           {showCloseButton && (
             <P.DialogClose render={<Button variant="ghost" className="absolute top-2 end-2" size="icon-sm" />}>
-              <XIcon className="size-3" />
+              <XIcon />
               <span className="sr-only">关闭</span>
             </P.DialogClose>
           )}

@@ -207,7 +207,7 @@ export function ApprovalsSection(p: { id: string; canUpdate: boolean; search: De
   return (
     <PageSection
       title="查询审批"
-      description="开启「每次查询需审批」后，查询会先进入这里等待处理；批准后需在同一运行中重新发起相同 SQL（按 trim 后 SHA-256 匹配）才会执行。"
+      description="开启「每次查询需审批」后，查询会先进入这里等待处理；批准后需在同一运行中重新发起相同 SQL 才会执行。"
     >
       <PageToolbar>
         <FilterSelect

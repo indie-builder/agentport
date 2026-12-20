@@ -455,7 +455,7 @@ export function DataTable<T>({
                       <span
                         className={cn(
                           'inline-flex w-full items-center justify-start gap-1 text-xs font-normal whitespace-normal text-muted-foreground transition-colors group-hover/button:bg-hover group-hover/button:text-foreground',
-                          c.numeric && 'justify-end',
+                          (c.numeric || c.align === 'end') && 'justify-end',
                         )}
                       >
                         {c.header}

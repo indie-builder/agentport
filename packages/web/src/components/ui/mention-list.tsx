@@ -163,7 +163,7 @@ export function MentionList({
     {},
     {
       'aria-label': '提及智能体',
-      className: 'mb-2 max-h-56 overflow-y-auto rounded-popover border border-line bg-surface py-1 shadow-md',
+      className: 'mb-2 max-h-56 overflow-y-auto rounded-popover bg-surface py-1 shadow-md',
       children: options.map((o) => (
         <MentionListItem
           key={o.agentId}

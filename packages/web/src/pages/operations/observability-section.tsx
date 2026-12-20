@@ -90,7 +90,7 @@ const PROVIDER_COLS = mkCols<ProviderMetric>([
 ]);
 
 const LINK =
-  'inline-flex min-w-0 items-center gap-2 rounded-item border border-line bg-surface px-3 py-1.5 text-sm text-muted-foreground transition-colors duration-150 ease-out-soft hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+  'inline-flex min-w-0 items-center gap-2 rounded-item bg-sunken px-3 py-1.5 text-sm text-muted-foreground transition-colors duration-150 ease-out-soft hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 const TABS = [
   { value: 'slo', label: 'SLO' },
   { value: 'queues', label: '队列' },
@@ -236,7 +236,6 @@ export function ObservabilitySection(p: ObservabilitySectionProps) {
           <PageSection
             divided={false}
             title="指标明细"
-            {...(p.obsTab === 'slo' ? { description: `评估窗口 ${d.sloWindowMinutes} 分钟` } : {})}
             actions={<SegmentedToggle label="切换区段" value={p.obsTab} options={TABS} onChange={p.onObsTabChange} />}
           >
             {tabEl}

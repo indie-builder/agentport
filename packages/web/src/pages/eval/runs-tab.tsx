@@ -217,7 +217,13 @@ function EvalRunResults({ id, onClear }: { id: string; onClear?: () => void }) {
           {(
             [
               ['csv', '导出 CSV', results.length > 0, false, undefined],
-              ['json', '导出结果', true, running, running ? '运行结束后可导出' : undefined],
+              [
+                'json',
+                '导出结果',
+                true,
+                running,
+                running ? '运行结束后可导出' : '导出已记录结果；专家配置未固定，文件不构成完整复现包。',
+              ],
             ] as const
           ).map(
             ([fmt, label, show, dis, title]) =>
@@ -260,9 +266,6 @@ function EvalRunResults({ id, onClear }: { id: string; onClear?: () => void }) {
             {k} <span className="font-mono tabular-nums text-fg">{v}</span>
           </span>
         ))}
-        <span className="ml-auto text-xs text-muted-foreground">
-          导出已记录结果；专家配置未固定，文件不构成完整复现包。
-        </span>
       </div>
 
       {evalRun.status === 'failed' && evalRun.error !== null && (
@@ -453,82 +456,90 @@ export function EvalRunsTab({ ctx, selectedRunId }: { ctx: EvalCtx; selectedRunI
         </div>
       )}
 
-      <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <div className="min-w-0 rounded-xl border bg-surface p-4">
-          {activeId && (
-            <EvalRunResults
-              key={activeId}
-              id={activeId}
-              {...(selectedRunId ? { onClear: () => ctx.setSearch({ run: undefined, failedOnly: undefined }) } : {})}
-            />
-          )}
-        </div>
+      <div className="grid min-w-0 items-start gap-5 pt-2 xl:grid-cols-[minmax(0,1fr)_360px]">
+        <Card hover="static" className="min-w-0">
+          <CardContent>
+            {activeId && (
+              <EvalRunResults
+                key={activeId}
+                id={activeId}
+                {...(selectedRunId ? { onClear: () => ctx.setSearch({ run: undefined, failedOnly: undefined }) } : {})}
+              />
+            )}
+          </CardContent>
+        </Card>
         {runItems.length > 0 && (
-          <aside className="min-w-0 rounded-xl border bg-surface p-3 xl:sticky xl:top-0">
-            <div className="flex items-center justify-between px-1 pb-2">
-              <h2 className="text-sm font-medium text-fg">历史运行</h2>
-              <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                {runItems.length}
-                {runs.hasNextPage ? '+' : ''}
-              </span>
-            </div>
-            <ul className="flex flex-col gap-1">
-              {runItems.map((r) => {
-                const sel = r.id === activeId;
-                const ratio = r.total > 0 ? Math.min(100, Math.round((r.passed / r.total) * 100)) : 0;
-                return (
-                  <li key={r.id}>
-                    <ButtonPrimitive
-                      type="button"
-                      data-row={r.id}
-                      aria-label={`${formatDateTime(r.createdAt)} · ${shortId(r.id)}`}
-                      aria-current={sel ? 'true' : undefined}
-                      onClick={() => ctx.setSearch({ run: r.id, failedOnly: undefined })}
-                      className={cn(ROW_BTN, sel ? 'bg-selected text-selected-foreground' : 'hover:bg-hover')}
-                    >
-                      <div className="flex items-center gap-2">
-                        <code className="font-mono text-xs text-muted-foreground" title={r.id}>
-                          {shortId(r.id)}
-                        </code>
-                        <StatusBadge tone={evalStatusVariant[r.status]}>
-                          {r.status === 'running' && (
-                            <span className="size-1.5 rounded-full bg-fg" aria-hidden="true" />
-                          )}
-                          {evalStatusLabel[r.status]}
-                        </StatusBadge>
-                        <span className="ml-auto text-xs text-muted-foreground" title={formatDateTime(r.createdAt)}>
-                          {formatRelative(r.createdAt)}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2.5">
-                        <Meter
-                          value={ratio}
-                          min={0}
-                          max={100}
-                          aria-label={`通过率 ${r.passed} / ${r.total}`}
-                          className="flex-1"
+          <aside className="min-w-0 xl:sticky xl:top-0">
+            <Card hover="static" size="sm">
+              <CardContent>
+                <div className="flex items-center justify-between px-1 pb-2">
+                  <h2 className="text-sm font-medium text-fg">历史运行</h2>
+                  <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                    {runItems.length}
+                    {runs.hasNextPage ? '+' : ''}
+                  </span>
+                </div>
+                <ul className="flex flex-col gap-1">
+                  {runItems.map((r) => {
+                    const sel = r.id === activeId;
+                    const ratio = r.total > 0 ? Math.min(100, Math.round((r.passed / r.total) * 100)) : 0;
+                    return (
+                      <li key={r.id}>
+                        <ButtonPrimitive
+                          type="button"
+                          data-row={r.id}
+                          aria-label={`${formatDateTime(r.createdAt)} · ${shortId(r.id)}`}
+                          aria-current={sel ? 'true' : undefined}
+                          onClick={() => ctx.setSearch({ run: r.id, failedOnly: undefined })}
+                          className={cn(ROW_BTN, sel ? 'bg-selected text-selected-foreground' : 'hover:bg-hover')}
                         >
-                          <MeterTrack>
-                            <MeterIndicator
-                              tone={r.status === 'failed' ? 'danger' : r.status === 'running' ? 'default' : 'success'}
-                            />
-                          </MeterTrack>
-                        </Meter>
-                        <span className="font-mono text-xs tabular-nums text-fg">
-                          {r.passed} / {r.total}
-                        </span>
-                      </div>
-                    </ButtonPrimitive>
-                  </li>
-                );
-              })}
-            </ul>
-            <CursorListFooter
-              query={runs}
-              errorTitle="下一页加载失败，保留已加载的运行记录"
-              showEndLabel
-              className="mt-3"
-            />
+                          <div className="flex items-center gap-2">
+                            <code className="font-mono text-xs text-muted-foreground" title={r.id}>
+                              {shortId(r.id)}
+                            </code>
+                            <StatusBadge tone={evalStatusVariant[r.status]}>
+                              {r.status === 'running' && (
+                                <span className="size-1.5 rounded-full bg-fg" aria-hidden="true" />
+                              )}
+                              {evalStatusLabel[r.status]}
+                            </StatusBadge>
+                            <span className="ml-auto text-xs text-muted-foreground" title={formatDateTime(r.createdAt)}>
+                              {formatRelative(r.createdAt)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2.5">
+                            <Meter
+                              value={ratio}
+                              min={0}
+                              max={100}
+                              aria-label={`通过率 ${r.passed} / ${r.total}`}
+                              className="flex-1"
+                            >
+                              <MeterTrack>
+                                <MeterIndicator
+                                  tone={
+                                    r.status === 'failed' ? 'danger' : r.status === 'running' ? 'default' : 'success'
+                                  }
+                                />
+                              </MeterTrack>
+                            </Meter>
+                            <span className="font-mono text-xs tabular-nums text-fg">
+                              {r.passed} / {r.total}
+                            </span>
+                          </div>
+                        </ButtonPrimitive>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <CursorListFooter
+                  query={runs}
+                  errorTitle="下一页加载失败，保留已加载的运行记录"
+                  showEndLabel
+                  className="mt-3"
+                />
+              </CardContent>
+            </Card>
           </aside>
         )}
       </div>

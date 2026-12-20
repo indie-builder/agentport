@@ -25,15 +25,19 @@ import { toastSuccess } from '../../lib/toast.js';
 import { DataDomainFormDialog } from './data-domain-dialogs.js';
 import { mono, muted, onlineBadge, SmBtn } from './data-domain-shared.js';
 
-const domainRows = (d: DataDomain, full?: boolean) => [
-  { label: '标识', value: d.slug, mono: true, title: d.slug },
-  { label: '数据源', value: d.datasource, mono: Boolean(full) },
+const domainRows = (d: DataDomain, full?: boolean) =>
   full
-    ? { label: '查询审批', value: d.queryApprovalMode === 'all' ? '每次查询需审批' : '关闭' }
-    : { label: '线上版本', value: d.onlineVersionId ? `在线 ${shortId(d.onlineVersionId)}` : '未发布' },
-  { label: '更新时间', value: formatRelative(d.updatedAt) },
-  ...(full && d.description ? [{ label: '描述', value: d.description }] : []),
-];
+    ? [
+        { label: '标识', value: d.slug, mono: true, title: d.slug },
+        { label: '数据源', value: d.datasource, mono: true },
+        { label: '查询审批', value: d.queryApprovalMode === 'all' ? '每次查询需审批' : '关闭' },
+        { label: '更新时间', value: formatRelative(d.updatedAt) },
+      ]
+    : [
+        { label: '数据源', value: d.datasource },
+        { label: '线上版本', value: d.onlineVersionId ? `在线 ${shortId(d.onlineVersionId)}` : '未发布' },
+        { label: '更新时间', value: formatRelative(d.updatedAt) },
+      ];
 
 const verCell = (d: DataDomain) =>
   d.onlineVersionId ? <Badge variant="secondary">在线 {shortId(d.onlineVersionId)}</Badge> : muted('未发布');
@@ -119,7 +123,7 @@ export function DataDomainsPage() {
       status={status}
       error={domains.error}
       onRetry={() => void domains.refetch()}
-      headerActions={domains.data?.length === 0 ? undefined : createBtn}
+      headerActions={createBtn}
       filterChips={mkChip('q', '关键词', query.trim(), () => setQuery(''))}
       onClearFilters={() => setQuery('')}
       beforeContent={
@@ -133,7 +137,11 @@ export function DataDomainsPage() {
         specimen: 'data-domains',
         title: '创建业务数据域',
         description: '定义受控的数据模型、行级身份权限与查询审批边界。',
-        action: createBtn,
+        action: canCreate ? (
+          <SmBtn onClick={() => setCreating(true)}>
+            <Plus data-icon="inline-start" aria-hidden="true" /> 新建数据域
+          </SmBtn>
+        ) : undefined,
         footer: canCreate ? undefined : '当前账户没有创建数据域的权限。',
       }}
       filteredEmpty={{
@@ -142,14 +150,14 @@ export function DataDomainsPage() {
         title: '没有匹配的数据域',
         action: <SmBtn onClick={() => setQuery('')}>清除全部筛选</SmBtn>,
       }}
-      card={{ title: nameLink, rows: domainRows }}
+      card={{ title: nameLink, subtitle: (d) => <span className="font-mono">{d.slug}</span>, rows: domainRows }}
       inspector={{
         item: inspector.item,
         onClose: inspector.close,
         triggerRef: inspector.triggerRef,
         title: (d) => d.name,
         eyebrow: (d) => onlineBadge(d.onlineVersionId),
-        description: (d) => `${d.slug} · ${d.datasource}`,
+        description: (d) => d.description || undefined,
         rows: (d) => domainRows(d, true),
         footer: (d) => (
           <div className="flex w-full justify-end gap-2">

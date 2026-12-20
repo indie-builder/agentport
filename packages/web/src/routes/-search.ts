@@ -190,7 +190,7 @@ export const personalWorkSearchSchema = searchObj({
 });
 export const notificationsSearchSchema = searchObj({ filter: e('all', 'unread') });
 export const schedulesSearchSchema = viewOnly;
-export const personalSecuritySearchSchema = viewOnly;
+export const personalSecuritySearchSchema = searchObj({ tab: e('sessions', 'env'), view });
 export const accountsSearchSchema = searchObj({
   q: str,
   status: e('all', 'active', 'disabled'),
@@ -198,7 +198,7 @@ export const accountsSearchSchema = searchObj({
   view,
   page: clampedInt(1, Number.MAX_SAFE_INTEGER, 1),
 });
-const GOVERNANCE_TABS = ['cost', 'budgets', 'departments', 'grants', 'handover', 'alerts'] as const;
+const GOVERNANCE_TABS = ['cost', 'budgets', 'departments', 'grants', 'handover', 'alerts', 'system'] as const;
 export type GovernanceTab = (typeof GOVERNANCE_TABS)[number];
 export const parseGovernanceTab = en(GOVERNANCE_TABS);
 export const governanceSearchSchema = searchObj({
@@ -210,7 +210,7 @@ export const governanceSearchSchema = searchObj({
   resourceId: id160,
   resourceQ: str,
 });
-export const modelsSearchSchema = searchObj({ q: str, status: enDis, view });
+export const modelsSearchSchema = searchObj({ tab: e('providers', 'knowledge'), q: str, status: enDis, view });
 export const securitySearchSchema = searchObj({
   tab: e('policies', 'approvals', 'events', 'violations'),
   approvalStatus: en(E.POLICY_APPROVAL_STATUSES),

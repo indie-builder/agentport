@@ -5,6 +5,7 @@ import { Archive, ArchiveRestore, ArrowLeft, Bot, Trash2 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import { AgentAvatar } from '../../components/agent/agent-avatar.js';
+import { BackLink } from '../../components/back-link.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { DialogShell } from '../../components/dialog-shell.js';
 import { Page, PageBody, PageHeader, PageTopbar } from '../../components/page.js';
@@ -141,7 +142,12 @@ export function AgentDetailPage() {
     <Page>
       <PageTopbar>
         <PageHeader
-          leading={<AgentAvatar agent={current} className="size-11" />}
+          leading={
+            <div className="flex items-center gap-3">
+              <BackLink to={backTo} label="返回列表" />
+              <AgentAvatar agent={current} className="size-11" />
+            </div>
+          }
           title={current.name}
           eyebrow={
             full?.hasDraft ? (
@@ -155,9 +161,6 @@ export function AgentDetailPage() {
           }
           actions={
             <>
-              <Button variant="outline" onClick={backToList} disabled={pending}>
-                <ArrowLeft data-icon="inline-start" /> 返回列表
-              </Button>
               {allow('agents.enable') && !canReadConfig && (
                 <Button
                   variant="outline"

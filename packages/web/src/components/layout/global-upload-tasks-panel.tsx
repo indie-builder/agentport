@@ -173,7 +173,7 @@ export function GlobalUploadTasksPanel() {
           type="button"
           onClick={() => setExpanded(true)}
           aria-label={`展开上传与处理任务面板（${summaryText}）`}
-          className="cds-card-surface flex items-center gap-2.5 rounded-pill bg-surface px-3.5 py-2 text-xs font-medium text-fg shadow-overlay transition-colors duration-150 ease-out-soft hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+          className="flex items-center gap-2.5 rounded-pill bg-surface px-3.5 py-2 text-xs font-medium text-fg shadow-overlay transition-colors duration-150 ease-out-soft hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
         >
           {activeCount > 0 ? (
             <Loader2 className="size-3.5 animate-spin text-fg" aria-hidden="true" />
@@ -192,7 +192,7 @@ export function GlobalUploadTasksPanel() {
   return (
     <section
       aria-label="全局上传与摄取任务"
-      className="fixed right-5 bottom-5 z-40 flex max-h-[440px] w-96 max-w-[calc(100vw-2.5rem)] flex-col overflow-hidden rounded-dialog border border-line bg-surface shadow-overlay"
+      className="fixed right-5 bottom-5 z-40 flex max-h-[440px] w-96 max-w-[calc(100vw-2.5rem)] flex-col overflow-hidden rounded-dialog bg-surface shadow-overlay"
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2">

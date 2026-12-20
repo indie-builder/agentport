@@ -12,7 +12,6 @@ import { StatusBadge } from '../../components/status-badge.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
 import * as F from '../../components/ui/field.js';
-import { Input } from '../../components/ui/input.js';
 import * as Tabs from '../../components/ui/tabs.js';
 import { type Account, errorMessage } from '../../lib/api.js';
 import { useDialogClose } from '../../lib/dialog-guard.js';
@@ -211,15 +210,13 @@ export function AccountInspectorSheet(p: InspProps) {
           }
           className="gap-5"
         >
-          <div className="border-b border-line pb-1">
-            <Tabs.TabsList variant="line" aria-label="账户详情分区">
-              {tabs.map(([val, lbl]) => (
-                <Tabs.TabsTrigger key={val} value={val} disabled={pending}>
-                  {lbl}
-                </Tabs.TabsTrigger>
-              ))}
-            </Tabs.TabsList>
-          </div>
+          <Tabs.TabsList variant="line" bordered aria-label="账户详情分区">
+            {tabs.map(([val, lbl]) => (
+              <Tabs.TabsTrigger key={val} value={val} disabled={pending}>
+                {lbl}
+              </Tabs.TabsTrigger>
+            ))}
+          </Tabs.TabsList>
           <Tabs.TabsContent value="profile" className="flex flex-col gap-5">
             <RecordRows rows={profileRows} />
             {canManage && (
@@ -231,10 +228,6 @@ export function AccountInspectorSheet(p: InspProps) {
                 onSubmit={onSub(() => void saveProfile())}
               >
                 <F.FieldGroup className="gap-4">
-                  <F.Field>
-                    <F.FieldLabel htmlFor="acct-bid">业务 ID</F.FieldLabel>
-                    <Input id="acct-bid" readOnly value={account.businessId} />
-                  </F.Field>
                   <FormField control={profileForm.control} name="username" label="用户名" disabled={pending} />
                   <FormField control={profileForm.control} name="name" label="姓名" disabled={pending} />
                   <F.FieldError>{errs.profile}</F.FieldError>
@@ -243,7 +236,6 @@ export function AccountInspectorSheet(p: InspProps) {
             )}
           </Tabs.TabsContent>
           <Tabs.TabsContent value="roles" className="flex flex-col gap-4">
-            <p className="text-xs text-muted-foreground">角色决定该账户的页面与操作权限。</p>
             {canManageRoles ? (
               <form id="acct-roles" aria-label="分配角色" noValidate onSubmit={onSub(saveRoleList)}>
                 <F.FieldGroup className="gap-4">

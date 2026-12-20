@@ -14,6 +14,7 @@ import {
 import { Link } from '@tanstack/react-router';
 import { ArrowUpRight, ShieldCheck } from 'lucide-react';
 import { type ComponentProps, type ReactNode, type RefObject, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { z } from 'zod';
 
 import { CopyButton } from '../../components/copy-button.js';
@@ -23,6 +24,7 @@ import { DetailInspector, useInspector } from '../../components/detail-inspector
 import { DraftGuardDialogs, useDraftGuard } from '../../components/draft-guard.js';
 import { FilterSelect } from '../../components/filter-select.js';
 import * as FD from '../../components/form-dialog.js';
+import { PageToolbar } from '../../components/page.js';
 import type { RecordRow } from '../../components/record-rows.js';
 import * as St from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
@@ -42,7 +44,12 @@ import { type ColSpec, mkCols } from '../_shared-columns.js';
 type Tone = Exclude<ComponentProps<typeof StatusBadge>['tone'], undefined>;
 type Pair = readonly [string, Tone];
 export type SecSearch = ReturnType<(typeof securitySearchSchema)['parse']>;
-export type SecCtx = { s: SecSearch; go: (p: Partial<SecSearch>) => void; backTo: string };
+export type SecCtx = {
+  s: SecSearch;
+  go: (p: Partial<SecSearch>) => void;
+  backTo: string;
+  toolbarEl: HTMLDivElement | null;
+};
 
 export const DIR: Record<ContentPolicyDirection, string> = { inbound: '入站', outbound: '出站' };
 export const ACT: Record<ContentPolicyAction, Pair> = {
@@ -244,26 +251,28 @@ export function SecList<T extends { id: string }>(p: {
     </Button>
   );
 
+  const toolbar = (filters.length > 0 || rows.length > 0) && (
+    <PageToolbar>
+      {ctx &&
+        filters.map(([k, def, lbl, , o, w]) => (
+          <FilterSelect
+            key={k}
+            value={(ctx.s[k] as string | undefined) ?? def}
+            options={o}
+            label={lbl}
+            className={w}
+            onValueChange={(v) => ctx.go({ [k]: v === def ? undefined : v })}
+          />
+        ))}
+      <span role="status" className="ml-auto text-xs tabular-nums text-muted-foreground">
+        {cnt}
+      </span>
+    </PageToolbar>
+  );
+
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      {(filters.length > 0 || rows.length > 0) && (
-        <div className="flex flex-wrap items-center gap-2">
-          {ctx &&
-            filters.map(([k, def, lbl, , o, w]) => (
-              <FilterSelect
-                key={k}
-                value={(ctx.s[k] as string | undefined) ?? def}
-                options={o}
-                label={lbl}
-                className={w}
-                onValueChange={(v) => ctx.go({ [k]: v === def ? undefined : v })}
-              />
-            ))}
-          <span role="status" className="ml-auto text-xs tabular-nums text-muted-foreground">
-            {cnt}
-          </span>
-        </div>
-      )}
+      {toolbar && (ctx?.toolbarEl ? createPortal(toolbar, ctx.toolbarEl) : toolbar)}
       {!isEmpty && filtered && <St.ActiveFilterChips filters={chips} onClearAll={clear} />}
       {q.isPending && <St.LoadingState rows={4} />}
       {q.isError && <St.ErrorState error={q.error} onRetry={() => void q.refetch()} title={errTitle} />}

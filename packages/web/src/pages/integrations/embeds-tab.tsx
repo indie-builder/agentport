@@ -154,6 +154,17 @@ export function EmbedsTab(p: SharedTabProps & { filterAgentId?: string | undefin
         allRows={allRows}
         rows={rows}
         badge={embedBadge}
+        cardRows={(c) => [
+          { label: '绑定专家', value: S.trunc(c.agentName ?? agentNameById.get(c.agentId) ?? c.agentId) },
+          { label: '主题', value: THEME_LABEL[c.theme] },
+          {
+            label: '限流配额',
+            value: S.trunc(
+              `${c.rateLimitPerMinute}/分 · ${c.rateLimitPerDay}/天`,
+              'text-xs tabular-nums text-muted-foreground',
+            ),
+          },
+        ]}
         meta={[
           '网站嵌入',
           'pace.integrations.embeds-columns',

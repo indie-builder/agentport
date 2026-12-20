@@ -47,15 +47,15 @@ export function DialogShell({
       {...(finalFocus === undefined ? {} : { finalFocus })}
     >
       <DialogHeader bordered className="shrink-0 flex-row items-start justify-between gap-4 px-5 py-3.5">
-        <div className="min-w-0">
+        <div className="grid min-w-0 gap-1">
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}
         </div>
         <DialogClose
           disabled={closeDisabled}
-          render={<Button variant="ghost" size="icon-sm" aria-label="关闭" className="-mr-2 -mt-1" />}
+          render={<Button variant="ghost" size="icon-sm" aria-label="关闭" className="-mr-1.5 -mt-1" />}
         >
-          <X className="size-3" aria-hidden="true" />
+          <X aria-hidden="true" />
         </DialogClose>
       </DialogHeader>
       <div

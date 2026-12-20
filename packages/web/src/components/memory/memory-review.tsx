@@ -538,7 +538,7 @@ export function MemoryReviews() {
             triggerRef={detailFocus.ref}
             closeDisabled={busy}
             size="lg"
-            className="@container data-[side=right]:sm:max-w-3xl"
+            className="@container"
             title="记忆提案"
             eyebrow={({ r }) =>
               r && (

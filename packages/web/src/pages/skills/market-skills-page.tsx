@@ -54,7 +54,7 @@ export function MarketSkillsPage(p: {
       rowKey={(m: MarketSkill) => m.id}
       columns={[]}
       view="cards"
-      cardGridClassName="grid-cols-1 gap-x-6 gap-y-0.5 @4xl:grid-cols-2"
+      cardGridClassName="grid-cols-1 gap-x-6 gap-y-0 border-t border-line pt-0 @4xl:grid-cols-2"
       leadingFilters={
         <SegmentedToggle
           label="技能来源"
@@ -118,12 +118,12 @@ export function MarketSkillsPage(p: {
             ? `安装 ${item.name}`
             : `${item.name} 无法安装：当前账户没有安装市场技能的权限`;
         return (
-          <div className="flex min-w-0 items-center gap-3 px-2 py-2.5">
+          <div className="flex min-w-0 items-center gap-3 border-b border-line px-2 py-2.5 transition-colors duration-150 ease-out-soft hover:bg-hover">
             <span className="flex size-9 shrink-0 items-center justify-center rounded-item bg-muted text-muted-foreground">
               <I.Sparkles aria-hidden="true" />
             </span>
             <div className="min-w-0 flex-1">
-              <h2 className="truncate text-base font-medium text-fg" title={item.name}>
+              <h2 className="truncate text-sm font-medium text-fg" title={item.name}>
                 {item.name}
               </h2>
               <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">

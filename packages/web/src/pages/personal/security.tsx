@@ -1,15 +1,17 @@
-import { passwordSchema, type PersonalSession } from '@agentport/shared';
+import { passwordSchema, type PersonalSession, type UserEnvVarScope } from '@agentport/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { ChevronRight, KeyRound, RefreshCw } from 'lucide-react';
+import { ChevronRight, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Control } from 'react-hook-form';
 import { z } from 'zod';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
+import { FilterSelect } from '../../components/filter-select.js';
 import { FormDialog, FormField } from '../../components/form-dialog.js';
 import * as Col from '../../components/motion-collapsible.js';
 import * as P from '../../components/page.js';
 import { RecordRows } from '../../components/record-rows.js';
+import { RowActionsMenu, RowActionTrigger, useRowActionsMenu } from '../../components/row-actions-menu.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
@@ -22,7 +24,13 @@ import { ApiError, errorMessage } from '../../lib/api.js';
 import { formatDateTime } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
-import { PersonalEnvVarsSection } from './env-vars-section.js';
+import {
+  ANY_ENV_SCOPE,
+  ENV_SCOPE_FILTER_OPTS,
+  type EnvScopeFilter,
+  PersonalEnvVarsSection,
+  usePersonalEnvVars,
+} from './env-vars-section.js';
 
 const pwSchema = z
   .object({ currentPassword: z.string().min(1), newPassword: passwordSchema, confirmPassword: z.string() })
@@ -74,14 +82,20 @@ const detailRows = (s: PersonalSession) => [
 ];
 
 export function PersonalSecurityPage() {
-  const view: ListView = useSearch({ from: '/_shell/personal/security' }).view ?? 'cards';
+  const search = useSearch({ from: '/_shell/personal/security' });
+  const view: ListView = search.view ?? 'cards';
+  const section: 'sessions' | 'env' = search.tab ?? 'sessions';
   const nav = useNavigate({ from: '/personal/security' });
   const [sessions, change, revoke] = [Q.usePersonalSessions(), Q.useChangePassword(), Q.useRevokePersonalSession()];
-  const [section, setSection] = useState<'sessions' | 'env'>('sessions');
+  const [envScope, setEnvScope] = useState<EnvScopeFilter>(ANY_ENV_SCOPE);
+  const [creatingEnv, setCreatingEnv] = useState(false);
+  const envQuery = usePersonalEnvVars(envScope, section === 'env');
+  const sessionMenu = useRowActionsMenu<PersonalSession>();
   const [pwOpen, setPwOpen] = useState(false);
   const [target, setTarget] = useState<PersonalSession | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const pwBtnRef = useRef<HTMLButtonElement>(null);
+  const addEnvBtnRef = useRef<HTMLButtonElement>(null);
   const freshness = isFresh(sessions.error) || isFresh(revoke.error);
   const goLogin = () => nav({ to: '/login', search: { returnTo: '/personal/security' }, ignoreBlocker: true });
   const relogin = async () => {
@@ -102,19 +116,8 @@ export function PersonalSecurityPage() {
         会话详情
       </Col.CollapsibleTrigger>
     );
-    const revokeBtn = !x.current && (
-      <Button
-        variant="destructive"
-        size="sm"
-        disabled={revoke.isPending}
-        aria-label={`撤销 ${formatDateTime(x.updatedAt)} 的会话`}
-        onClick={() => {
-          setModalError(null);
-          setTarget(x);
-        }}
-      >
-        撤销
-      </Button>
+    const moreBtn = !x.current && (
+      <RowActionTrigger menu={sessionMenu} row={x} label={`${formatDateTime(x.updatedAt)} 的会话更多操作`} />
     );
     if (view === 'cards')
       return (
@@ -128,6 +131,7 @@ export function PersonalSecurityPage() {
                 </span>
                 {badge}
               </C.CardTitle>
+              {moreBtn && <C.CardAction>{moreBtn}</C.CardAction>}
             </C.CardHeader>
             <C.CardContent className="flex flex-1 flex-col gap-2">
               <RecordRows rows={[{ label: 'IP', value: ip, mono: true }]} />
@@ -136,7 +140,6 @@ export function PersonalSecurityPage() {
                 <RecordRows rows={detailRows(x)} />
               </Col.CollapsibleContent>
             </C.CardContent>
-            {revokeBtn && <C.CardFooter className="justify-end">{revokeBtn}</C.CardFooter>}
           </Col.Collapsible>
         </C.Card>
       );
@@ -144,12 +147,12 @@ export function PersonalSecurityPage() {
       <Col.Collapsible>
         <div className="flex min-h-16 flex-wrap items-center gap-x-4 gap-y-2 py-3">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="text-base text-fg">最近活动 {formatDateTime(x.updatedAt)}</span>
+            <span className="text-sm text-fg">最近活动 {formatDateTime(x.updatedAt)}</span>
             <span className="text-sm text-muted-foreground">{ip}</span>
             {badge}
           </div>
           {trig('group shrink-0')}
-          {revokeBtn}
+          {moreBtn}
         </div>
         <Col.CollapsibleContent animated>
           <RecordRows className="pb-3" rows={detailRows(x)} />
@@ -168,77 +171,140 @@ export function PersonalSecurityPage() {
 
   return (
     <P.Page>
-      <P.PageTopbar>
-        <P.PageHeader
-          title="账号安全"
-          actions={
-            section === 'sessions' ? (
-              <>
+      <Tabs.Tabs
+        value={section}
+        onValueChange={(v) => {
+          const next = v === 'env' ? 'env' : 'sessions';
+          if (next !== 'env') setCreatingEnv(false);
+          void nav({
+            to: '/personal/security',
+            search: (c) => ({ ...c, tab: next === 'sessions' ? undefined : next }),
+            replace: true,
+          });
+        }}
+        className="min-h-0 flex-1 gap-4"
+      >
+        <P.PageTopbar>
+          <P.PageHeader
+            title="账号安全"
+            actions={
+              section === 'sessions' ? (
+                <>
+                  <Button variant="outline" onClick={() => void sessions.refetch()} disabled={sessions.isFetching}>
+                    <RefreshCw
+                      data-icon="inline-start"
+                      className={sessions.isFetching ? 'animate-spin' : undefined}
+                      aria-hidden="true"
+                    />
+                    {sessions.isFetching ? '刷新中…' : '刷新'}
+                  </Button>
+                  <Button ref={pwBtnRef} onClick={() => setPwOpen(true)}>
+                    <KeyRound data-icon="inline-start" aria-hidden="true" />
+                    修改密码
+                  </Button>
+                </>
+              ) : (
+                <Button ref={addEnvBtnRef} onClick={() => setCreatingEnv(true)}>
+                  <Plus data-icon="inline-start" aria-hidden="true" />
+                  添加变量
+                </Button>
+              )
+            }
+          />
+          <Tabs.TabsList variant="line" bordered aria-label="账号安全分区">
+            <Tabs.TabsTrigger value="sessions">登录会话</Tabs.TabsTrigger>
+            <Tabs.TabsTrigger value="env">环境变量与密钥</Tabs.TabsTrigger>
+          </Tabs.TabsList>
+          {section === 'sessions' && ordered.length > 0 && (
+            <P.PageToolbar>
+              <div className="ml-auto">
                 <ViewToggle
                   value={view}
                   onChange={(v) => void nav({ to: '/personal/security', search: (c) => ({ ...c, view: v }) })}
                 />
-                <Button variant="ghost" onClick={() => void sessions.refetch()} disabled={sessions.isFetching}>
-                  <RefreshCw
-                    data-icon="inline-start"
-                    className={sessions.isFetching ? 'animate-spin' : undefined}
-                    aria-hidden="true"
-                  />
-                  {sessions.isFetching ? '刷新中…' : '刷新'}
-                </Button>
-                <Button ref={pwBtnRef} onClick={() => setPwOpen(true)}>
-                  <KeyRound data-icon="inline-start" aria-hidden="true" />
-                  修改密码
-                </Button>
-              </>
-            ) : undefined
-          }
-        />
-        <Tabs.Tabs value={section} onValueChange={(v) => setSection(v === 'env' ? 'env' : 'sessions')}>
-          <Tabs.TabsList variant="line" aria-label="账号安全分区">
-            <Tabs.TabsTrigger value="sessions">登录会话</Tabs.TabsTrigger>
-            <Tabs.TabsTrigger value="env">环境变量与密钥</Tabs.TabsTrigger>
-          </Tabs.TabsList>
-        </Tabs.Tabs>
-      </P.PageTopbar>
-      <P.PageBody>
-        {section === 'env' ? (
-          <PersonalEnvVarsSection />
-        ) : sessions.isPending ? (
-          <LoadingState rows={3} layout={view === 'cards' ? 'cards' : 'rows'} />
-        ) : freshness ? (
-          <EmptyState
-            variant="permission"
-            scale="section"
-            icon={<KeyRound className="size-5" aria-hidden="true" />}
-            title="需要重新验证身份"
-            description="当前登录状态已超过安全操作时限，重新登录后即可管理全部会话。"
-            action={<Button onClick={() => void relogin()}>重新登录</Button>}
-          />
-        ) : sessions.isError || !sessions.data ? (
-          <ErrorState error={sessions.error} onRetry={() => void sessions.refetch()} />
-        ) : (
-          <div className="flex min-w-0 flex-col gap-6">
-            {groups.map(([title, list]) => (
-              <P.PageSection key={title} title={title} divided={false} className="gap-3">
-                <ul
-                  className={
-                    view === 'cards'
-                      ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2'
-                      : 'divide-y border-y'
-                  }
-                >
-                  {list.map((x) => (
-                    <li key={x.id} className={view === 'cards' ? 'min-w-0' : undefined}>
-                      {renderSession(x)}
-                    </li>
-                  ))}
-                </ul>
-              </P.PageSection>
-            ))}
-          </div>
-        )}
-      </P.PageBody>
+              </div>
+            </P.PageToolbar>
+          )}
+          {section === 'env' && (
+            <P.PageToolbar>
+              <FilterSelect
+                value={envScope}
+                onValueChange={(v) => setEnvScope(v === ANY_ENV_SCOPE ? ANY_ENV_SCOPE : (v as UserEnvVarScope))}
+                options={ENV_SCOPE_FILTER_OPTS}
+                label="按生效范围筛选"
+                className="w-36"
+              />
+              {envQuery.isSuccess && (
+                <span role="status" className="ml-auto text-xs text-muted-foreground">
+                  共 {envQuery.data.items.length} 项
+                </span>
+              )}
+            </P.PageToolbar>
+          )}
+        </P.PageTopbar>
+        <P.PageBody>
+          <Tabs.TabsContent value={section} className="min-w-0">
+            {section === 'env' ? (
+              <PersonalEnvVarsSection
+                scopeFilter={envScope}
+                onResetScope={() => setEnvScope(ANY_ENV_SCOPE)}
+                creating={section === 'env' && creatingEnv}
+                onCreatingChange={setCreatingEnv}
+                createTriggerRef={addEnvBtnRef}
+              />
+            ) : sessions.isPending ? (
+              <LoadingState rows={3} layout={view === 'cards' ? 'cards' : 'rows'} />
+            ) : freshness ? (
+              <EmptyState
+                variant="permission"
+                scale="section"
+                icon={<KeyRound className="size-5" aria-hidden="true" />}
+                title="需要重新验证身份"
+                description="当前登录状态已超过安全操作时限，重新登录后即可管理全部会话。"
+                action={<Button onClick={() => void relogin()}>重新登录</Button>}
+              />
+            ) : sessions.isError || !sessions.data ? (
+              <ErrorState error={sessions.error} onRetry={() => void sessions.refetch()} />
+            ) : (
+              <div className="flex min-w-0 flex-col gap-6">
+                {groups.map(([title, list]) => (
+                  <P.PageSection key={title} title={title} divided={false} className="gap-3">
+                    <ul
+                      className={
+                        view === 'cards'
+                          ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2'
+                          : 'divide-y border-y'
+                      }
+                    >
+                      {list.map((x) => (
+                        <li key={x.id} className={view === 'cards' ? 'min-w-0' : undefined}>
+                          {renderSession(x)}
+                        </li>
+                      ))}
+                    </ul>
+                  </P.PageSection>
+                ))}
+              </div>
+            )}
+          </Tabs.TabsContent>
+        </P.PageBody>
+      </Tabs.Tabs>
+
+      <RowActionsMenu
+        menu={sessionMenu}
+        items={(s) => [
+          {
+            label: '撤销会话',
+            icon: Trash2,
+            danger: true,
+            disabled: revoke.isPending,
+            onSelect: () => {
+              setModalError(null);
+              setTarget(s);
+            },
+          },
+        ]}
+      />
 
       {pwOpen && (
         <FormDialog

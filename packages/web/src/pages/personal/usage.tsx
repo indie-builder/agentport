@@ -1,7 +1,7 @@
 import type { PersonalRun, PersonalRunListQuery, RunTrigger } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
-import { Activity, CircleCheck, CircleDollarSign, Cpu } from 'lucide-react';
+import { Activity, CircleCheck, CircleDollarSign, Cpu, Download, EllipsisVertical } from 'lucide-react';
 import { useState } from 'react';
 
 import { col, CrudCollection, mkChip, toOpts } from '../../components/crud-collection.js';
@@ -12,6 +12,7 @@ import { type RecordRow, RecordRows } from '../../components/record-rows.js';
 import { RunStatusBadge } from '../../components/run/run-status-badge.js';
 import { ErrorState, LoadingState } from '../../components/states.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
+import * as DM from '../../components/ui/dropdown-menu.js';
 import type { ListView } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
 import { api, errorMessage, type RunStatus } from '../../lib/api.js';
@@ -109,9 +110,7 @@ export function PersonalUsagePage() {
     <P.PageSection
       title="使用汇总"
       description={
-        sum
-          ? `${F.formatUtcDateTime(sum.since)} – ${F.formatUtcDateTime(sum.until)}（UTC，按运行创建时间）`
-          : `最近 ${days} 天（UTC，按运行创建时间）`
+        sum ? `${F.formatUtcDateTime(sum.since)} – ${F.formatUtcDateTime(sum.until)} UTC` : `最近 ${days} 天`
       }
       actions={daysSel}
       className="gap-3"
@@ -139,13 +138,10 @@ export function PersonalUsagePage() {
                   : undefined,
               ],
               [
-                'Token',
+                'Token 总量',
                 Cpu,
-                <span key="tok" className="flex flex-col">
-                  <span>{`输入 ${F.formatTokenCount(sum.inputTokens)}`}</span>
-                  <span>{`输出 ${F.formatTokenCount(sum.outputTokens)}`}</span>
-                </span>,
-                undefined,
+                F.formatTokens(sum.inputTokens + sum.outputTokens),
+                `输入 ${F.formatTokens(sum.inputTokens)} · 输出 ${F.formatTokens(sum.outputTokens)}`,
               ],
             ] as const
           ).map(([label, icon, value, hint]) => (
@@ -220,9 +216,13 @@ export function PersonalUsagePage() {
 
   const clearAll = () => go({ agent: undefined, trigger: undefined, status: undefined, cursor: undefined });
   const next = runs.data?.nextCursor;
-  const sel = (val: string, opts: { value: string; label: string }[], label: string, fn: (v: string) => void) => (
-    <FilterSelect value={val} onValueChange={fn} options={opts} label={label} className="w-full sm:w-36" />
-  );
+  const sel = (
+    val: string,
+    opts: { value: string; label: string }[],
+    label: string,
+    fn: (v: string) => void,
+    className = 'w-full sm:w-36',
+  ) => <FilterSelect value={val} onValueChange={fn} options={opts} label={label} className={className} />;
 
   return (
     <CrudCollection
@@ -230,12 +230,29 @@ export function PersonalUsagePage() {
       tableLabel="我的运行"
       rows={runs.data?.items ?? []}
       rowKey={(r) => r.id}
+      headerActions={
+        <DM.DropdownMenu>
+          <DM.DropdownMenuTrigger
+            render={
+              <Button variant="ghost" size="icon" aria-label="更多操作" aria-busy={exporting}>
+                <EllipsisVertical aria-hidden="true" />
+              </Button>
+            }
+          />
+          <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
+            <DM.DropdownMenuItem disabled={exporting} onSelect={() => void exportCsv()}>
+              <Download aria-hidden="true" />
+              {exporting ? '导出中…' : '导出 CSV'}
+            </DM.DropdownMenuItem>
+          </DM.DropdownMenuContent>
+        </DM.DropdownMenu>
+      }
       columns={[
         col<PersonalRun>(
           'agent',
           '专家',
           (r) => (
-            <span className="block truncate text-base text-fg" title={r.agentName ?? '已删除的专家'}>
+            <span className="block truncate text-sm text-fg" title={r.agentName ?? '已删除的专家'}>
               {r.agentName ?? '已删除的专家'}
             </span>
           ),
@@ -292,7 +309,7 @@ export function PersonalUsagePage() {
           )}
         </>
       }
-      filters={
+      leadingFilters={
         <>
           {!canOverview && daysSel}
           {canAgents &&
@@ -305,44 +322,42 @@ export function PersonalUsagePage() {
               '按专家筛选',
               (v) => go({ agent: v || undefined, cursor: undefined }),
             )}
-          {sel(s.status ?? '', STATUSES, '按状态筛选', (v) =>
-            go({ status: (v || undefined) as RunStatus | undefined, cursor: undefined }),
+        </>
+      }
+      activeFilterCount={(s.status ? 1 : 0) + (s.trigger ? 1 : 0)}
+      menuFilters={
+        <>
+          {sel(
+            s.status ?? '',
+            STATUSES,
+            '按状态筛选',
+            (v) => go({ status: (v || undefined) as RunStatus | undefined, cursor: undefined }),
+            'w-full',
           )}
-          {sel(s.trigger ?? '', TRIGGERS, '按来源筛选', (v) =>
-            go({ trigger: (v || undefined) as RunTrigger | undefined, cursor: undefined }),
+          {sel(
+            s.trigger ?? '',
+            TRIGGERS,
+            '按来源筛选',
+            (v) => go({ trigger: (v || undefined) as RunTrigger | undefined, cursor: undefined }),
+            'w-full',
           )}
-          <Button
-            type="button"
-            variant="outline"
-            aria-pressed={s.status === 'failed'}
-            onClick={() => go({ status: s.status === 'failed' ? undefined : 'failed', cursor: undefined })}
-          >
-            {s.status === 'failed' ? '清除失败筛选' : '只看失败'}
-          </Button>
         </>
       }
       toolbarActions={
-        <>
-          {cursor && (
-            <Button variant="outline" size="sm" onClick={() => go({ cursor: undefined })}>
-              回到最新
-            </Button>
-          )}
-          {next && (
-            <Button variant="outline" size="sm" onClick={() => go({ cursor: next })}>
-              下一页
-            </Button>
-          )}
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={exporting}
-            aria-busy={exporting}
-            onClick={() => void exportCsv()}
-          >
-            导出 CSV
-          </Button>
-        </>
+        cursor || next ? (
+          <>
+            {cursor && (
+              <Button variant="outline" size="sm" onClick={() => go({ cursor: undefined })}>
+                回到最新
+              </Button>
+            )}
+            {next && (
+              <Button variant="outline" size="sm" onClick={() => go({ cursor: next })}>
+                下一页
+              </Button>
+            )}
+          </>
+        ) : undefined
       }
       empty={{
         variant: 'stage',
@@ -368,12 +383,21 @@ export function PersonalUsagePage() {
       }}
       card={{
         title: (r) => r.agentName ?? '已删除的专家',
+        subtitle: (r) => F.runTriggerLabel[r.trigger],
         badge: (r) => <RunStatusBadge status={r.status} />,
         actions: () => null,
         rows: (r) => [
-          { label: '来源', value: F.runTriggerLabel[r.trigger] },
           { label: '时间', value: F.formatDateTime(r.startedAt ?? r.createdAt), title: r.startedAt ?? r.createdAt },
-          ...detailRows(r),
+          {
+            label: '耗时 · 成本',
+            value: `${F.formatDuration(r.latencyMs)} · ${F.formatCost(r.costUsd)}`,
+            mono: true,
+          },
+          {
+            label: 'Token',
+            value: `${F.formatTokens(r.inputTokens)} / ${F.formatTokens(r.outputTokens)}`,
+            mono: true,
+          },
         ],
         footer: (r) => <div className="ml-auto">{runAction(r)}</div>,
       }}

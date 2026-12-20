@@ -89,7 +89,7 @@ export function LoginPage() {
         <aside className="relative hidden flex-col justify-between overflow-hidden border-r border-line bg-sidebar p-12 lg:flex">
           <Logo size="h-9" className="self-start" />
           <div className="flex flex-1 items-center justify-center py-8">
-            <div className="w-[86%] overflow-hidden rounded-xl border border-line bg-surface shadow-panel">
+            <div className="w-[86%] overflow-hidden rounded-xl bg-surface shadow-panel">
               <img src="/brand/product-showcase.png" alt="PACE 工作台界面预览" className="block w-full" />
             </div>
           </div>
@@ -101,7 +101,7 @@ export function LoginPage() {
               <Logo size="h-8" />
             </div>
             <h1 className="text-2xl font-medium tracking-display text-fg">登录 PACE</h1>
-            <p className="mt-2 text-sm text-muted-foreground">使用账号登录，继续你的智能体工作。</p>
+            <p className="mt-2 text-sm text-muted-foreground">使用账号登录，继续你的智能体工作</p>
             <form
               className="mt-8"
               aria-label="登录"
@@ -118,7 +118,7 @@ export function LoginPage() {
               <FieldGroup className="gap-5">
                 {expired && (
                   <p id="login-expired" role="status" className="text-sm text-muted-foreground">
-                    登录已过期，请重新登录。
+                    登录已过期，请重新登录
                   </p>
                 )}
                 <Field data-disabled={pending} data-invalid={Boolean(errors.username)}>

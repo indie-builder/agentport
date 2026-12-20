@@ -168,7 +168,7 @@ export const DatePickerContent = ({
   <P.DatePickerContent
     {...{ align, alignOffset, side, sideOffset }}
     className={mergeClassName(
-      'z-50 flex w-fit max-h-(--available-height) max-w-(--available-width) flex-col gap-2.5 overflow-y-auto overscroll-contain rounded-popover bg-surface p-2.5 text-sm text-fg shadow-overlay ring-1 ring-line outline-none cds-overlay-enter',
+      'z-50 flex w-fit max-h-(--available-height) max-w-(--available-width) flex-col gap-2.5 overflow-y-auto overscroll-contain rounded-popover bg-surface p-2.5 text-sm text-fg shadow-overlay outline-none cds-overlay-enter',
       className,
     )}
     {...props}

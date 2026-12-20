@@ -13,7 +13,7 @@ export const SelectValue = styled(P.SelectValue, 'flex flex-1 text-start');
 export const SelectGroupLabel = styled(P.SelectGroupLabel, 'px-1.5 py-1 text-xs text-muted-foreground');
 export const SelectContent = styled(
   P.SelectContent,
-  'isolate z-50 max-h-(--available-height) data-[slot=select-content]:w-(--anchor-width) min-w-36 max-w-(--available-width) overflow-x-hidden overflow-y-auto overscroll-contain rounded-popover bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-line cds-overlay-enter',
+  'isolate z-50 max-h-(--available-height) data-[slot=select-content]:w-(--anchor-width) min-w-36 max-w-(--available-width) overflow-x-hidden overflow-y-auto overscroll-contain rounded-popover bg-popover p-1 text-popover-foreground shadow-md cds-overlay-enter',
   { side: 'bottom', sideOffset: 4, align: 'start', alignOffset: 0, alignItemWithTrigger: false },
 );
 
