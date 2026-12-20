@@ -1,7 +1,7 @@
 import { PERSONAL_MEMORY_MAX_CHARS } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { ChevronRight, Download, Pencil } from 'lucide-react';
+import { ChevronRight, Download, EllipsisVertical, MessageSquare, Pencil } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
@@ -12,6 +12,7 @@ import * as P from '../../components/page.js';
 import { SourceEditor } from '../../components/source-editor.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
+import * as DM from '../../components/ui/dropdown-menu.js';
 import { Field, FieldError, FieldLabel } from '../../components/ui/field.js';
 import { can } from '../../lib/access.js';
 import { api, ApiError, errorMessage } from '../../lib/api.js';
@@ -138,11 +139,57 @@ export function PersonalMemoryPage() {
   );
   const count = versions.data?.items.length ?? 0;
   const modal = confirm ?? (blocker.status === 'blocked' ? 'leave' : null);
+  const showHeaderActions = Boolean(memory.data && !edit && content.trim());
 
   return (
     <P.Page>
       <P.PageTopbar>
-        <P.PageHeader title="个人记忆" />
+        <P.PageHeader
+          title="个人记忆"
+          eyebrow={badge || undefined}
+          actions={
+            showHeaderActions ? (
+              <>
+                {canReview && (
+                  <Link
+                    to="/personal/reviews"
+                    search={{ create: true }}
+                    className={buttonVariants({ variant: 'outline' })}
+                  >
+                    从对话整理
+                  </Link>
+                )}
+                {canWrite && (
+                  <Button ref={trigger} onClick={begin}>
+                    <Pencil data-icon="inline-start" aria-hidden="true" />
+                    编辑
+                  </Button>
+                )}
+                <DM.DropdownMenu>
+                  <DM.DropdownMenuTrigger
+                    render={
+                      <Button variant="ghost" size="icon" aria-label="更多操作">
+                        <EllipsisVertical aria-hidden="true" />
+                      </Button>
+                    }
+                  />
+                  <DM.DropdownMenuContent align="end" sideOffset={4} className="w-40">
+                    {canConverse && (
+                      <DM.DropdownMenuItem render={<Link to="/chat" />}>
+                        <MessageSquare aria-hidden="true" />
+                        去对话
+                      </DM.DropdownMenuItem>
+                    )}
+                    <DM.DropdownMenuItem render={<a href={api.personalMemoryDownloadUrl} download aria-label="下载" />}>
+                      <Download aria-hidden="true" />
+                      下载
+                    </DM.DropdownMenuItem>
+                  </DM.DropdownMenuContent>
+                </DM.DropdownMenu>
+              </>
+            ) : undefined
+          }
+        />
       </P.PageTopbar>
       <P.PageBody>
         {memory.isPending ? (
@@ -153,44 +200,6 @@ export function PersonalMemoryPage() {
           <div className="flex min-w-0 flex-col gap-6">
             {memory.isError && <ErrorState error={memory.error} onRetry={() => void memory.refetch()} />}
             <section aria-label="个人记忆" className="flex min-w-0 flex-col gap-3">
-              {!edit && content.trim() ? (
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  {badge && <div className="mr-auto">{badge}</div>}
-                  <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
-                    {canReview && (
-                      <Link
-                        to="/personal/reviews"
-                        search={{ create: true }}
-                        className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                      >
-                        从对话整理
-                      </Link>
-                    )}
-                    {canConverse && (
-                      <Link to="/chat" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
-                        去对话
-                      </Link>
-                    )}
-                    <a
-                      href={api.personalMemoryDownloadUrl}
-                      download
-                      className={buttonVariants({ variant: 'ghost', size: 'sm' })}
-                    >
-                      <Download data-icon="inline-start" aria-hidden="true" />
-                      下载
-                    </a>
-                    {canWrite && (
-                      <Button ref={trigger} size="sm" onClick={begin}>
-                        <Pencil data-icon="inline-start" aria-hidden="true" />
-                        编辑
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                badge
-              )}
-
               {edit ? (
                 <>
                   <Field data-disabled={save.isPending} data-invalid={over || undefined} className="gap-1.5">
@@ -218,18 +227,17 @@ export function PersonalMemoryPage() {
                   </Field>
                   {over && <FieldError>超出 {chars - PERSONAL_MEMORY_MAX_CHARS} 个字符，请精简后再保存。</FieldError>}
                   {edit.conflict && (
-                    <div
-                      role="alert"
-                      className="flex flex-wrap items-center gap-3 rounded-card border border-line bg-danger-soft px-3.5 py-2.5 text-sm"
-                    >
-                      <span className="min-w-0 text-fg">个人记忆已被其他编辑更新，当前草稿已保留。</span>
-                      <Button variant="outline" size="sm" className="ml-auto" onClick={requestReload}>
-                        重新加载
-                      </Button>
-                    </div>
+                    <P.PageNote
+                      tone="danger"
+                      title="个人记忆已被其他编辑更新，当前草稿已保留。"
+                      action={
+                        <Button variant="outline" size="sm" onClick={requestReload}>
+                          重新加载
+                        </Button>
+                      }
+                    />
                   )}
                   <div className="flex flex-wrap items-center justify-end gap-2">
-                    <span className="mr-auto text-xs text-muted-foreground">保存后下一轮对话会带入新内容。</span>
                     <Button
                       variant="outline"
                       size="sm"
@@ -275,12 +283,9 @@ export function PersonalMemoryPage() {
                   }
                 />
               ) : (
-                <>
-                  <div className="min-w-0 max-w-[75ch]">
-                    <Markdown text={content} staticContent />
-                  </div>
-                  <p className="text-xs text-muted-foreground">每轮对话会带入这些长期信息。</p>
-                </>
+                <div className="min-w-0 max-w-[75ch]">
+                  <Markdown text={content} staticContent />
+                </div>
               )}
             </section>
 

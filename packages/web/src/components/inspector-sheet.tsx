@@ -69,7 +69,7 @@ export function InspectorSheet({
               disabled={closeDisabled}
               render={<Button variant="ghost" size="icon-sm" aria-label="关闭" className="-mr-1.5" />}
             >
-              <X className="size-3" aria-hidden="true" />
+              <X aria-hidden="true" />
             </SheetClose>
           </div>
         </div>

@@ -3,6 +3,7 @@ import * as L from 'lucide-react';
 import { type ComponentProps, type ReactElement, type RefObject, useRef } from 'react';
 
 import * as A from '../lib/access.js';
+import { pickAvatarTone } from '../lib/avatar-tone.js';
 import { cn } from '../lib/cn.js';
 import { animateBrand, Brand } from './brand.js';
 import { Button } from './ui/button.js';
@@ -14,14 +15,6 @@ export type NavItem = A.MenuItem & { navGroup?: 'resources' };
 export type NavGroup = { label: string; items: readonly NavItem[] };
 
 const resTargets = new Set<string>(A.RESOURCE_MENU.map((i) => i.to));
-const AVATAR_TONES = [
-  'bg-avatar-1',
-  'bg-avatar-2',
-  'bg-avatar-3',
-  'bg-avatar-4',
-  'bg-avatar-5',
-  'bg-avatar-6',
-] as const;
 export const SIDEBAR_EASE = 'duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none';
 
 const CLS = {
@@ -48,14 +41,8 @@ const navCls = (iconOnly: boolean, active?: boolean) =>
   cn(
     'relative flex h-8 items-center text-sm transition-colors duration-150 ease-out-soft',
     iconOnly ? 'w-8 justify-center rounded-tag p-0' : 'gap-2.5 rounded-item px-2',
-    active ? 'bg-sidebar-selected text-selected-foreground' : 'text-fg hover:bg-sidebar-hover',
+    active ? 'bg-sidebar-selected font-medium text-selected-foreground' : 'text-fg hover:bg-sidebar-hover',
   );
-
-function pickAvatarTone(seed: string) {
-  let n = 0;
-  for (const ch of seed) n = (n + (ch.codePointAt(0) ?? 0)) % 9973;
-  return AVATAR_TONES[n % AVATAR_TONES.length] ?? AVATAR_TONES[0];
-}
 
 const RailTip = ({ disabled, label, render }: { disabled: boolean; label: string; render: ReactElement }) => (
   <Tip.Tooltip disabled={disabled} delay={400}>
@@ -308,11 +295,11 @@ export function AppSidebar({
     drawer
       ? 'w-full'
       : cn(
-          'absolute inset-y-0 left-0 border-r border-line transition-[width]',
+          'absolute inset-y-0 left-0 transition-[width]',
+          preview ? 'shadow-overlay' : 'border-r border-line',
           SIDEBAR_EASE,
           iconOnly ? 'w-(--sidebar-collapsed)' : 'w-(--sidebar-width)',
         ),
-    !drawer && preview && 'shadow-overlay',
   );
   const innerCls = cn(
     'flex h-full min-h-0 flex-col',

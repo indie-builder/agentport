@@ -2,7 +2,7 @@ import { type RunTrigger, utcWindowStart } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { Download, RefreshCw } from 'lucide-react';
+import { Download, Eye, RefreshCw } from 'lucide-react';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 
 import {
@@ -37,7 +37,7 @@ const DEL = <span className="text-muted-foreground">已删除的专家</span>;
 const STATUS_OPTS = toOpts(F.runStatusLabel, { value: '', label: '全部状态' });
 const TRIGGER_OPTS = toOpts(F.runTriggerLabel, { value: '', label: '全部触发' });
 const CSV_COLS = ['运行ID', '专家', '状态', '来源', '时间', '耗时ms', '成本USD', '输入Token', '输出Token'];
-const CARD_COLS = new Set(['startedAt', 'latency', 'cost', 'error']);
+const CARD_COLS = new Set(['startedAt', 'latency', 'cost']);
 
 // Flags: l=locked, n=numeric, h=hiddenByDefault, e=align end
 const rc = (
@@ -190,6 +190,7 @@ export function RunsPage() {
   const since = range === 'all' ? undefined : utcWindowStart(Number(range)).toISOString();
   const focus = useTriggerFocus();
   const exportMenu = useRowActionsMenu<true>();
+  const cardMenu = useRowActionsMenu<RunListItem>();
   const setFilter = (patch: Partial<typeof search>, replace = false) =>
     navigate({ to: '/runs', search: { ...search, ...patch }, replace });
   const clearAll = () => setFilter({ agent: undefined, status: undefined, trigger: undefined, range: undefined });
@@ -410,7 +411,6 @@ export function RunsPage() {
   return (
     <CrudCollection
       title="运行"
-      description={`${chips.length ? '符合筛选条件的运行' : '全部运行'} · 排序仅作用于当前显示`}
       rows={items}
       rowKey={(r) => r.id}
       rowLabel={(r) => `${r.agentName ?? '已删除的专家'} · ${F.formatDateTime(r.startedAt)} · ${F.shortId(r.id)}`}
@@ -433,7 +433,7 @@ export function RunsPage() {
       onClearFilters={clearAll}
       headerActions={
         <>
-          <Button onClick={refetch} disabled={runs.isFetching}>
+          <Button variant="outline" onClick={refetch} disabled={runs.isFetching}>
             <RefreshCw
               data-icon="inline-start"
               className={runs.isFetching ? 'animate-spin' : undefined}
@@ -491,16 +491,21 @@ export function RunsPage() {
         actions: (r) => <RunStatusBadge status={r.status} />,
         rows: (r) =>
           columns
-            .filter((c) => CARD_COLS.has(c.id) && (c.id !== 'error' || Boolean(r.error)))
+            .filter((c) => CARD_COLS.has(c.id))
             .map((c) => ({ label: c.header, value: c.cell?.(r) ?? '—', mono: Boolean(c.numeric) })),
         footer: (r) => (
           <div className="flex w-full items-center justify-between gap-2">
             <code className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={r.id}>
               {F.shortId(r.id)}
             </code>
-            <div className="flex shrink-0 items-center gap-1 -me-2.5">
-              {previewBtn(r)}
+            <div className="flex shrink-0 items-center gap-1 -me-1.5">
               {runLink(r, '查看详情', cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'shrink-0'))}
+              <RowActionTrigger
+                menu={cardMenu}
+                row={r}
+                label={`操作运行 ${F.shortId(r.id)}`}
+                onTrigger={focus.capture}
+              />
             </div>
           </div>
         ),
@@ -524,6 +529,21 @@ export function RunsPage() {
                 onSelect: () => void exportAs(fmt),
               }))
             }
+          />
+          <RowActionsMenu
+            menu={cardMenu}
+            items={(r) => [
+              {
+                key: 'preview',
+                icon: Eye,
+                label: '速览',
+                onSelect: () => {
+                  const el = focus.ref.current;
+                  if (el) openPreview(r.id, el);
+                  else void navigate({ to: '/runs', search: (prev) => ({ ...prev, preview: r.id }), replace: true });
+                },
+              },
+            ]}
           />
           {search.preview && (
             <RunPreviewSheet

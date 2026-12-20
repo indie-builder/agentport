@@ -7,7 +7,7 @@ import { styled, vstyled } from '@/components/ui/part-class';
 export const Autocomplete = P.Autocomplete;
 export const AutocompleteContent = styled(
   P.AutocompleteContent,
-  'z-50 max-h-(--available-height) w-(--anchor-width) max-w-(--available-width) min-w-(--anchor-width) overflow-hidden rounded-popover bg-popover text-popover-foreground shadow-md ring-1 ring-line outline-hidden cds-overlay-enter [--autocomplete-list-height:var(--available-height)]',
+  'z-50 max-h-(--available-height) w-(--anchor-width) max-w-(--available-width) min-w-(--anchor-width) overflow-hidden rounded-popover bg-popover text-popover-foreground shadow-md outline-hidden cds-overlay-enter [--autocomplete-list-height:var(--available-height)]',
   { side: 'bottom', sideOffset: 6, align: 'start', alignOffset: 0 },
 );
 export const AutocompleteList = styled(

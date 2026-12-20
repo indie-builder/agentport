@@ -9,11 +9,10 @@ import * as S from '../../components/integrations/shared.js';
 import { WebhookDeliveriesSection } from '../../components/integrations/webhook-deliveries-section.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
-import { copyTextToClipboard } from '../../lib/chat-steering.js';
 import { buildCliListenCommand } from '../../lib/cli-commands.js';
 import { formatDateTime } from '../../lib/format.js';
 import * as q from '../../lib/queries.js';
-import { toastError, toastSuccess } from '../../lib/toast.js';
+import { toastSuccess } from '../../lib/toast.js';
 import {
   dtCell,
   hookBadge,
@@ -67,11 +66,11 @@ export function WebhooksTab(
       }),
     [allRows, p.direction, p.status, term],
   );
-  const renderTarget = (e: WebhookEndpoint) => {
+  const renderTarget = (e: WebhookEndpoint, alignEnd = false) => {
     const isIn = e.direction === 'inbound';
     const url = isIn ? S.inUrl(e.id) : e.url;
     return (
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className={alignEnd ? 'flex min-w-0 items-center justify-end gap-1.5' : 'flex min-w-0 items-center gap-1.5'}>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           {isIn && S.trunc(e.agentName ?? e.agentId ?? '—', 'text-fg')}
           <code className="block truncate font-mono text-xs text-muted-foreground" title={url ?? undefined}>
@@ -83,29 +82,19 @@ export function WebhooksTab(
     );
   };
 
-  const cliListenCmd = buildCliListenCommand();
-  const copyCliListen = async () => {
-    const ok = await copyTextToClipboard(cliListenCmd);
-    if (ok) toastSuccess('已复制 CLI 监听命令');
-    else toastError(new Error('无法复制，请选择内容后手动复制。'));
-  };
-
   return (
     <IntegrationTab
       {...p}
-      headerActions={
-        <>
-          <Button variant="outline" onClick={() => void copyCliListen()}>
-            <I.Terminal data-icon="inline-start" aria-hidden="true" /> 复制 CLI 命令
-          </Button>
-          {p.headerActions}
-        </>
-      }
       inspectorRef={insp}
       queryRes={endpoints}
       allRows={allRows}
       rows={rows}
       badge={hookBadge}
+      cardRows={(e) => [
+        { label: '方向', value: S.DIR_LABEL[e.direction] },
+        { label: '目标', value: renderTarget(e, true) },
+        { label: '订阅事件', value: S.trunc(S.hookEvents(e)) },
+      ]}
       meta={[
         'Webhook 端点',
         'pace.integrations.webhooks-columns',

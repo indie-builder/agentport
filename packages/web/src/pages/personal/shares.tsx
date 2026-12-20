@@ -1,20 +1,25 @@
 import type { PersonalOutputShare } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
-import { FileText, RefreshCw } from 'lucide-react';
+import { Copy, FileText, RefreshCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 
-import { CopyButton } from '../../components/copy-button.js';
-import { col, CrudCollection } from '../../components/crud-collection.js';
+import {
+  col,
+  CrudCollection,
+  RowActionsMenu,
+  RowActionTrigger,
+  useRowActionsMenu,
+} from '../../components/crud-collection.js';
 import { PageNote, PageToolbar } from '../../components/page.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import type { ListView } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
 import { errorMessage } from '../../lib/api.js';
-import { cn } from '../../lib/cn.js';
+import { copyTextToClipboard } from '../../lib/chat-steering.js';
 import { formatDateTime } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
-import { toastSuccess } from '../../lib/toast.js';
+import { toastError, toastSuccess } from '../../lib/toast.js';
 
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1) || path;
 
@@ -55,37 +60,17 @@ function SourceCell({ share, canOpen }: { share: PersonalOutputShare; canOpen: b
   );
 }
 
-const Actions = (p: {
-  share: PersonalOutputShare;
-  pending: boolean;
-  onRevoke: (s: PersonalOutputShare) => void;
-  className?: string;
-}) => {
-  const name = baseName(p.share.path);
-  return (
-    <div className={cn('flex items-center gap-x-3 whitespace-nowrap', p.className)}>
-      <a
-        href={p.share.urlPath}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label={`查看 ${name} 的分享`}
-        className={buttonVariants({ variant: 'outline', size: 'sm' })}
-      >
-        查看分享
-      </a>
-      <CopyButton value={`${window.location.origin}${p.share.urlPath}`} label="复制链接" showLabel variant="ghost" />
-      <Button
-        variant="destructive"
-        size="sm"
-        aria-label={`撤销 ${name} 的分享`}
-        disabled={p.pending}
-        onClick={() => p.onRevoke(p.share)}
-      >
-        撤销
-      </Button>
-    </div>
-  );
-};
+const viewShareLink = (share: PersonalOutputShare) => (
+  <a
+    href={share.urlPath}
+    target="_blank"
+    rel="noopener noreferrer"
+    aria-label={`查看 ${baseName(share.path)} 的分享`}
+    className={buttonVariants({ variant: 'outline', size: 'sm' })}
+  >
+    查看分享
+  </a>
+);
 
 export function PersonalSharesPage() {
   const canOpen = can(useQuery(Q.meQuery).data, 'conversations.read');
@@ -94,6 +79,7 @@ export function PersonalSharesPage() {
   const [cursor, view] = [s.cursor ?? null, s.view ?? ('cards' as ListView)];
   const shares = Q.usePersonalOutputShares(cursor);
   const revoke = Q.useRevokePersonalOutputShare();
+  const menu = useRowActionsMenu<PersonalOutputShare>();
   const [target, setTarget] = useState<PersonalOutputShare | null>(null);
   const go = (p: { view?: ListView; cursor?: string | undefined }) =>
     void nav({ to: '/personal/shares', search: (c) => ({ ...c, ...p }) });
@@ -111,7 +97,7 @@ export function PersonalSharesPage() {
           '文件',
           (x) => (
             <div className="flex min-w-0 flex-col gap-0.5">
-              <span className="break-words text-base text-fg" title={x.path}>
+              <span className="break-words text-sm text-fg" title={x.path}>
                 {baseName(x.path)}
               </span>
               {baseName(x.path) !== x.path && (
@@ -137,8 +123,13 @@ export function PersonalSharesPage() {
         col<PersonalOutputShare>(
           'actions',
           '操作',
-          (x) => <Actions share={x} pending={revoke.isPending} onRevoke={setTarget} className="justify-end" />,
-          { align: 'end', width: 'minmax(270px,auto)' },
+          (x) => (
+            <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+              {viewShareLink(x)}
+              <RowActionTrigger menu={menu} row={x} label={`${baseName(x.path)} 更多操作`} />
+            </div>
+          ),
+          { align: 'end', width: '140px' },
         ),
       ]}
       view={view}
@@ -191,15 +182,29 @@ export function PersonalSharesPage() {
           </span>
         ),
         subtitle: (x) => (baseName(x.path) === x.path ? undefined : x.path),
-        actions: () => null,
-        footer: (x) => (
-          <Actions
-            share={x}
-            pending={revoke.isPending}
-            onRevoke={setTarget}
-            className="w-full flex-wrap justify-end gap-y-1"
-          />
-        ),
+        actions: (x) => <RowActionTrigger menu={menu} row={x} label={`${baseName(x.path)} 更多操作`} />,
+        rows: (x) => {
+          const title = x.conversationTitle || x.conversationId;
+          return [
+            {
+              label: '来源会话',
+              value: canOpen ? (
+                <Link
+                  to="/chat"
+                  search={{ agent: x.agentId, conversation: x.conversationId }}
+                  className="text-link underline underline-offset-4"
+                >
+                  {title}
+                </Link>
+              ) : (
+                title
+              ),
+              title,
+            },
+            { label: '分享于', value: formatDateTime(x.createdAt), title: x.createdAt },
+          ];
+        },
+        footer: (x) => <div className="ml-auto">{viewShareLink(x)}</div>,
       }}
       confirm={
         target && {
@@ -216,20 +221,43 @@ export function PersonalSharesPage() {
         }
       }
       extra={
-        cursor || next ? (
-          <PageToolbar>
-            {cursor && (
-              <Button variant="outline" size="sm" onClick={() => go({ cursor: undefined })}>
-                回到最新
-              </Button>
-            )}
-            {next && (
-              <Button variant="outline" size="sm" className="ml-auto" onClick={() => go({ cursor: next })}>
-                下一页
-              </Button>
-            )}
-          </PageToolbar>
-        ) : null
+        <>
+          <RowActionsMenu
+            menu={menu}
+            items={(x) => [
+              {
+                label: '复制链接',
+                icon: Copy,
+                onSelect: () =>
+                  void copyTextToClipboard(`${window.location.origin}${x.urlPath}`).then((ok) =>
+                    ok ? toastSuccess('链接已复制') : toastError(new Error('无法复制，请选择内容后手动复制。')),
+                  ),
+              },
+              {
+                label: '撤销分享',
+                icon: Trash2,
+                danger: true,
+                separatorBefore: true,
+                disabled: revoke.isPending,
+                onSelect: () => setTarget(x),
+              },
+            ]}
+          />
+          {(cursor || next) && (
+            <PageToolbar>
+              {cursor && (
+                <Button variant="outline" size="sm" onClick={() => go({ cursor: undefined })}>
+                  回到最新
+                </Button>
+              )}
+              {next && (
+                <Button variant="outline" size="sm" className="ml-auto" onClick={() => go({ cursor: next })}>
+                  下一页
+                </Button>
+              )}
+            </PageToolbar>
+          )}
+        </>
       }
     />
   );

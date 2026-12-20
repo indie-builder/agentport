@@ -7,7 +7,7 @@ import {
   type HandoverTransferResult,
 } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
-import { useLocation, useNavigate, useSearch } from '@tanstack/react-router';
+import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Activity, ArrowRight, ArrowRightLeft, Coins, Cpu, Layers, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { Controller } from 'react-hook-form';
@@ -42,9 +42,7 @@ import { AccountCombobox, BudgetsSection, NumInput } from './governance/budgets.
 import { DepartmentsSection } from './governance/depts.js';
 import { GrantsSection } from './governance/grants.js';
 
-type ActiveGovernanceTab = GovernanceTab | 'system';
-
-const TABS: readonly [ActiveGovernanceTab, string][] = [
+const TABS: readonly [GovernanceTab, string][] = [
   ['cost', '成本'],
   ['budgets', '预算'],
   ['departments', '部门'],
@@ -491,21 +489,17 @@ function AlertsSection({ canManage }: { canManage: boolean }) {
 
 export function GovernancePage() {
   const search = useSearch({ from: '/_shell/governance' });
-  const location = useLocation();
   const navigate = useNavigate({ from: '/governance' });
   const me = useQuery(Q.meQuery);
   const canManage = can(me.data, 'governance.manage');
-  const urlTab = search.tab ?? 'cost';
-  const hashIsSystem = location.hash.replace(/^#/, '') === 'system';
-  const [systemOpen, setSystemOpen] = useState(false);
-  const tab: ActiveGovernanceTab = systemOpen || hashIsSystem ? 'system' : urlTab;
+  const tab: GovernanceTab = search.tab ?? 'cost';
   const days = search.days ?? 30;
   const groupBy = search.groupBy ?? 'user';
   const [creatingBudget, setCreatingBudget] = useState(false);
   const [creatingDepartment, setCreatingDepartment] = useState(false);
   const { capture: captureCreateFocus, finalFocus: createFinalFocus } = useTriggerFocus();
-  const go = (patch: Partial<typeof search>, hash = '') =>
-    navigate({ to: '/governance', search: { ...search, ...patch }, hash, replace: true });
+  const go = (patch: Partial<typeof search>) =>
+    navigate({ to: '/governance', search: { ...search, ...patch }, replace: true });
 
   const actions =
     canManage && (tab === 'budgets' || tab === 'departments') ? (
@@ -523,44 +517,37 @@ export function GovernancePage() {
         value={tab}
         onValueChange={(next, details) => {
           details.cancel();
-          if (next === 'system') {
-            setSystemOpen(true);
-            return;
-          }
-          setSystemOpen(false);
           const parsed = parseGovernanceTab(next);
-          if (parsed !== undefined && (parsed !== urlTab || location.hash)) void go({ tab: parsed }, '');
+          if (parsed !== undefined && parsed !== tab) void go({ tab: parsed });
         }}
-        className="min-h-0 flex-1"
+        className="min-h-0 flex-1 gap-4"
       >
         <PageTopbar>
           <PageHeader title="治理" {...defined({ actions })} />
-          <PageToolbar>
-            <TabsList variant="line" aria-label="治理分区">
-              {TABS.map(([value, label]) => (
-                <TabsTrigger key={value} value={value}>
-                  {label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-            {tab === 'cost' && (
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                <FilterSelect
-                  value={String(days)}
-                  options={WINDOW_OPTS}
-                  label="统计窗口"
-                  className="w-28"
-                  onValueChange={(next) => go({ days: Number(next) as 7 | 30 | 90 })}
-                />
-                <SegmentedToggle
-                  label="成本分组"
-                  value={groupBy}
-                  options={COST_GROUPS}
-                  onChange={(next) => go({ groupBy: next })}
-                />
-              </div>
-            )}
-          </PageToolbar>
+          <TabsList variant="line" bordered aria-label="治理分区">
+            {TABS.map(([value, label]) => (
+              <TabsTrigger key={value} value={value}>
+                {label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {tab === 'cost' && (
+            <PageToolbar>
+              <FilterSelect
+                value={String(days)}
+                options={WINDOW_OPTS}
+                label="统计窗口"
+                className="w-28"
+                onValueChange={(next) => go({ days: Number(next) as 7 | 30 | 90 })}
+              />
+              <SegmentedToggle
+                label="成本分组"
+                value={groupBy}
+                options={COST_GROUPS}
+                onChange={(next) => go({ groupBy: next })}
+              />
+            </PageToolbar>
+          )}
         </PageTopbar>
         <PageBody>
           <TabsContent value={tab} className="min-w-0">

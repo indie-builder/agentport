@@ -12,10 +12,10 @@ import { toastError, toastSuccess } from '../../lib/toast.js';
 import { col, DataTable } from '../data-table.js';
 import { FilterSelect, toOpts } from '../filter-select.js';
 import { jobStatusLabel, jobStatusTone, jobTypeLabel } from '../knowledge/knowledge-common.js';
+import { PageSection } from '../page.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { StatusBadge } from '../status-badge.js';
 import { Button } from '../ui/button.js';
-import { Card, CardAction, CardContent, CardHeader, CardTitle } from '../ui/card.js';
 import { Progress, ProgressIndicator, ProgressTrack, ProgressValue } from '../ui/progress.js';
 
 type StatusFilter = 'all' | KnowledgeJob['status'];
@@ -177,74 +177,73 @@ export function GlobalKbJobsCard({ enabled = true, canExecute = false }: { enabl
 
   return (
     <div id="global-kb-jobs" tabIndex={-1} className="scroll-mt-4">
-      <Card hover="static">
-        <CardHeader>
-          <CardTitle>全局知识库后台任务</CardTitle>
-          <CardAction>
-            <div className="flex flex-wrap items-center gap-2">
-              <FilterSelect
-                label="按任务状态筛选"
-                value={status}
-                options={STATUS_OPTS}
-                className="w-28"
-                onValueChange={(v) => setStatus(v as StatusFilter)}
-              />
-              <FilterSelect
-                label="按任务类型筛选"
-                value={kind}
-                options={KIND_OPTS}
-                className="w-32"
-                onValueChange={(v) => setKind(v as KindFilter)}
-              />
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="刷新知识库任务"
-                disabled={query.isFetching}
-                onClick={() => void query.refetch()}
-              >
-                <RefreshCw className={`size-3.5${query.isFetching ? ' animate-spin' : ''}`} aria-hidden="true" />
-              </Button>
-            </div>
-          </CardAction>
-        </CardHeader>
-        <CardContent>
-          {query.isPending ? (
-            <LoadingState rows={3} />
-          ) : query.isError ? (
-            <ErrorState error={query.error} onRetry={() => void query.refetch()} />
-          ) : rows.length === 0 ? (
-            <EmptyState
-              variant={status !== 'all' || kind !== 'all' ? 'filter' : 'clear'}
-              scale="inline"
-              title={status !== 'all' || kind !== 'all' ? '没有匹配的知识库任务' : '暂无知识库后台任务'}
-              action={
-                status !== 'all' || kind !== 'all' ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setStatus('all');
-                      setKind('all');
-                    }}
-                  >
-                    清除筛选
-                  </Button>
-                ) : undefined
-              }
+      <PageSection
+        title="全局知识库后台任务"
+        divided={false}
+        className="overflow-x-clip"
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <FilterSelect
+              label="按任务状态筛选"
+              value={status}
+              options={STATUS_OPTS}
+              className="w-28"
+              onValueChange={(v) => setStatus(v as StatusFilter)}
             />
-          ) : (
-            <DataTable
-              rows={rows}
-              columns={columns}
-              rowKey={(j) => j.id}
-              label="全局知识库后台任务"
-              className="max-h-80 overflow-y-auto"
-              hideRowCount
+            <FilterSelect
+              label="按任务类型筛选"
+              value={kind}
+              options={KIND_OPTS}
+              className="w-32"
+              onValueChange={(v) => setKind(v as KindFilter)}
             />
-          )}
-        </CardContent>
-      </Card>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="刷新知识库任务"
+              disabled={query.isFetching}
+              onClick={() => void query.refetch()}
+            >
+              <RefreshCw className={`size-3.5${query.isFetching ? ' animate-spin' : ''}`} aria-hidden="true" />
+            </Button>
+          </div>
+        }
+      >
+        {query.isPending ? (
+          <LoadingState rows={3} />
+        ) : query.isError ? (
+          <ErrorState error={query.error} onRetry={() => void query.refetch()} />
+        ) : rows.length === 0 ? (
+          <EmptyState
+            variant={status !== 'all' || kind !== 'all' ? 'filter' : 'clear'}
+            scale="inline"
+            title={status !== 'all' || kind !== 'all' ? '没有匹配的知识库任务' : '暂无知识库后台任务'}
+            action={
+              status !== 'all' || kind !== 'all' ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setStatus('all');
+                    setKind('all');
+                  }}
+                >
+                  清除筛选
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <DataTable
+            rows={rows}
+            columns={columns}
+            rowKey={(j) => j.id}
+            label="全局知识库后台任务"
+            className="max-h-80 overflow-y-auto"
+            hideRowCount
+          />
+        )}
+      </PageSection>
     </div>
   );
 }

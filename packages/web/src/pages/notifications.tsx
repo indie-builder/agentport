@@ -5,11 +5,11 @@ import { Bell, CheckCheck } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { CursorListFooter } from '../components/cursor-list-footer.js';
+import { FilterSelect } from '../components/filter-select.js';
 import { Page, PageBody, PageHeader, PageNote, PageToolbar, PageTopbar } from '../components/page.js';
 import { EmptyState, ErrorState, LoadingState } from '../components/states.js';
 import { StatusBadge } from '../components/status-badge.js';
 import { Button } from '../components/ui/button.js';
-import { Tabs, TabsList, TabsTrigger } from '../components/ui/tabs.js';
 import { SegmentedToggle } from '../components/view-toggle.js';
 import { safeInternalPath } from '../lib/auth-redirect.js';
 import { cn } from '../lib/cn.js';
@@ -38,11 +38,11 @@ const FILTERS = [
   { value: 'unread', label: '待办' },
 ] as const;
 
-const CATEGORIES: readonly { id: NotificationCategory; label: string }[] = [
-  { id: 'all', label: '全部类型' },
-  { id: 'action', label: '审批与提问' },
-  { id: 'alert', label: '运行告警' },
-  { id: 'other', label: '其他' },
+const CATEGORIES: readonly { value: NotificationCategory; label: string }[] = [
+  { value: 'all', label: '全部类型' },
+  { value: 'action', label: '审批与提问' },
+  { value: 'alert', label: '运行告警' },
+  { value: 'other', label: '其他' },
 ];
 
 export function NotificationsPage() {
@@ -126,22 +126,20 @@ export function NotificationsPage() {
             : {})}
         />
         <PageToolbar className="flex-wrap justify-between gap-y-2">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             <SegmentedToggle
               label="筛选通知"
               value={unreadOnly ? 'unread' : 'all'}
               options={FILTERS}
               onChange={setFilter}
             />
-            <Tabs value={category} onValueChange={(next) => setCategory(next as NotificationCategory)}>
-              <TabsList variant="line" aria-label="按通知类型筛选">
-                {CATEGORIES.map((c) => (
-                  <TabsTrigger key={c.id} value={c.id}>
-                    {c.label}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
+            <FilterSelect
+              label="按通知类型筛选"
+              value={category}
+              options={CATEGORIES}
+              onValueChange={(next) => setCategory(next as NotificationCategory)}
+              className="w-36"
+            />
           </div>
           {visible.length > 0 && (
             <span className="hidden text-xs text-muted-foreground sm:inline">J/K 选择 · ↵ 打开</span>
@@ -170,7 +168,7 @@ export function NotificationsPage() {
               variant="filter"
               scale="section"
               title="当前分类下没有通知"
-              description="切换到其他分类或查看全部通知。"
+              description="切换到其他分类或查看全部通知"
               action={
                 <Button variant="outline" size="sm" onClick={() => setCategory('all')}>
                   查看全部类型
@@ -182,7 +180,7 @@ export function NotificationsPage() {
               variant="clear"
               scale="section"
               title="待办已全部清空"
-              description="没有需要立即处理的未读通知。"
+              description="没有需要立即处理的未读通知"
               secondaryAction={
                 <Button variant="outline" size="sm" onClick={() => setFilter('all')}>
                   查看全部通知
@@ -195,7 +193,7 @@ export function NotificationsPage() {
               scale="page"
               icon={<Bell className="size-5" aria-hidden="true" />}
               title="还没有收到通知"
-              description="审批提醒、任务结果与系统公告会实时推送到这里。"
+              description="审批提醒、任务结果与系统公告会实时推送到这里"
             />
           )
         ) : (

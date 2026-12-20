@@ -5,8 +5,8 @@ import {
   knowledgeModelProfileKindSchema,
   supportsKnowledgeImageVectors,
 } from '@agentport/shared';
-import { AlertCircle, Cpu, Plus } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Activity, AlertCircle, Cpu, Pencil, Plus, Trash2 } from 'lucide-react';
+import { type RefObject, useCallback, useEffect, useEffectEvent, useState } from 'react';
 import { Controller, type FieldPath, type UseFormReturn, useWatch, Watch } from 'react-hook-form';
 import { z } from 'zod';
 
@@ -20,8 +20,12 @@ import { ConfirmDialog } from '../confirm-dialog.js';
 import { DialogShell } from '../dialog-shell.js';
 import { DraftGuardDialogs, useDraftGuard } from '../draft-guard.js';
 import { FormDialog, FormField, SelectField, SwitchField, TextareaField } from '../form-dialog.js';
+import { RecordRows } from '../record-rows.js';
+import { RowActionsMenu, RowActionTrigger, useRowActionsMenu } from '../row-actions-menu.js';
 import * as St from '../states.js';
+import { StatusBadge } from '../status-badge.js';
 import { Button } from '../ui/button.js';
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from '../ui/card.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { Dialog } from '../ui/dialog.js';
 import * as Fd from '../ui/field.js';
@@ -80,6 +84,7 @@ function ProfileForm(p: {
   onSaved?: (profile: KnowledgeModelProfile) => void;
   onDirtyChange: (dirty: boolean) => void;
   onPendingChange?: (pending: boolean) => void;
+  bare?: boolean;
 }) {
   const { profile = null, lockedKind, onDirtyChange, onPendingChange } = p;
   const [create, update] = [Q.useCreateKnowledgeModelProfile(), Q.useUpdateKnowledgeModelProfile()];
@@ -91,7 +96,12 @@ function ProfileForm(p: {
     Object.entries(form.formState.dirtyFields).some(([k, v]) => k !== 'enabled' && Boolean(v)) ||
     (effKind === 'asr' && Boolean(form.formState.dirtyFields.enabled));
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
-  useEffect(() => onPendingChange?.(busy), [busy, onPendingChange]);
+  useEffect(() => {
+    onPendingChange?.(busy);
+    return () => {
+      onPendingChange?.(false);
+    };
+  }, [busy, onPendingChange]);
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
 
   const save = form.handleSubmit(async (v) => {
@@ -135,7 +145,10 @@ function ProfileForm(p: {
   ) => <FormField control={c} name={name} label={label} disabled={busy} {...extra} />;
 
   return (
-    <form className="flex flex-col gap-3 rounded-item border border-line p-3" onSubmit={save}>
+    <form
+      className={p.bare ? 'flex flex-col gap-3' : 'flex flex-col gap-3 rounded-item border border-line p-3'}
+      onSubmit={save}
+    >
       <Fd.FieldGroup className="grid gap-3 sm:grid-cols-2">
         {!profile && !lockedKind && (
           <SelectField control={c} name="kind" label="类型" disabled={busy} options={KIND_OPTS} />
@@ -218,13 +231,16 @@ export function KnowledgeProfilesManager({
   onDirtyChange,
   onPendingChange,
   showCreateButton = true,
+  openCreateRef,
 }: {
   onDirtyChange?: (dirty: boolean) => void;
   onPendingChange?: (pending: boolean) => void;
   showCreateButton?: boolean;
+  openCreateRef?: RefObject<(() => void) | null>;
 } = {}) {
   const profiles = Q.useKnowledgeModelProfiles();
   const [deleteProfile, testProfile] = [Q.useDeleteKnowledgeModelProfile(), Q.useTestKnowledgeModelProfile()];
+  const rowMenu = useRowActionsMenu<KnowledgeModelProfile>();
   const [editing, setEditing] = useState<KnowledgeModelProfile | 'new' | null>(null);
   const [deleting, setDeleting] = useState<KnowledgeModelProfile | null>(null);
   const [results, setResults] = useState<Record<string, string>>({});
@@ -236,10 +252,13 @@ export function KnowledgeProfilesManager({
     setFormDirty(d);
     onDirtyChange?.(d);
   };
-  const handlePending = (p: boolean) => {
-    setFormPending(p);
-    onPendingChange?.(p);
-  };
+  const handlePending = useCallback(
+    (p: boolean) => {
+      setFormPending(p);
+      onPendingChange?.(p);
+    },
+    [onPendingChange],
+  );
 
   const requestEdit = (next: KnowledgeModelProfile | 'new' | null) => {
     if (formPending) return;
@@ -250,6 +269,15 @@ export function KnowledgeProfilesManager({
     if (formDirty) setConfirmSwitch(() => apply);
     else apply();
   };
+
+  const openCreate = useEffectEvent(() => requestEdit('new'));
+  useEffect(() => {
+    if (!openCreateRef) return;
+    openCreateRef.current = openCreate;
+    return () => {
+      openCreateRef.current = null;
+    };
+  }, [openCreateRef]);
 
   const test = (p: KnowledgeModelProfile) => {
     setResults((prev) => ({ ...prev, [p.id]: '测试中…' }));
@@ -271,26 +299,31 @@ export function KnowledgeProfilesManager({
           showCreateButton && (
             <div className="flex justify-end">
               <Button size="sm" disabled={formPending} onClick={() => requestEdit('new')}>
-                新增 profile
+                新增模型配置
               </Button>
             </div>
           )
         ) : (
-          <ProfileForm
-            key={editing === 'new' ? 'new' : editing.id}
-            profile={editing === 'new' ? null : editing}
-            onCancel={() => requestEdit(null)}
-            onSaved={() => {
-              handlePending(false);
-              handleDirty(false);
-              setEditing(null);
-            }}
-            onDirtyChange={handleDirty}
-            onPendingChange={handlePending}
-          />
+          <Card hover="static" size="sm">
+            <CardContent>
+              <ProfileForm
+                bare
+                key={editing === 'new' ? 'new' : editing.id}
+                profile={editing === 'new' ? null : editing}
+                onCancel={() => requestEdit(null)}
+                onSaved={() => {
+                  handlePending(false);
+                  handleDirty(false);
+                  setEditing(null);
+                }}
+                onDirtyChange={handleDirty}
+                onPendingChange={handlePending}
+              />
+            </CardContent>
+          </Card>
         )}
         {profiles.isPending ? (
-          <St.LoadingState rows={2} />
+          <St.LoadingState rows={2} layout="cards" />
         ) : profiles.isError ? (
           <St.ErrorState
             error={profiles.error}
@@ -306,38 +339,76 @@ export function KnowledgeProfilesManager({
             description="新增 Embedding、重排或 ASR Profile 后可供知识库使用。"
           />
         ) : (
-          <ul className="flex flex-col gap-2">
+          <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2">
             {rows.map((p) => (
-              <li key={p.id} className="flex flex-col gap-2 rounded-item border border-line bg-surface p-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium">
-                      {p.name}
-                      <span className="ml-2 text-xs text-muted-foreground">{KIND_LABEL[p.kind]}</span>
-                    </p>
-                    <p className="truncate font-mono text-xs text-muted-foreground">
-                      {p.model} · {p.endpointUrl}
-                    </p>
-                    <p className="text-xs text-muted-foreground">{profileMeta(p)}</p>
-                  </div>
-                  <div className="flex shrink-0 gap-1">
-                    <Button variant="outline" size="sm" onClick={() => test(p)} disabled={results[p.id] === '测试中…'}>
-                      测试
-                    </Button>
-                    <Button variant="ghost" size="sm" disabled={formPending} onClick={() => requestEdit(p)}>
-                      编辑
-                    </Button>
-                    <Button variant="destructive" size="sm" disabled={formPending} onClick={() => setDeleting(p)}>
-                      删除
-                    </Button>
-                  </div>
-                </div>
-                {results[p.id] && <p className="text-xs text-muted-foreground">{results[p.id]}</p>}
+              <li key={p.id} className="min-w-0">
+                <Card size="sm" hover="shadow" className="h-full">
+                  <CardHeader>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <CardTitle className="min-w-0 truncate" title={p.name}>
+                        {p.name}
+                      </CardTitle>
+                      <StatusBadge className="shrink-0">{KIND_LABEL[p.kind]}</StatusBadge>
+                    </div>
+                    <CardAction>
+                      <RowActionTrigger menu={rowMenu} row={p} label={`更多操作 ${p.name}`} />
+                    </CardAction>
+                  </CardHeader>
+                  <CardContent>
+                    <RecordRows
+                      rows={[
+                        {
+                          label: '模型',
+                          value: (
+                            <span className="block truncate" title={p.model}>
+                              {p.model}
+                            </span>
+                          ),
+                          mono: true,
+                        },
+                        {
+                          label: '端点',
+                          value: (
+                            <span className="block truncate" title={p.endpointUrl}>
+                              {URL.canParse(p.endpointUrl) ? new URL(p.endpointUrl).host : p.endpointUrl}
+                            </span>
+                          ),
+                          mono: true,
+                        },
+                        {
+                          label: '配置',
+                          value: <span className="text-xs text-muted-foreground">{profileMeta(p)}</span>,
+                        },
+                      ]}
+                    />
+                    {results[p.id] && <p className="mt-2 text-xs text-muted-foreground">{results[p.id]}</p>}
+                  </CardContent>
+                </Card>
               </li>
             ))}
           </ul>
         )}
       </div>
+      <RowActionsMenu
+        menu={rowMenu}
+        items={(p) => [
+          {
+            label: results[p.id] === '测试中…' ? '测试中…' : '测试连通',
+            icon: Activity,
+            disabled: results[p.id] === '测试中…',
+            onSelect: () => test(p),
+          },
+          { label: '编辑', icon: Pencil, disabled: formPending, onSelect: () => requestEdit(p) },
+          {
+            label: '删除',
+            icon: Trash2,
+            danger: true,
+            separatorBefore: true,
+            disabled: formPending,
+            onSelect: () => setDeleting(p),
+          },
+        ]}
+      />
       <ConfirmDialog
         open={confirmSwitch !== null}
         title="放弃未保存的更改？"

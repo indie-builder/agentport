@@ -107,6 +107,7 @@ export function AgentEditorToolbar(p: {
                 </Button>
               )}
               <Button
+                variant={p.allow('agents.publish') ? 'outline' : 'default'}
                 disabled={!p.dirty || p.pending || p.allowedInvalid || !p.canSave}
                 aria-busy={p.pending}
                 aria-describedby={p.allowedInvalid ? 'agent-save-hint' : undefined}
@@ -150,23 +151,17 @@ export function AgentEditorToolbar(p: {
                   <Rocket /> {p.dirty && p.canSave && !p.childDirty ? '保存并发布' : '发布'}
                 </Button>
               )}
-              {p.allow('agents.versions.read') && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="版本历史"
-                  title="配置版本历史"
-                  disabled={p.pending}
-                  onClick={() => p.onOpenOverlay('history')}
-                >
-                  <History />
-                </Button>
-              )}
               <ActionMenu
                 triggerRef={p.dupTriggerRef}
                 disabled={p.pending}
                 contentClassName="w-40"
                 items={[
+                  p.allow('agents.versions.read') && {
+                    label: '版本历史',
+                    icon: History,
+                    disabled: p.pending,
+                    onSelect: () => p.onOpenOverlay('history'),
+                  },
                   p.allow('agents.clone') && {
                     label: '克隆专家',
                     icon: Copy,

@@ -10,7 +10,7 @@ import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { DialogShell } from '../../components/dialog-shell.js';
 import { FilterSelect } from '../../components/filter-select.js';
 import { FormDialog, FormField, SelectField, TextareaField } from '../../components/form-dialog.js';
-import { Page, PageBody, PageHeader, PageTopbar } from '../../components/page.js';
+import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from '../../components/page.js';
 import { EvalFromRunDialog } from '../../components/run/run-feedback.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
@@ -382,104 +382,111 @@ export function EvalPage() {
       <PageTopbar>
         <PageHeader
           title="评估"
-          eyebrow={
-            <div className="flex flex-wrap items-center gap-2">
-              <FilterSelect
-                value={effectiveAgentId ?? ''}
-                onValueChange={setAgentId}
-                options={(agents.data ?? []).map((a) => ({ value: a.id, label: a.name }))}
-                label="按专家筛选"
-                className="w-40"
-              />
-              <SegmentedToggle<EvalTarget>
-                label="评估目标"
-                value={target}
-                onChange={setTarget}
-                options={[
-                  { value: 'published', label: '线上版本' },
-                  { value: 'draft', label: agentDetail.data?.hasDraft ? '当前草稿 · 有改动' : '当前草稿' },
-                ]}
-              />
-            </div>
-          }
           actions={
             <>
-              {runningRun && (
-                <span className="text-xs text-muted-foreground">当前用例可能继续执行；停止后不再开始后续用例。</span>
-              )}
               {runningRun && canExecuteEval && (
-                <Button
-                  variant="outline"
-                  disabled={cancel.isPending}
-                  aria-busy={cancel.isPending}
-                  onClick={() =>
-                    cancel.mutate(runningRun.id, {
-                      onSuccess: () => toastSuccess('已处理停止请求；运行已结束时保持原状态，当前用例可能仍在执行。'),
-                      onError: toastError,
-                    })
-                  }
-                >
-                  <CircleStop data-icon="inline-start" aria-hidden="true" />
-                  {cancel.isPending ? '停止中…' : '停止后续用例'}
-                </Button>
-              )}
-              {startReason && (
-                <span id="eval-start-reason" className="text-xs text-muted-foreground">
-                  {startReason}
-                </span>
+                <>
+                  <span id="eval-cancel-hint" className="sr-only">
+                    当前用例可能继续执行；停止后不再开始后续用例。
+                  </span>
+                  <Button
+                    variant="outline"
+                    disabled={cancel.isPending}
+                    aria-busy={cancel.isPending}
+                    title="当前用例可能继续执行；停止后不再开始后续用例。"
+                    aria-describedby="eval-cancel-hint"
+                    onClick={() =>
+                      cancel.mutate(runningRun.id, {
+                        onSuccess: () => toastSuccess('已处理停止请求；运行已结束时保持原状态，当前用例可能仍在执行。'),
+                        onError: toastError,
+                      })
+                    }
+                  >
+                    <CircleStop data-icon="inline-start" aria-hidden="true" />
+                    {cancel.isPending ? '停止中…' : '停止后续用例'}
+                  </Button>
+                </>
               )}
               {canExecuteEval && (
-                <Button
-                  disabled={startReason !== null}
-                  aria-busy={start.isPending}
-                  aria-describedby={startReason ? 'eval-start-reason' : undefined}
-                  onClick={() =>
-                    effectiveAgentId &&
-                    !startReason &&
-                    start.mutate(
-                      { agentId: effectiveAgentId, target },
-                      { onSuccess: () => toastSuccess('评估已开始，结果会自动刷新'), onError: toastError },
-                    )
-                  }
-                >
-                  <Play data-icon="inline-start" aria-hidden="true" />
-                  {start.isPending ? '启动中…' : '运行评估'}
-                </Button>
+                <>
+                  {startReason && (
+                    <span id="eval-start-reason" className="sr-only">
+                      {startReason}
+                    </span>
+                  )}
+                  <span className="inline-flex" title={startReason ?? undefined}>
+                    <Button
+                      disabled={startReason !== null}
+                      aria-busy={start.isPending}
+                      aria-describedby={startReason ? 'eval-start-reason' : undefined}
+                      onClick={() =>
+                        effectiveAgentId &&
+                        !startReason &&
+                        start.mutate(
+                          { agentId: effectiveAgentId, target },
+                          { onSuccess: () => toastSuccess('评估已开始，结果会自动刷新'), onError: toastError },
+                        )
+                      }
+                    >
+                      <Play data-icon="inline-start" aria-hidden="true" />
+                      {start.isPending ? '启动中…' : '运行评估'}
+                    </Button>
+                  </span>
+                </>
               )}
             </>
           }
         />
 
-        <div className="border-b">
-          <Tabs<EvalTab>
-            value={optimisticTab}
-            onValueChange={(next, d) => {
-              if (next === optimisticTab) return d.cancel();
-              commitTab(next, () => navigate({ to: '/eval', search: { ...search, tab: next } }));
-            }}
-          >
-            <TabsList variant="line" aria-label="评估分区">
-              <TabsTrigger value="runs">
-                {runningRun && <span className="size-1.5 rounded-full bg-fg" aria-hidden="true" />}
-                评估运行
-                <TabCount
-                  show={Boolean(effectiveAgentId && runs.isSuccess)}
-                  count={runItems.length}
-                  more={runs.hasNextPage}
-                />
-              </TabsTrigger>
-              <TabsTrigger value="cases">
-                用例集
-                <TabCount
-                  show={Boolean(effectiveAgentId && cases.isSuccess)}
-                  count={caseItems.length}
-                  more={cases.hasNextPage}
-                />
-              </TabsTrigger>
-              <TabsTrigger value="compare">运行对比</TabsTrigger>
-            </TabsList>
-          </Tabs>
-        </div>
+        <Tabs<EvalTab>
+          value={optimisticTab}
+          onValueChange={(next, d) => {
+            if (next === optimisticTab) return d.cancel();
+            commitTab(next, () => navigate({ to: '/eval', search: { ...search, tab: next } }));
+          }}
+        >
+          <TabsList variant="line" bordered aria-label="评估分区">
+            <TabsTrigger value="runs">
+              {runningRun && <span className="size-1.5 rounded-full bg-fg" aria-hidden="true" />}
+              评估运行
+              <TabCount
+                show={Boolean(effectiveAgentId && runs.isSuccess)}
+                count={runItems.length}
+                more={runs.hasNextPage}
+              />
+            </TabsTrigger>
+            <TabsTrigger value="cases">
+              用例集
+              <TabCount
+                show={Boolean(effectiveAgentId && cases.isSuccess)}
+                count={caseItems.length}
+                more={cases.hasNextPage}
+              />
+            </TabsTrigger>
+            <TabsTrigger value="compare">运行对比</TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        {((agents.data?.length ?? 0) > 0 || missingAgent) && (
+          <PageToolbar>
+            <FilterSelect
+              value={effectiveAgentId ?? ''}
+              onValueChange={setAgentId}
+              options={(agents.data ?? []).map((a) => ({ value: a.id, label: a.name }))}
+              label="按专家筛选"
+              className="w-40"
+            />
+            <SegmentedToggle<EvalTarget>
+              label="评估目标"
+              value={target}
+              onChange={setTarget}
+              options={[
+                { value: 'published', label: '线上版本' },
+                { value: 'draft', label: agentDetail.data?.hasDraft ? '当前草稿 · 有改动' : '当前草稿' },
+              ]}
+            />
+          </PageToolbar>
+        )}
       </PageTopbar>
 
       <PageBody>

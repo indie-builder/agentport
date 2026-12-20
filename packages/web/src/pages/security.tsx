@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { ConfirmDialog } from '../components/confirm-dialog.js';
 import { DetailInspector } from '../components/detail-inspector.js';
 import * as FD from '../components/form-dialog.js';
-import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from '../components/page.js';
+import { Page, PageBody, PageHeader, PageTopbar } from '../components/page.js';
 import { Button, buttonVariants } from '../components/ui/button.js';
 import * as Num from '../components/ui/number-input.js';
 import { defined } from '../components/ui/part-class.js';
@@ -107,10 +107,12 @@ function PolicyFields({ form, pending }: { form: UseFormReturn<PolicyVals>; pend
 }
 
 function PoliciesSection({
+  ctx,
   canManage,
   creating,
   onCreating,
 }: {
+  ctx: Sq.SecCtx;
   canManage: boolean;
   creating: boolean;
   onCreating: (v: boolean) => void;
@@ -142,6 +144,7 @@ function PoliciesSection({
   return (
     <>
       <Sq.SecList
+        ctx={ctx}
         q={q}
         rows={rows}
         rowLabel={(p) => p.name}
@@ -371,8 +374,9 @@ export function SecurityPage() {
   const canManage = can(me.data, 'security.manage');
   const tab = s.tab ?? 'policies';
   const [creating, setCreating] = useState(false);
+  const [toolbarEl, setToolbarEl] = useState<HTMLDivElement | null>(null);
   const go = (p: Partial<Sq.SecSearch>) => void nav({ to: '/security', search: { ...s, ...p }, replace: true });
-  const ctx: Sq.SecCtx = { s, go, backTo: `${loc.pathname}${loc.searchStr}` };
+  const ctx: Sq.SecCtx = { s, go, backTo: `${loc.pathname}${loc.searchStr}`, toolbarEl };
 
   return (
     <Page>
@@ -397,22 +401,21 @@ export function SecurityPage() {
                 ) : undefined,
             })}
           />
-          <PageToolbar>
-            <TabsList variant="line" aria-label="安全运营分区">
-              {TABS.map(([v, lbl]) => (
-                <TabsTrigger key={v} value={v}>
-                  {lbl}
-                  {canRead && v === 'approvals' && <PendingApprBadge />}
-                  {canRead && v === 'violations' && <OpenViolBadge />}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </PageToolbar>
+          <TabsList variant="line" bordered aria-label="安全运营分区">
+            {TABS.map(([v, lbl]) => (
+              <TabsTrigger key={v} value={v}>
+                {lbl}
+                {canRead && v === 'approvals' && <PendingApprBadge />}
+                {canRead && v === 'violations' && <OpenViolBadge />}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <div ref={setToolbarEl} className="contents" />
         </PageTopbar>
         <PageBody>
           <TabsContent value={tab} className="min-w-0">
             {tab === 'policies' && (
-              <PoliciesSection canManage={canManage} creating={creating} onCreating={setCreating} />
+              <PoliciesSection ctx={ctx} canManage={canManage} creating={creating} onCreating={setCreating} />
             )}
             {tab === 'approvals' && <Sq.ApprovalsSection canManage={canManage} ctx={ctx} />}
             {tab === 'events' && <EventsSection ctx={ctx} />}

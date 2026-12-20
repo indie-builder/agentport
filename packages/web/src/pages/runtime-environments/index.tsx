@@ -102,7 +102,7 @@ export function RuntimeEnvironmentsPage() {
   return (
     <CrudCollection
       title="运行环境"
-      headerActions={envs.data?.length === 0 ? undefined : createBtn}
+      headerActions={createBtn}
       rows={shown}
       rowKey={(e) => e.id}
       rowLabel={(e) => e.name}
@@ -112,8 +112,7 @@ export function RuntimeEnvironmentsPage() {
       onRowClick={(e) => openEnv(e.id)}
       view={search.view ?? 'cards'}
       onViewChange={(view) => patch({ view })}
-      cardGridClassName="grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] pt-2"
-      card={{ title: envLink, badge: defaultBadge }}
+      card={{ title: envLink, badge: defaultBadge, hover: 'lift' }}
       search={q}
       onSearchChange={(v) => patch({ q: v || undefined })}
       searchPlaceholder="搜索运行环境"
@@ -133,7 +132,11 @@ export function RuntimeEnvironmentsPage() {
         description: canCreate
           ? '自定义依赖与系统工具，为专家代码执行提供隔离镜像。'
           : '当前账户没有创建运行环境的权限。',
-        action: createBtn,
+        action: canCreate ? (
+          <Button variant="outline" size="sm" onClick={() => setCreating(true)}>
+            <Plus data-icon="inline-start" aria-hidden="true" /> 新建环境
+          </Button>
+        ) : undefined,
       }}
       filteredEmpty={{
         variant: 'filter',

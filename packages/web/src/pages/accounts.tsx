@@ -7,11 +7,12 @@ import { InviteLinksDialog } from '../components/accounts/invite-links-dialog.js
 import * as CC from '../components/crud-collection.js';
 import { FilterSelect } from '../components/filter-select.js';
 import { StatusBadge } from '../components/status-badge.js';
-import { Avatar, AvatarFallback } from '../components/ui/avatar.js';
 import { Badge } from '../components/ui/badge.js';
 import { Button } from '../components/ui/button.js';
 import { can } from '../lib/access.js';
 import type { Account } from '../lib/api.js';
+import { pickAvatarTone } from '../lib/avatar-tone.js';
+import { cn } from '../lib/cn.js';
 import { useTriggerFocus } from '../lib/dialog-guard.js';
 import { formatDate, formatDateTime } from '../lib/format.js';
 import * as q from '../lib/queries.js';
@@ -173,9 +174,15 @@ export function AccountsPage() {
     ) : undefined;
   const cellAcct = (r: Account) => (
     <div className="flex min-w-0 items-center gap-2.5">
-      <Avatar aria-hidden="true" className="size-7 shrink-0">
-        <AvatarFallback>{initialOf(r.name, r.username)}</AvatarFallback>
-      </Avatar>
+      <span
+        aria-hidden="true"
+        className={cn(
+          'flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-medium text-surface select-none',
+          pickAvatarTone(r.username),
+        )}
+      >
+        {initialOf(r.name, r.username)}
+      </span>
       <div className="flex min-w-0 flex-col">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="min-w-0 [overflow-wrap:anywhere] font-medium text-fg" title={r.name}>
@@ -282,21 +289,22 @@ export function AccountsPage() {
       search={query}
       onSearchChange={(v) => patch({ q: v || undefined, page: 1 })}
       searchPlaceholder="搜索业务 ID、用户名或姓名…"
-      filters={
+      activeFilterCount={(statusFilter !== 'all' ? 1 : 0) + (roleFilter !== 'all' ? 1 : 0)}
+      menuFilters={
         <>
           <FilterSelect
             value={statusFilter}
             onValueChange={(v) => patch({ status: v === 'all' ? undefined : (v as Account['status']), page: 1 })}
             options={STATUS_OPTS}
             label="按状态筛选"
-            className="w-28"
+            className="w-full"
           />
           <FilterSelect
             value={roleFilter}
             onValueChange={(v) => patch({ role: v === 'all' ? undefined : v, page: 1 })}
             options={roleOpts}
             label="按角色筛选"
-            className="w-36"
+            className="w-full"
           />
         </>
       }

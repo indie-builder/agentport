@@ -16,6 +16,8 @@ import { FieldError, FieldGroup } from '../../components/ui/field.js';
 import { Separator } from '../../components/ui/separator.js';
 import { authenticated } from '../../lib/access.js';
 import { errorMessage } from '../../lib/api.js';
+import { pickAvatarTone } from '../../lib/avatar-tone.js';
+import { cn } from '../../lib/cn.js';
 import { useFormBlocker } from '../../lib/form.js';
 import { formatDateTime } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
@@ -52,12 +54,15 @@ export function PersonalProfilePage() {
       </P.PageTopbar>
       <P.PageBody>
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_320px] items-start gap-6">
-          <C.Card className="min-w-0">
+          <C.Card hover="static" className="min-w-0">
             <C.CardContent className="flex flex-col gap-4">
               <div className="flex min-w-0 items-center gap-4">
                 <div
                   aria-hidden="true"
-                  className="flex size-12 shrink-0 items-center justify-center rounded-full bg-sunken text-lg font-medium text-fg"
+                  className={cn(
+                    'flex size-12 shrink-0 items-center justify-center rounded-full text-lg font-medium text-surface',
+                    pickAvatarTone(user.user.username),
+                  )}
                 >
                   {initial}
                 </div>
@@ -83,7 +88,10 @@ export function PersonalProfilePage() {
                   <FormField control={form.control} name="name" label="显示姓名" disabled={update.isPending} />
                   {formError && <FieldError>{formError}</FieldError>}
                 </FieldGroup>
-                <div className="flex justify-end gap-2">
+                <div className="flex justify-start gap-2">
+                  <Button type="submit" disabled={!dirty || update.isPending} aria-busy={update.isPending}>
+                    {update.isPending ? '保存中…' : '保存'}
+                  </Button>
                   <Button
                     type="button"
                     variant="outline"
@@ -95,15 +103,12 @@ export function PersonalProfilePage() {
                   >
                     取消
                   </Button>
-                  <Button type="submit" disabled={!dirty || update.isPending} aria-busy={update.isPending}>
-                    {update.isPending ? '保存中…' : '保存'}
-                  </Button>
                 </div>
               </form>
             </C.CardContent>
           </C.Card>
           <div className="flex min-w-0 flex-col gap-4">
-            <C.Card className="min-w-0">
+            <C.Card hover="static" className="min-w-0">
               <C.CardContent className="flex flex-col gap-3">
                 <h2 className="text-base font-medium text-fg">账号</h2>
                 <RecordRows
@@ -112,10 +117,9 @@ export function PersonalProfilePage() {
                     { label: '业务 ID', value: user.user.businessId, mono: true },
                   ]}
                 />
-                <p className="text-xs text-muted-foreground">业务 ID 由管理员分配，不可修改。</p>
               </C.CardContent>
             </C.Card>
-            <C.Card className="min-w-0">
+            <C.Card hover="static" className="min-w-0">
               <C.CardContent className="flex flex-col gap-3">
                 <h2 className="text-base font-medium text-fg">登录安全</h2>
                 {current ? (

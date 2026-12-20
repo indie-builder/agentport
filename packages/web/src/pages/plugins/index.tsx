@@ -143,7 +143,7 @@ export function PluginsPage() {
       'actions',
       '操作',
       (p) => <RowActionTrigger menu={rowMenu} row={p} label={`操作 ${p.name}`} onTrigger={trigger.capture} />,
-      { width: '36px', align: 'end' },
+      { width: '56px', align: 'end' },
     ),
   ];
 
@@ -178,7 +178,16 @@ export function PluginsPage() {
       tableLabel="插件列表"
       columns={columns}
       onRowClick={inspector.open}
-      card={{ title: (p) => nameLink(p, `${LINK_CLS} text-sm`), subtitle: (p) => p.description || undefined }}
+      card={{
+        title: (p) => nameLink(p, `${LINK_CLS} text-sm`),
+        subtitle: (p) => p.description || undefined,
+        badge: (p) => (p.version ? <Badge variant="outline">{p.version}</Badge> : null),
+        rows: (p) => [
+          { label: '来源', value: srcOf(p) },
+          { label: '能力', value: capsOf(p) },
+          { label: '专家', value: `${p.agentCount} 个专家`, mono: true },
+        ],
+      }}
       status={plugins.status}
       error={plugins.error}
       onRetry={() => void plugins.refetch()}
@@ -263,7 +272,7 @@ export function PluginsPage() {
         onClose: inspector.close,
         triggerRef: inspector.triggerRef,
         title: (p) => p.name,
-        description: (p) => p.description || p.slug,
+        description: (p) => p.description || undefined,
         eyebrow: (p) => (p.version ? <Badge variant="outline">{p.version}</Badge> : null),
         actions: (p) => (
           <Button size="sm" render={<Link to="/plugins/$pluginId" params={{ pluginId: p.id }} />}>

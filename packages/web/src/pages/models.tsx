@@ -1,8 +1,8 @@
 import type { ModelProvider } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
-import { useLocation, useNavigate, useSearch } from '@tanstack/react-router';
+import { useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
-import { type ComponentProps, type ReactNode, useState } from 'react';
+import { type ComponentProps, type ReactNode, useRef, useState } from 'react';
 
 import { ConfirmDialog } from '../components/confirm-dialog.js';
 import { CopyButton } from '../components/copy-button.js';
@@ -201,28 +201,15 @@ function providerSections(p: MP): InspectorSectionSpec[] {
   ];
 }
 
-function readInitialTab(searchStr: string, hash: string): ModelsTab {
-  if (hash.replace(/^#/, '') === 'knowledge') return 'knowledge';
-  if (new URLSearchParams(searchStr).get('tab') === 'knowledge') return 'knowledge';
-  return 'providers';
-}
-
 export function ModelsPage() {
-  const location = useLocation();
   const search = useSearch({ from: '/_shell/models' });
   const navigate = useNavigate({ from: '/models' });
   const me = useQuery(Q.meQuery);
   const canManage = can(me.data, 'models.manage');
   const canManageKbModels = can(me.data, 'knowledge.models.manage');
-
-  const [tab, setTab] = useState<ModelsTab>(() => readInitialTab(location.searchStr, location.hash));
-  const [prevLocKey, setPrevLocKey] = useState(() => `${location.searchStr}#${location.hash}`);
-  const locKey = `${location.searchStr}#${location.hash}`;
-  if (locKey !== prevLocKey) {
-    setPrevLocKey(locKey);
-    const derived = readInitialTab(location.searchStr, location.hash);
-    if (derived === 'knowledge' && tab !== 'knowledge') setTab('knowledge');
-  }
+  const tab: ModelsTab = search.tab ?? 'providers';
+  const kbCreateRef = useRef<(() => void) | null>(null);
+  const [kbPending, setKbPending] = useState(false);
 
   const [providers, remove, test, update] = [
     Q.useModelProviders(),
@@ -264,6 +251,7 @@ export function ModelsPage() {
     ),
   ];
   const hasFilters = Boolean(trimmedQ || chips.length > 0);
+  const showViewToggle = filtered.length > 0 || providers.isPending || hasFilters;
   const inspected = insp.item ? (rows.find((p) => p.id === insp.item?.id) ?? null) : null;
   const totalCost = rows.reduce((s, p) => s + p.usage.costUsd, 0);
   const budgets = rows.flatMap((p) => (p.monthlyBudgetUsd === null ? [] : [p.monthlyBudgetUsd]));
@@ -317,49 +305,51 @@ export function ModelsPage() {
       <I.Plus data-icon="inline-start" aria-hidden="true" /> 新建供应商
     </Button>
   ) : undefined;
+  const kbCreateBtn = canManageKbModels ? (
+    <Button disabled={kbPending} onClick={() => kbCreateRef.current?.()}>
+      <I.Plus data-icon="inline-start" aria-hidden="true" /> 新增模型配置
+    </Button>
+  ) : undefined;
   const actCol = mkCols<MP>([
     [
       'actions',
       '操作',
       (p) => (
         <div className="flex items-center justify-end gap-1">
-          {canManage && (
-            <SmBtn variant="ghost" label={`调试供应商 ${p.name}`} onClick={(e) => openDebug(p, e.currentTarget)}>
-              调试
-            </SmBtn>
-          )}
           {detailBtn(p)}
           {canManage && menuBtn(p)}
         </div>
       ),
-      canManage ? '164' : '84',
+      canManage ? '104' : '84',
       'LE',
     ],
   ]);
 
   const cardRows = (p: MP): RecordRow[] => [
-    { label: '能力/类型', value: capCell(p) },
+    { label: '能力', value: capCell(p) },
     { label: '优先级', value: p.priority, mono: true },
     {
-      label: '月预算',
+      label: '本月用量',
       value:
         p.monthlyBudgetUsd === null ? (
-          <span className="text-muted-foreground">未设预算</span>
+          usageCell(p)
         ) : (
-          cost(p.monthlyBudgetUsd)
+          <span
+            className="block truncate tabular-nums text-fg"
+            title={`${p.usage.requests} 次请求 · ${tok(p.usage.inputTokens)} 输入 / ${tok(p.usage.outputTokens)} 输出`}
+          >
+            {cost(p.usage.costUsd)} / {cost(p.monthlyBudgetUsd)}
+          </span>
         ),
-      mono: p.monthlyBudgetUsd !== null,
+      mono: true,
     },
-    { label: '本月用量', value: usageCell(p), mono: true },
   ];
 
   const handleTabChange = (next: string) => {
     if (next !== 'providers' && next !== 'knowledge') return;
-    setTab(next);
     void navigate({
       to: '/models',
-      search,
-      hash: next === 'knowledge' ? 'knowledge' : '',
+      search: { ...search, tab: next === 'providers' ? undefined : next },
       replace: true,
     });
   };
@@ -372,15 +362,15 @@ export function ModelsPage() {
             title="模型管理"
             {...defined({
               description:
-                tab === 'providers' && rows.length
+                tab === 'providers' && rows.length && (totalCost > 0 || budgets.length > 0)
                   ? `本月成本 ${cost(totalCost)}${budgets.length ? ` / 预算 ${cost(totalBudget)}` : ''}`
                   : undefined,
             })}
-            actions={tab === 'providers' ? createBtn : undefined}
+            actions={tab === 'providers' ? createBtn : kbCreateBtn}
           />
           <TabsList variant="line" bordered aria-label="模型管理分区">
             <TabsTrigger value="providers">对话模型供应商</TabsTrigger>
-            <TabsTrigger value="knowledge">知识库模型配置 (Embedding / Rerank / ASR)</TabsTrigger>
+            <TabsTrigger value="knowledge">知识库模型</TabsTrigger>
           </TabsList>
           {tab === 'providers' && (
             <PageToolbar>
@@ -404,7 +394,9 @@ export function ModelsPage() {
                     共 {filtered.length} 个供应商
                   </span>
                 )}
-                <ViewToggle value={view} onChange={(v) => patch({ view: v === 'cards' ? undefined : v }, false)} />
+                {showViewToggle && (
+                  <ViewToggle value={view} onChange={(v) => patch({ view: v === 'cards' ? undefined : v }, false)} />
+                )}
               </div>
             </PageToolbar>
           )}
@@ -443,7 +435,7 @@ export function ModelsPage() {
                 />
               )
             ) : view === 'cards' ? (
-              <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))] gap-4 pt-2">
+              <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2">
                 {filtered.map((p) => (
                   <li key={p.id} className="min-w-0">
                     <Card
@@ -462,26 +454,7 @@ export function ModelsPage() {
                       <CardFooter>
                         <div className="ml-auto flex items-center gap-1">
                           {detailBtn(p)}
-                          {canManage && (
-                            <>
-                              <SmBtn
-                                variant="ghost"
-                                label={`调试供应商 ${p.name}`}
-                                onClick={(e) => openDebug(p, e.currentTarget)}
-                              >
-                                调试
-                              </SmBtn>
-                              <SmBtn
-                                variant="ghost"
-                                label={`测试供应商 ${p.name} 连通性`}
-                                disabled={testing(p.id)}
-                                onClick={() => runTest(p)}
-                              >
-                                测试连通
-                              </SmBtn>
-                              {menuBtn(p)}
-                            </>
-                          )}
+                          {canManage && menuBtn(p)}
                         </div>
                       </CardFooter>
                     </Card>
@@ -496,6 +469,7 @@ export function ModelsPage() {
                 rowLabel={(p) => p.name}
                 label="模型供应商"
                 storageKey="pace.models.columns"
+                hideRowCount={providers.status === 'success'}
                 onRowClick={insp.open}
               />
             )}
@@ -503,7 +477,11 @@ export function ModelsPage() {
 
           <TabsContent value="knowledge" className="flex min-w-0 flex-col gap-4">
             {canManageKbModels ? (
-              <KnowledgeProfilesManager />
+              <KnowledgeProfilesManager
+                showCreateButton={false}
+                openCreateRef={kbCreateRef}
+                onPendingChange={setKbPending}
+              />
             ) : (
               <EmptyState
                 variant="permission"

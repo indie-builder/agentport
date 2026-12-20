@@ -39,10 +39,7 @@ export function WorkspaceFilesBrowser(p: {
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-[70ch] text-sm text-muted-foreground">这里展示只读投影，编辑请到配置、专家记忆或指令。</p>
-        {p.headerAction}
-      </div>
+      {p.headerAction && <div className="flex flex-wrap items-center justify-end gap-3">{p.headerAction}</div>}
       <div className="grid items-start gap-5 md:grid-cols-[220px_minmax(0,1fr)]">
         <nav aria-label="工作区文件" className="-mx-2 hidden min-w-0 md:block">
           <ul className="flex flex-col gap-0.5">

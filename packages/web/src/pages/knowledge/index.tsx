@@ -21,7 +21,14 @@ import {
 import { useRef, useState } from 'react';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { col, mkChip, RowActionsMenu, RowActionTrigger, useRowActionsMenu } from '../../components/crud-collection.js';
+import {
+  col,
+  mkChip,
+  ResourceNav,
+  RowActionsMenu,
+  RowActionTrigger,
+  useRowActionsMenu,
+} from '../../components/crud-collection.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { DataTable } from '../../components/data-table.js';
 import { FilterPopover } from '../../components/filter-popover.js';
@@ -31,7 +38,7 @@ import { toastMut } from '../../components/knowledge/knowledge-common.js';
 import { CreateBaseDialog, KnowledgeProfilesDialog } from '../../components/knowledge/knowledge-profiles.js';
 import { DuplicateBaseDialog, KnowledgeSettingsDialog } from '../../components/knowledge/knowledge-settings.js';
 import { MultiBaseSearchDrawer } from '../../components/knowledge/multi-base-search-drawer.js';
-import { Page, PageBody, PageHeader, PageNote, PageToolbar, PageTopbar } from '../../components/page.js';
+import { Page, PageBody, PageNote, PageToolbar, PageTopbar } from '../../components/page.js';
 import { SearchInput } from '../../components/search-input.js';
 import { ActiveFilterChips, EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
@@ -44,10 +51,9 @@ import {
 } from '../../components/ui/dropdown-menu.js';
 import { createFileInputController, FileInput } from '../../components/ui/file-input.js';
 import { type ListView, ViewToggle } from '../../components/view-toggle.js';
-import { can, canAny, RESOURCE_MENU, RESOURCE_SECTIONS } from '../../lib/access.js';
+import { can, RESOURCE_SECTIONS } from '../../lib/access.js';
 import { errorMessage } from '../../lib/api.js';
 import { downloadBlob } from '../../lib/browser-files.js';
-import { cn } from '../../lib/cn.js';
 import { useTriggerFocus } from '../../lib/dialog-guard.js';
 import { formatDateTime, formatRelative } from '../../lib/format.js';
 import {
@@ -78,7 +84,7 @@ const SORT_OPTS = [
   { value: 'newest', label: '最新创建' },
   { value: 'name', label: '名称排序' },
 ];
-const GRID_CLS = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,288px),1fr))] gap-4 pt-2';
+const GRID_CLS = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2';
 
 const BaseStatus = ({ status }: { status: KnowledgeBase['status'] }) => (
   <StatusBadge tone={status === 'active' ? 'success' : 'outline'}>{status === 'active' ? '启用' : '停用'}</StatusBadge>
@@ -244,8 +250,8 @@ export function KnowledgePage() {
     ),
   ];
   const hasFilters = Boolean(query.trim() || filterChips.length);
+  const showViewToggle = visible.length > 0 || pageStatus === 'pending' || hasFilters;
   const currentSection = RESOURCE_SECTIONS.knowledge;
-  const navItems = RESOURCE_MENU.filter((i) => canAny(me.data, i.permissionIds));
   const statusText =
     pageStatus === 'pending'
       ? '加载中…'
@@ -275,109 +281,89 @@ export function KnowledgePage() {
   return (
     <Page>
       <PageTopbar>
-        <PageHeader title={currentSection.label} className="sr-only" />
-        <div className="flex min-h-12 flex-wrap items-center gap-4">
-          <nav aria-label="资源类型">
-            <ul className="inline-flex min-h-8 w-fit max-w-full flex-wrap items-center justify-start gap-x-4 gap-y-2 text-muted-foreground">
-              {navItems.map(({ to, label: title, icon: Icon }) => (
-                <li key={to} className="flex-none">
-                  <Link
-                    to={to}
-                    aria-current={to === currentSection.to ? 'page' : undefined}
-                    className={cn(
-                      "relative inline-flex h-8 flex-none items-center justify-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-[color,background-color,border-color,box-shadow] duration-150 ease-out-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary after:opacity-0 after:transition-opacity",
-                      to === currentSection.to ? 'text-primary after:opacity-100' : 'hover:text-foreground',
+        <ResourceNav
+          section="knowledge"
+          actions={
+            <>
+              <FileInput
+                controller={importCtrl}
+                aria-label="导入知识包"
+                accept="application/zip,.zip"
+                disabled={importer.isPending}
+                className="contents"
+                onValueChange={(f, d) => {
+                  d.cancel();
+                  if (f[0]) onImportFile(f[0]);
+                }}
+              />
+              {allow('knowledge.execute') && baseItems.length > 0 && (
+                <Button
+                  variant="outline"
+                  onClick={(e) => {
+                    actionFocus.track(e);
+                    setMultiSearchOpen(true);
+                  }}
+                >
+                  <Search data-icon="inline-start" aria-hidden="true" /> 跨库检索
+                </Button>
+              )}
+              {allow('knowledge.create') && (
+                <Button
+                  ref={createBtnRef}
+                  onClick={(e) => {
+                    actionFocus.track(e);
+                    setModal({ kind: 'create' });
+                  }}
+                >
+                  <Plus data-icon="inline-start" aria-hidden="true" /> 新建知识库
+                </Button>
+              )}
+              {(allow('knowledge.import') || allow('knowledge.models.manage') || allow('operations.read')) && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button ref={moreRef} variant="ghost" size="icon" aria-label="更多操作">
+                        <EllipsisVertical aria-hidden="true" />
+                      </Button>
+                    }
+                  />
+                  <DropdownMenuContent align="end" sideOffset={4} className="w-48">
+                    {allow('knowledge.import') && (
+                      <DropdownMenuItem
+                        disabled={importer.isPending}
+                        aria-busy={importer.isPending}
+                        onSelect={() => importCtrl.open()}
+                      >
+                        <Upload aria-hidden="true" /> {importer.isPending ? '导入中…' : '导入知识包'}
+                      </DropdownMenuItem>
                     )}
-                  >
-                    <Icon data-icon="inline-start" />
-                    {title}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </nav>
-          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-            <FileInput
-              controller={importCtrl}
-              aria-label="导入知识包"
-              accept="application/zip,.zip"
-              disabled={importer.isPending}
-              className="contents"
-              onValueChange={(f, d) => {
-                d.cancel();
-                if (f[0]) onImportFile(f[0]);
-              }}
-            />
-            {allow('knowledge.execute') && baseItems.length > 0 && (
-              <Button
-                variant="outline"
-                onClick={(e) => {
-                  actionFocus.track(e);
-                  setMultiSearchOpen(true);
-                }}
-              >
-                <Search data-icon="inline-start" aria-hidden="true" /> 跨库检索
-              </Button>
-            )}
-            {allow('knowledge.create') && (bases.isPending || bases.isError || baseItems.length > 0) && (
-              <Button
-                ref={createBtnRef}
-                onClick={(e) => {
-                  actionFocus.track(e);
-                  setModal({ kind: 'create' });
-                }}
-              >
-                <Plus data-icon="inline-start" aria-hidden="true" /> 新建知识库
-              </Button>
-            )}
-            {(allow('knowledge.import') || allow('knowledge.models.manage') || allow('operations.read')) && (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button ref={moreRef} variant="ghost" size="icon" aria-label="更多操作">
-                      <EllipsisVertical aria-hidden="true" />
-                    </Button>
-                  }
-                />
-                <DropdownMenuContent align="end" sideOffset={4} className="w-48">
-                  {allow('knowledge.import') && (
-                    <DropdownMenuItem
-                      disabled={importer.isPending}
-                      aria-busy={importer.isPending}
-                      onSelect={() => importCtrl.open()}
-                    >
-                      <Upload aria-hidden="true" /> {importer.isPending ? '导入中…' : '导入知识包'}
-                    </DropdownMenuItem>
-                  )}
-                  {allow('knowledge.models.manage') && (
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        if (allow('models.read')) {
-                          void navigate({ href: '/models?tab=knowledge#knowledge' });
-                        } else {
-                          actionFocus.capture(moreRef.current);
-                          setModal({ kind: 'profiles' });
-                        }
-                      }}
-                    >
-                      <Settings aria-hidden="true" /> 知识库模型配置
-                    </DropdownMenuItem>
-                  )}
-                  {allow('operations.read') && (
-                    <DropdownMenuItem onSelect={() => void navigate({ to: '/operations', hash: 'global-kb-jobs' })}>
-                      <Activity aria-hidden="true" /> 全局处理任务
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </div>
-        </div>
+                    {allow('knowledge.models.manage') && (
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          if (allow('models.read')) {
+                            void navigate({ href: '/models?tab=knowledge' });
+                          } else {
+                            actionFocus.capture(moreRef.current);
+                            setModal({ kind: 'profiles' });
+                          }
+                        }}
+                      >
+                        <Settings aria-hidden="true" /> 知识库模型配置
+                      </DropdownMenuItem>
+                    )}
+                    {allow('operations.read') && (
+                      <DropdownMenuItem onSelect={() => void navigate({ to: '/operations', hash: 'global-kb-jobs' })}>
+                        <Activity aria-hidden="true" /> 全局处理任务
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </>
+          }
+        />
 
         <PageToolbar>
-          {query.trim() && bases.hasNextPage && (
-            <span className="text-xs text-muted-foreground">仅搜索已加载的 {baseItems.length} 个</span>
-          )}
           <SearchInput
             label="搜索知识库"
             placeholder="搜索知识库…"
@@ -406,10 +392,13 @@ export function KnowledgePage() {
             className="w-32"
           />
           <div className="ml-auto flex min-w-0 flex-wrap items-center gap-3">
+            {query.trim() && bases.hasNextPage && (
+              <span className="text-xs text-muted-foreground">仅搜索已加载的 {baseItems.length} 个</span>
+            )}
             <span role="status" className="text-xs text-muted-foreground">
               {statusText}
             </span>
-            <ViewToggle value={view} onChange={(v) => setSearch({ view: v })} />
+            {showViewToggle && <ViewToggle value={view} onChange={(v) => setSearch({ view: v })} />}
           </div>
         </PageToolbar>
       </PageTopbar>
@@ -495,7 +484,8 @@ export function KnowledgePage() {
               action={
                 allow('knowledge.create') ? (
                   <Button
-                    ref={createBtnRef}
+                    variant="outline"
+                    size="sm"
                     onClick={(e) => {
                       actionFocus.track(e);
                       setModal({ kind: 'create' });

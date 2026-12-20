@@ -223,7 +223,7 @@ export function InviteLinksDialog({
                 action={
                   <Link
                     to="/governance"
-                    hash="system"
+                    search={{ tab: 'system' }}
                     className={buttonVariants({ variant: 'outline', size: 'sm' })}
                     onClick={() => dialog.close()}
                   >

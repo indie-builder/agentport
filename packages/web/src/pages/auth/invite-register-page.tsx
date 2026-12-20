@@ -105,7 +105,7 @@ export function InviteRegisterPage() {
         <aside className="relative hidden flex-col justify-between overflow-hidden border-r border-line bg-sidebar p-12 lg:flex">
           <Logo size="h-9" className="self-start" />
           <div className="flex flex-1 items-center justify-center py-8">
-            <div className="w-[86%] overflow-hidden rounded-xl border border-line bg-surface shadow-panel">
+            <div className="w-[86%] overflow-hidden rounded-xl bg-surface shadow-panel">
               <img src="/brand/product-showcase.png" alt="PACE 工作台界面预览" className="block w-full" />
             </div>
           </div>
@@ -147,9 +147,7 @@ export function InviteRegisterPage() {
               <>
                 <h1 className="text-2xl font-medium tracking-display text-fg">受邀注册 PACE</h1>
                 <p className="mt-2 text-sm text-muted-foreground">
-                  {invite.data.label
-                    ? `通过邀请「${invite.data.label}」创建工作台账号。`
-                    : '填写账号信息完成受邀注册。'}
+                  {invite.data.label ? `通过邀请「${invite.data.label}」创建工作台账号` : '填写账号信息完成受邀注册'}
                 </p>
 
                 <div className="mt-4 flex flex-wrap items-center gap-2 rounded-card border border-line bg-sunken px-3.5 py-2.5 text-xs text-muted-foreground">
@@ -215,7 +213,7 @@ export function InviteRegisterPage() {
                         aria-invalid={Boolean(errors.username)}
                         {...usernameField}
                       />
-                      <FieldDescription>字母、数字、下划线或连字符，创建后作为登录凭据。</FieldDescription>
+                      <FieldDescription>字母、数字、下划线或连字符，创建后作为登录凭据</FieldDescription>
                       <FieldError>{errors.username?.message}</FieldError>
                     </Field>
 

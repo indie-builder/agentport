@@ -1,9 +1,8 @@
 import * as I from 'lucide-react';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { CodeBlock, prettyJson } from '../../components/code-block.js';
 import { FilterSelect } from '../../components/filter-select.js';
-import * as P from '../../components/page.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
 import * as C from '../../components/ui/card.js';
@@ -165,11 +164,7 @@ console.log(result.hits);`,
   };
 }
 
-export function PlaygroundTab(p: {
-  tabsList: ReactNode;
-  headerActions: ReactNode;
-  initialAgentId?: string | undefined;
-}) {
+export function PlaygroundTab(p: { initialAgentId?: string | undefined }) {
   const agents = q.useAgents();
   const kbs = q.useKnowledgeBases();
   const tokens = q.useApiTokens();
@@ -384,199 +379,191 @@ export function PlaygroundTab(p: {
   const activeSnippet = snippets[snippetTab];
 
   return (
-    <P.Page>
-      <P.PageTopbar>
-        <P.PageHeader title="集成" actions={p.headerActions} />
-        <P.PageToolbar>{p.tabsList}</P.PageToolbar>
-      </P.PageTopbar>
-      <P.PageBody>
-        <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-          <C.Card hover="static" className="min-w-0">
-            <C.CardHeader className="flex flex-row items-center justify-between gap-2">
-              <C.CardTitle>在线调试台</C.CardTitle>
-              <Tabs.Tabs value={mode} onValueChange={(v) => setMode(v === 'knowledge' ? 'knowledge' : 'agent')}>
-                <Tabs.TabsList aria-label="调试接口类型">
-                  <Tabs.TabsTrigger value="agent">专家 SSE 流式运行</Tabs.TabsTrigger>
-                  <Tabs.TabsTrigger value="knowledge">知识库检索</Tabs.TabsTrigger>
-                </Tabs.TabsList>
-              </Tabs.Tabs>
-            </C.CardHeader>
-            <C.CardContent className="flex flex-col gap-4">
-              <F.FieldGroup className="gap-3.5">
+    <div className="grid min-w-0 gap-6 pt-2 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+      <C.Card hover="static" className="min-w-0">
+        <C.CardHeader className="gap-3">
+          <C.CardTitle>在线调试台</C.CardTitle>
+          <Tabs.Tabs value={mode} onValueChange={(v) => setMode(v === 'knowledge' ? 'knowledge' : 'agent')}>
+            <Tabs.TabsList aria-label="调试接口类型">
+              <Tabs.TabsTrigger value="agent">专家 SSE 流式运行</Tabs.TabsTrigger>
+              <Tabs.TabsTrigger value="knowledge">知识库检索</Tabs.TabsTrigger>
+            </Tabs.TabsList>
+          </Tabs.Tabs>
+        </C.CardHeader>
+        <C.CardContent className="flex flex-col gap-4">
+          <F.FieldGroup className="gap-3.5">
+            <F.Field>
+              <F.FieldLabel htmlFor="pg-token">API 令牌（Bearer Token）</F.FieldLabel>
+              <PW.PasswordInput
+                name="playground-token"
+                value={bearerToken}
+                onValueChange={setBearerToken}
+                autoComplete="off"
+                disabled={running}
+              >
+                <PW.PasswordInputControl id="pg-token" placeholder="粘贴创建令牌时保存的完整密钥（ap_…）" />
+                <PW.PasswordInputToggle />
+              </PW.PasswordInput>
+              {activeTokens.length > 0 && (
+                <F.FieldDescription>
+                  已有有效令牌前缀：
+                  {activeTokens
+                    .slice(0, 4)
+                    .map((t) => `${t.name} (${t.tokenPrefix}…)`)
+                    .join('、')}
+                </F.FieldDescription>
+              )}
+            </F.Field>
+
+            {mode === 'agent' ? (
+              <>
                 <F.Field>
-                  <F.FieldLabel htmlFor="pg-token">API 令牌（Bearer Token）</F.FieldLabel>
-                  <PW.PasswordInput
-                    name="playground-token"
-                    value={bearerToken}
-                    onValueChange={setBearerToken}
-                    autoComplete="off"
-                    disabled={running}
-                  >
-                    <PW.PasswordInputControl id="pg-token" placeholder="粘贴创建令牌时保存的完整密钥（ap_…）" />
-                    <PW.PasswordInputToggle />
-                  </PW.PasswordInput>
-                  {activeTokens.length > 0 && (
-                    <F.FieldDescription>
-                      已有有效令牌前缀：
-                      {activeTokens
-                        .slice(0, 4)
-                        .map((t) => `${t.name} (${t.tokenPrefix}…)`)
-                        .join('、')}
-                    </F.FieldDescription>
-                  )}
+                  <F.FieldLabel>目标专家</F.FieldLabel>
+                  <FilterSelect
+                    value={effectiveAgentId}
+                    onValueChange={setSelectedAgentId}
+                    options={agentOpts.length > 0 ? agentOpts : [{ value: '', label: '暂无已启用专家' }]}
+                    label="选择目标专家"
+                    className="w-full"
+                  />
                 </F.Field>
-
-                {mode === 'agent' ? (
-                  <>
-                    <F.Field>
-                      <F.FieldLabel>目标专家</F.FieldLabel>
-                      <FilterSelect
-                        value={effectiveAgentId}
-                        onValueChange={setSelectedAgentId}
-                        options={agentOpts.length > 0 ? agentOpts : [{ value: '', label: '暂无已启用专家' }]}
-                        label="选择目标专家"
-                        className="w-full"
-                      />
-                    </F.Field>
-                    <F.Field>
-                      <F.FieldLabel htmlFor="pg-prompt">测试消息</F.FieldLabel>
-                      <Textarea
-                        id="pg-prompt"
-                        rows={3}
-                        disabled={running}
-                        value={prompt}
-                        onChange={(e) => setPrompt(e.target.value)}
-                        placeholder="输入发送给专家的消息…"
-                      />
-                    </F.Field>
-                  </>
-                ) : (
-                  <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_104px]">
-                    <F.Field>
-                      <F.FieldLabel>检索范围</F.FieldLabel>
-                      <FilterSelect
-                        value={selectedBaseId}
-                        onValueChange={setSelectedBaseId}
-                        options={kbOpts}
-                        label="选择知识库范围"
-                        className="w-full"
-                      />
-                    </F.Field>
-                    <F.Field>
-                      <F.FieldLabel htmlFor="pg-topk">Top K</F.FieldLabel>
-                      <Input
-                        id="pg-topk"
-                        type="number"
-                        min={1}
-                        max={50}
-                        disabled={running}
-                        value={topK}
-                        onChange={(e) => setTopK(Math.max(1, Math.min(50, Number(e.target.value) || 5)))}
-                      />
-                    </F.Field>
-                    <F.Field className="sm:col-span-2">
-                      <F.FieldLabel htmlFor="pg-query">查询词</F.FieldLabel>
-                      <Input
-                        id="pg-query"
-                        disabled={running}
-                        value={kbQuery}
-                        onChange={(e) => setKbQuery(e.target.value)}
-                        placeholder="输入知识库检索关键词或自然语言问题…"
-                      />
-                    </F.Field>
-                  </div>
-                )}
-              </F.FieldGroup>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {running ? (
-                  <Button type="button" variant="outline" onClick={() => abortRef.current?.abort()}>
-                    <I.CircleStop data-icon="inline-start" aria-hidden="true" /> 停止请求
-                  </Button>
-                ) : (
-                  <Button type="button" onClick={() => void runTest()}>
-                    <I.Play data-icon="inline-start" aria-hidden="true" />
-                    {mode === 'agent' ? '发送并订阅 SSE' : '执行检索'}
-                  </Button>
-                )}
-                {statusInfo && <StatusBadge tone="mono">{statusInfo}</StatusBadge>}
+                <F.Field>
+                  <F.FieldLabel htmlFor="pg-prompt">测试消息</F.FieldLabel>
+                  <Textarea
+                    id="pg-prompt"
+                    rows={3}
+                    disabled={running}
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    placeholder="输入发送给专家的消息…"
+                  />
+                </F.Field>
+              </>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_104px]">
+                <F.Field>
+                  <F.FieldLabel>检索范围</F.FieldLabel>
+                  <FilterSelect
+                    value={selectedBaseId}
+                    onValueChange={setSelectedBaseId}
+                    options={kbOpts}
+                    label="选择知识库范围"
+                    className="w-full"
+                  />
+                </F.Field>
+                <F.Field>
+                  <F.FieldLabel htmlFor="pg-topk">Top K</F.FieldLabel>
+                  <Input
+                    id="pg-topk"
+                    type="number"
+                    min={1}
+                    max={50}
+                    disabled={running}
+                    value={topK}
+                    onChange={(e) => setTopK(Math.max(1, Math.min(50, Number(e.target.value) || 5)))}
+                  />
+                </F.Field>
+                <F.Field className="sm:col-span-2">
+                  <F.FieldLabel htmlFor="pg-query">查询词</F.FieldLabel>
+                  <Input
+                    id="pg-query"
+                    disabled={running}
+                    value={kbQuery}
+                    onChange={(e) => setKbQuery(e.target.value)}
+                    placeholder="输入知识库检索关键词或自然语言问题…"
+                  />
+                </F.Field>
               </div>
+            )}
+          </F.FieldGroup>
 
-              {error && (
-                <p role="alert" className="text-sm text-danger">
-                  {error}
-                </p>
-              )}
+          <div className="flex flex-wrap items-center gap-2">
+            {running ? (
+              <Button type="button" variant="outline" onClick={() => abortRef.current?.abort()}>
+                <I.CircleStop data-icon="inline-start" aria-hidden="true" /> 停止请求
+              </Button>
+            ) : (
+              <Button type="button" onClick={() => void runTest()}>
+                <I.Play data-icon="inline-start" aria-hidden="true" />
+                {mode === 'agent' ? '发送并订阅 SSE' : '执行检索'}
+              </Button>
+            )}
+            {statusInfo && <StatusBadge tone="mono">{statusInfo}</StatusBadge>}
+          </div>
 
-              {assembledText && (
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-medium text-fg">流式输出预览</span>
-                  <div className="max-h-56 overflow-y-auto rounded-item border border-line bg-sunken p-3 text-sm whitespace-pre-wrap text-fg">
-                    {assembledText}
-                  </div>
-                </div>
-              )}
+          {error && (
+            <p role="alert" className="text-sm text-danger">
+              {error}
+            </p>
+          )}
 
-              {events.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-fg">SSE 事件日志（{events.length}）</span>
-                    <Button type="button" variant="ghost" size="xs" onClick={() => setEvents([])}>
-                      清空
-                    </Button>
-                  </div>
-                  <ol className="flex max-h-72 flex-col gap-1.5 overflow-y-auto rounded-item border border-line bg-sunken p-2">
-                    {events.map((ev) => (
-                      <li key={ev.id} className="rounded-tag border border-line bg-surface p-2 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <StatusBadge tone="mono">{ev.event}</StatusBadge>
-                          <span className="font-mono text-2xs text-muted-foreground">{ev.time}</span>
-                        </div>
-                        <pre className="mt-1.5 max-h-32 overflow-auto font-mono text-2xs text-muted-foreground">
-                          {prettyJson(ev.data)}
-                        </pre>
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              )}
+          {assembledText && (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-fg">流式输出预览</span>
+              <div className="max-h-56 overflow-y-auto rounded-item bg-sunken p-3 text-sm whitespace-pre-wrap text-fg">
+                {assembledText}
+              </div>
+            </div>
+          )}
 
-              {kbResponse !== null && (
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-medium text-fg">响应结果</span>
-                  <CodeBlock code={prettyJson(kbResponse)} json maxHeight="22rem" copyLabel="复制响应 JSON" />
-                </div>
-              )}
-            </C.CardContent>
-          </C.Card>
+          {events.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-fg">SSE 事件日志（{events.length}）</span>
+                <Button type="button" variant="ghost" size="xs" onClick={() => setEvents([])}>
+                  清空
+                </Button>
+              </div>
+              <ol className="max-h-72 divide-y overflow-y-auto rounded-item bg-sunken px-3">
+                {events.map((ev) => (
+                  <li key={ev.id} className="py-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <StatusBadge tone="mono">{ev.event}</StatusBadge>
+                      <span className="font-mono text-2xs text-muted-foreground">{ev.time}</span>
+                    </div>
+                    <pre className="mt-1.5 max-h-32 overflow-auto font-mono text-2xs text-muted-foreground">
+                      {prettyJson(ev.data)}
+                    </pre>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
 
-          <C.Card hover="static" className="min-w-0">
-            <C.CardHeader className="flex flex-row items-center justify-between gap-2">
-              <C.CardTitle>调用代码示例</C.CardTitle>
-              <Tabs.Tabs value={snippetTab} onValueChange={(v) => setSnippetTab(v as SnippetKind)}>
-                <Tabs.TabsList aria-label="代码示例格式">
-                  <Tabs.TabsTrigger value="curl">cURL</Tabs.TabsTrigger>
-                  <Tabs.TabsTrigger value="sdk">SDK</Tabs.TabsTrigger>
-                  <Tabs.TabsTrigger value="cli">CLI</Tabs.TabsTrigger>
-                  <Tabs.TabsTrigger value="mcp">MCP JSON</Tabs.TabsTrigger>
-                </Tabs.TabsList>
-              </Tabs.Tabs>
-            </C.CardHeader>
-            <C.CardContent className="flex flex-col gap-3">
-              <CodeBlock
-                code={activeSnippet.code}
-                json={Boolean(activeSnippet.json)}
-                maxHeight="26rem"
-                copyLabel="复制示例代码"
-              />
-              <p className="text-xs text-muted-foreground">
-                外部客户端可使用上述配置直连当前环境；MCP 端点自动按令牌的 <code className="font-mono">mcp.invoke</code>{' '}
-                与 <code className="font-mono">knowledge.read</code> 权限暴露专家工具和知识库检索工具。
-              </p>
-            </C.CardContent>
-          </C.Card>
-        </div>
-      </P.PageBody>
-    </P.Page>
+          {kbResponse !== null && (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-fg">响应结果</span>
+              <CodeBlock code={prettyJson(kbResponse)} json maxHeight="22rem" copyLabel="复制响应 JSON" />
+            </div>
+          )}
+        </C.CardContent>
+      </C.Card>
+
+      <C.Card hover="static" className="min-w-0">
+        <C.CardHeader className="gap-3">
+          <C.CardTitle>调用代码示例</C.CardTitle>
+          <Tabs.Tabs value={snippetTab} onValueChange={(v) => setSnippetTab(v as SnippetKind)}>
+            <Tabs.TabsList aria-label="代码示例格式">
+              <Tabs.TabsTrigger value="curl">cURL</Tabs.TabsTrigger>
+              <Tabs.TabsTrigger value="sdk">SDK</Tabs.TabsTrigger>
+              <Tabs.TabsTrigger value="cli">CLI</Tabs.TabsTrigger>
+              <Tabs.TabsTrigger value="mcp">MCP JSON</Tabs.TabsTrigger>
+            </Tabs.TabsList>
+          </Tabs.Tabs>
+        </C.CardHeader>
+        <C.CardContent className="flex flex-col gap-3">
+          <CodeBlock
+            code={activeSnippet.code}
+            json={Boolean(activeSnippet.json)}
+            maxHeight="26rem"
+            copyLabel="复制示例代码"
+          />
+          <p className="text-xs text-muted-foreground">
+            外部客户端可使用上述配置直连当前环境；MCP 端点自动按令牌的 <code className="font-mono">mcp.invoke</code> 与{' '}
+            <code className="font-mono">knowledge.read</code> 权限暴露专家工具和知识库检索工具。
+          </p>
+        </C.CardContent>
+      </C.Card>
+    </div>
   );
 }

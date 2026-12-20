@@ -1,17 +1,18 @@
 import { type UserEnvVar, type UserEnvVarScope, userEnvVarUpsertInputSchema } from '@agentport/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { type RefObject, useState } from 'react';
 import type { z } from 'zod';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { FilterSelect, toOpts } from '../../components/filter-select.js';
+import { col, DataTable } from '../../components/data-table.js';
+import { toOpts } from '../../components/filter-select.js';
 import { FormDialog, FormField, SelectField, TextareaField } from '../../components/form-dialog.js';
+import { RowActionsMenu, RowActionTrigger, useRowActionsMenu } from '../../components/row-actions-menu.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
 import * as PW from '../../components/ui/password-input.js';
-import * as T from '../../components/ui/table.js';
 import { formatDateTime } from '../../lib/format.js';
 import { rpc } from '../../lib/orpc.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
@@ -31,15 +32,29 @@ const SCOPE_TONE: Record<UserEnvVarScope, 'default' | 'brand' | 'success'> = {
 };
 
 const SCOPE_OPTS = toOpts(SCOPE_LABEL) as { value: UserEnvVarScope; label: string }[];
-const ANY_SCOPE = '__any__' as const;
-const FILTER_SCOPE_OPTS: Array<{ value: typeof ANY_SCOPE | UserEnvVarScope; label: string }> = [
-  { value: ANY_SCOPE, label: '全部范围' },
+export const ANY_ENV_SCOPE = '__any__' as const;
+export type EnvScopeFilter = typeof ANY_ENV_SCOPE | UserEnvVarScope;
+export const ENV_SCOPE_FILTER_OPTS: Array<{ value: EnvScopeFilter; label: string }> = [
+  { value: ANY_ENV_SCOPE, label: '全部范围' },
   ...SCOPE_OPTS,
 ];
 
+export function usePersonalEnvVars(scopeFilter: EnvScopeFilter, enabled = true) {
+  return useQuery({
+    queryKey: [...ENV_VARS_KEY, scopeFilter],
+    enabled,
+    queryFn: ({ signal }) =>
+      rpc.personal.listEnvVars({ query: scopeFilter === ANY_ENV_SCOPE ? {} : { scope: scopeFilter } }, { signal }),
+  });
+}
+
 type UpsertValues = z.input<typeof userEnvVarUpsertInputSchema>;
 
-function EnvVarDialog(p: { editing: UserEnvVar | null; onClose: () => void }) {
+function EnvVarDialog(p: {
+  editing: UserEnvVar | null;
+  onClose: () => void;
+  triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
+}) {
   const qc = useQueryClient();
   const upsert = useMutation({
     mutationFn: (body: z.output<typeof userEnvVarUpsertInputSchema>) => rpc.personal.upsertEnvVar({ body }),
@@ -61,6 +76,7 @@ function EnvVarDialog(p: { editing: UserEnvVar | null; onClose: () => void }) {
       submitLabel={isEdit ? '保存更新' : '保存变量'}
       pendingLabel="保存中…"
       onClose={p.onClose}
+      {...(p.triggerRef ? { triggerRef: p.triggerRef } : {})}
       schema={userEnvVarUpsertInputSchema}
       defaultValues={defaults}
       onSubmit={async (values) => {
@@ -139,17 +155,19 @@ function EnvVarDialog(p: { editing: UserEnvVar | null; onClose: () => void }) {
   );
 }
 
-export function PersonalEnvVarsSection() {
+export function PersonalEnvVarsSection(p: {
+  scopeFilter: EnvScopeFilter;
+  onResetScope: () => void;
+  creating: boolean;
+  onCreatingChange: (open: boolean) => void;
+  createTriggerRef?: RefObject<HTMLButtonElement | null> | undefined;
+}) {
   const qc = useQueryClient();
-  const [scopeFilter, setScopeFilter] = useState<typeof ANY_SCOPE | UserEnvVarScope>(ANY_SCOPE);
-  const [dialogTarget, setDialogTarget] = useState<'create' | UserEnvVar | null>(null);
+  const [editing, setEditing] = useState<UserEnvVar | null>(null);
   const [deleting, setDeleting] = useState<UserEnvVar | null>(null);
+  const rowMenu = useRowActionsMenu<UserEnvVar>();
 
-  const query = useQuery({
-    queryKey: [...ENV_VARS_KEY, scopeFilter],
-    queryFn: ({ signal }) =>
-      rpc.personal.listEnvVars({ query: scopeFilter === ANY_SCOPE ? {} : { scope: scopeFilter } }, { signal }),
-  });
+  const query = usePersonalEnvVars(p.scopeFilter);
 
   const remove = useMutation({
     mutationFn: (id: string) => rpc.personal.deleteEnvVar({ params: { id } }),
@@ -158,116 +176,110 @@ export function PersonalEnvVarsSection() {
   });
 
   const items = query.data?.items ?? [];
+  const columns = [
+    col<UserEnvVar>(
+      'key',
+      '变量名',
+      (item) => <span className="block truncate font-mono text-xs font-medium text-fg">{item.key}</span>,
+      { locked: true, width: 'minmax(160px,1.2fr)' },
+    ),
+    col<UserEnvVar>(
+      'maskedValue',
+      '脱敏值',
+      (item) => (
+        <span className="font-mono text-xs text-muted-foreground">
+          {item.hasValue ? item.maskedValue || '••••' : '未设置'}
+        </span>
+      ),
+      { width: '128px' },
+    ),
+    col<UserEnvVar>(
+      'scope',
+      '生效范围',
+      (item) => <StatusBadge tone={SCOPE_TONE[item.scope]}>{SCOPE_LABEL[item.scope]}</StatusBadge>,
+      { width: '112px' },
+    ),
+    col<UserEnvVar>(
+      'description',
+      '说明',
+      (item) => (
+        <span className="block truncate text-xs text-muted-foreground" title={item.description ?? undefined}>
+          {item.description || '—'}
+        </span>
+      ),
+      { width: 'minmax(140px,1.4fr)' },
+    ),
+    col<UserEnvVar>(
+      'updatedAt',
+      '更新时间',
+      (item) => <span className="text-xs tabular-nums text-muted-foreground">{formatDateTime(item.updatedAt)}</span>,
+      { width: '132px' },
+    ),
+    col<UserEnvVar>(
+      'actions',
+      '操作',
+      (item) => <RowActionTrigger menu={rowMenu} row={item} label={`${item.key} 更多操作`} />,
+      { locked: true, align: 'end', width: '56px' },
+    ),
+  ];
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <FilterSelect
-            value={scopeFilter}
-            onValueChange={(v) => setScopeFilter(v === ANY_SCOPE ? ANY_SCOPE : (v as UserEnvVarScope))}
-            options={FILTER_SCOPE_OPTS}
-            label="按生效范围筛选"
-            className="w-36"
-          />
-          <span className="text-xs text-muted-foreground">{query.isSuccess ? `共 ${items.length} 项` : ''}</span>
-        </div>
-        <Button onClick={() => setDialogTarget('create')}>
-          <Plus data-icon="inline-start" aria-hidden="true" /> 添加变量
-        </Button>
-      </div>
-
       {query.isPending ? (
         <LoadingState rows={3} />
       ) : query.isError ? (
         <ErrorState error={query.error} onRetry={() => void query.refetch()} />
       ) : items.length === 0 ? (
         <EmptyState
-          variant={scopeFilter === ANY_SCOPE ? 'stage' : 'filter'}
+          variant={p.scopeFilter === ANY_ENV_SCOPE ? 'stage' : 'filter'}
           scale="section"
           icon={<KeyRound className="size-5" aria-hidden="true" />}
-          title={scopeFilter === ANY_SCOPE ? '还没有个人环境变量' : '当前范围下没有变量'}
+          title={p.scopeFilter === ANY_ENV_SCOPE ? '还没有个人环境变量' : '当前范围下没有变量'}
           description={
-            scopeFilter === ANY_SCOPE
+            p.scopeFilter === ANY_ENV_SCOPE
               ? '保存个人 API Key 或密钥，在运行沙箱与个人 MCP 调用时按范围安全注入。'
               : '切换筛选范围或新建变量。'
           }
           action={
-            scopeFilter === ANY_SCOPE ? (
-              <Button variant="outline" size="sm" onClick={() => setDialogTarget('create')}>
+            p.scopeFilter === ANY_ENV_SCOPE ? (
+              <Button variant="outline" size="sm" onClick={() => p.onCreatingChange(true)}>
                 <Plus data-icon="inline-start" aria-hidden="true" /> 添加变量
               </Button>
             ) : (
-              <Button variant="outline" size="sm" onClick={() => setScopeFilter(ANY_SCOPE)}>
+              <Button variant="outline" size="sm" onClick={p.onResetScope}>
                 查看全部范围
               </Button>
             )
           }
         />
       ) : (
-        <div className="overflow-x-auto rounded-card border border-line bg-surface">
-          <T.Table>
-            <T.TableHeader>
-              <T.TableRow hover="none">
-                <T.TableHead className="w-56">变量名</T.TableHead>
-                <T.TableHead className="w-36">脱敏值</T.TableHead>
-                <T.TableHead className="w-32">生效范围</T.TableHead>
-                <T.TableHead>说明</T.TableHead>
-                <T.TableHead className="w-40">更新时间</T.TableHead>
-                <T.TableHead className="w-24 text-right">操作</T.TableHead>
-              </T.TableRow>
-            </T.TableHeader>
-            <T.TableBody>
-              {items.map((item) => (
-                <T.TableRow key={item.id}>
-                  <T.TableCell className="font-mono text-xs font-medium text-fg">{item.key}</T.TableCell>
-                  <T.TableCell className="font-mono text-xs text-muted-foreground">
-                    {item.hasValue ? item.maskedValue || '••••' : '未设置'}
-                  </T.TableCell>
-                  <T.TableCell>
-                    <StatusBadge tone={SCOPE_TONE[item.scope]}>{SCOPE_LABEL[item.scope]}</StatusBadge>
-                  </T.TableCell>
-                  <T.TableCell
-                    className="max-w-xs truncate text-xs text-muted-foreground"
-                    title={item.description ?? undefined}
-                  >
-                    {item.description || '—'}
-                  </T.TableCell>
-                  <T.TableCell className="text-xs tabular-nums text-muted-foreground">
-                    {formatDateTime(item.updatedAt)}
-                  </T.TableCell>
-                  <T.TableCell className="text-right">
-                    <div className="inline-flex items-center justify-end gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`更新 ${item.key}`}
-                        title="更新变量"
-                        onClick={() => setDialogTarget(item)}
-                      >
-                        <Pencil className="size-3.5" aria-hidden="true" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`删除 ${item.key}`}
-                        title="删除变量"
-                        disabled={remove.isPending}
-                        onClick={() => setDeleting(item)}
-                      >
-                        <Trash2 className="size-3.5 text-danger" aria-hidden="true" />
-                      </Button>
-                    </div>
-                  </T.TableCell>
-                </T.TableRow>
-              ))}
-            </T.TableBody>
-          </T.Table>
-        </div>
+        <DataTable rows={items} columns={columns} rowKey={(item) => item.id} label="个人环境变量" hideRowCount />
       )}
 
-      {dialogTarget !== null && (
-        <EnvVarDialog editing={dialogTarget === 'create' ? null : dialogTarget} onClose={() => setDialogTarget(null)} />
+      <RowActionsMenu
+        menu={rowMenu}
+        items={(item) => [
+          { label: '更新变量', icon: Pencil, onSelect: () => setEditing(item) },
+          {
+            label: '删除变量',
+            icon: Trash2,
+            danger: true,
+            separatorBefore: true,
+            disabled: remove.isPending,
+            onSelect: () => setDeleting(item),
+          },
+        ]}
+      />
+
+      {(p.creating || editing !== null) && (
+        <EnvVarDialog
+          editing={editing}
+          triggerRef={editing === null ? p.createTriggerRef : undefined}
+          onClose={() => {
+            if (editing !== null) setEditing(null);
+            else p.onCreatingChange(false);
+          }}
+        />
       )}
 
       <ConfirmDialog

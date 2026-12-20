@@ -120,6 +120,11 @@ export function ImChannelsTab(p: SharedTabProps & { filterAgentId?: string | und
         allRows={allRows}
         rows={rows}
         badge={statusBadge}
+        cardRows={(c) => [
+          { label: '平台', value: platformBadge(c) },
+          { label: '绑定专家', value: S.trunc(c.agentName ?? agentNameById.get(c.agentId) ?? c.agentId) },
+          { label: '会话模式', value: IM_SESSION_MODE_LABEL[c.sessionMode] },
+        ]}
         meta={[
           '外部 IM 机器人',
           'pace.integrations.im-channels-columns',

@@ -2,9 +2,15 @@ import type { Schedule, ScheduleRun } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
-import { type ComponentProps, type ReactNode, useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 
-import { col, CrudCollection } from '../components/crud-collection.js';
+import {
+  col,
+  CrudCollection,
+  RowActionsMenu,
+  RowActionTrigger,
+  useRowActionsMenu,
+} from '../components/crud-collection.js';
 import { type DataColumn, DataTable } from '../components/data-table.js';
 import { useInspector } from '../components/detail-inspector.js';
 import { PageNote } from '../components/page.js';
@@ -13,7 +19,7 @@ import * as S from '../components/states.js';
 import { Button } from '../components/ui/button.js';
 import { defined } from '../components/ui/part-class.js';
 import { Switch } from '../components/ui/switch.js';
-import { type ListView, ViewToggle } from '../components/view-toggle.js';
+import type { ListView } from '../components/view-toggle.js';
 import { can } from '../lib/access.js';
 import { errorMessage } from '../lib/api.js';
 import * as fmt from '../lib/format.js';
@@ -40,16 +46,6 @@ const sc = <T,>(
     ...(f.includes('n') && { numeric: true }),
     ...(f.includes('e') && { align: 'end' as const }),
   });
-const iconBtn = (
-  label: string,
-  Icon: typeof I.History,
-  onClick: ComponentProps<typeof Button>['onClick'],
-  disabled?: boolean,
-) => (
-  <Button variant="ghost" size="icon-sm" aria-label={label} {...defined({ disabled, onClick })}>
-    <Icon />
-  </Button>
-);
 
 const nameCell = (s: Schedule) => (
   <div className="min-w-0">
@@ -84,6 +80,8 @@ export function SchedulesPage() {
   const [dialog, setDialog] = useState<'create' | Schedule | null>(null);
   const [deleting, setDeleting] = useState<Schedule | null>(null);
   const runsInsp = useInspector<Schedule>();
+  const rowMenu = useRowActionsMenu<Schedule>();
+  const rowTriggerRef = useRef<HTMLElement | null>(null);
   const createBtnRef = useRef<HTMLButtonElement>(null);
 
   const items = schedules.data?.pages.flatMap((p) => p.items) ?? [];
@@ -127,11 +125,27 @@ export function SchedulesPage() {
     const runningNow = runNow.isPending && runNow.variables === s.id;
     return (
       <div className="ml-auto flex items-center justify-end gap-1.5">
-        {canManage && iconBtn(`立即执行 ${s.name}`, I.Play, () => triggerNow(s), rowBusy || runningNow)}
-        {iconBtn(`执行历史 ${s.name}`, I.History, (e) => runsInsp.open(s, e.currentTarget))}
         {withSw && toggleSw(s)}
-        {iconBtn(`编辑 ${s.name}`, I.Pencil, () => !rowBusy && setDialog(s), rowBusy)}
-        {iconBtn(`删除 ${s.name}`, I.Trash2, () => !rowBusy && setDeleting(s), rowBusy)}
+        {canManage && (
+          <Button
+            variant={withSw ? 'ghost' : 'outline'}
+            size={withSw ? 'icon-sm' : 'sm'}
+            aria-label={`立即执行 ${s.name}`}
+            disabled={rowBusy || runningNow}
+            onClick={() => triggerNow(s)}
+          >
+            <I.Play aria-hidden="true" />
+            {!withSw && '立即执行'}
+          </Button>
+        )}
+        <RowActionTrigger
+          menu={rowMenu}
+          row={s}
+          label={`操作 ${s.name}`}
+          onTrigger={(el) => {
+            rowTriggerRef.current = el;
+          }}
+        />
       </div>
     );
   };
@@ -144,24 +158,17 @@ export function SchedulesPage() {
   return (
     <CrudCollection
       title="定时任务"
-      description={items.length ? `${schedules.hasNextPage ? '已加载' : '共'} ${items.length} 个定时任务` : undefined}
-      headerActions={
-        <>
-          {items.length > 0 && (
-            <ViewToggle
-              value={view}
-              onChange={(v) => void navigate({ to: '/schedules', search: { ...search, view: v }, replace: true })}
-            />
-          )}
-          {createBtn}
-        </>
-      }
+      count={items.length}
+      countLabel="个定时任务"
+      countPartial={schedules.hasNextPage}
+      headerActions={createBtn}
       rows={items}
       rowKey={(s) => s.id}
       rowLabel={(s) => s.name}
-      columns={[...BASE_COLS, sc<Schedule>('actions', '操作', '184px', (s) => actions(s, true), 'le')]}
+      columns={[...BASE_COLS, sc<Schedule>('actions', '操作', '128px', (s) => actions(s, true), 'le')]}
       tableLabel="定时任务列表"
       view={view}
+      onViewChange={(v) => void navigate({ to: '/schedules', search: { ...search, view: v }, replace: true })}
       loadingRows={3}
       status={schedules.status}
       error={schedules.error}
@@ -180,7 +187,6 @@ export function SchedulesPage() {
           />
         ) : null
       }
-      cardGridClassName="grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))]"
       card={{
         hover: 'shadow',
         title: (s) => s.name,
@@ -194,7 +200,11 @@ export function SchedulesPage() {
         specimen: 'schedules',
         title: '还没有定时任务',
         description: '按计划自动触发专家运行，结果会沉淀到运行记录。',
-        action: createBtn,
+        action: canManage ? (
+          <Button variant="outline" size="sm" onClick={() => setDialog('create')}>
+            <I.Plus data-icon="inline-start" aria-hidden="true" /> 新建定时任务
+          </Button>
+        ) : undefined,
         footer: canManage ? undefined : (
           <span className="inline-flex items-center gap-1.5">
             <I.Lock className="size-3.5" aria-hidden="true" />
@@ -221,7 +231,7 @@ export function SchedulesPage() {
         deleting && {
           open: true,
           title: '删除定时任务',
-          triggerRef: createBtnRef,
+          triggerRef: rowTriggerRef,
           onClose: () => setDeleting(null),
           description: `将删除「${deleting.name}」，之后不再按计划自动运行。`,
           onConfirm: async () => {
@@ -231,15 +241,41 @@ export function SchedulesPage() {
         }
       }
       extra={
-        dialog && (
-          <ScheduleDialog
-            {...(dialog === 'create' ? {} : { schedule: dialog })}
-            agents={agents.data ?? []}
-            agentsError={agents.isError ? agents.error : null}
-            onRetryAgents={() => void agents.refetch()}
-            onClose={() => setDialog(null)}
+        <>
+          <RowActionsMenu
+            menu={rowMenu}
+            items={(s) => [
+              {
+                label: '执行历史',
+                icon: I.History,
+                onSelect: () => runsInsp.open(s, rowTriggerRef.current ?? createBtnRef.current),
+              },
+              canManage && {
+                label: '编辑',
+                icon: I.Pencil,
+                disabled: rowBusy,
+                onSelect: () => !rowBusy && setDialog(s),
+              },
+              canManage && {
+                label: '删除',
+                icon: I.Trash2,
+                danger: true,
+                separatorBefore: true,
+                disabled: rowBusy,
+                onSelect: () => !rowBusy && setDeleting(s),
+              },
+            ]}
           />
-        )
+          {dialog && (
+            <ScheduleDialog
+              {...(dialog === 'create' ? {} : { schedule: dialog })}
+              agents={agents.data ?? []}
+              agentsError={agents.isError ? agents.error : null}
+              onRetryAgents={() => void agents.refetch()}
+              onClose={() => setDialog(null)}
+            />
+          )}
+        </>
       }
     />
   );

@@ -380,8 +380,26 @@ export function ServersPage() {
       columns={columns}
       rowInteractive={(s) => s.kind !== 'data_domain'}
       onRowClick={inspector.open}
-      cardGridClassName="grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))]"
-      card={{ title: (s) => renderName(s, true) }}
+      card={{
+        title: (s) => renderName(s, true),
+        rows: (s) => {
+          const toolCount = toolCountOf(s, tested.get(s.id) ?? null);
+          return [
+            { label: '来源', value: <span className="text-muted-foreground">{KIND_META[s.kind].label}</span> },
+            { label: '连通状态', value: renderStatus(s) },
+            {
+              label: '工具 / 专家',
+              value: (
+                <span className="inline-flex items-center gap-1 tabular-nums">
+                  <span>{toolCount ?? '—'} 工具</span>
+                  <span className="text-muted-foreground">·</span>
+                  <span className="inline-flex items-center gap-0.5">{renderAgents(s)} 专家</span>
+                </span>
+              ),
+            },
+          ];
+        },
+      }}
       status={servers.status}
       error={servers.error}
       onRetry={() => void servers.refetch()}
@@ -402,7 +420,7 @@ export function ServersPage() {
               if (fs[0]) void importFile(fs[0]);
             }}
           />
-          {canCreate && !(servers.data && !all.length) && (
+          {canCreate && (
             <Button ref={createBtnRef} onClick={openCreate}>
               <I.Plus data-icon="inline-start" /> 新建连接器
             </Button>
@@ -451,13 +469,14 @@ export function ServersPage() {
         title: '还没有连接器',
         description: '连接 MCP 服务或外部 HTTP API，让专家调用真实工具。',
         action: canCreate ? (
-          <Button onClick={openCreate}>
+          <Button variant="outline" size="sm" onClick={openCreate}>
             <I.Plus data-icon="inline-start" /> 新建连接器
           </Button>
         ) : undefined,
         secondaryAction: canCreate ? (
           <Button
             variant="outline"
+            size="sm"
             onClick={(e) => {
               trigger.track(e);
               setModal({ k: 'catalog' });

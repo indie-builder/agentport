@@ -335,7 +335,7 @@ export const BatchBar = (p: {
     className={cn(
       'flex min-w-0 flex-wrap items-center gap-2',
       p.floating
-        ? 'sticky bottom-4 z-30 mx-auto w-fit max-w-full rounded-dialog border border-line-strong bg-surface/95 px-3.5 py-2 shadow-overlay backdrop-blur-sm'
+        ? 'sticky bottom-4 z-30 mx-auto w-fit max-w-full rounded-dialog bg-surface/95 px-3.5 py-2 shadow-overlay backdrop-blur-sm'
         : 'rounded-item bg-sunken px-3 py-2',
     )}
   >

@@ -250,10 +250,9 @@ export function HealthSection(p: HealthSectionProps = {}) {
             ).map(([title, path, state, err, cls]) => (
               <div key={path} className={`flex min-w-0 items-start justify-between gap-3 ${cls}`}>
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <div className="flex flex-wrap items-baseline gap-2">
-                    <span className="text-sm font-medium text-fg">{title}</span>
-                    <code className="break-all font-mono text-xs text-muted-foreground">{path}</code>
-                  </div>
+                  <span className="w-fit text-sm font-medium text-fg" title={path}>
+                    {title}
+                  </span>
                   {err && <p className="break-words text-xs text-danger [overflow-wrap:anywhere]">{err}</p>}
                 </div>
                 <Pill state={state} />
@@ -292,10 +291,9 @@ export function HealthSection(p: HealthSectionProps = {}) {
               rows:
                 queue &&
                 mkRows(
-                  ['等待', String(queue.waiting)],
+                  ['等待', queue.delayed > 0 ? `${queue.waiting}（延迟 ${queue.delayed}）` : String(queue.waiting)],
                   ['运行中', String(queue.active)],
                   ['失败', String(queue.failed)],
-                  ['延迟', String(queue.delayed)],
                 ),
               fallback: d && <Reason text={qMsg} />,
               footer: queue && qh.condition !== 'ok' && <Reason tone="warn" text={qMsg} />,

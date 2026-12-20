@@ -109,11 +109,8 @@ export function DocumentsToolbar(p: {
               <L.ListFilter data-icon="inline-start" aria-hidden="true" />
               筛选
               {popoverFilterCount > 0 && (
-                <span className="rounded-full bg-selected px-1.5 font-mono text-2xs tabular-nums text-fg">
-                  {popoverFilterCount}
-                </span>
+                <span className="text-muted-foreground tabular-nums">{`· ${popoverFilterCount}`}</span>
               )}
-              <L.ChevronDown data-icon="inline-end" aria-hidden="true" />
             </Button>
           }
         />

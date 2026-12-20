@@ -21,7 +21,7 @@ export const DropdownMenuContent = <Payload = unknown,>({
   <P.MenuContent<Payload>
     {...{ align, alignOffset, side, sideOffset }}
     className={mergeClassName(
-      'max-h-(--available-height) min-w-32 max-w-(--available-width) overflow-x-hidden overflow-y-auto overscroll-contain rounded-popover bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-line cds-overlay-enter outline-none',
+      'max-h-(--available-height) min-w-32 max-w-(--available-width) overflow-x-hidden overflow-y-auto overscroll-contain rounded-popover bg-popover p-1 text-popover-foreground shadow-md cds-overlay-enter outline-none',
       className,
     )}
     {...props}

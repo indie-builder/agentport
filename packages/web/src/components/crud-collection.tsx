@@ -117,7 +117,7 @@ function CollectionToolbar({
   );
 }
 
-function ResourceNav({ section, actions }: { section: keyof typeof RESOURCE_SECTIONS; actions?: ReactNode }) {
+export function ResourceNav({ section, actions }: { section: keyof typeof RESOURCE_SECTIONS; actions?: ReactNode }) {
   const current = RESOURCE_SECTIONS[section];
   const me = useQuery(meQuery);
   const visible = RESOURCE_MENU.filter((i) => canAny(me.data, i.permissionIds));
@@ -213,19 +213,36 @@ export type CrudCollectionProps<T> = {
   extra?: ReactNode | undefined;
 };
 
-const GRID_CLS = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,288px),1fr))] gap-4 pt-1';
+const GRID_CLS = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2';
 const INTERACTIVE_SEL = 'button,a,input,select,textarea,[role="menuitem"]';
 
 export function CrudCollection<T>(p: CrudCollectionProps<T>) {
   const view = p.view ?? 'table';
   const hasFilters = Boolean(p.search?.trim() || p.filterChips?.length);
   const count = p.count ?? (p.status === 'success' ? p.rows.length : undefined);
-  const toolbarEnd = (
-    <>
-      {p.toolbarActions}
-      {p.onViewChange && <ViewToggle value={view} onChange={p.onViewChange} />}
-    </>
+  const resLabel = p.section ? RESOURCE_SECTIONS[p.section].label : undefined;
+  const showViewToggle = Boolean(p.onViewChange && (p.rows.length > 0 || p.status === 'pending' || hasFilters));
+  const showToolbar = Boolean(
+    resLabel ||
+    p.onSearchChange ||
+    p.filters ||
+    p.menuFilters ||
+    p.leadingFilters ||
+    showViewToggle ||
+    p.toolbarActions,
   );
+  const statusText = resLabel
+    ? resourceStatus(p.status, count, p.countPartial, resLabel)
+    : p.countLabel && p.status === 'success' && count !== undefined
+      ? `${p.countPartial ? '已加载' : '共'} ${count} ${p.countLabel}`
+      : null;
+  const toolbarEnd =
+    p.toolbarActions || showViewToggle ? (
+      <>
+        {p.toolbarActions}
+        {showViewToggle && p.onViewChange && <ViewToggle value={view} onChange={p.onViewChange} />}
+      </>
+    ) : null;
 
   const actionsCol = p.columns.find((c) => c.id === 'actions');
   const autoRows = (row: T): RecordRow[] =>
@@ -260,7 +277,7 @@ export function CrudCollection<T>(p: CrudCollectionProps<T>) {
             return (
               <li key={key} className="min-w-0">
                 <Card
-                  hover={p.card?.hover ?? (onClick ? 'lift' : 'shadow')}
+                  hover={p.card?.hover ?? 'shadow'}
                   className="h-full"
                   onClick={
                     onClick
@@ -301,6 +318,7 @@ export function CrudCollection<T>(p: CrudCollectionProps<T>) {
           columns={p.columns}
           rowKey={p.rowKey}
           label={p.tableLabel ?? p.title ?? '列表'}
+          hideRowCount={Boolean(showToolbar && statusText)}
           {...defined({
             rowLabel: p.rowLabel,
             storageKey: p.storageKey,
@@ -332,16 +350,6 @@ export function CrudCollection<T>(p: CrudCollectionProps<T>) {
     </>
   );
 
-  const resLabel = p.section ? RESOURCE_SECTIONS[p.section].label : undefined;
-  const showToolbar = Boolean(
-    resLabel ||
-    p.onSearchChange ||
-    p.filters ||
-    p.menuFilters ||
-    p.leadingFilters ||
-    p.onViewChange ||
-    p.toolbarActions,
-  );
   return (
     <Page>
       <PageTopbar>
@@ -359,7 +367,7 @@ export function CrudCollection<T>(p: CrudCollectionProps<T>) {
           <CollectionToolbar
             leadingFilters={p.leadingFilters}
             search={p.search}
-            onSearchChange={p.onSearchChange ?? (resLabel ? () => {} : undefined)}
+            onSearchChange={p.onSearchChange}
             searchLabel={resLabel ? `搜索${resLabel}` : (p.searchPlaceholder ?? `搜索${p.title ?? ''}`)}
             searchPlaceholder={resLabel ? `搜索${resLabel}…` : (p.searchPlaceholder ?? `搜索${p.title ?? ''}…`)}
             menuFilters={p.menuFilters}
@@ -367,13 +375,7 @@ export function CrudCollection<T>(p: CrudCollectionProps<T>) {
             activeFilterCount={p.activeFilterCount}
             sort={resLabel ? p.sort : undefined}
             onSortChange={resLabel ? p.onSortChange : undefined}
-            statusText={
-              resLabel
-                ? resourceStatus(p.status, count, p.countPartial, resLabel)
-                : p.countLabel && p.status === 'success' && count !== undefined
-                  ? `${p.countPartial ? '已加载' : '共'} ${count} ${p.countLabel}`
-                  : null
-            }
+            statusText={statusText}
             toolbarEnd={toolbarEnd}
           />
         )}

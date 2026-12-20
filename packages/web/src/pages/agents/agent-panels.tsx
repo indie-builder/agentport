@@ -110,7 +110,7 @@ function WorkflowsPanel(p: PanelProps) {
       )}
       emptyState={scriptEmpty(
         '编写工作流脚本',
-        '工作流把脚本保存为 .claude/workflows/<slug>.js，专家可在运行时按需触发。',
+        '编写可由专家在运行时按需触发的 JavaScript 工作流脚本',
         p.canWrite,
         '工作流',
       )}
@@ -193,10 +193,7 @@ function HooksPanelBody(
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <div
-        role="note"
-        className="flex items-start gap-2 rounded-item border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-fg"
-      >
+      <div role="note" className="flex items-start gap-2 rounded-item bg-warning-soft px-3 py-2 text-sm text-fg">
         <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
         <p>Hooks 会在沙箱内自动执行 shell 命令。只启用并配置你信任的脚本；关闭开关后不渲染、不执行。</p>
       </div>
@@ -211,9 +208,6 @@ function HooksPanelBody(
             />
             <F.FieldLabel htmlFor="hooks-enabled">启用文件型 hooks</F.FieldLabel>
           </div>
-          <F.FieldDescription>
-            启用后把 `.claude/settings.json` 的 `hooks` 与 `.claude/hooks/**` 渲染进工作区。
-          </F.FieldDescription>
         </F.Field>
         <F.Field className="gap-1.5" data-disabled={locked}>
           <F.FieldLabel htmlFor="hooks-config">hooks 配置（JSON）</F.FieldLabel>
@@ -229,9 +223,7 @@ function HooksPanelBody(
             }}
             className="min-h-40"
           />
-          <F.FieldDescription>
-            写入 `.claude/settings.json` 的 `hooks` 字段，结构与官方 settings 一致；留空表示不配置。
-          </F.FieldDescription>
+          <F.FieldDescription>留空表示不配置，结构与官方 settings 的 hooks 字段一致</F.FieldDescription>
           {settingsError && (
             <p role="alert" className="text-sm text-danger">
               {settingsError}
@@ -279,24 +271,19 @@ function HooksPanelBody(
                   placeholder="guard.sh"
                   mono
                   disabled={disabled}
-                  description="相对 `.claude/hooks/` 的安全相对路径，不能包含绝对路径或 `..`。"
+                  description="安全相对路径，不能包含绝对路径或 `..`"
                 />
               )}
               <SwitchField
                 control={form.control}
                 name="executable"
                 label="保留可执行位"
-                description="直接执行 .claude/hooks/<path> 的配置需要可执行位；用 bash 调用时可关闭。"
+                description="直接执行脚本需要可执行位，通过 bash 调用时可关闭"
                 disabled={disabled}
               />
             </>
           )}
-          emptyState={scriptEmpty(
-            '添加 Hook 脚本',
-            '脚本保存到 .claude/hooks/<path>，由上面的 hooks 配置按路径引用。',
-            p.canWrite,
-            '脚本',
-          )}
+          emptyState={scriptEmpty('添加 Hook 脚本', '添加可由上方 hooks 配置按路径引用的脚本', p.canWrite, '脚本')}
         />
       </div>
     </div>
