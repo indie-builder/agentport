@@ -52,7 +52,7 @@ refreshBtn = Button("Refresh", Action([@Run(tickets)]), "secondary")
 tbl = Table([Col("Title", tickets.rows.title, "string"), Col("Status", tickets.rows.status, "string")])`,
 ];
 
-/** lang-core@1.3.1 .d.mts marks outputSchema required while runtime checks `if (t.outputSchema)`. */
+/** lang-core@1.4.2 .d.mts marks outputSchema required while runtime checks `if (t.outputSchema)`. */
 const toToolSpec = ({ name, description, inputSchema, outputSchema }: OpenUiToolDescriptor): Lang.ToolSpec =>
   ({ name, description, inputSchema, ...(outputSchema !== undefined && { outputSchema }) }) as Lang.ToolSpec;
 
