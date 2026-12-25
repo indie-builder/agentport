@@ -22,7 +22,7 @@ import { toastSuccess } from '../../lib/toast.js';
 import { ConfirmDialog } from '../confirm-dialog.js';
 import { DialogShell } from '../dialog-shell.js';
 import { FormDialog, FormField, SelectField } from '../form-dialog.js';
-import { Markdown } from '../markdown.js';
+import { LazyMarkdown as Markdown } from '../lazy-markdown.js';
 import { PageSection } from '../page.js';
 import { SearchInput } from '../search-input.js';
 import { EmptyState, ErrorState, LoadingState, mkChip } from '../states.js';

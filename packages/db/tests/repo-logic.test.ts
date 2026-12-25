@@ -5,7 +5,7 @@ import { encodeCursor } from '@agentport/shared';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
-import type { Database, Transaction } from '../src/client.js';
+import { type Database, isoDateParams, type Transaction } from '../src/client.js';
 import { BUSINESS_ID_COLUMNS, findMissingBusinessIds } from '../src/repo/access.js';
 import { retryOnVersionConflict } from '../src/repo/agents-versions.js';
 import { batchDeleteConversations, setConversationPinned } from '../src/repo/chat-conversations.js';
@@ -1152,5 +1152,24 @@ describe('integrations touchApiToken & ops guards', () => {
     const beforeReject = imgQueries.length;
     expect(await listImageAssets(imgDb, 'kb_1', { sort: 'newest', cursor: docSorted!.nextCursor! })).toBeNull();
     expect(imgQueries.length).toBe(beforeReject);
+  });
+});
+
+describe('client isoDateParams fast path', () => {
+  test('returns the original array reference when no Date values are present', () => {
+    const plain = ['a', 1, null, true, { k: 'v' }];
+    expect(isoDateParams(plain)).toBe(plain);
+    expect(isoDateParams(undefined)).toBeUndefined();
+    const record = { a: 1 };
+    expect(isoDateParams(record)).toBe(record);
+  });
+
+  test('converts Date elements to ISO strings without mutating the input array', () => {
+    const dt = new Date('2026-12-25T00:00:00.000Z');
+    const mixed = ['a', dt, 42];
+    const out = isoDateParams(mixed);
+    expect(out).not.toBe(mixed);
+    expect(out).toEqual(['a', '2026-12-25T00:00:00.000Z', 42]);
+    expect(mixed[1]).toBe(dt);
   });
 });

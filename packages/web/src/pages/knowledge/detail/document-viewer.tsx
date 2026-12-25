@@ -31,7 +31,7 @@ import {
   versionLabel,
 } from '../../../components/knowledge/knowledge-common.js';
 import { DocumentProcessingTimeline } from '../../../components/knowledge/processing-timeline.js';
-import { Markdown } from '../../../components/markdown.js';
+import { LazyMarkdown as Markdown } from '../../../components/lazy-markdown.js';
 import { PageSection } from '../../../components/page.js';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/states.js';
 import { StatusBadge } from '../../../components/status-badge.js';

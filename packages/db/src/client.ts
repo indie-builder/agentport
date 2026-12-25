@@ -30,8 +30,8 @@ export interface CreateDbOptions {
 
 type QueryValues = unknown[] | Record<string, unknown> | undefined;
 
-function isoDateParams(values: QueryValues): QueryValues {
-  if (!Array.isArray(values)) return values;
+export function isoDateParams(values: QueryValues): QueryValues {
+  if (!Array.isArray(values) || !values.some((value) => value instanceof Date)) return values;
   return values.map((value) => (value instanceof Date ? value.toISOString() : value));
 }
 

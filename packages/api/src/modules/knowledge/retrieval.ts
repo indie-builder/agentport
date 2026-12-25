@@ -174,13 +174,35 @@ async function loadProfile(db: Database, id: string | null, kind: 'embedding' | 
 
 const strat = (d: S.KnowledgeFaq) => (d.answerStrategy === 'random' ? 'random' : 'all');
 
+const WIKI_PENDING_CACHE_TTL_MS = 10_000;
+const WIKI_PENDING_CACHE_MAX = 512;
+const wikiPendingCaches = new WeakMap<Database, C.LRUCache<string, number>>();
+
+function pendingWikiCacheFor(db: Database): C.LRUCache<string, number> {
+  let cache = wikiPendingCaches.get(db);
+  if (!cache) {
+    cache = new C.LRUCache<string, number>({ max: WIKI_PENDING_CACHE_MAX, ttl: WIKI_PENDING_CACHE_TTL_MS });
+    wikiPendingCaches.set(db, cache);
+  }
+  return cache;
+}
+
+export function invalidatePendingWikiCount(db: Database, baseId: string): void {
+  wikiPendingCaches.get(db)?.delete(baseId);
+}
+
 async function countPendingWikiPages(db: Database, baseId: string): Promise<number> {
+  const cache = pendingWikiCacheFor(db);
+  const cached = cache.get(baseId);
+  if (cached !== undefined) return cached;
   const [pRow] = await db.execute<{ count: number }>(sql`
     select count(*)::int as count from knowledge_wiki_pages p where p.base_id = ${baseId} and p.status = 'published'
       and not exists (select 1 from knowledge_documents d join knowledge_document_versions v on v.id = d.current_version_id
         where d.base_id = p.base_id and d.content_kind = 'wiki' and d.status = 'ready'
           and d.metadata ->> 'wikiPageId' = p.id and v.metadata ->> 'wikiVersionId' = p.current_version_id)`);
-  return pRow?.count ?? 0;
+  const count = pRow?.count ?? 0;
+  cache.set(baseId, count);
+  return count;
 }
 
 export async function searchKnowledge(
@@ -202,9 +224,10 @@ export async function searchKnowledge(
     seg
       ? db
           .execute(
-            sql`select ${COLS}, ts_rank_cd(c.search_vector, plainto_tsquery('simple', ${seg})) as rank ${JOIN}
+            sql`select ${COLS}, ts_rank_cd(c.search_vector, tsq.q) as rank ${JOIN}
+            cross join lateral (select plainto_tsquery('simple', ${seg}) as q) tsq
             where ${scopeSql(scope)} and coalesce(c.metadata ->> 'imageRole', '') <> 'vector'
-              and c.search_vector @@ plainto_tsquery('simple', ${seg}) order by rank desc, c.id limit 50`,
+              and c.search_vector @@ tsq.q order by rank desc, c.id limit 50`,
           )
           .then((r) => z.array(rowSchema).parse(r))
           .catch((cause) => C.fail('INTERNAL_ERROR', '关键词检索失败', { cause }))
@@ -277,20 +300,22 @@ export async function searchKnowledge(
         ).flatMap((r) => (r.faq ? [[r.id, r.faq] as const] : []))
       : [],
   );
-  const negs = new Map(
-    [...faq].map(([id, d]) => [id, new Set(d.negativeQuestions.map(normalizeFaqQuestion).filter(Boolean))]),
-  );
-  const qKey = normalizeFaqQuestion(query.q);
-  const cands = faq.size
-    ? fused.filter(({ row }) => {
-        if (row.content_kind !== 'faq') return true;
-        const b = negs.get(row.version_id);
-        return (
-          !(b?.size && qKey && b.has(qKey)) &&
-          !(query.onlyRecommended && faq.get(row.version_id)?.isRecommended === false)
-        );
-      })
-    : fused;
+  let cands = fused;
+  if (faq.size) {
+    const negs = new Map(
+      [...faq].map(([id, d]) => [id, new Set(d.negativeQuestions.map(normalizeFaqQuestion).filter(Boolean))]),
+    );
+    const hasNegs = [...negs.values()].some((s) => s.size > 0);
+    const qKey = hasNegs ? normalizeFaqQuestion(query.q) : '';
+    cands = fused.filter(({ row }) => {
+      if (row.content_kind !== 'faq') return true;
+      const b = negs.get(row.version_id);
+      return (
+        !(b?.size && qKey && b.has(qKey)) &&
+        !(query.onlyRecommended && faq.get(row.version_id)?.isRecommended === false)
+      );
+    });
+  }
 
   const pickedAns = new Map<string, string[]>();
   const ansOf = (vId: string, d: S.KnowledgeFaq) => {

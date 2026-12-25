@@ -16,21 +16,12 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useRef, useState } from 'react';
 
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
-import { KBInfoPopover, KBJobsDrawer, KBSwitcherDropdown } from '../../../components/knowledge/kb-header-widgets.js';
+import { KBInfoPopover, KBSwitcherDropdown } from '../../../components/knowledge/kb-header-widgets.js';
 import { type KnowledgeCaps, toastMut } from '../../../components/knowledge/knowledge-common.js';
-import { FaqTab } from '../../../components/knowledge/knowledge-faq.js';
-import { KnowledgeMembersDialog } from '../../../components/knowledge/knowledge-members-dialog.js';
-import { ImagesTab } from '../../../components/knowledge/knowledge-overview.js';
-import { SearchTab } from '../../../components/knowledge/knowledge-search.js';
-import {
-  DuplicateBaseDialog,
-  KnowledgeSettingsDialog,
-  type KnowledgeSettingsSection,
-} from '../../../components/knowledge/knowledge-settings.js';
-import { WikiTab } from '../../../components/knowledge/knowledge-wiki.js';
+import type { KnowledgeSettingsSection } from '../../../components/knowledge/knowledge-settings.js';
 import { Page, PageBody, PageHeader, PageTopbar } from '../../../components/page.js';
 import { ErrorState, LoadingState } from '../../../components/states.js';
 import { StatusBadge } from '../../../components/status-badge.js';
@@ -60,6 +51,33 @@ import {
 import { toastError, toastSuccess } from '../../../lib/toast.js';
 import type { knowledgeDetailSearchSchema } from '../../../routes/-search.js';
 import { DocumentsTab } from './documents-tab.js';
+
+const LazyFaqTab = lazy(() =>
+  import('../../../components/knowledge/knowledge-faq.js').then((m) => ({ default: m.FaqTab })),
+);
+const LazyWikiTab = lazy(() =>
+  import('../../../components/knowledge/knowledge-wiki.js').then((m) => ({ default: m.WikiTab })),
+);
+const LazySearchTab = lazy(() =>
+  import('../../../components/knowledge/knowledge-search.js').then((m) => ({ default: m.SearchTab })),
+);
+const LazyImagesTab = lazy(() =>
+  import('../../../components/knowledge/knowledge-overview.js').then((m) => ({ default: m.ImagesTab })),
+);
+const LazyKBJobsDrawer = lazy(() =>
+  import('../../../components/knowledge/kb-jobs-drawer.js').then((m) => ({ default: m.KBJobsDrawer })),
+);
+const LazyKnowledgeMembersDialog = lazy(() =>
+  import('../../../components/knowledge/knowledge-members-dialog.js').then((m) => ({
+    default: m.KnowledgeMembersDialog,
+  })),
+);
+const LazyDuplicateBaseDialog = lazy(() =>
+  import('../../../components/knowledge/knowledge-settings.js').then((m) => ({ default: m.DuplicateBaseDialog })),
+);
+const LazyKnowledgeSettingsDialog = lazy(() =>
+  import('../../../components/knowledge/knowledge-settings.js').then((m) => ({ default: m.KnowledgeSettingsDialog })),
+);
 
 type DetailSearch = ReturnType<(typeof knowledgeDetailSearchSchema)['parse']>;
 type Overlay =
@@ -115,7 +133,10 @@ export function KnowledgeDetailPage() {
           : 'documents';
 
   const infoOpen = overlay?.kind === 'info' || search.panel === 'overview';
+  const focusExpertUsage = infoOpen && location.hash.replace(/^#/, '') === 'knowledge-expert-usage';
   const jobsOpen = overlay?.kind === 'jobs' || search.panel === 'jobs';
+  const [jobsVisited, setJobsVisited] = useState(jobsOpen);
+  if (jobsOpen && !jobsVisited) setJobsVisited(true);
   const settingsOpen = overlay?.kind === 'settings' || search.panel === 'sources';
   const settingsSection: KnowledgeSettingsSection =
     overlay?.kind === 'settings' ? overlay.section : search.panel === 'sources' ? 'sources' : 'basic';
@@ -130,16 +151,15 @@ export function KnowledgeDetailPage() {
     return navigate({ to: '/knowledge/$baseId', params: { baseId }, search: next, replace, hash });
   };
 
-  useEffect(() => {
-    if (!infoOpen || location.hash.replace(/^#/, '') !== 'knowledge-expert-usage') return;
-    const frame = requestAnimationFrame(() => {
-      const el = document.getElementById('knowledge-expert-usage');
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      el.scrollIntoView?.({ block: 'start' });
+  const clearExpertUsageHash = useCallback(() => {
+    void navigate({
+      to: '/knowledge/$baseId',
+      params: { baseId },
+      search: true,
+      replace: true,
+      hash: '',
     });
-    return () => cancelAnimationFrame(frame);
-  }, [infoOpen, location.hash]);
+  }, [navigate, baseId]);
 
   const closeInfo = () => {
     setOverlay(null);
@@ -378,13 +398,15 @@ export function KnowledgeDetailPage() {
               )}
               <TabsContent value="documents">
                 {search.panel === 'images' ? (
-                  <ImagesTab
-                    baseId={baseId}
-                    base={b}
-                    canManage={caps.content}
-                    canExecute={caps.execute}
-                    onOpenDocument={openDoc}
-                  />
+                  <Suspense fallback={<LoadingState rows={4} />}>
+                    <LazyImagesTab
+                      baseId={baseId}
+                      base={b}
+                      canManage={caps.content}
+                      canExecute={caps.execute}
+                      onOpenDocument={openDoc}
+                    />
+                  </Suspense>
                 ) : (
                   <DocumentsTab
                     baseId={baseId}
@@ -401,27 +423,35 @@ export function KnowledgeDetailPage() {
                     tag={search.tag ?? 'all'}
                     sort={search.sort}
                     onSearchChange={(p, r = true) => go(p, r)}
-                    onViewJobs={(document) => void go({ panel: 'jobs', document }, true)}
+                    onViewJobs={(document) => {
+                      void go({ panel: 'jobs', document }, true);
+                    }}
                   />
                 )}
               </TabsContent>
               <TabsContent value="faqs">
-                <FaqTab baseId={baseId} caps={caps} />
+                <Suspense fallback={<LoadingState rows={4} />}>
+                  <LazyFaqTab baseId={baseId} caps={caps} />
+                </Suspense>
               </TabsContent>
               <TabsContent value="wiki">
-                <WikiTab baseId={baseId} caps={caps} pageId={search.page} onSelect={(page) => go({ page })} />
+                <Suspense fallback={<LoadingState rows={4} />}>
+                  <LazyWikiTab baseId={baseId} caps={caps} pageId={search.page} onSelect={(page) => go({ page })} />
+                </Suspense>
               </TabsContent>
               <TabsContent value="search">
-                <SearchTab
-                  baseId={baseId}
-                  base={b}
-                  canExecute={caps.execute}
-                  canUpdate={caps.update}
-                  state={search}
-                  onChange={(p, r) => go(p, r)}
-                  onOpenDocument={openDoc}
-                  onOpenEvaluations={() => void go({ panel: 'evaluations', q: undefined }, true)}
-                />
+                <Suspense fallback={<LoadingState rows={4} />}>
+                  <LazySearchTab
+                    baseId={baseId}
+                    base={b}
+                    canExecute={caps.execute}
+                    canUpdate={caps.update}
+                    state={search}
+                    onChange={(p, r) => go(p, r)}
+                    onOpenDocument={openDoc}
+                    onOpenEvaluations={() => void go({ panel: 'evaluations', q: undefined }, true)}
+                  />
+                </Suspense>
               </TabsContent>
             </>
           ) : null}
@@ -435,6 +465,8 @@ export function KnowledgeDetailPage() {
               onOpenChange={(open) => {
                 if (!open) closeInfo();
               }}
+              focusExpertUsage={focusExpertUsage}
+              onExpertUsageFocused={clearExpertUsageHash}
               canCreate={canCreate}
               canUpload={caps.content}
               canReadAgents={canReadAgents}
@@ -459,62 +491,72 @@ export function KnowledgeDetailPage() {
               finalFocus={modalFocus.finalFocus}
             />
 
-            <KBJobsDrawer
-              baseId={baseId}
-              open={jobsOpen}
-              onOpenChange={(open) => {
-                if (!open) closeJobs();
-              }}
-              canExecute={caps.execute}
-              canUpload={caps.content}
-              documentId={search.panel === 'jobs' ? search.document : undefined}
-              onClearDocument={() => void go({ document: undefined }, true)}
-              onGoDocuments={() => {
-                setOverlay(null);
-                void go({ panel: undefined, document: undefined }, true);
-              }}
-              onOpenDocument={openDoc}
-              onOpenSource={(source) => {
-                setOverlay({ kind: 'settings', section: 'sources' });
-                void go({ panel: 'sources', source, document: undefined }, true);
-              }}
-              finalFocus={modalFocus.finalFocus}
-            />
+            {(jobsOpen || jobsVisited) && (
+              <Suspense fallback={null}>
+                <LazyKBJobsDrawer
+                  baseId={baseId}
+                  open={jobsOpen}
+                  onOpenChange={(open) => {
+                    if (!open) closeJobs();
+                  }}
+                  canExecute={caps.execute}
+                  canUpload={caps.content}
+                  documentId={search.panel === 'jobs' ? search.document : undefined}
+                  onClearDocument={() => void go({ document: undefined }, true)}
+                  onGoDocuments={() => {
+                    setOverlay(null);
+                    void go({ panel: undefined, document: undefined }, true);
+                  }}
+                  onOpenDocument={openDoc}
+                  onOpenSource={(source) => {
+                    setOverlay({ kind: 'settings', section: 'sources' });
+                    void go({ panel: 'sources', source, document: undefined }, true);
+                  }}
+                  finalFocus={modalFocus.finalFocus}
+                />
+              </Suspense>
+            )}
 
             {settingsOpen && (
-              <KnowledgeSettingsDialog
-                key={`${b.id}:${settingsSection}`}
-                base={b}
-                caps={caps}
-                initialSection={settingsSection}
-                sourceId={search.source}
-                onSelectSource={(source) => void go({ source }, true)}
-                onOpenDocument={openDoc}
-                finalFocus={modalFocus.finalFocus}
-                onClose={closeSettings}
-              />
+              <Suspense fallback={null}>
+                <LazyKnowledgeSettingsDialog
+                  key={`${b.id}:${settingsSection}`}
+                  base={b}
+                  caps={caps}
+                  initialSection={settingsSection}
+                  sourceId={search.source}
+                  onSelectSource={(source) => void go({ source }, true)}
+                  onOpenDocument={openDoc}
+                  finalFocus={modalFocus.finalFocus}
+                  onClose={closeSettings}
+                />
+              </Suspense>
             )}
 
             {overlay?.kind === 'members' && (
-              <KnowledgeMembersDialog
-                baseId={b.id}
-                baseName={b.name}
-                canManage={canManageGrants}
-                finalFocus={modalFocus.finalFocus}
-                onClose={() => setOverlay(null)}
-              />
+              <Suspense fallback={null}>
+                <LazyKnowledgeMembersDialog
+                  baseId={b.id}
+                  baseName={b.name}
+                  canManage={canManageGrants}
+                  finalFocus={modalFocus.finalFocus}
+                  onClose={() => setOverlay(null)}
+                />
+              </Suspense>
             )}
 
             {overlay?.kind === 'duplicate' && (
-              <DuplicateBaseDialog
-                base={b}
-                finalFocus={modalFocus.finalFocus}
-                onClose={() => setOverlay(null)}
-                onDuplicated={(id) => {
-                  setOverlay(null);
-                  void navigate({ to: '/knowledge/$baseId', params: { baseId: id }, search: {} });
-                }}
-              />
+              <Suspense fallback={null}>
+                <LazyDuplicateBaseDialog
+                  base={b}
+                  finalFocus={modalFocus.finalFocus}
+                  onClose={() => setOverlay(null)}
+                  onDuplicated={(id) => {
+                    setOverlay(null);
+                    void navigate({ to: '/knowledge/$baseId', params: { baseId: id }, search: {} });
+                  }}
+                />
+              </Suspense>
             )}
 
             {overlay?.kind === 'delete' && (

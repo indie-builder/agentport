@@ -6,7 +6,7 @@ import * as I from 'lucide-react';
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import { CodeBlock, CodeBlockCopyAllowed } from '../../components/code-block.js';
-import { Markdown } from '../../components/markdown.js';
+import { LazyMarkdown as Markdown } from '../../components/lazy-markdown.js';
 import { Collapsible, CollapsibleContent } from '../../components/motion-collapsible.js';
 import * as P from '../../components/page.js';
 import { ReaderToolbar } from '../../components/reader-toolbar.js';

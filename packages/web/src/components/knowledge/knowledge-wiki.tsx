@@ -31,7 +31,7 @@ import { toastError, toastSuccess } from '../../lib/toast.js';
 import { CodeBlock } from '../code-block.js';
 import { ConfirmDialog } from '../confirm-dialog.js';
 import { CursorListFooter } from '../cursor-list-footer.js';
-import { Markdown } from '../markdown.js';
+import { LazyMarkdown as Markdown } from '../lazy-markdown.js';
 import { PageNote } from '../page.js';
 import { ReaderToolbar } from '../reader-toolbar.js';
 import { SearchInput } from '../search-input.js';

@@ -2,9 +2,9 @@ import type { HighlighterCore, ThemeRegistration } from 'shiki/core';
 import type { CodeHighlighterPlugin, HighlightOptions, HighlightResult, ThemeInput } from 'streamdown';
 
 import {
+  createShikiLoader,
   type HighlightWorkerRequest,
   type HighlightWorkerResponse,
-  LANG_LOADERS,
   resolveLanguage,
   SUPPORTED_LANGUAGES,
   type SupportedLang,
@@ -23,12 +23,8 @@ const MAX_CACHE_COST = 20_000;
 const IDLE_DISPOSE_MS = 60_000;
 const DEFAULT_WORKER_TIMEOUT_MS = 5_000;
 
-let highlighterPromise: Promise<HighlighterCore> | undefined;
-let highlighterReady: HighlighterCore | undefined;
+const shikiLoader = createShikiLoader();
 let idleDisposeTimer: ReturnType<typeof setTimeout> | undefined;
-const loadedLangs = new Set<SupportedLang>();
-const langPromises = new Map<SupportedLang, Promise<void>>();
-const loadedThemeNames = new Set<string>();
 const resultCache = new Map<string, { cost: number; result: HighlightResult }>();
 let totalCacheCost = 0;
 
@@ -63,11 +59,7 @@ export function disposeCodeHighlighter(): void {
   workerDisabled = false;
   pendingCallbacks.clear();
   highlightQueue.length = 0;
-  highlighterReady?.dispose();
-  highlighterReady = undefined;
-  highlighterPromise = undefined;
-  loadedLangs.clear();
-  loadedThemeNames.clear();
+  shikiLoader.dispose();
   resultCache.clear();
   totalCacheCost = 0;
 }
@@ -76,7 +68,12 @@ function touchIdleDispose(): void {
   if (idleDisposeTimer !== undefined) clearTimeout(idleDisposeTimer);
   idleDisposeTimer = setTimeout(() => {
     idleDisposeTimer = undefined;
-    if (highlightQueue.length > 0 || pendingCallbacks.size > 0 || langPromises.size > 0 || workerPending.size > 0) {
+    if (
+      highlightQueue.length > 0 ||
+      pendingCallbacks.size > 0 ||
+      shikiLoader.hasPendingLangs() ||
+      workerPending.size > 0
+    ) {
       touchIdleDispose();
       return;
     }
@@ -138,36 +135,6 @@ function setCached(key: string, code: string, result: HighlightResult): void {
   }
 }
 
-async function ensureLanguage(lang: SupportedLang, lightTheme: ThemeRegistration): Promise<HighlighterCore> {
-  if (!highlighterReady) {
-    highlighterPromise ??= Promise.all([import('shiki/core'), import('shiki/engine/javascript')]).then(
-      async ([{ createHighlighterCore }, { createJavaScriptRegexEngine }]) => {
-        const hl = await createHighlighterCore({
-          themes: [lightTheme],
-          langs: [],
-          engine: createJavaScriptRegexEngine({ forgiving: true }),
-        });
-        if (lightTheme.name) loadedThemeNames.add(lightTheme.name);
-        highlighterReady = hl;
-        return hl;
-      },
-    );
-  }
-  const hl = highlighterReady ?? (await highlighterPromise);
-  if (!hl) throw new Error('Highlighter init failed');
-  if (loadedLangs.has(lang)) return hl;
-  let pending = langPromises.get(lang);
-  if (!pending) {
-    pending = LANG_LOADERS[lang]()
-      .then((mod) => hl.loadLanguage(mod.default))
-      .then(() => void loadedLangs.add(lang))
-      .finally(() => void langPromises.delete(lang));
-    langPromises.set(lang, pending);
-  }
-  await pending;
-  return hl;
-}
-
 function runHighlight(
   hl: HighlighterCore,
   code: string,
@@ -178,7 +145,7 @@ function runHighlight(
   const light = themeNameOf(themes[0]);
   return hl.codeToTokens(code, {
     lang,
-    theme: loadedThemeNames.has(light) ? light : (defaults[0].name ?? 'agentport-grayscale-light'),
+    theme: shikiLoader.hasTheme(light) ? light : (defaults[0].name ?? 'agentport-grayscale-light'),
   });
 }
 
@@ -263,7 +230,7 @@ export function createCodeHighlighter(options: {
         if (worker) {
           worker.postMessage({ type: 'preload', lang, defaultTheme: defaultThemes[0] });
         } else {
-          void ensureLanguage(lang, defaultThemes[0]).catch(() => {});
+          void shikiLoader.ensureLanguage(lang, defaultThemes[0]).catch(() => {});
         }
         return plainTokens(code);
       }
@@ -273,7 +240,8 @@ export function createCodeHighlighter(options: {
       if (cached) return cached;
 
       const existing = pendingCallbacks.get(cacheKey);
-      if (existing && (callback || worker !== null || !highlighterReady || !loadedLangs.has(lang))) {
+      const readyHl = shikiLoader.getReady();
+      if (existing && (callback || worker !== null || !readyHl || !shikiLoader.isLangLoaded(lang))) {
         if (callback) existing.add(callback);
         return plainTokens(code);
       }
@@ -292,12 +260,13 @@ export function createCodeHighlighter(options: {
             console.error('[CodeHighlighter] Failed to highlight code:', err);
           }
         };
-        if (highlighterReady && loadedLangs.has(lang)) {
-          const hl = highlighterReady;
+        const hl = shikiLoader.getReady();
+        if (hl && shikiLoader.isLangLoaded(lang)) {
           enqueueJob(() => commit(hl));
         } else {
-          void ensureLanguage(lang, defaultThemes[0])
-            .then((hl) => enqueueJob(() => commit(hl)))
+          void shikiLoader
+            .ensureLanguage(lang, defaultThemes[0])
+            .then((nextHl) => enqueueJob(() => commit(nextHl)))
             .catch((err) => {
               pendingCallbacks.delete(cacheKey);
               console.error('[CodeHighlighter] Failed to highlight code:', err);
@@ -334,15 +303,15 @@ export function createCodeHighlighter(options: {
 
       const hasRaf = typeof requestAnimationFrame === 'function';
       if (
-        highlighterReady &&
-        loadedLangs.has(lang) &&
+        readyHl &&
+        shikiLoader.isLangLoaded(lang) &&
         (!callback || !hasRaf || (!frameSyncUsed && code.length <= 600))
       ) {
         if (hasRaf && callback) {
           frameSyncUsed = true;
           scheduleFrameTick();
         }
-        const result = runHighlight(highlighterReady, code, lang, themes, defaultThemes);
+        const result = runHighlight(readyHl, code, lang, themes, defaultThemes);
         setCached(cacheKey, code, result);
         return result;
       }

@@ -15,16 +15,25 @@ export const toHostWorkspacePath = (i: { workspacesDir: string; hostWorkspacesDi
 
 const { WORKSPACE_DIR_MODE: DIR_MODE, WORKSPACE_FILE_MODE: FILE_MODE } = core;
 const [IO_LIMIT, SYNC_CACHE_MAX] = [16, 256];
+export type StaticWorkspace = {
+  readonly entries: ReadonlyArray<Readonly<{ path: string; content: string; executable: boolean }>>;
+  readonly fileMap: ReadonlyMap<string, Readonly<{ hash: string; executable: boolean }>>;
+  readonly desiredDirs: ReadonlySet<string>;
+  readonly treeHash: string;
+};
 type SyncEntry = {
   treeHash: string;
-  files: Map<string, { hash: string; executable: boolean }>;
+  files: ReadonlyMap<string, Readonly<{ hash: string; executable: boolean }>>;
   wsIno: number;
   wsMtimeMs: number;
   claudeIno: number;
   claudeMtimeMs: number;
 };
 const syncCache = new Map<string, SyncEntry>();
-const renderedDefCache = new core.LRUCache<string, Omit<core.WorkspaceFiles, 'mcpJson'>>({ max: 64 });
+const renderedDefCache = new core.LRUCache<
+  string,
+  { staticFiles: Omit<core.WorkspaceFiles, 'mcpJson'>; expanded: StaticWorkspace }
+>({ max: 64 });
 
 const lstatSafe = (p: string) => lstat(p).catch(() => null);
 const rmRf = (p: string) => rm(p, { recursive: true, force: true });
@@ -58,7 +67,7 @@ async function forEachDepthLayer(dirs: Iterable<string>, delim: string, fn: (dir
   for (const depth of [...byDepth.keys()].sort((a, b) => a - b)) await Promise.all((byDepth.get(depth) ?? []).map(fn));
 }
 
-function expandStaticWorkspace(f: core.WorkspaceFiles) {
+function expandStaticWorkspace(f: core.WorkspaceFiles): StaticWorkspace {
   const mk = (path: string, content: string, executable = false) => ({ path, content, executable });
   const slugged = (dir: string, items: Array<{ slug: string; content: string }>, ext = 'md') =>
     items.map((x) => mk(`.claude/${dir}/${x.slug}.${ext}`, x.content));
@@ -120,10 +129,10 @@ async function syncMcpJson(rootDir: string, content: string) {
 export async function syncWorkspaceToSession(
   stableWs: string,
   f: core.WorkspaceFiles,
-  opts?: { omitMcpJson?: boolean },
+  opts?: { omitMcpJson?: boolean; staticWorkspace?: StaticWorkspace },
 ): Promise<string> {
   const mcpContent = opts?.omitMcpJson ? EMPTY_MCP_JSON : f.mcpJson;
-  const { entries, fileMap, desiredDirs, treeHash } = expandStaticWorkspace(f);
+  const { entries, fileMap, desiredDirs, treeHash } = opts?.staticWorkspace ?? expandStaticWorkspace(f);
   const claudeDir = join(stableWs, '.claude');
   const lim = core.createConcurrencyLimit(IO_LIMIT);
   const touchCache = (v: SyncEntry) => {
@@ -493,10 +502,10 @@ export async function prepareRunWorkspace(input: PrepareRunWorkspaceInput) {
     def !== null && children.every((c) => c.def !== null)
       ? core.sha256Hex(JSON.stringify({ def, childDefs: children.map((c) => c.def), uiFormat, memoryPolicy }))
       : null;
-  const cachedStatic = immutableDefKey ? renderedDefCache.get(immutableDefKey) : undefined;
-  const files: core.WorkspaceFiles = cachedStatic
+  const cachedDef = immutableDefKey ? renderedDefCache.get(immutableDefKey) : undefined;
+  const files: core.WorkspaceFiles = cachedDef
     ? {
-        ...cachedStatic,
+        ...cachedDef.staticFiles,
         mcpJson: `${JSON.stringify({ mcpServers: Object.fromEntries(servers.map((s) => [s.name, s.entry])) }, null, 2)}\n`,
       }
     : core.renderWorkspace(
@@ -515,12 +524,15 @@ export async function prepareRunWorkspace(input: PrepareRunWorkspaceInput) {
           memoryPolicy,
         }),
       );
-  if (immutableDefKey && !cachedStatic) {
+  let staticWorkspace = cachedDef?.expanded;
+  if (immutableDefKey && !cachedDef) {
     const { mcpJson: _mcpJson, ...staticFiles } = files;
-    renderedDefCache.set(immutableDefKey, staticFiles);
+    staticWorkspace = expandStaticWorkspace(files);
+    renderedDefCache.set(immutableDefKey, { staticFiles, expanded: staticWorkspace });
   }
   return {
     files,
+    ...(staticWorkspace ? { staticWorkspace } : {}),
     servers,
     parentServers,
     serverRows,

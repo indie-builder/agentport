@@ -318,7 +318,7 @@ export const baseManualBatchHandlers = {
         let extra: { newDocumentId?: string; jobId?: string } = {};
         if (b.action === 'move') await updateDocument(c, doc.id, { folderId: b.folderId ?? null });
         else if (b.action === 'copy') extra = { newDocumentId: await copyDocument(c, doc) };
-        else if (b.action === 'delete') await deleteDocument(c, doc.id);
+        else if (b.action === 'delete') await deleteDocument(c, doc.id, doc.baseId);
         else if (b.action === 'tag') {
           const tags = b.tags ?? [];
           const cur = b.tagMode === 'replace' ? [] : ((await K.getDocumentTagNames(c.db, [doc.id])).get(doc.id) ?? []);

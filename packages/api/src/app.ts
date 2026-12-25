@@ -95,9 +95,12 @@ export async function buildApp(
     const id = c.get('requestId');
     const fallback = c.env?.remoteAddress ?? 'unknown';
     const remoteAddress = extractClientIp(c.req.raw, trustProxy, fallback);
+    let scopedLog: AppContext['log'] | undefined;
     const req: RequestContext = {
       ...context,
-      log: requestScopedLogger(log, id),
+      get log() {
+        return (scopedLog ??= requestScopedLogger(log, id));
+      },
       principal: null,
       requestId: id,
       request: c.req.raw,
