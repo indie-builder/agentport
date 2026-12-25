@@ -7,7 +7,7 @@ import { cn } from '../../lib/cn.js';
 import { formatBytes } from '../../lib/format.js';
 import { useKnowledgeOriginalBlob } from '../../lib/queries.js';
 import { CodeBlock } from '../code-block.js';
-import { Markdown } from '../markdown.js';
+import { LazyMarkdown as Markdown } from '../lazy-markdown.js';
 import { BlobPdf } from '../media/blob-pdf.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { Button, buttonVariants } from '../ui/button.js';

@@ -16,11 +16,19 @@ services:
       [
         'postgres',
         '-c',
-        'max_connections=80',
+        'max_connections=60',
         '-c',
-        'shared_buffers=48MB',
+        'shared_buffers=128MB',
         '-c',
-        'work_mem=2MB',
+        'effective_cache_size=320MB',
+        '-c',
+        'work_mem=4MB',
+        '-c',
+        'maintenance_work_mem=64MB',
+        '-c',
+        'autovacuum_work_mem=32MB',
+        '-c',
+        'random_page_cost=1.1',
         '-c',
         'log_min_duration_statement=200',
         '-c',
@@ -43,11 +51,11 @@ services:
   redis:
     image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: unless-stopped
-    mem_limit: 128m
+    mem_limit: 192m
     logging: *default-logging
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-agentport-dev}
-    command: ['sh', '-c', 'exec redis-server --appendonly yes --maxmemory 64mb --maxmemory-policy noeviction --activedefrag yes --requirepass "$$REDIS_PASSWORD"']
+    command: ['sh', '-c', 'exec redis-server --appendonly yes --maxmemory 64mb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"']
     ports: ['127.0.0.1:6379:6379']
     volumes: ['redisdata:/data']
     healthcheck:

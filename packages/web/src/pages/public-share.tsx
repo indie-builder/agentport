@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { BrandMark } from '../components/brand.js';
 import { BusinessIllustration } from '../components/business-illustration.js';
 import { CodeBlock } from '../components/code-block.js';
-import { Markdown } from '../components/markdown.js';
+import { LazyMarkdown as Markdown } from '../components/lazy-markdown.js';
 import { BlobImage } from '../components/media/blob-image.js';
 import { BlobPdf } from '../components/media/blob-pdf.js';
 import { EmptyState, ErrorState, LoadingState } from '../components/states.js';

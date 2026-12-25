@@ -35,7 +35,8 @@ const APPROVAL_REQUIRED = '需要批准：';
 const HAS_ROOT = /^\s*root\s*=/m;
 const hasParsedRoot = (r: RL.ParseResult | null | undefined): r is RL.ParseResult =>
   r?.root != null || r?.rootExpression != null;
-const previewParser = RL.createParser(openUiLibrary.toJSONSchema(), openUiLibrary.root);
+let previewParser: ReturnType<typeof RL.createParser> | undefined;
+const getPreviewParser = () => (previewParser ??= RL.createParser(openUiLibrary.toJSONSchema(), openUiLibrary.root));
 const isComplete = (s: Source): s is BlockRef => Boolean(s.conversationId && s.messageId && s.blockKey !== undefined);
 const srcOf = (p: OpenUiBlockProps): Source => ({
   conversationId: p.conversationId,
@@ -162,7 +163,7 @@ export function resolveEffectiveProgram(
   }
   let resolved = activeProgram;
   try {
-    const parsed = HAS_ROOT.test(trimmed) && hasBalancedDelimiters(trimmed) ? previewParser.parse(trimmed) : null;
+    const parsed = HAS_ROOT.test(trimmed) && hasBalancedDelimiters(trimmed) ? getPreviewParser().parse(trimmed) : null;
     resolved =
       !hasParsedRoot(parsed) || parsed.meta.unresolved.length > 0
         ? RL.mergeStatements(prevTrimmed, trimmed, 'root')

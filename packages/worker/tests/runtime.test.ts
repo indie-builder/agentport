@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import * as core from '@agentport/core';
 import type { Logger } from '@agentport/core/logger';
-import { type Database, schema } from '@agentport/db';
+import { type Database, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { RedisClient } from 'bun';
 import type { SQL } from 'drizzle-orm';
@@ -28,7 +28,7 @@ import { createStreamBlockIds } from '../src/runner-runtimes.js';
 import { promptWithOpenUiAction } from '../src/runs/outputs.js';
 import type { Sandbox, SandboxChild, SandboxProvider } from '../src/sandbox/docker.js';
 import { SessionSandboxes } from '../src/sandbox/sessions.js';
-import { sweepStaleWorkspaces, syncWorkspaceToSession } from '../src/session-workspace.js';
+import { prepareRunWorkspace, sweepStaleWorkspaces, syncWorkspaceToSession } from '../src/session-workspace.js';
 
 const APP_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url');
 const dialect = new PgDialect();
@@ -485,6 +485,129 @@ describe('model-proxy token & stream hardening', () => {
       statusCode: 499,
       errorKind: null,
     });
+  });
+
+  test('skips JSON.parse masking of base64 media payloads when no outbound content policies exist', async () => {
+    const upstream = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => Response.json({ id: 'msg_1', type: 'message', content: [] }),
+    });
+    cleanups.push(() => upstream.stop(true));
+
+    const makeRun = (id: string) => ({
+      id,
+      conversationId: `conv_${id}`,
+      agentId: 'agt_1',
+      status: 'running',
+      modelTokenHash: '',
+    });
+    const state: FakeProxyDbState = {
+      activeRuns: [makeRun('run_inbound'), makeRun('run_outbound')],
+      providers: [
+        {
+          id: 'mp_1',
+          name: 'p1',
+          protocol: 'anthropic',
+          baseUrl: upstream.url.toString().replace(/\/+$/, ''),
+          credentialEncrypted: await core.encryptSecrets({ credential: 'sk-test' }, APP_SECRET_KEY),
+          models: ['claude-sonnet-4-5'],
+          priority: 1,
+          enabled: true,
+          monthlyBudgetUsd: null,
+          alertRatio: '0.8',
+          lastError: null,
+          lastErrorAt: null,
+          lastSuccessAt: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ],
+      providerRequestLogs: [],
+      notifications: [],
+      audits: [],
+    };
+    const proxy = await startWorkerModelProxy(makeFakeDb(state), makeTestConfig(), makeLogger());
+    cleanups.push(() => proxy.close());
+
+    const tokIn = proxy.issueToken('run_inbound');
+    const tokOut = proxy.issueToken('run_outbound');
+    state.activeRuns[0]!.modelTokenHash = core.hashMcpToken(tokIn);
+    state.activeRuns[1]!.modelTokenHash = core.hashMcpToken(tokOut);
+
+    const payload = JSON.stringify({
+      model: 'claude-sonnet-4-5',
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(70_000) } }],
+        },
+      ],
+    });
+
+    const policySpy = spyOn(repo.security, 'listEnabledContentPolicies');
+    const parseSpy = spyOn(JSON, 'parse');
+    cleanups.push(() => {
+      policySpy.mockRestore();
+      parseSpy.mockRestore();
+    });
+
+    policySpy.mockResolvedValueOnce([
+      {
+        id: 'cp_in',
+        name: 'in',
+        description: '',
+        version: 1,
+        direction: 'inbound',
+        matchType: 'keyword',
+        pattern: 'forbidden',
+        caseSensitive: false,
+        action: 'block',
+        agentId: null,
+        priority: 100,
+        enabled: true,
+        createdBy: 'usr_1',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]);
+
+    const resIn = await fetch(`${proxy.localUrl}/v1/messages`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tokIn}`, 'content-type': 'application/json' },
+      body: payload,
+    });
+    expect(resIn.status).toBe(200);
+    expect(parseSpy.mock.calls.some(([arg]) => typeof arg === 'string' && arg.includes('"base64"'))).toBe(false);
+
+    parseSpy.mockClear();
+    policySpy.mockResolvedValueOnce([
+      {
+        id: 'cp_out',
+        name: 'out',
+        description: '',
+        version: 1,
+        direction: 'outbound',
+        matchType: 'keyword',
+        pattern: 'forbidden',
+        caseSensitive: false,
+        action: 'block',
+        agentId: null,
+        priority: 100,
+        enabled: true,
+        createdBy: 'usr_1',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]);
+
+    const resOut = await fetch(`${proxy.localUrl}/v1/messages`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tokOut}`, 'content-type': 'application/json' },
+      body: payload,
+    });
+    expect(resOut.status).toBe(200);
+    expect(parseSpy.mock.calls.some(([arg]) => typeof arg === 'string' && arg.includes('"base64"'))).toBe(true);
   });
 });
 
@@ -1095,6 +1218,111 @@ describe('P0 memory hardening (Bun.Image decode, one-shot semaphore, workspace f
     const h3 = await syncWorkspaceToSession(root, wsFiles, { omitMcpJson: true });
     expect(h3).toBe(h1);
     expect(existsSync(join(root, 'CLAUDE.md'))).toBe(true);
+  });
+
+  test('prepareRunWorkspace caches expanded staticWorkspace across immutable def hits and syncWorkspaceToSession avoids re-hashing', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agentport-ws-cache-'));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+
+    const agentRow = {
+      id: 'agt_ws_cache',
+      slug: 'ws-cache-agent',
+      name: 'WS Cache Agent',
+      description: '',
+      systemPromptMd: 'You are helpful.',
+      model: 'claude-sonnet-4-5',
+      effort: null,
+      maxTurns: 10,
+      maxBudgetUsd: '1.00',
+      timeoutMs: 60_000,
+      permissionMode: 'default',
+      uiFormat: 'markdown',
+      allowedTools: [],
+      disallowedTools: [],
+      hooksEnabled: false,
+      hooksConfig: null,
+      memoryPolicy: {
+        injectRules: true,
+        injectPersonalMemory: false,
+        injectAgentMemory: false,
+        writeMode: 'disabled',
+      },
+      parentId: null,
+      isDefault: false,
+      enabled: true,
+      ownerBusinessId: 'biz_1',
+      runtimeEnvironmentId: 'rte_1',
+      publishedVersion: 1,
+      archivedAt: null,
+      deletedAt: null,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    } as unknown as typeof schema.agents.$inferSelect;
+
+    const def = {
+      schemaVersion: 1,
+      agent: {
+        id: agentRow.id,
+        slug: agentRow.slug,
+        name: agentRow.name,
+        description: '',
+        systemPrompt: agentRow.systemPromptMd,
+        model: agentRow.model,
+        effort: null,
+        maxTurns: 10,
+        maxBudgetUsd: '1.00',
+        timeoutMs: 60_000,
+        permissionMode: 'default',
+        uiFormat: 'markdown',
+        allowedTools: [],
+        disallowedTools: [],
+        hooksEnabled: false,
+        hooksConfig: null,
+        pluginBindings: [],
+      },
+      rules: [{ slug: 'r1', name: 'Rule 1', content: '# Cached Rule\n', enabled: true }],
+      outputStyles: [],
+      workflows: [],
+      hooks: { files: [] },
+      resources: { servers: [], skills: [], plugins: [] },
+      memoryPolicy: agentRow.memoryPolicy,
+    } as unknown as S.AgentDefinition;
+
+    const renderSpy = spyOn(core, 'renderWorkspace');
+    const shaSpy = spyOn(core, 'sha256Hex');
+    cleanups.push(() => {
+      renderSpy.mockRestore();
+      shaSpy.mockRestore();
+    });
+
+    const input = {
+      db: makeFakeDb({ activeRuns: [], providers: [], providerRequestLogs: [], notifications: [], audits: [] }),
+      apiUrl: 'http://127.0.0.1:3000',
+      secretKey: APP_SECRET_KEY,
+      logger: makeLogger(),
+      runId: 'run_ws_1',
+      agent: agentRow,
+      def,
+      children: [],
+      uiFormat: 'markdown' as const,
+      memoryPolicy: agentRow.memoryPolicy,
+    };
+
+    const ws1 = await prepareRunWorkspace(input);
+    const ws2 = await prepareRunWorkspace({ ...input, runId: 'run_ws_2' });
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    expect(ws1.staticWorkspace).toBeDefined();
+    expect(ws2.staticWorkspace).toBe(ws1.staticWorkspace);
+    if (!ws1.staticWorkspace || !ws2.staticWorkspace) throw new Error('expected staticWorkspace');
+
+    shaSpy.mockClear();
+    const h = await syncWorkspaceToSession(root, ws2.files, {
+      omitMcpJson: true,
+      staticWorkspace: ws2.staticWorkspace,
+    });
+    expect(h).toBe(ws1.staticWorkspace.treeHash);
+    expect(shaSpy).toHaveBeenCalledTimes(0);
+    expect(existsSync(join(root, '.claude', 'rules', 'r1.md'))).toBe(true);
   });
 });
 

@@ -11,6 +11,7 @@ import { withIdempotency } from '../../http/idempotency.js';
 import { invalidCursor, mapPage, pageOptions, requireCursorPage } from '../../http/pagination.js';
 import { hasControlChar } from '../../lib/package-zip.js';
 import * as M from './common.js';
+import { invalidatePendingWikiCount } from './retrieval.js';
 
 export const KNOWLEDGE_UPLOAD_BODY_LIMIT = 48 * 1024 * 1024;
 const [K, H] = [repo.knowledge, M.os];
@@ -159,6 +160,7 @@ export async function updateDocument(
   if (tags !== undefined && norm(tags) !== norm(curTags)) fields.push('tags');
   if (tags !== undefined && patch.status === undefined && !fields.length) return M.documentWithTags(c.db, cur);
 
+  const disabledDoc = patch.status === 'disabled' && cur.status !== 'disabled';
   const row = await c.db.transaction(async (tx) => {
     const updPatch = {
       ...patch,
@@ -166,18 +168,20 @@ export async function updateDocument(
       ...(patch.status === 'ready' && { disabledReason: null }),
     };
     const updated = (await K.updateDocument(tx, cur.id, updPatch)) ?? M.notFound('文档');
-    if (patch.status === 'disabled' && cur.status !== 'disabled') await K.markWikiStaleByDocumentsTx(tx, [updated.id]);
+    if (disabledDoc) await K.markWikiStaleByDocumentsTx(tx, [updated.id]);
     if (tags !== undefined && fields.includes('tags')) await K.reconcileDocumentTags(tx, updated.id, cur.baseId, tags);
     if (fields.length)
       await M.writeAuditTx(tx, c, 'knowledge.document.updated', updated.id, { baseId: updated.baseId, fields });
     return updated;
   });
+  if (disabledDoc) invalidatePendingWikiCount(c.db, cur.baseId);
   return M.documentWithTags(c.db, row);
 }
 
-export async function deleteDocument(c: Ctx, documentId: string) {
+export async function deleteDocument(c: Ctx, documentId: string, baseId: string) {
   const res = await K.deleteDocument(c.db, documentId, M.auditEntry(c, 'knowledge.document.deleted', documentId));
   if (!res.deleted) M.notFound('文档');
+  invalidatePendingWikiCount(c.db, baseId);
   return { wikiPagesMarkedStale: res.wikiPagesMarkedStale };
 }
 
@@ -459,12 +463,10 @@ export const documentHandlers = {
       updateDocument(c, params.documentId, body)
     ),
   ),
-  remove: H.documents.remove.handler(
-    async ({ input: { params }, context: c }) => (
-      await M.authDoc(c, params.documentId, 'knowledge.content.manage'),
-      deleteDocument(c, params.documentId)
-    ),
-  ),
+  remove: H.documents.remove.handler(async ({ input: { params }, context: c }) => {
+    const doc = await M.authDoc(c, params.documentId, 'knowledge.content.manage');
+    return deleteDocument(c, params.documentId, doc.baseId);
+  }),
   updateMetadata: H.documents.updateMetadata.handler(async ({ input: { params, body }, context: c }) => {
     const cur = await M.authDoc(c, params.documentId, 'knowledge.content.manage');
     const updated =

@@ -164,6 +164,9 @@ export default defineConfig(({ mode }) => ({
   resolve: {
     alias: { '@': Bun.fileURLToPath(new URL('./src', import.meta.url)) },
   },
+  worker: {
+    format: 'es',
+  },
   build: {
     reportCompressedSize: false,
     rolldownOptions: {
@@ -199,7 +202,6 @@ export default defineConfig(({ mode }) => ({
               priority: 10,
             },
           ],
-          inlineChunks: { maxSize: 5120 },
         },
       },
     },

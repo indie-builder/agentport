@@ -8,6 +8,7 @@ import type { RequestContext as Ctx } from '../../http/context.js';
 import { isPgCode } from '../../http/errors.js';
 import { pageOptions, requireCursorPage } from '../../http/pagination.js';
 import * as M from './common.js';
+import { invalidatePendingWikiCount } from './retrieval.js';
 
 const [K, H, WV] = [repo.knowledge, M.os, schema.knowledgeWikiVersions];
 const VERSION_NOT_IN_PAGE = '版本不存在或不属于该页面';
@@ -309,6 +310,7 @@ async function publishWithIndex(
     res = await runTx();
   }
   const committed = res ?? C.fail('NOT_FOUND', VERSION_NOT_IN_PAGE);
+  invalidatePendingWikiCount(c.db, page.baseId);
   await M.enqueueAfterCommit(c.log, { id: committed.jobId });
   await repo.governance.notifyKnowledgeDocumentQuota(c.db, page.baseId);
   return committed.page;

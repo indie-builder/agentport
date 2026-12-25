@@ -326,7 +326,10 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       const prep = await Promise.allSettled([
         db.update(AR).set(runRte).where(eq(AR.id, runId)),
         setUuid,
-        WS.syncWorkspaceToSession(p.workspaceDir, effectiveFiles, { omitMcpJson: useDynamicMcp }),
+        WS.syncWorkspaceToSession(p.workspaceDir, effectiveFiles, {
+          omitMcpJson: useDynamicMcp,
+          ...(ws.staticWorkspace ? { staticWorkspace: ws.staticWorkspace } : {}),
+        }),
         prepOutputs(),
       ]);
       for (const r of prep as PromiseSettledResult<unknown>[]) unwrap(r);

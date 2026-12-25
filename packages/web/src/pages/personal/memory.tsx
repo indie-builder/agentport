@@ -5,7 +5,7 @@ import { ChevronRight, Download, EllipsisVertical, MessageSquare, Pencil } from 
 import { useEffect, useRef, useState } from 'react';
 
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { Markdown } from '../../components/markdown.js';
+import { LazyMarkdown as Markdown } from '../../components/lazy-markdown.js';
 import { MemoryVersionList } from '../../components/memory/memory-panel.js';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/motion-collapsible.js';
 import * as P from '../../components/page.js';

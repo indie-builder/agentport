@@ -1,14 +1,16 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 
 import { AppError } from '@agentport/core';
-import { createServiceLogger } from '@agentport/core/logger';
+import * as coreLogger from '@agentport/core/logger';
 import type { Database } from '@agentport/db';
 import type { Principal } from '@agentport/shared';
 import { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 
-import { extractClientIp, shouldLogRequest } from '../src/app.js';
+import { buildApp, extractClientIp, shouldLogRequest } from '../src/app.js';
+
+const { createServiceLogger } = coreLogger;
 import type { Config } from '../src/config.js';
 import type { AuthService } from '../src/http/auth.js';
 import type { AppContext, HttpEnv, RequestContext } from '../src/http/context.js';
@@ -98,6 +100,37 @@ describe('extractClientIp & request logging scope', () => {
     expect(shouldLogRequest('/tool-approvals/run_1/srv_1/fetch')).toBe(true);
     expect(shouldLogRequest('/health/live')).toBe(false);
     expect(shouldLogRequest('/assets/index.js')).toBe(false);
+  });
+
+  test('buildApp allocates requestScopedLogger lazily only for logged requests', async () => {
+    const childSpy = spyOn(coreLogger, 'requestScopedLogger');
+    const stubDb = {
+      transaction: async () => {
+        throw new Error('no db in unit test');
+      },
+    } as unknown as Database;
+    const runtime = await buildApp(makeTestConfig({ RATE_LIMIT_DISABLED: '1', LOG_LEVEL: 'error' }), {
+      db: stubDb,
+      client: { close: async () => undefined } as unknown as ReturnType<
+        typeof import('@agentport/db').createDb
+      >['client'],
+    });
+    try {
+      const healthRes = await runtime.app.request('http://127.0.0.1/health/live');
+      expect(healthRes.status).toBe(200);
+      expect(childSpy).toHaveBeenCalledTimes(0);
+
+      const assetRes = await runtime.app.request('http://127.0.0.1/assets/missing.js');
+      expect(assetRes.status).toBe(404);
+      expect(childSpy).toHaveBeenCalledTimes(0);
+
+      const apiRes = await runtime.app.request('http://127.0.0.1/api/nonexistent');
+      expect(apiRes.status).toBe(404);
+      expect(childSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      childSpy.mockRestore();
+      await runtime.close();
+    }
   });
 });
 

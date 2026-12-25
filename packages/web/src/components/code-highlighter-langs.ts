@@ -1,9 +1,9 @@
-import type { LanguageRegistration, ThemeRegistration } from 'shiki/core';
+import type { HighlighterCore, LanguageRegistration, ThemeRegistration } from 'shiki/core';
 import type { HighlightResult, ThemeInput } from 'streamdown';
 
 type LangLoader = () => Promise<{ default: LanguageRegistration | LanguageRegistration[] }>;
 
-export const LANG_LOADERS = {
+const LANG_LOADERS = {
   typescript: () => import('@shikijs/langs/typescript'),
   tsx: () => import('@shikijs/langs/tsx'),
   javascript: () => import('@shikijs/langs/javascript'),
@@ -94,3 +94,56 @@ export type HighlightWorkerRequest =
 
 export type HighlightWorkerResponse =
   { id: number; ok: true; result: HighlightResult } | { id: number; ok: false; error: string };
+
+export function createShikiLoader() {
+  let highlighterPromise: Promise<HighlighterCore> | undefined;
+  let highlighterReady: HighlighterCore | undefined;
+  const loadedLangs = new Set<SupportedLang>();
+  const langPromises = new Map<SupportedLang, Promise<void>>();
+  const loadedThemeNames = new Set<string>();
+
+  const ensureLanguage = async (lang: SupportedLang, lightTheme: ThemeRegistration): Promise<HighlighterCore> => {
+    if (!highlighterReady) {
+      highlighterPromise ??= Promise.all([import('shiki/core'), import('shiki/engine/javascript')]).then(
+        async ([{ createHighlighterCore }, { createJavaScriptRegexEngine }]) => {
+          const hl = await createHighlighterCore({
+            themes: [lightTheme],
+            langs: [],
+            engine: createJavaScriptRegexEngine({ forgiving: true }),
+          });
+          if (lightTheme.name) loadedThemeNames.add(lightTheme.name);
+          highlighterReady = hl;
+          return hl;
+        },
+      );
+    }
+    const hl = highlighterReady ?? (await highlighterPromise);
+    if (!hl) throw new Error('Highlighter init failed');
+    if (loadedLangs.has(lang)) return hl;
+    let pending = langPromises.get(lang);
+    if (!pending) {
+      pending = LANG_LOADERS[lang]()
+        .then((mod) => hl.loadLanguage(mod.default))
+        .then(() => void loadedLangs.add(lang))
+        .finally(() => void langPromises.delete(lang));
+      langPromises.set(lang, pending);
+    }
+    await pending;
+    return hl;
+  };
+
+  return {
+    ensureLanguage,
+    getReady: () => highlighterReady,
+    isLangLoaded: (lang: SupportedLang) => loadedLangs.has(lang),
+    hasPendingLangs: () => langPromises.size > 0,
+    hasTheme: (name: string) => loadedThemeNames.has(name),
+    dispose: () => {
+      highlighterReady?.dispose();
+      highlighterReady = undefined;
+      highlighterPromise = undefined;
+      loadedLangs.clear();
+      loadedThemeNames.clear();
+    },
+  };
+}

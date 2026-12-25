@@ -12,7 +12,7 @@ import {
   toastMut,
   versionLabel,
 } from '../../../components/knowledge/knowledge-common.js';
-import { Markdown } from '../../../components/markdown.js';
+import { LazyMarkdown as Markdown } from '../../../components/lazy-markdown.js';
 import { SourceEditor } from '../../../components/source-editor.js';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/states.js';
 import { StatusBadge } from '../../../components/status-badge.js';

@@ -64,27 +64,30 @@ function detectFormat(filename: string, mimeType: string) {
   return 'docling';
 }
 
+const HTML_REMOVE_TAGS =
+  'head,title,script,style,noscript,template,nav,footer,aside,iframe,svg,canvas,form,button,input,select,textarea'.split(
+    ',',
+  );
+const htmlTurndown = K.createTurndown(HTML_REMOVE_TAGS);
+htmlTurndown.addRule('gfmTable', {
+  filter: 'table',
+  replacement: (_c, node) => {
+    if (!('getElementsByTagName' in node && typeof node.getElementsByTagName === 'function')) return '';
+    type TrEl = { childNodes: ArrayLike<{ nodeType: number; nodeName: string; textContent: string | null }> };
+    const trs = (node as { getElementsByTagName(t: string): ArrayLike<TrEl> }).getElementsByTagName('tr');
+    const rows = Array.from(trs)
+      .map((r) =>
+        Array.from(r.childNodes)
+          .filter((c) => c.nodeType === 1 && /^(TD|TH)$/.test(c.nodeName))
+          .map((c) => c.textContent ?? ''),
+      )
+      .filter((r) => r.length > 0);
+    return rows.length ? `\n\n${K.renderMarkdownTable(rows)}\n\n` : '';
+  },
+});
+
 function htmlToMarkdown(html: string): string {
-  const tags =
-    'head,title,script,style,noscript,template,nav,footer,aside,iframe,svg,canvas,form,button,input,select,textarea';
-  const s = K.createTurndown(tags.split(','));
-  s.addRule('gfmTable', {
-    filter: 'table',
-    replacement: (_c, node) => {
-      if (!('getElementsByTagName' in node && typeof node.getElementsByTagName === 'function')) return '';
-      type TrEl = { childNodes: ArrayLike<{ nodeType: number; nodeName: string; textContent: string | null }> };
-      const trs = (node as { getElementsByTagName(t: string): ArrayLike<TrEl> }).getElementsByTagName('tr');
-      const rows = Array.from(trs)
-        .map((r) =>
-          Array.from(r.childNodes)
-            .filter((c) => c.nodeType === 1 && /^(TD|TH)$/.test(c.nodeName))
-            .map((c) => c.textContent ?? ''),
-        )
-        .filter((r) => r.length > 0);
-      return rows.length ? `\n\n${K.renderMarkdownTable(rows)}\n\n` : '';
-    },
-  });
-  return K.normMd(s.turndown(html).replace(/[ \t]+\n/g, '\n'));
+  return K.normMd(htmlTurndown.turndown(html).replace(/[ \t]+\n/g, '\n'));
 }
 
 async function parseAudio({

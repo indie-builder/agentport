@@ -109,6 +109,8 @@ function ExpertUsage({ base }: { base: KnowledgeBase }) {
 
 export function KnowledgeOverview({
   base,
+  focusExpertUsage = false,
+  onExpertUsageFocused,
   canCreate,
   canUpload,
   canReadAgents,
@@ -120,6 +122,8 @@ export function KnowledgeOverview({
   onDuplicated,
 }: {
   base: KnowledgeBase;
+  focusExpertUsage?: boolean | undefined;
+  onExpertUsageFocused?: (() => void) | undefined;
   canCreate: boolean;
   canUpload: boolean;
   canReadAgents: boolean;
@@ -136,7 +140,20 @@ export function KnowledgeOverview({
   const profiles = useKnowledgeModelProfileSelections();
   const [duplicating, setDuplicating] = useState(false);
   const dupIdRef = useRef<string | null>(null);
+  const expertUsageRef = useRef<HTMLDivElement>(null);
   const { capture: captureCopyFocus, finalFocus: copyFinalFocus } = useTriggerFocus();
+
+  useEffect(() => {
+    if (!focusExpertUsage || !canReadAgents) return;
+    const frame = requestAnimationFrame(() => {
+      const el = expertUsageRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.scrollIntoView?.({ block: 'start' });
+      onExpertUsageFocused?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusExpertUsage, canReadAgents, onExpertUsageFocused]);
 
   const pName = (id: string | null) =>
     !id
@@ -268,7 +285,7 @@ export function KnowledgeOverview({
         )}
       </PageSection>
       {canReadAgents && (
-        <div id="knowledge-expert-usage" tabIndex={-1} className="scroll-mt-4">
+        <div ref={expertUsageRef} id="knowledge-expert-usage" tabIndex={-1} className="scroll-mt-4">
           <PageSection title="使用此库的专家">
             <ExpertUsage base={base} />
           </PageSection>

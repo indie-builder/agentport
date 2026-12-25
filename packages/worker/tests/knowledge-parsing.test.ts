@@ -531,3 +531,31 @@ describe('Docling request optimization, JSON rendering, and concurrency semaphor
     expect(maxInFlight).toBe(2);
   });
 });
+
+describe('HTML to Markdown singleton converter', () => {
+  test('converts HTML with GFM tables and strips boilerplate tags consistently across repeated calls', async () => {
+    const first = await parseKnowledgeFile({
+      filename: 'page1.html',
+      mimeType: 'text/html',
+      data: Buffer.from(
+        '<html><head><title>Ignored</title><script>alert(1)</script></head><body><nav>Menu</nav><h1>Doc One</h1><table><tr><th>Key</th><th>Val</th></tr><tr><td>A</td><td>1</td></tr></table><footer>Foot</footer></body></html>',
+      ),
+    });
+    expect(first.markdown).toContain('# Doc One');
+    expect(first.markdown).toContain('| Key | Val |');
+    expect(first.markdown).toContain('| A | 1 |');
+    expect(first.markdown).not.toContain('Ignored');
+    expect(first.markdown).not.toContain('alert(1)');
+    expect(first.markdown).not.toContain('Menu');
+    expect(first.markdown).not.toContain('Foot');
+
+    const second = await parseKnowledgeFile({
+      filename: 'page2.html',
+      mimeType: 'text/html',
+      data: Buffer.from(
+        '<html><body><style>.x{}</style><p>Second <a href="https://example.com">link</a></p></body></html>',
+      ),
+    });
+    expect(second.markdown).toBe('Second [link](https://example.com)');
+  });
+});

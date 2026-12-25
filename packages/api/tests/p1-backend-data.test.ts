@@ -4,6 +4,7 @@ import { AppError, hashMcpToken } from '@agentport/core';
 import { createServiceLogger } from '@agentport/core/logger';
 import { type Database, repo } from '@agentport/db';
 import type { ApiTool, PermissionGrant, Principal } from '@agentport/shared';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 
@@ -24,9 +25,12 @@ import { ensureBootstrap } from '../src/modules/auth/bootstrap.js';
 import { defaultPasswordCrypto, type PasswordCrypto } from '../src/modules/auth/password.js';
 import { registerAuthRoutes } from '../src/modules/auth/routes.js';
 import { openUiActionContent } from '../src/modules/chat/openui.js';
-import { normalizeFaqQuestion } from '../src/modules/knowledge/faq-io.js';
+import * as faqIo from '../src/modules/knowledge/faq-io.js';
 import { manifestSchema, PKG_FMT } from '../src/modules/knowledge/package-schema.js';
+import { invalidatePendingWikiCount, searchKnowledge } from '../src/modules/knowledge/retrieval.js';
 import { invalidateGeneratedToolsCache, serverMcpResponse } from '../src/modules/servers/mcp-endpoint.js';
+
+const { normalizeFaqQuestion } = faqIo;
 
 const APP_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString('base64url');
 const silentLogger = createServiceLogger({ service: 'api', env: 'test', version: '0.0.0', level: 'silent' });
@@ -485,5 +489,102 @@ describe('mcp-endpoint compiled tool cache & lazy faq-io opencc', () => {
     expect(PKG_FMT).toBe('agentport/knowledge@1');
     expect(manifestSchema.shape.format.safeParse('agentport/knowledge@1').success).toBe(true);
     expect(manifestSchema.shape.format.safeParse('pace/knowledge@1').success).toBe(false);
+  });
+
+  test('searchKnowledge uses single LATERAL plainto_tsquery, skips FAQ normalization when no FAQ hits, and caches pending wiki count', async () => {
+    const dialect = new PgDialect();
+    const normSpy = spyOn(faqIo, 'normalizeFaqQuestion');
+    spies.push(normSpy);
+
+    const executedSql: string[] = [];
+    let pendingWikiCount = 2;
+    let wikiCountQueries = 0;
+    const mockDb = {
+      execute: async (query: Parameters<typeof dialect.sqlToQuery>[0]) => {
+        const compiled = dialect.sqlToQuery(query);
+        executedSql.push(compiled.sql);
+        if (compiled.sql.includes('select count(*)::int as count from knowledge_wiki_pages')) {
+          wikiCountQueries += 1;
+          return [{ count: pendingWikiCount }];
+        }
+        return [
+          {
+            chunk_id: 'kchk_1',
+            document_id: 'kdoc_1',
+            version_id: 'kdv_1',
+            heading: null,
+            content: 'hello world',
+            page_from: null,
+            page_to: null,
+            title: 'Doc 1',
+            source_url: null,
+            metadata: {},
+            content_kind: 'document',
+            locator: null,
+            parent_ordinal: null,
+            wiki_page_id: null,
+            wiki_version_id: null,
+            rank: 0.5,
+          },
+        ];
+      },
+    } as unknown as Database;
+
+    const base = {
+      id: 'kb_cache_test',
+      name: 'Test Base',
+      description: '',
+      status: 'active' as const,
+      ownerBusinessId: 'biz_1',
+      embeddingProfileId: 'kmp_1',
+      rerankProfileId: null,
+      settings: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as unknown as Parameters<typeof searchKnowledge>[4] extends infer P
+      ? P extends { base?: infer B }
+        ? NonNullable<B>
+        : never
+      : never;
+
+    const r1 = await searchKnowledge(
+      mockDb,
+      base.id,
+      { q: 'hello world', kinds: ['document', 'wiki'], rerank: false },
+      { secretKey: APP_SECRET_KEY },
+      { base, seg: 'hello world', embeddingProfile: null },
+    );
+    expect(r1.hits).toHaveLength(1);
+    expect(r1.warnings.some((w) => w.code === 'wiki_index_pending' && w.message.includes('2 个'))).toBe(true);
+    expect(normSpy).toHaveBeenCalledTimes(0);
+    expect(wikiCountQueries).toBe(1);
+
+    const ftsSql = executedSql.find((s) => s.includes('plainto_tsquery'))!;
+    expect(ftsSql).toContain('cross join lateral (select plainto_tsquery(');
+    expect(ftsSql.match(/plainto_tsquery\(/g)).toHaveLength(1);
+
+    // Second search within TTL reuses cached pending count
+    pendingWikiCount = 0;
+    const r2 = await searchKnowledge(
+      mockDb,
+      base.id,
+      { q: 'hello world', kinds: ['document', 'wiki'], rerank: false },
+      { secretKey: APP_SECRET_KEY },
+      { base, seg: 'hello world', embeddingProfile: null },
+    );
+    expect(wikiCountQueries).toBe(1);
+    expect(r2.warnings.some((w) => w.code === 'wiki_index_pending')).toBe(true);
+
+    // Explicit invalidation refreshes pending count from DB
+    invalidatePendingWikiCount(mockDb, base.id);
+    const r3 = await searchKnowledge(
+      mockDb,
+      base.id,
+      { q: 'hello world', kinds: ['document', 'wiki'], rerank: false },
+      { secretKey: APP_SECRET_KEY },
+      { base, seg: 'hello world', embeddingProfile: null },
+    );
+    expect(wikiCountQueries).toBe(2);
+    expect(r3.warnings.some((w) => w.code === 'wiki_index_pending')).toBe(false);
   });
 });
