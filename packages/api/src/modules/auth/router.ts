@@ -6,6 +6,7 @@ import { APIError } from 'better-auth/api';
 import { generateCookie } from 'hono/cookie';
 
 import { invalidateUserAccessCache, requireUser } from '../../http/access.js';
+import { invalidateApiTokenCache } from '../../http/api-token.js';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import * as E from '../../http/errors.js';
@@ -192,6 +193,7 @@ export const authRouter = os.router({
       invalidateSessionCache({ businessId: i.params.businessId });
       invalidateUserAccessCache(c.db, i.params.businessId);
       invalidateChannelUserAccess(i.params.businessId);
+      invalidateApiTokenCache(c.db, { ownerBusinessId: i.params.businessId });
       return updated;
     }),
     update: os.accounts.update.handler(async ({ input: { params: p, body: b }, context: c }) => {
@@ -211,6 +213,7 @@ export const authRouter = os.router({
       invalidateSessionCache({ businessId: i.params.businessId });
       invalidateUserAccessCache(c.db, i.params.businessId);
       invalidateChannelUserAccess(i.params.businessId);
+      invalidateApiTokenCache(c.db, { ownerBusinessId: i.params.businessId });
       return res;
     }),
     roles: os.accounts.roles.handler(async ({ input: i, context: c }) => {

@@ -1,7 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import { ChartColumn, ChevronRight, CircleAlert, Download, Table2 } from 'lucide-react';
-import { type ReactNode, useId, useState } from 'react';
-import * as RC from 'recharts';
+import { type PointerEvent, type ReactNode, useId, useState } from 'react';
 
 import { downloadBlob } from '../../../lib/browser-files.js';
 import * as DD from '../../../lib/data-domain-result.js';
@@ -9,16 +8,31 @@ import { CodeBlock, JsonBlock } from '../../code-block.js';
 import { type DataColumn, DataTable } from '../../data-table.js';
 import { toOpts } from '../../filter-select.js';
 import { StatusBadge } from '../../status-badge.js';
+import {
+  buildBarPath,
+  buildLinePath,
+  ChartTooltipBox,
+  computeNiceDomain,
+  estimateLeftMargin,
+  formatTickValue,
+  formatTooltipValue,
+  nearestIndex,
+  nearestScatterIndex,
+  pickTickIndices,
+  plotBounds,
+  scaleLinear,
+  truncateLabel,
+  useChartWidth,
+} from '../../svg-chart.js';
 import { Button, buttonVariants } from '../../ui/button.js';
-import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from '../../ui/chart.js';
 import * as Col from '../../ui/collapsible.js';
 import { Field, FieldLabel } from '../../ui/field.js';
 import * as S from '../../ui/select.js';
 import * as Tabs from '../../ui/tabs.js';
 
 const MAX_ROWS = 200;
-const MARGIN = { top: 8, right: 8, bottom: 0, left: 8 };
-const AXIS = { tickLine: false, axisLine: false, tickMargin: 8 } as const;
+const PLOT_HEIGHT = 256;
+const SERIES_COLOR = 'var(--color-chart-runs)';
 const AGG: Record<DD.ChartAggregation, string> = {
   none: '不聚合',
   sum: '求和',
@@ -44,6 +58,310 @@ const Disclosure = ({ label, children }: { label: string; children: ReactNode })
     </Col.CollapsibleContent>
   </Col.Collapsible>
 );
+
+function DataDomainSeriesChart({
+  kind,
+  data,
+  valueLabel,
+}: {
+  kind: 'bar' | 'line';
+  data: readonly { position: number; label: string; value: number | null }[];
+  valueLabel: string;
+}) {
+  const { ref, width } = useChartWidth(560);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const values = data.flatMap((pt) => (pt.value === null ? [] : [pt.value]));
+  const domain = computeNiceDomain(values, { includeZero: true });
+  const left = estimateLeftMargin(domain.ticks.map(formatTickValue), 38, 64);
+  const bounds = plotBounds(width, PLOT_HEIGHT, { top: 10, right: 12, bottom: 28, left });
+  const yAt = (v: number) => scaleLinear(v, domain.min, domain.max, bounds.bottom, bounds.top);
+  const baselineY = yAt(0);
+  const bandW = data.length > 0 ? bounds.plotW / data.length : 0;
+  const xAt = (i: number) =>
+    kind === 'bar'
+      ? bounds.left + (i + 0.5) * bandW
+      : data.length <= 1
+        ? bounds.left + bounds.plotW / 2
+        : bounds.left + (i / (data.length - 1)) * bounds.plotW;
+  const xTicks = pickTickIndices(data.length, bounds.plotW, 64);
+  const showAllDots = kind === 'line' && (data.length === 1 || data.some((pt) => pt.value === null));
+  const lineCoords =
+    kind === 'line'
+      ? data.map((pt, i) => (pt.value === null ? null : { position: pt.position, x: xAt(i), y: yAt(pt.value) }))
+      : [];
+  const lineD = kind === 'line' ? buildLinePath(lineCoords) : '';
+  const barW = Math.max(1, Math.min(24, bandW * 0.65));
+
+  const handleMove = (e: PointerEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    setHoverIdx(
+      nearestIndex(e.clientX - rect.left, bounds.left, bounds.plotW, data.length, kind === 'bar' ? 'band' : 'point'),
+    );
+  };
+
+  const active = hoverIdx !== null ? data[hoverIdx] : undefined;
+  const activeX = hoverIdx !== null ? xAt(hoverIdx) : 0;
+  const activeY = active && active.value !== null ? yAt(active.value) : baselineY;
+
+  return (
+    <div ref={ref} className="relative h-64 w-full text-xs">
+      <svg
+        width={width}
+        height={PLOT_HEIGHT}
+        viewBox={`0 0 ${width} ${PLOT_HEIGHT}`}
+        className="block w-full overflow-visible"
+        focusable="false"
+        onPointerMove={handleMove}
+        onPointerLeave={() => setHoverIdx(null)}
+      >
+        {domain.ticks.map((tick) => {
+          const y = yAt(tick);
+          return (
+            <g key={tick}>
+              <line
+                x1={bounds.left}
+                x2={bounds.right}
+                y1={y}
+                y2={y}
+                stroke="var(--color-border)"
+                strokeOpacity={tick === 0 && domain.min < 0 ? 1 : 0.6}
+              />
+              <text
+                x={bounds.left - 8}
+                y={y}
+                textAnchor="end"
+                dominantBaseline="middle"
+                fill="var(--color-muted-foreground)"
+              >
+                {formatTickValue(tick)}
+              </text>
+            </g>
+          );
+        })}
+
+        {kind === 'bar' && active && hoverIdx !== null && (
+          <rect
+            x={bounds.left + hoverIdx * bandW}
+            y={bounds.top}
+            width={bandW}
+            height={bounds.plotH}
+            fill="var(--color-muted)"
+          />
+        )}
+
+        {kind === 'bar' ? (
+          data.map((pt, i) => {
+            if (pt.value === null) return null;
+            const vy = yAt(pt.value);
+            const downward = pt.value < 0;
+            const y = downward ? baselineY : vy;
+            const h = Math.abs(baselineY - vy);
+            const d = buildBarPath(xAt(i) - barW / 2, y, barW, h, 4, downward);
+            return d ? <path key={pt.position} d={d} fill={SERIES_COLOR} /> : null;
+          })
+        ) : (
+          <>
+            {lineD && <path d={lineD} fill="none" stroke={SERIES_COLOR} strokeWidth={1.5} strokeLinejoin="round" />}
+            {showAllDots &&
+              lineCoords.map((c) =>
+                c ? <circle key={c.position} cx={c.x} cy={c.y} r={3} fill={SERIES_COLOR} /> : null,
+              )}
+          </>
+        )}
+
+        {xTicks.map((i) => {
+          const pt = data[i];
+          if (!pt) return null;
+          const anchor =
+            kind === 'bar' || data.length === 1
+              ? 'middle'
+              : i === 0
+                ? 'start'
+                : i === data.length - 1
+                  ? 'end'
+                  : 'middle';
+          return (
+            <text
+              key={pt.position}
+              x={xAt(i)}
+              y={bounds.bottom + 18}
+              textAnchor={anchor}
+              fill="var(--color-muted-foreground)"
+            >
+              {truncateLabel(pt.label)}
+            </text>
+          );
+        })}
+
+        {kind === 'line' && active && (
+          <g>
+            <line
+              x1={activeX}
+              x2={activeX}
+              y1={bounds.top}
+              y2={bounds.bottom}
+              stroke="var(--color-border)"
+              strokeDasharray="3 3"
+            />
+            {active.value !== null && (
+              <circle
+                cx={activeX}
+                cy={activeY}
+                r={3.5}
+                fill={SERIES_COLOR}
+                stroke="var(--color-surface)"
+                strokeWidth={1.5}
+              />
+            )}
+          </g>
+        )}
+      </svg>
+
+      {active && (
+        <ChartTooltipBox
+          x={activeX}
+          y={activeY}
+          width={width}
+          height={PLOT_HEIGHT}
+          label={active.label}
+          indicator={kind === 'line' ? 'line' : 'dot'}
+          rows={[{ key: 'value', label: valueLabel, value: formatTooltipValue(active.value), color: SERIES_COLOR }]}
+        />
+      )}
+    </div>
+  );
+}
+
+function DataDomainScatterChart({
+  data,
+  xLabel,
+  yLabel,
+}: {
+  data: readonly { position: number; x: number; y: number }[];
+  xLabel: string;
+  yLabel: string;
+}) {
+  const { ref, width } = useChartWidth(560);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const xDomain = computeNiceDomain(
+    data.map((pt) => pt.x),
+    { includeZero: false },
+  );
+  const yDomain = computeNiceDomain(
+    data.map((pt) => pt.y),
+    { includeZero: false },
+  );
+  const left = estimateLeftMargin(yDomain.ticks.map(formatTickValue), 38, 64);
+  const bounds = plotBounds(width, PLOT_HEIGHT, { top: 10, right: 16, bottom: 28, left });
+  const xAt = (v: number) => scaleLinear(v, xDomain.min, xDomain.max, bounds.left, bounds.right);
+  const yAt = (v: number) => scaleLinear(v, yDomain.min, yDomain.max, bounds.bottom, bounds.top);
+  const coords = data.map((pt) => ({ position: pt.position, x: xAt(pt.x), y: yAt(pt.y) }));
+
+  const handleMove = (e: PointerEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    setHoverIdx(nearestScatterIndex(e.clientX - rect.left, e.clientY - rect.top, coords));
+  };
+
+  const active = hoverIdx !== null ? data[hoverIdx] : undefined;
+  const activeCoord = hoverIdx !== null ? coords[hoverIdx] : undefined;
+
+  return (
+    <div ref={ref} className="relative h-64 w-full text-xs">
+      <svg
+        width={width}
+        height={PLOT_HEIGHT}
+        viewBox={`0 0 ${width} ${PLOT_HEIGHT}`}
+        className="block w-full overflow-visible"
+        focusable="false"
+        onPointerMove={handleMove}
+        onPointerLeave={() => setHoverIdx(null)}
+      >
+        {yDomain.ticks.map((tick) => {
+          const y = yAt(tick);
+          return (
+            <g key={`y-${tick}`}>
+              <line x1={bounds.left} x2={bounds.right} y1={y} y2={y} stroke="var(--color-border)" strokeOpacity={0.6} />
+              <text
+                x={bounds.left - 8}
+                y={y}
+                textAnchor="end"
+                dominantBaseline="middle"
+                fill="var(--color-muted-foreground)"
+              >
+                {formatTickValue(tick)}
+              </text>
+            </g>
+          );
+        })}
+
+        {xDomain.ticks.map((tick) => {
+          const x = xAt(tick);
+          return (
+            <g key={`x-${tick}`}>
+              <line x1={x} x2={x} y1={bounds.top} y2={bounds.bottom} stroke="var(--color-border)" strokeOpacity={0.6} />
+              <text x={x} y={bounds.bottom + 18} textAnchor="middle" fill="var(--color-muted-foreground)">
+                {formatTickValue(tick)}
+              </text>
+            </g>
+          );
+        })}
+
+        {activeCoord && (
+          <g>
+            <line
+              x1={activeCoord.x}
+              x2={activeCoord.x}
+              y1={bounds.top}
+              y2={bounds.bottom}
+              stroke="var(--color-border)"
+              strokeDasharray="3 3"
+            />
+            <line
+              x1={bounds.left}
+              x2={bounds.right}
+              y1={activeCoord.y}
+              y2={activeCoord.y}
+              stroke="var(--color-border)"
+              strokeDasharray="3 3"
+            />
+          </g>
+        )}
+
+        {coords.map((pt) => {
+          const isActive = active?.position === pt.position;
+          return (
+            <circle
+              key={pt.position}
+              cx={pt.x}
+              cy={pt.y}
+              r={isActive ? 5 : 3.5}
+              fill={SERIES_COLOR}
+              fillOpacity={isActive ? 1 : 0.85}
+              stroke={isActive ? 'var(--color-surface)' : 'none'}
+              strokeWidth={isActive ? 1.5 : 0}
+            />
+          );
+        })}
+      </svg>
+
+      {active && activeCoord && (
+        <ChartTooltipBox
+          x={activeCoord.x}
+          y={activeCoord.y}
+          width={width}
+          height={PLOT_HEIGHT}
+          indicator="dot"
+          rows={[
+            { key: 'x', label: xLabel, value: formatTooltipValue(active.x), color: SERIES_COLOR },
+            { key: 'y', label: yLabel, value: formatTooltipValue(active.y), color: SERIES_COLOR },
+          ]}
+        />
+      )}
+    </div>
+  );
+}
 
 export function DataDomainResultView({ result }: { result: DD.DataDomainQueryResult }) {
   const [view, setView] = useState<'table' | 'chart'>('table');
@@ -79,14 +397,9 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
   const chartPoints = chartable ? DD.aggregateChartData(rowsAll, dimCol.index, measureCol.index, agg) : [];
   const seriesData = chartPoints.slice(0, MAX_ROWS).map((pt, position) => ({ position, ...pt }));
   const scatterPoints = scatterValid && isScatter ? DD.scatterChartData(rowsAll, dimCol.index, measureCol.index) : [];
-  const scatterData = scatterPoints.slice(0, MAX_ROWS);
+  const scatterData = scatterPoints.slice(0, MAX_ROWS).map((pt, position) => ({ position, ...pt }));
   const plottedCount = isScatter ? scatterPoints.length : chartPoints.length;
   const [dimName, measureName] = [dimCol?.name ?? '', measureCol?.name ?? ''];
-  const chartConfig = {
-    value: { label: measureName || '值', color: 'var(--color-chart-runs)' },
-    x: { label: dimName || 'X', color: 'var(--color-chart-runs)' },
-    y: { label: measureName || 'Y', color: 'var(--color-chart-runs)' },
-  } satisfies ChartConfig;
   const truncNote = plottedCount > MAX_ROWS ? `，仅显示前 ${MAX_ROWS} 个点，共 ${plottedCount} 个` : '';
   const tableRows = isScatter
     ? scatterData.map((pt, i) => [String(i), DD.formatCell(pt.x), DD.formatCell(pt.y)] as const)
@@ -100,7 +413,6 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
         : agg === 'count'
           ? `按 ${dimName} 计数（每个分组的有效数值个数）。`
           : `按 ${dimName} ${AGG[agg]}。`;
-  const SeriesChart = effectiveType === 'line' ? RC.LineChart : RC.BarChart;
   const selects = [
     [
       'dimension',
@@ -235,61 +547,11 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
               ) : (
                 <>
                   <div aria-hidden="true">
-                    <ChartContainer config={chartConfig} className="aspect-auto h-64 w-full">
-                      {isScatter ? (
-                        <RC.ScatterChart accessibilityLayer={false} margin={MARGIN}>
-                          <RC.CartesianGrid />
-                          <RC.XAxis type="number" dataKey="x" name={dimName} {...AXIS} />
-                          <RC.YAxis type="number" dataKey="y" name={measureName} width="auto" {...AXIS} />
-                          <ChartTooltip
-                            cursor={{ strokeDasharray: '3 3' }}
-                            content={<ChartTooltipContent hideLabel />}
-                          />
-                          <RC.Scatter data={scatterData} fill="var(--color-value)" isAnimationActive={false} />
-                        </RC.ScatterChart>
-                      ) : (
-                        <SeriesChart accessibilityLayer={false} data={seriesData} margin={MARGIN}>
-                          <RC.CartesianGrid vertical={false} />
-                          <RC.XAxis
-                            dataKey="position"
-                            minTickGap={24}
-                            tickFormatter={(v: number) => seriesData[v]?.label ?? ''}
-                            {...AXIS}
-                          />
-                          <RC.YAxis width="auto" {...AXIS} />
-                          <ChartTooltip
-                            {...(effectiveType === 'line' ? { cursor: false } : {})}
-                            content={
-                              <ChartTooltipContent
-                                indicator={effectiveType === 'line' ? 'line' : 'dot'}
-                                labelFormatter={(_v, payload) =>
-                                  (payload?.[0]?.payload as { label?: string } | undefined)?.label ?? ''
-                                }
-                              />
-                            }
-                          />
-                          {effectiveType === 'line' ? (
-                            <RC.Line
-                              dataKey="value"
-                              type="monotone"
-                              stroke="var(--color-value)"
-                              strokeWidth={1.5}
-                              dot={seriesData.length === 1 || seriesData.some((pt) => pt.value === null)}
-                              connectNulls={false}
-                              isAnimationActive={false}
-                            />
-                          ) : (
-                            <RC.Bar
-                              dataKey="value"
-                              fill="var(--color-value)"
-                              maxBarSize={24}
-                              radius={[4, 4, 0, 0]}
-                              isAnimationActive={false}
-                            />
-                          )}
-                        </SeriesChart>
-                      )}
-                    </ChartContainer>
+                    {isScatter ? (
+                      <DataDomainScatterChart data={scatterData} xLabel={dimName || 'X'} yLabel={measureName || 'Y'} />
+                    ) : (
+                      <DataDomainSeriesChart kind={effectiveType} data={seriesData} valueLabel={measureName || '值'} />
+                    )}
                   </div>
                   <table className="sr-only">
                     <caption>

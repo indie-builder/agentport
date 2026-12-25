@@ -14,8 +14,7 @@
   "dependencies": {
     "@agentport/core": "workspace:*",
     "@agentport/shared": "workspace:*",
-    "drizzle-orm": "catalog:",
-    "typeid-js": "1.2.0"
+    "drizzle-orm": "catalog:"
   },
   "devDependencies": {
     "@types/bun": "catalog:",

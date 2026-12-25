@@ -1,17 +1,26 @@
 # Trusted single-machine/container-internal service: no request authentication, credentials travel over plaintext internal HTTP, never expose publicly.
-import base64, datetime, decimal, importlib.util, json, math, os, re, shutil, subprocess, sys, tempfile, threading
-from contextlib import suppress
+import atexit, base64, datetime, decimal, hashlib, importlib.util, json, math, os, re, shutil, subprocess, sys, tempfile, threading, time
+from collections import OrderedDict, deque
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import version
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import yaml
+try:
+    import pyarrow as pa
+except ImportError:
+    pa = None
 
 MAX_BODY_BYTES, LOG_TAIL_CHARS, BUILD_TIMEOUT_SECONDS = 20 * 1024 * 1024, 8000, 180
 DEFAULT_MAX_ROWS, MAX_ROWS, MAX_COLUMNS, MAX_REFLECT_TABLES = 500, 10_000, 200, 200
 DEFAULT_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS = 30, 1, 120
 MAX_CONCURRENCY = max(1, int(os.environ.get("WREN_MAX_CONCURRENCY", "16")))
+ENGINE_CACHE_MAX = max(0, int(os.environ.get("WREN_ENGINE_CACHE_MAX", "16")))
+ENGINE_CACHE_TTL_SECONDS = max(0.0, float(os.environ.get("WREN_ENGINE_CACHE_TTL_SECONDS", "300")))
+MDL_CACHE_MAX = max(0, int(os.environ.get("WREN_MDL_CACHE_MAX", "32")))
+_NO_CONN_KEY = "no-connection"
 REQUEST_SEM = threading.BoundedSemaphore(MAX_CONCURRENCY)
 
 SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog", "mysql", "performance_schema", "sys", "system"})
@@ -187,9 +196,137 @@ def _collect_rlac_properties(manifest_data):
     return props
 
 
-def _parse_mdl_b64(raw, source=None):
+class _MdlCache:
+    def __init__(self, max_size):
+        self._max_size = max_size
+        self._lock = threading.Lock()
+        self._entries = OrderedDict()
+
+    def get(self, key):
+        if self._max_size <= 0:
+            return None
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None:
+                self._entries.move_to_end(key)
+            return entry
+
+    def put(self, key, value):
+        if self._max_size <= 0:
+            return
+        with self._lock:
+            self._entries[key] = value
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max_size:
+                self._entries.popitem(last=False)
+
+
+class _EngineCache:
+    def __init__(self, max_size, ttl_seconds):
+        self._max_size = max_size
+        self._ttl = ttl_seconds
+        self._lock = threading.Lock()
+        self._closed = False
+        self._lru = OrderedDict()
+        self._idle_by_key = {}
+
+    def _pop_expired_locked(self, now):
+        to_close = []
+        while self._lru:
+            entry_id, (key, engine, last_used) = next(iter(self._lru.items()))
+            if now - last_used < self._ttl:
+                break
+            del self._lru[entry_id]
+            bucket = self._idle_by_key[key]
+            bucket.popleft()
+            if not bucket:
+                del self._idle_by_key[key]
+            to_close.append(engine)
+        return to_close
+
+    @staticmethod
+    def _close_engines(engines):
+        for engine in engines:
+            with suppress(Exception):
+                engine.close()
+
+    def checkout(self, key):
+        if self._max_size <= 0 or self._ttl <= 0:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            to_close = self._pop_expired_locked(now)
+            engine = None
+            if not self._closed and (bucket := self._idle_by_key.get(key)):
+                engine = bucket.pop()
+                del self._lru[id(engine)]
+                if not bucket:
+                    del self._idle_by_key[key]
+        if to_close:
+            self._close_engines(to_close)
+        return engine
+
+    def checkin(self, key, engine, healthy=True):
+        if not healthy or self._max_size <= 0 or self._ttl <= 0:
+            self._close_engines([engine])
+            return
+        now = time.monotonic()
+        with self._lock:
+            if self._closed:
+                to_close = [engine]
+            else:
+                to_close = self._pop_expired_locked(now)
+                self._lru[id(engine)] = (key, engine, now)
+                bucket = self._idle_by_key.get(key)
+                if bucket is None:
+                    bucket = deque()
+                    self._idle_by_key[key] = bucket
+                bucket.append(engine)
+                while len(self._lru) > self._max_size:
+                    _, (ev_key, ev_engine, _) = self._lru.popitem(last=False)
+                    ev_bucket = self._idle_by_key[ev_key]
+                    ev_bucket.popleft()
+                    if not ev_bucket:
+                        del self._idle_by_key[ev_key]
+                    to_close.append(ev_engine)
+        if to_close:
+            self._close_engines(to_close)
+
+    def close_all(self):
+        with self._lock:
+            self._closed = True
+            to_close = [engine for _, engine, _ in self._lru.values()]
+            self._lru.clear()
+            self._idle_by_key.clear()
+        if to_close:
+            self._close_engines(to_close)
+
+
+_MDL_CACHE = _MdlCache(MDL_CACHE_MAX)
+_ENGINE_CACHE = _EngineCache(ENGINE_CACHE_MAX, ENGINE_CACHE_TTL_SECONDS)
+atexit.register(_ENGINE_CACHE.close_all)
+
+
+def _extract_model_names(manifest_data):
+    names = set()
+    for key in ("models", "views"):
+        items = manifest_data.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                names.add(item["name"])
+    return frozenset(names)
+
+
+def _get_mdl_entry(raw, source=None):
     if not isinstance(raw, str) or not raw:
         raise ValueError("mdlManifest must be a non-empty string")
+    raw_bytes = raw.encode("utf-8")
+    mdl_hash = hashlib.sha256(raw_bytes).hexdigest()
+    cache_key = (mdl_hash, source.value if source is not None else "")
+    if (cached := _MDL_CACHE.get(cache_key)) is not None:
+        return cached
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -198,7 +335,9 @@ def _parse_mdl_b64(raw, source=None):
         raise ValueError("mdlManifest must be a JSON object")
     if source is not None:
         _validate_manifest_ref_sql(parsed, source)
-    return base64.b64encode(raw.encode("utf-8")).decode("ascii")
+    entry = (mdl_hash, base64.b64encode(raw_bytes).decode("ascii"), _extract_model_names(parsed))
+    _MDL_CACHE.put(cache_key, entry)
+    return entry
 
 
 def _check_local_file_paths(source, conn):
@@ -308,11 +447,27 @@ def _harden_duckdb_connector(connector, source, conn):
         _apply()
 
 
+def _canonical_conn_key(source, conn, timeout_sec):
+    from wren.model.data_source import DataSource
+
+    key_data = {"conn": conn, "timeout": timeout_sec}
+    if source in (DataSource.duckdb, DataSource.local_file, DataSource.datafusion):
+        root_env = os.environ.get("WREN_LOCAL_FILE_ROOT", "").strip()
+        key_data["root"] = str(Path(root_env).resolve()) if root_env else ""
+        key_data["resolvedPaths"] = {
+            k: str(Path(conn[k]).resolve())
+            for k in ("url", "source", "path")
+            if k in conn and isinstance(conn[k], str) and "\x00" not in conn[k]
+        }
+    encoded = json.dumps(key_data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _prepare_connection(source, conn, timeout_sec):
     from wren.model.data_source import DataSource, X_WREN_DB_STATEMENT_TIMEOUT
     _check_local_file_paths(source, conn)
     normalized = _normalize_postgres_connection(conn) if source == DataSource.postgres else conn
-    return source.get_connection_info(normalized, headers={X_WREN_DB_STATEMENT_TIMEOUT: str(timeout_sec)})
+    return normalized, source.get_connection_info(normalized, headers={X_WREN_DB_STATEMENT_TIMEOUT: str(timeout_sec)})
 
 
 def _make_engine(manifest_b64, source, conn_info, raw_conn=None):
@@ -330,7 +485,20 @@ def _make_engine(manifest_b64, source, conn_info, raw_conn=None):
     return engine
 
 
-def _validate_read_only_sql(sql, mdl_str, source):
+@contextmanager
+def _lease_engine(cache_key, manifest_b64, source, conn_info, raw_conn=None):
+    engine = _ENGINE_CACHE.checkout(cache_key)
+    if engine is None:
+        engine = _make_engine(manifest_b64, source, conn_info, raw_conn=raw_conn)
+    healthy = False
+    try:
+        yield engine
+        healthy = True
+    finally:
+        _ENGINE_CACHE.checkin(cache_key, engine, healthy=healthy)
+
+
+def _validate_read_only_sql(sql, model_names, source):
     from sqlglot import exp, parse_one
     from wren.config import WrenConfig
     from wren.mdl.cte_rewriter import get_sqlglot_dialect
@@ -353,9 +521,7 @@ def _validate_read_only_sql(sql, mdl_str, source):
             "Query only unqualified bound models.",
             phase=ErrorPhase.SQL_POLICY_CHECK,
         )
-    manifest = json.loads(mdl_str)
-    names = {m["name"] for key in ("models", "views") for m in manifest.get(key, [])}
-    validate_sql_policy(statement, names, WrenConfig(strict_mode=True, allowed_source_functions=frozenset()))
+    validate_sql_policy(statement, model_names, WrenConfig(strict_mode=True, allowed_source_functions=frozenset()))
 
 
 def _wren_error_payload(exc, *scrub_values):
@@ -463,7 +629,7 @@ def _with_connector(payload, err_fn, fail_msg, fn):
         try:
             source = _parse_datasource(ds_raw)
             timeout_sec = _parse_timeout(payload.get("timeoutSeconds"))
-            conn_info = _prepare_connection(source, connection, timeout_sec)
+            _, conn_info = _prepare_connection(source, connection, timeout_sec)
         except ValidationError as exc:
             return err_fn(_validation_error_text(exc, connection))
         except ValueError as exc:
@@ -803,23 +969,78 @@ def _generate_mdl(payload):
     return _with_connector(payload, _log_err, "schema reflection failed", run)
 
 
+def _bytes_to_json(value):
+    try:
+        return value.decode("utf-8")
+    except UnicodeDecodeError:
+        return base64.b64encode(value).decode("ascii")
+
+
 def _json_value(value):
-    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
-        return None
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return None if not math.isfinite(value) else value
     if isinstance(value, decimal.Decimal):
         return str(value)
     if isinstance(value, (datetime.date, datetime.datetime, datetime.time)):
         return value.isoformat()
     if isinstance(value, bytes):
-        try:
-            return value.decode("utf-8")
-        except UnicodeDecodeError:
-            return base64.b64encode(value).decode("ascii")
+        return _bytes_to_json(value)
     try:
         json.dumps(value, allow_nan=False)
         return value
     except (TypeError, ValueError):
         return str(value)
+
+
+def _is_json_primitive_arrow_type(arrow_type):
+    types = pa.types
+    is_string_view = getattr(types, "is_string_view", None)
+    if (
+        types.is_null(arrow_type)
+        or types.is_boolean(arrow_type)
+        or types.is_integer(arrow_type)
+        or types.is_string(arrow_type)
+        or types.is_large_string(arrow_type)
+        or (is_string_view is not None and is_string_view(arrow_type))
+    ):
+        return True
+    if types.is_dictionary(arrow_type):
+        return _is_json_primitive_arrow_type(arrow_type.value_type)
+    if types.is_list(arrow_type) or types.is_large_list(arrow_type) or types.is_fixed_size_list(arrow_type):
+        return _is_json_primitive_arrow_type(arrow_type.value_type)
+    if types.is_struct(arrow_type):
+        return all(_is_json_primitive_arrow_type(field.type) for field in arrow_type)
+    if types.is_map(arrow_type):
+        return _is_json_primitive_arrow_type(arrow_type.key_type) and _is_json_primitive_arrow_type(arrow_type.item_type)
+    return False
+
+
+def _convert_column_values(values, arrow_type):
+    if arrow_type is None or pa is None:
+        return [_json_value(v) for v in values]
+    types = pa.types
+    if types.is_dictionary(arrow_type):
+        return _convert_column_values(values, arrow_type.value_type)
+    if _is_json_primitive_arrow_type(arrow_type):
+        return values
+    if types.is_floating(arrow_type):
+        isfinite = math.isfinite
+        return [v if v is None or isfinite(v) else None for v in values]
+    if types.is_decimal(arrow_type):
+        return [None if v is None else str(v) for v in values]
+    if types.is_date(arrow_type) or types.is_time(arrow_type) or types.is_timestamp(arrow_type):
+        return [None if v is None else v.isoformat() for v in values]
+    is_binary_view = getattr(types, "is_binary_view", None)
+    if (
+        types.is_binary(arrow_type)
+        or types.is_large_binary(arrow_type)
+        or types.is_fixed_size_binary(arrow_type)
+        or (is_binary_view is not None and is_binary_view(arrow_type))
+    ):
+        return [None if v is None else _bytes_to_json(v) for v in values]
+    return [_json_value(v) for v in values]
 
 
 def _extract_table_result(table, max_rows):
@@ -829,19 +1050,19 @@ def _extract_table_result(table, max_rows):
     trunc = table.num_rows > max_rows
     if trunc:
         table = table.slice(0, max_rows)
-    col_lists = [col.to_pylist() for col in table.columns]
-    rows = [[_json_value(col_lists[c][r]) for c in range(len(cols))] for r in range(table.num_rows)]
+    col_lists = [_convert_column_values(col.to_pylist(), getattr(col, "type", None)) for col in table.columns]
+    rows = [list(row) for row in zip(*col_lists)] if cols else [[] for _ in range(table.num_rows)]
     return {"ok": True, "columns": cols, "rows": rows, "rowCount": len(rows), "truncated": trunc}
 
 
-def _execute_sql_query(mdl_str, source, conn, sql, props, max_rows, timeout_sec):
+def _execute_sql_query(mdl_str, source, conn, sql, props, max_rows, timeout_sec, mdl_entry=None):
     from pydantic import ValidationError
-    engine = None
     try:
-        manifest_b64 = _parse_mdl_b64(mdl_str, source)
-        conn_info = _prepare_connection(source, conn, timeout_sec)
-        engine = _make_engine(manifest_b64, source, conn_info, raw_conn=conn)
-        table = engine.query(sql, limit=max_rows + 1, properties=props, read_only=True)
+        mdl_hash, manifest_b64, _ = mdl_entry or _get_mdl_entry(mdl_str, source)
+        normalized, conn_info = _prepare_connection(source, conn, timeout_sec)
+        cache_key = (mdl_hash, source.value, _canonical_conn_key(source, normalized, timeout_sec))
+        with _lease_engine(cache_key, manifest_b64, source, conn_info, raw_conn=conn) as engine:
+            table = engine.query(sql, limit=max_rows + 1, properties=props, read_only=True)
         return _extract_table_result(table, max_rows)
     except ValidationError as exc:
         return {"ok": False, "error": _validation_error_text(exc, conn)}
@@ -852,10 +1073,6 @@ def _execute_sql_query(mdl_str, source, conn, sql, props, max_rows, timeout_sec)
             return err
         _log_exception(exc, conn)
         return {"ok": False, "error": "query failed"}
-    finally:
-        if engine is not None:
-            with suppress(Exception):
-                engine.close()
 
 
 def _query(payload):
@@ -881,14 +1098,14 @@ def _dry_plan(payload):
     mdl, ds_raw, sql, props_raw = (payload.get(k) for k in ("mdlManifest", "datasource", "sql", "properties"))
     if not isinstance(sql, str) or not sql:
         return {"ok": False, "error": "sql must be a non-empty string"}
-    engine = None
     try:
         source = _parse_datasource(ds_raw)
         props = _parse_properties(props_raw)
-        manifest_b64 = _parse_mdl_b64(mdl, source)
-        _validate_read_only_sql(sql, mdl, source)
-        engine = _make_engine(manifest_b64, source, {})
-        return {"ok": True, "dialectSql": engine.dry_plan(sql, properties=props)}
+        mdl_hash, manifest_b64, model_names = _get_mdl_entry(mdl, source)
+        _validate_read_only_sql(sql, model_names, source)
+        cache_key = (mdl_hash, source.value, _NO_CONN_KEY)
+        with _lease_engine(cache_key, manifest_b64, source, {}) as engine:
+            return {"ok": True, "dialectSql": engine.dry_plan(sql, properties=props)}
     except ValueError as exc:
         return {"ok": False, "error": str(exc)[:2000]}
     except Exception as exc:
@@ -896,10 +1113,6 @@ def _dry_plan(payload):
             return err
         _log_exception(exc, {})
         return {"ok": False, "error": "dry-plan failed"}
-    finally:
-        if engine is not None:
-            with suppress(Exception):
-                engine.close()
 
 
 def _dry_run(payload):
@@ -911,16 +1124,16 @@ def _dry_run(payload):
     if not isinstance(sql, str) or not sql:
         return {"ok": False, "error": "sql must be a non-empty string"}
     from pydantic import ValidationError
-    engine = None
     try:
         source = _parse_datasource(ds_raw)
         props = _parse_properties(props_raw)
         timeout_sec = _parse_timeout(timeout_raw)
-        manifest_b64 = _parse_mdl_b64(mdl, source)
-        conn_info = _prepare_connection(source, conn, timeout_sec)
-        _validate_read_only_sql(sql, mdl, source)
-        engine = _make_engine(manifest_b64, source, conn_info, raw_conn=conn)
-        engine.dry_run(sql, properties=props)
+        mdl_hash, manifest_b64, model_names = _get_mdl_entry(mdl, source)
+        normalized, conn_info = _prepare_connection(source, conn, timeout_sec)
+        _validate_read_only_sql(sql, model_names, source)
+        cache_key = (mdl_hash, source.value, _canonical_conn_key(source, normalized, timeout_sec))
+        with _lease_engine(cache_key, manifest_b64, source, conn_info, raw_conn=conn) as engine:
+            engine.dry_run(sql, properties=props)
         return {"ok": True}
     except ValidationError as exc:
         return {"ok": False, "error": _validation_error_text(exc, conn)}
@@ -931,10 +1144,6 @@ def _dry_run(payload):
             return err
         _log_exception(exc, conn)
         return {"ok": False, "error": "dry-run failed"}
-    finally:
-        if engine is not None:
-            with suppress(Exception):
-                engine.close()
 
 
 def _join_member_list(raw, name, required=False):
@@ -991,7 +1200,7 @@ def _query_cube(payload):
     conn_for_scrub = conn or {}
     try:
         source = _parse_datasource(ds_raw)
-        _parse_mdl_b64(mdl, source)
+        mdl_entry = _get_mdl_entry(mdl, source)
         measures_str = _join_member_list(measures_raw, "measures", required=True)
         dims_str = _join_member_list(dims_raw, "dimensions", required=False)
         filters = _str_list(filters_raw, "filters")
@@ -1025,7 +1234,7 @@ def _query_cube(payload):
         return {"ok": True, "sql": cube_sql}
 
     max_rows = min(DEFAULT_MAX_ROWS if limit_val is None else limit_val, MAX_ROWS)
-    res = _execute_sql_query(mdl, source, conn, cube_sql, props, max_rows, timeout_sec)
+    res = _execute_sql_query(mdl, source, conn, cube_sql, props, max_rows, timeout_sec, mdl_entry=mdl_entry)
     return {"ok": True, "sql": cube_sql, **{k: v for k, v in res.items() if k != "ok"}} if res["ok"] else res
 
 
@@ -1033,7 +1242,7 @@ def _list_functions(payload):
     mdl, ds_raw = payload.get("mdlManifest"), payload.get("datasource")
     try:
         source = _parse_datasource(ds_raw)
-        manifest_b64 = _parse_mdl_b64(mdl, source)
+        _, manifest_b64, _ = _get_mdl_entry(mdl, source)
         from wren.mdl import get_session_context
         session = get_session_context(manifest_b64, None, None, source.name)
         return {"ok": True, "functions": [f.to_dict() for f in session.get_available_functions()]}
@@ -1080,32 +1289,43 @@ ROUTES = {
 
 class Handler(BaseHTTPRequestHandler):
     server_version, sys_version = "wren-runtime", ""
+    protocol_version = "HTTP/1.1"
     timeout = 30
 
     def log_message(self, fmt, *args):
         sys.stderr.write(f"{self.address_string()} {self.command} {self.path.split('?', 1)[0]}\n")
 
-    def _send(self, status, payload):
+    def _send(self, status, payload, close_connection=False):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        if close_connection:
+            self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
     def _read_json(self):
-        if (raw := self.headers.get("Content-Length")) is None:
-            return None, "missing Content-Length"
+        if self.headers.get_all("Transfer-Encoding"):
+            return None, "Transfer-Encoding not supported", True
+        cl_headers = self.headers.get_all("Content-Length") or ()
+        if len(cl_headers) != 1:
+            return None, "missing or duplicate Content-Length", True
+        raw = cl_headers[0].strip()
+        if not (raw.isascii() and raw.isdigit()):
+            return None, "invalid Content-Length", True
+        length = int(raw)
+        if length > MAX_BODY_BYTES:
+            return None, "request body too large", True
+        body = self.rfile.read(length)
+        if len(body) != length:
+            return None, "incomplete request body", True
         try:
-            length = int(raw)
-        except ValueError:
-            return None, "invalid Content-Length"
-        if length < 0 or length > MAX_BODY_BYTES:
-            return None, "request body too large"
-        try:
-            return json.loads(self.rfile.read(length)), None
+            return json.loads(body), None, False
         except (json.JSONDecodeError, UnicodeDecodeError):
-            return None, "invalid JSON"
+            return None, "invalid JSON", False
 
     def do_GET(self):
         if self.path.split("?", 1)[0] == "/health":
@@ -1114,12 +1334,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if (entry := ROUTES.get(self.path.split("?", 1)[0])) is None:
-            return self._send(404, {"ok": False, "error": "not found"})
+            return self._send(404, {"ok": False, "error": "not found"}, close_connection=True)
         route, with_log = entry
         err_body = lambda msg: _log_err(msg) if with_log else {"ok": False, "error": msg}
-        payload, error = self._read_json()
+        payload, error, fatal = self._read_json()
         if error is not None:
-            return self._send(400, err_body(error))
+            return self._send(400, err_body(error), close_connection=fatal)
         if not isinstance(payload, dict):
             return self._send(400, err_body("body must be a JSON object"))
         try:

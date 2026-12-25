@@ -1,6 +1,5 @@
 import { AppError } from '@agentport/core';
 import { repo } from '@agentport/db';
-import { compress } from 'hono/compress';
 import { cors } from 'hono/cors';
 import { secureHeaders } from 'hono/secure-headers';
 
@@ -89,6 +88,149 @@ function rateLimitKey(c: HttpContext): string {
 
 const isGlobalRateLimitPath = (path: string): boolean =>
   path.startsWith('/api/') || path === '/mcp' || path.startsWith('/mcp/');
+
+const MIN_COMPRESS_BYTES = 1024;
+const MAX_COMPRESS_BYTES = 10 * 1024 * 1024;
+const NON_COMPRESSIBLE_MEDIA_RE =
+  /^(?:image|video|audio|font)\/|^application\/(?:zip|octet-stream|pdf|gzip|x-gzip|zstd|x-tar|wasm)$/;
+const BUFFERED_TEXT_MEDIA_RE =
+  /^(?:application\/(?:json|problem\+json|javascript)|text\/(?:plain|html|css)|image\/svg\+xml)$/;
+const NO_TRANSFORM_RE = /(?:^|,)\s*no-transform\s*(?:,|$)/i;
+
+function pickEncoding(acceptEncoding: string | undefined): 'zstd' | 'gzip' | null {
+  if (!acceptEncoding) return null;
+  let zstdQ: number | undefined;
+  let gzipQ: number | undefined;
+  let starQ: number | undefined;
+  for (const part of acceptEncoding.split(',')) {
+    const [rawName, ...params] = part.split(';');
+    const name = rawName?.trim().toLowerCase();
+    if (!name) continue;
+    let q = 1;
+    for (const p of params) {
+      const m = /^q\s*=\s*(.+)$/i.exec(p.trim());
+      if (m?.[1] !== undefined) {
+        const parsed = Number(m[1]);
+        q = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0;
+      }
+    }
+    if (name === 'zstd') zstdQ = q;
+    else if (name === 'gzip') gzipQ = q;
+    else if (name === '*') starQ = q;
+  }
+  if ((zstdQ ?? starQ ?? 0) > 0) return 'zstd';
+  if ((gzipQ ?? starQ ?? 0) > 0) return 'gzip';
+  return null;
+}
+
+async function readBoundedOrStream(body: ReadableStream<Uint8Array>, maxBytes: number) {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value || value.byteLength === 0) continue;
+    chunks.push(value);
+    total += value.byteLength;
+    if (total > maxBytes) {
+      let idx = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (idx < chunks.length) {
+            const chunk = chunks[idx++];
+            if (idx === chunks.length) chunks.length = 0;
+            if (chunk) controller.enqueue(chunk);
+            return;
+          }
+          for (;;) {
+            const next = await reader.read();
+            if (next.done) {
+              controller.close();
+              return;
+            }
+            if (next.value && next.value.byteLength > 0) {
+              controller.enqueue(next.value);
+              return;
+            }
+          }
+        },
+        cancel(reason) {
+          chunks.length = 0;
+          return reader.cancel(reason);
+        },
+      });
+      return { stream };
+    }
+  }
+  const raw = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    raw.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { raw };
+}
+
+async function compressMiddleware(c: HttpContext, next: () => Promise<void>): Promise<void> {
+  await next();
+  const res = c.res;
+  if (
+    c.req.method === 'HEAD' ||
+    res.status < 200 ||
+    res.status === 204 ||
+    res.status === 206 ||
+    res.status === 304 ||
+    res.body === null ||
+    res.headers.has('content-range')
+  )
+    return;
+  const encoding = pickEncoding(c.req.header('accept-encoding'));
+  if (!encoding) return;
+  if (res.headers.has('content-encoding') || NO_TRANSFORM_RE.test(res.headers.get('cache-control') ?? '')) return;
+  const mediaType = (res.headers.get('content-type') ?? '').split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  if (
+    !mediaType ||
+    mediaType === 'text/event-stream' ||
+    (mediaType !== 'image/svg+xml' && NON_COMPRESSIBLE_MEDIA_RE.test(mediaType))
+  )
+    return;
+  const clRaw = res.headers.get('content-length')?.trim() ?? '';
+  const cl = /^\d+$/.test(clRaw) ? Number(clRaw) : null;
+  if (cl !== null) {
+    if (cl < MIN_COMPRESS_BYTES || cl > MAX_COMPRESS_BYTES) return;
+  } else if (
+    (res.headers.get('content-disposition') ?? '').toLowerCase().includes('attachment') ||
+    !BUFFERED_TEXT_MEDIA_RE.test(mediaType)
+  )
+    return;
+  const headers = new Headers(res.headers);
+  const loaded = await readBoundedOrStream(res.body, MAX_COMPRESS_BYTES);
+  if ('stream' in loaded) {
+    c.res = new Response(loaded.stream, { status: res.status, statusText: res.statusText, headers });
+    return;
+  }
+  const { raw } = loaded;
+  if (raw.byteLength < MIN_COMPRESS_BYTES || raw.byteLength > MAX_COMPRESS_BYTES) {
+    c.res = new Response(raw, { status: res.status, statusText: res.statusText, headers });
+    return;
+  }
+  const compressed = encoding === 'zstd' ? Bun.zstdCompressSync(raw) : Bun.gzipSync(raw);
+  if (compressed.byteLength >= raw.byteLength) {
+    c.res = new Response(raw, { status: res.status, statusText: res.statusText, headers });
+    return;
+  }
+  // Mutate headers after assigning c.res because Hono 5's `set res()` copies old headers onto the replacement.
+  c.res = new Response(compressed, { status: res.status, statusText: res.statusText, headers });
+  c.res.headers.set('Content-Encoding', encoding);
+  c.res.headers.set('Content-Length', String(compressed.byteLength));
+  const vary = c.res.headers.get('vary');
+  if (!vary) c.res.headers.set('Vary', 'Accept-Encoding');
+  else if (!vary.split(',').some((v) => v.trim().toLowerCase() === 'accept-encoding' || v.trim() === '*'))
+    c.res.headers.set('Vary', `${vary}, Accept-Encoding`);
+  const etag = c.res.headers.get('etag');
+  if (etag && !etag.startsWith('W/')) c.res.headers.set('ETag', `W/${etag}`);
+}
 
 export type SecurityDeps = {
   evalRateLimits?: typeof evalRateLimits | undefined;
@@ -192,7 +334,7 @@ export function createSecurity(context: AppContext, deps?: SecurityDeps) {
       }),
       async (c: HttpContext, next: () => Promise<void>) =>
         c.req.path.startsWith('/api/embed/') || c.req.path.startsWith('/api/im/callback/') ? next() : corsMw(c, next),
-      compress(),
+      compressMiddleware,
     ],
     close: async () => {
       closed = true;

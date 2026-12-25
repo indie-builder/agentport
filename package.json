@@ -46,8 +46,7 @@
     "@esbuild-kit/core-utils>esbuild": "0.25.12",
     "@openuidev/react-headless>@ag-ui/core": "1.0.5",
     "hono": "5.0.5",
-    "katex": "0.19.1",
-    "uuid": "11.1.1"
+    "katex": "0.19.1"
   },
   "engines": {
     "bun": "1.5.0"

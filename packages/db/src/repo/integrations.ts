@@ -118,7 +118,12 @@ export const getApiTokenByHash = async (db: DbHandle, hash: string) => {
   );
   return C.first(
     await db
-      .select({ ...tokAuthCols, ownerBusinessId: tok.ownerBusinessId })
+      .select({
+        ...tokAuthCols,
+        ownerBusinessId: tok.ownerBusinessId,
+        tokenHash: tok.tokenHash,
+        previousTokenHash: tok.previousTokenHash,
+      })
       .from(tok)
       .where(match)
       .limit(1),
