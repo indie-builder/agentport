@@ -24,10 +24,16 @@ export const dbMod: RuleModule = {
     const [dbFiles, schemaFiles] = [ctx.pkgFiles('db/src|\\.ts$'), ctx.pkgFiles('db/src/schema|\\.ts$')];
     const likeOpt = { filter: (dp: string, s: string) => dp !== 'packages/db/src/repo/like.ts' && /like/i.test(s) };
     const likeMsg = (m: RegExpExecArray) => `禁直接调 ${m[0].replace(/\($/, '')}`;
-    const idOpt = { skip: (dp: string) => dp === 'packages/db/src/id.ts' };
     ctx.checkEnv('db-no-process-env', dbFiles, null, 'db 配置须经 createDb 参数传入');
     ctx.regexRules([['db-like-call', dbFiles, /\b(?:i?like)\s*\(/g, likeMsg, likeOpt]]);
-    ctx.importRules([['db-typeid-single-source', ctx.allSrcFiles, ['typeid-js'], '仅 db/src/id.ts 允许导入', idOpt]]);
+    ctx.importRules([
+      [
+        'db-typeid-single-source',
+        ctx.allSrcFiles,
+        ['typeid-js'],
+        '禁用 typeid-js，统一用 @agentport/db 的 newId / idSuffix',
+      ],
+    ]);
     if (ctx.hasRule('db-like-sql'))
       for (const f of dbFiles) {
         const src = ctx.read(f);

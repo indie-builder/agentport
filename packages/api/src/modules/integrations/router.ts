@@ -5,6 +5,7 @@ import { newId, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 
 import { accessFilter, authorizeObject, requireResource, requireUser } from '../../http/access.js';
+import { invalidateApiTokenCache } from '../../http/api-token.js';
 import { auditedMutation, domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
@@ -142,12 +143,15 @@ export const integrationsRouter = os.router({
         previousTokenExpiresAt,
       };
       const r = (await sec.rotateApiToken(c.db, o)) ?? fail('NOT_FOUND', 'API token 不存在');
+      invalidateApiTokenCache(c.db, { tokenId: r.id });
       await audit(c, 'token.rotated', r.id, { name: r.name, gracePeriodHours: body.gracePeriodHours });
       return { ...r, token };
     }),
     revoke: os.tokens.revoke.handler(async ({ input: i, context: c }) => {
-      if (await sec.revokeApiToken(c.db, requireUser(c).businessId, i.params.id))
+      if (await sec.revokeApiToken(c.db, requireUser(c).businessId, i.params.id)) {
+        invalidateApiTokenCache(c.db, { tokenId: i.params.id });
         await audit(c, 'token.revoked', i.params.id);
+      }
     }),
   },
   imChannels: {

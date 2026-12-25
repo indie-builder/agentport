@@ -433,3 +433,251 @@ describe('/api/v1/events/stream Cookie auth permission check', () => {
     expect(limitCalls).toHaveLength(1);
   });
 });
+
+describe('Bun-native compression middleware', () => {
+  const bigJson = JSON.stringify({ items: Array.from({ length: 120 }, (_, i) => ({ id: i, label: 'agentport' })) });
+  const bigText = 'agentport-compress-'.repeat(120);
+
+  function setupCompressApp() {
+    const sec = createSecurity(makeAppContext({ config: makeTestConfig({ RATE_LIMIT_DISABLED: '1' }) }));
+    const app = new Hono<HttpEnv>();
+    app.use('*', ...sec.middleware);
+    app.get('/big-json', (c) =>
+      c.newResponse(bigJson, 200, {
+        'content-type': 'application/json; charset=utf-8',
+        etag: '"abc123"',
+        vary: 'X-Custom',
+      }),
+    );
+    app.get('/big-json-cl', (c) =>
+      c.newResponse(bigJson, 200, {
+        'content-type': 'application/json',
+        'content-length': String(Buffer.byteLength(bigJson)),
+        etag: '"cl456"',
+      }),
+    );
+    app.get('/small-json', (c) => c.json({ ok: true }));
+    app.get('/small-cl', (c) =>
+      c.newResponse('tiny', 200, {
+        'content-type': 'text/plain',
+        'content-length': '4',
+      }),
+    );
+    app.get('/no-transform', (c) =>
+      c.newResponse(bigText, 200, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'public, no-transform, max-age=60',
+      }),
+    );
+    app.get('/pre-encoded', (c) =>
+      c.newResponse(bigText, 200, {
+        'content-type': 'text/plain; charset=utf-8',
+        'content-encoding': 'br',
+      }),
+    );
+    app.get('/svg', (c) =>
+      c.newResponse(`<svg>${'<rect width="10" height="10"/>'.repeat(80)}</svg>`, 200, {
+        'content-type': 'image/svg+xml',
+      }),
+    );
+    app.get('/binary', (c) =>
+      c.newResponse(new Uint8Array(2048).fill(7), 200, {
+        'content-type': 'image/png',
+        'content-length': '2048',
+      }),
+    );
+    app.get('/attachment', (c) =>
+      c.newResponse(bigText, 200, {
+        'content-type': 'text/plain',
+        'content-disposition': 'attachment; filename="report.txt"',
+      }),
+    );
+    app.get('/incompressible', (c) => {
+      const bytes = new Uint8Array(2048);
+      for (let i = 0; i < bytes.length; i += 1) bytes[i] = (i * 73 + 19) & 0xff;
+      crypto.getRandomValues(bytes);
+      return c.newResponse(bytes, 200, {
+        'content-type': 'application/json',
+        'content-length': String(bytes.byteLength),
+      });
+    });
+    app.get('/no-content', (c) => c.body(null, 204));
+    app.get(
+      '/partial',
+      () =>
+        new Response(bigText, {
+          status: 206,
+          headers: {
+            'content-type': 'text/plain; charset=utf-8',
+            'content-range': `bytes 0-${Buffer.byteLength(bigText) - 1}/99999`,
+            etag: '"range-etag"',
+          },
+        }),
+    );
+    app.get('/precompressed-media', (c) => {
+      const type = c.req.query('type') ?? 'application/gzip';
+      return c.newResponse(bigText, 200, { 'content-type': type });
+    });
+    app.get('/huge-stream', () => {
+      const chunkSize = 256 * 1024;
+      const totalChunks = 44; // 11 MiB > 10 MiB MAX_COMPRESS_BYTES
+      let sent = 0;
+      let emittedEmpty = false;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent === totalChunks - 1 && !emittedEmpty) {
+            emittedEmpty = true;
+            controller.enqueue(new Uint8Array(0));
+            return;
+          }
+          if (sent >= totalChunks) {
+            controller.close();
+            return;
+          }
+          const chunk = new Uint8Array(chunkSize);
+          chunk.fill(sent & 0xff);
+          sent += 1;
+          controller.enqueue(chunk);
+        },
+      });
+      const headers = new Headers({ 'content-type': 'text/plain; charset=utf-8' });
+      headers.append('set-cookie', 'a=1; Path=/');
+      headers.append('set-cookie', 'b=2; Path=/');
+      return new Response(stream, { status: 200, headers });
+    });
+    app.get('/sse', () => {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(`data: ${'chunk-'.repeat(300)}\n\n`));
+          // Leave stream open to prove compression middleware never buffers SSE.
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+      });
+    });
+    return app;
+  }
+
+  test('prefers zstd over gzip, round-trips with Bun.zstdDecompressSync, merges Vary, and weakens ETag', async () => {
+    const app = setupCompressApp();
+    const res = await app.request('http://127.0.0.1/big-json', {
+      headers: { 'accept-encoding': 'gzip, zstd;q=0.9' },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-encoding')).toBe('zstd');
+    expect(res.headers.get('vary')).toBe('X-Custom, Accept-Encoding, Origin');
+    expect(res.headers.get('etag')).toBe('W/"abc123"');
+    const body = new Uint8Array(await res.arrayBuffer());
+    expect(Number(res.headers.get('content-length'))).toBe(body.byteLength);
+    expect(body.byteLength).toBeLessThan(Buffer.byteLength(bigJson));
+    expect(new TextDecoder().decode(Bun.zstdDecompressSync(body))).toBe(bigJson);
+  });
+
+  test('falls back to gzip and round-trips with Bun.gunzipSync', async () => {
+    const app = setupCompressApp();
+    const res = await app.request('http://127.0.0.1/big-json-cl', {
+      headers: { 'accept-encoding': 'zstd;q=0, gzip;q=0.8' },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-encoding')).toBe('gzip');
+    expect(res.headers.get('vary')).toBe('Accept-Encoding, Origin');
+    expect(res.headers.get('etag')).toBe('W/"cl456"');
+    const body = new Uint8Array(await res.arrayBuffer());
+    expect(Number(res.headers.get('content-length'))).toBe(body.byteLength);
+    expect(body.byteLength).toBeLessThan(Buffer.byteLength(bigJson));
+    expect(new TextDecoder().decode(Bun.gunzipSync(body))).toBe(bigJson);
+  });
+
+  test('skips small bodies, no-transform, pre-encoded, binary, attachment without length, 204, HEAD, and q=0', async () => {
+    const app = setupCompressApp();
+    const ae = { 'accept-encoding': 'zstd, gzip' };
+
+    for (const path of ['/small-json', '/small-cl', '/no-transform', '/binary', '/attachment', '/incompressible']) {
+      const res = await app.request(`http://127.0.0.1${path}`, { headers: ae });
+      expect(res.headers.get('content-encoding')).toBeNull();
+    }
+
+    const preEncoded = await app.request('http://127.0.0.1/pre-encoded', { headers: ae });
+    expect(preEncoded.headers.get('content-encoding')).toBe('br');
+
+    const noContent = await app.request('http://127.0.0.1/no-content', { headers: ae });
+    expect(noContent.status).toBe(204);
+    expect(noContent.headers.get('content-encoding')).toBeNull();
+
+    const head = await app.request('http://127.0.0.1/big-json', { method: 'HEAD', headers: ae });
+    expect(head.headers.get('content-encoding')).toBeNull();
+
+    const rejected = await app.request('http://127.0.0.1/big-json', {
+      headers: { 'accept-encoding': 'zstd;q=0, gzip;q=0, *;q=1' },
+    });
+    expect(rejected.headers.get('content-encoding')).toBeNull();
+    expect(await rejected.text()).toBe(bigJson);
+
+    const wildcard = await app.request('http://127.0.0.1/svg', {
+      headers: { 'accept-encoding': '*' },
+    });
+    expect(wildcard.headers.get('content-encoding')).toBe('zstd');
+  });
+
+  test('skips 206 Content-Range and pre-compressed application media types', async () => {
+    const app = setupCompressApp();
+    const ae = { 'accept-encoding': 'zstd, gzip' };
+
+    const partial = await app.request('http://127.0.0.1/partial', { headers: ae });
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get('content-encoding')).toBeNull();
+    expect(partial.headers.get('content-range')).toBe(`bytes 0-${Buffer.byteLength(bigText) - 1}/99999`);
+    expect(partial.headers.get('etag')).toBe('"range-etag"');
+    expect(await partial.text()).toBe(bigText);
+
+    for (const type of [
+      'application/gzip',
+      'application/x-gzip',
+      'application/zstd',
+      'application/x-tar',
+      'application/wasm',
+    ]) {
+      const res = await app.request(`http://127.0.0.1/precompressed-media?type=${encodeURIComponent(type)}`, {
+        headers: ae,
+      });
+      expect(res.headers.get('content-encoding')).toBeNull();
+    }
+  });
+
+  test('streams unknown-length responses exceeding MAX_COMPRESS_BYTES uncompressed and preserves Set-Cookie headers', async () => {
+    const app = setupCompressApp();
+    const res = await app.request('http://127.0.0.1/huge-stream', {
+      headers: { 'accept-encoding': 'zstd, gzip' },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-encoding')).toBeNull();
+    expect(res.headers.getSetCookie()).toEqual(['a=1; Path=/', 'b=2; Path=/']);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    const chunkSize = 256 * 1024;
+    expect(buf.byteLength).toBe(44 * chunkSize);
+    expect(buf[0]).toBe(0);
+    expect(buf[chunkSize]).toBe(1);
+    expect(buf[43 * chunkSize]).toBe(43);
+  });
+
+  test('passes SSE text/event-stream through unbuffered', async () => {
+    const app = setupCompressApp();
+    const res = await app.request('http://127.0.0.1/sse', {
+      headers: { 'accept-encoding': 'zstd, gzip' },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-encoding')).toBeNull();
+    const reader = res.body!.getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    expect(new TextDecoder().decode(first.value)).toStartWith('data: chunk-');
+    await reader.cancel();
+  });
+});
