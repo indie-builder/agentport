@@ -10,12 +10,12 @@
     ],
     "catalog": {
       "@anthropic-ai/claude-agent-sdk": "0.3.358",
-      "@fontsource-variable/inter": "6.0.0",
-      "@fontsource-variable/jetbrains-mono": "6.0.0",
+      "@fontsource-variable/inter": "6.0.1",
+      "@fontsource-variable/jetbrains-mono": "6.0.1",
       "@modelcontextprotocol/client": "2.6.0",
       "@modelcontextprotocol/server": "2.6.0",
-      "@openuidev/lang-core": "1.4.2",
-      "@openuidev/react-lang": "1.4.2",
+      "@openuidev/lang-core": "1.4.3",
+      "@openuidev/react-lang": "1.4.3",
       "@orpc/client": "1.17.4",
       "@orpc/contract": "1.17.4",
       "@orpc/openapi": "1.17.4",
@@ -28,11 +28,11 @@
       "@ui-sdk/core": "0.1.0-beta.26",
       "@ui-sdk/react": "0.1.0-beta.26",
       "better-auth": "1.7.32",
-      "bullmq": "6.9.1",
+      "bullmq": "6.9.7",
       "cn": "0.5.2",
       "csv-parse": "7.0.3",
       "drizzle-orm": "0.45.4",
-      "lru-cache": "11.6.6",
+      "lru-cache": "11.6.8",
       "typescript": "7.1.2",
       "zod": "4.6.7",
       "zustand": "5.1.1"
@@ -45,8 +45,8 @@
   "overrides": {
     "@esbuild-kit/core-utils>esbuild": "0.25.12",
     "@openuidev/react-headless>@ag-ui/core": "1.0.5",
-    "hono": "5.0.5",
-    "katex": "0.19.1"
+    "hono": "5.0.6",
+    "katex": "0.19.4"
   },
   "engines": {
     "bun": "1.5.0"
@@ -120,8 +120,8 @@
     "@types/node": "catalog:",
     "drizzle-orm": "catalog:",
     "e2e": "0.26.1",
-    "knip": "6.58.0",
-    "oxc-parser": "0.164.0",
+    "knip": "6.59.0",
+    "oxc-parser": "0.165.1",
     "portless": "0.19.0",
     "typescript": "catalog:"
   }

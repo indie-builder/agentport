@@ -27,6 +27,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@types/node": "catalog:"
+    "@types/node": "catalog:",
+    "pino-pretty": "13.2.0"
   }
 }
