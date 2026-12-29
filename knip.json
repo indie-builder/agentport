@@ -6,11 +6,10 @@
       "project": ["scripts/**/*.ts", "tests/**/*.ts"]
     },
     "packages/api": {
-      "project": ["src/**/*.ts", "tests/**/*.ts"],
-      "ignoreDependencies": ["pino-pretty"]
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
     },
     "packages/contract": {
-      "project": ["src/**/*.ts", "tests/**/*.ts"]
+      "project": ["src/**/*.ts"]
     },
     "packages/core": {
       "project": ["src/**/*.ts", "tests/**/*.ts"]
@@ -34,7 +33,6 @@
     "packages/web": {
       "entry": ["src/openui/library.tsx", "src/components/ui/*.tsx", "tests/**/*.test.{ts,tsx}"],
       "project": ["src/**/*.{ts,tsx,css}", "tests/**/*.{ts,tsx}"],
-      "ignoreBinaries": ["lint"],
       "ignoreDependencies": ["@shadcn/lint"]
     },
     "packages/worker": {
