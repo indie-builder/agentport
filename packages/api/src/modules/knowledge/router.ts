@@ -1,5 +1,5 @@
 import type { KnowledgeContract } from '@agentport/contract/knowledge';
-import type { Router } from '@orpc/server';
+import type { ContractedRouter } from '@orpc/server';
 
 import { resourceAccessFilter } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
@@ -12,7 +12,7 @@ import { evaluateBase, searchMultiBase } from './retrieval.js';
 import { baseSourceHandlers, sourceHandlers } from './sources.js';
 import { baseWikiHandlers, wikiHandlers } from './wiki.js';
 
-export const knowledgeRouter: Router<KnowledgeContract, RequestContext> = os.router({
+export const knowledgeRouter: ContractedRouter<KnowledgeContract, RequestContext> = os.router({
   bases: {
     ...baseHandlers,
     ...baseDocHandlers,

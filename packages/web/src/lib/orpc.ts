@@ -1,12 +1,12 @@
 import type { apiContract } from '@agentport/contract';
-import { createORPCClient, ORPCError } from '@orpc/client';
-import type { ContractRouterClient } from '@orpc/contract';
-import { OpenAPILink } from '@orpc/openapi-client/fetch';
+import { COMMON_ERROR_STATUSES, createORPCClient, ORPCError, ResponseError } from '@orpc/client';
+import type { RouterContractClient } from '@orpc/contract';
+import { OpenAPILink } from '@orpc/openapi/fetch';
 import { errorCodes, orpcRoutes, statusErrorCodes } from 'virtual:orpc-routes';
 
 import { loginPath } from './auth-redirect.js';
 
-export type ApiClient = ContractRouterClient<typeof apiContract>;
+export type ApiClient = RouterContractClient<typeof apiContract>;
 
 const ERROR_CODE_SET = new Set(errorCodes);
 
@@ -28,6 +28,7 @@ const codeForStatus = (s: number) => {
 };
 
 export class ApiError extends ORPCError<string, { requestId?: string; retryable: boolean }> {
+  readonly status: number;
   readonly retryable: boolean;
   readonly requestId: string | undefined;
   readonly hint: string | undefined;
@@ -39,11 +40,11 @@ export class ApiError extends ORPCError<string, { requestId?: string; retryable:
   constructor(status: number, message: string, o?: ApiErrorOptions) {
     const retryable = o?.retryable ?? false;
     super(o?.code ?? codeForStatus(status), {
-      status,
       message,
       data: { retryable, ...(o?.requestId === undefined ? {} : { requestId: o.requestId }) },
     });
-    this.name = 'ApiError';
+    Object.defineProperty(this, 'name', { value: 'ApiError', configurable: true });
+    this.status = status;
     this.retryable = retryable;
     this.hint = o?.hint;
     this.path = o?.path;
@@ -167,20 +168,33 @@ export async function responseApiError(res: Response): Promise<ApiError> {
 }
 
 function toApiError(e: unknown): unknown {
-  if (e instanceof ApiError || !(e instanceof ORPCError)) return e;
-  const d = typeof e.data === 'object' && e.data !== null ? (e.data as Record<string, unknown>) : {};
-  return new ApiError(e.status, e.message, {
-    code: e.code,
-    ...(typeof d.requestId === 'string' ? { requestId: d.requestId } : {}),
-    ...(typeof d.retryable === 'boolean' ? { retryable: d.retryable } : {}),
-  });
+  if (e instanceof ApiError) return e;
+  if (e instanceof ORPCError) {
+    const d = typeof e.data === 'object' && e.data !== null ? (e.data as Record<string, unknown>) : {};
+    const status =
+      e.cause instanceof ResponseError
+        ? e.cause.response.status
+        : Object.hasOwn(COMMON_ERROR_STATUSES, e.code)
+          ? COMMON_ERROR_STATUSES[e.code as keyof typeof COMMON_ERROR_STATUSES]
+          : 500;
+    return new ApiError(status, e.message, {
+      code: e.code,
+      ...(typeof d.requestId === 'string' ? { requestId: d.requestId } : {}),
+      ...(typeof d.retryable === 'boolean' ? { retryable: d.retryable } : {}),
+    });
+  }
+  if (e instanceof ResponseError) return new ApiError(e.response.status, e.message);
+  return e;
 }
 
 export const rpc: ApiClient = createORPCClient<ApiClient>(
   new OpenAPILink(orpcRoutes, {
-    url: `${globalThis.location?.origin ?? 'http://localhost'}/api`,
+    origin: globalThis.location?.origin ?? 'http://localhost',
+    url: '/api',
     fetch: authenticatedFetch,
-    customErrorResponseBodyDecoder: (body) => problemToApiError(body),
+    errorResponseContentType: 'application/problem+json',
+    errorResponseBodyDecoder: (body, response, defaultError) =>
+      problemToApiError(body, response.status) ?? defaultError(),
     interceptors: [
       async (options) => {
         try {

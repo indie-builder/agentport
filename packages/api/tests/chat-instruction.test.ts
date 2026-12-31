@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
+import { getOpenAPIMeta } from '@agentport/contract/access';
 import { chatContract } from '@agentport/contract/chat';
 import { AppError, fail } from '@agentport/core';
 import { createServiceLogger } from '@agentport/core/logger';
@@ -171,10 +172,10 @@ describe('appendRunInstruction shared helper', () => {
 
 describe('chatContract.addInstruction security boundary', () => {
   test('declares POST /chat/{runId}/instructions with conversations.update permission', () => {
-    const route = chatContract.addInstruction['~orpc'].route;
-    expect(route.method).toBe('POST');
-    expect(route.path).toBe('/chat/{runId}/instructions');
-    expect(route.successStatus).toBe(201);
+    const route = getOpenAPIMeta(chatContract.addInstruction);
+    expect(route?.method).toBe('POST');
+    expect(route?.path).toBe('/chat/{runId}/instructions');
+    expect(route?.successStatus).toBe(201);
   });
 
   test('denies cross-user run steering with NOT_FOUND even when caller has platform runs.read scope', async () => {

@@ -8,7 +8,7 @@ const allowedTrustedDeps = new Set(['esbuild', 'msgpackr-extract']);
 const node24Re = /^(?:[\^~]?24(?:\.(?:\d+(?:\.(?:\d+|x|X|\*))?|x|X|\*))?|>=24(?:\.\d+){0,2}\s+<25(?:\.0){0,2})$/;
 const exactSemverRe = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const coupledCatalogFamilies: readonly (readonly [string, readonly string[]])[] = [
-  ['@orpc/*', ['@orpc/contract', '@orpc/openapi', '@orpc/server', '@orpc/zod', '@orpc/client', '@orpc/openapi-client']],
+  ['@orpc/*', ['@orpc/contract', '@orpc/openapi', '@orpc/server', '@orpc/zod', '@orpc/client']],
   ['@modelcontextprotocol/*', ['@modelcontextprotocol/client', '@modelcontextprotocol/server']],
   ['@openuidev/{lang-core,react-lang}', ['@openuidev/lang-core', '@openuidev/react-lang']],
 ];

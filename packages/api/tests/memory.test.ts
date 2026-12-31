@@ -283,9 +283,19 @@ function makeMemoryFakeDb(state: FakeMemoryDbState): Database {
 
 describe('agents contract before baseline schema', () => {
   test('accepts before: null, before: string, and omitted before/body across write/delete memory & rule endpoints', () => {
-    const parseIn = (proc: { '~orpc': { inputSchema?: { parse: (v: unknown) => unknown } } }, v: unknown) => {
-      expect(proc['~orpc'].inputSchema).toBeDefined();
-      return proc['~orpc'].inputSchema?.parse(v);
+    const parseIn = (
+      proc: {
+        '~orpc': { inputSchemas?: ReadonlyArray<{ '~standard': { validate: (v: unknown) => unknown } }> | undefined };
+      },
+      v: unknown,
+    ) => {
+      const schema = proc['~orpc'].inputSchemas?.[0];
+      expect(schema).toBeDefined();
+      const result = schema?.['~standard'].validate(v);
+      if (result instanceof Promise || typeof result !== 'object' || result === null || 'issues' in result) {
+        throw new Error(`Expected synchronous valid schema result, got ${String(result)}`);
+      }
+      return (result as { value: unknown }).value;
     };
     expect(
       parseIn(agentsContract.writeMemory, {

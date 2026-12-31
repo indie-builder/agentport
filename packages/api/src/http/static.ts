@@ -20,6 +20,7 @@ type FileMeta = {
   size: number;
   contentType: string;
   etag: string;
+  zst?: EncodedVariant;
   br?: EncodedVariant;
   gz?: EncodedVariant;
 };
@@ -39,17 +40,27 @@ function resolveSafeRelPath(rawUrl: string): string | null {
   if (segments.some((seg) => seg.startsWith('.'))) return null;
   const parts = segments.filter(Boolean);
   const normalized = `/${parts.join('/')}`;
-  if (RESERVED_PREFIX_RE.test(normalized) || /\.(?:br|gz)$/i.test(normalized)) return null;
+  if (RESERVED_PREFIX_RE.test(normalized) || /\.(?:zst|br|gz)$/i.test(normalized)) return null;
   return parts.join('/');
 }
 
-function negotiateEncoding(accept: string | undefined, hasBr: boolean, hasGz: boolean): 'br' | 'gzip' | null {
-  if (!accept || (!hasBr && !hasGz)) return null;
+function negotiateEncoding(
+  accept: string | undefined,
+  hasZst: boolean,
+  hasBr: boolean,
+  hasGz: boolean,
+): 'zstd' | 'br' | 'gzip' | null {
+  if (!accept || (!hasZst && !hasBr && !hasGz)) return null;
   const q: Record<string, number | undefined> = {};
   for (const a of parseAccept(accept)) q[a.type.toLowerCase()] ??= a.q;
-  const br = hasBr ? (q.br ?? q['*'] ?? 0) : 0;
-  const gz = hasGz ? (q.gzip ?? q['*'] ?? 0) : 0;
-  return br <= 0 && gz <= 0 ? null : br >= gz ? 'br' : 'gzip';
+  const star = q['*'] ?? 0;
+  const zst = hasZst ? (q.zstd ?? star) : 0;
+  const br = hasBr ? (q.br ?? star) : 0;
+  const gz = hasGz ? (q.gzip ?? star) : 0;
+  const best = Math.max(zst, br, gz);
+  if (best <= 0) return null;
+  if (zst === best) return 'zstd';
+  return br === best ? 'br' : 'gzip';
 }
 
 const matchesIfNoneMatch = (header: string | undefined, etag: string) =>
@@ -64,7 +75,10 @@ async function loadFileMeta(filePath: string): Promise<FileMeta | null> {
     .stat()
     .catch(() => null);
   if (!st?.isFile()) return null;
-  const [brSt, gzSt] = await Promise.all([
+  const [zstSt, brSt, gzSt] = await Promise.all([
+    Bun.file(`${filePath}.zst`)
+      .stat()
+      .catch(() => null),
     Bun.file(`${filePath}.br`)
       .stat()
       .catch(() => null),
@@ -78,6 +92,7 @@ async function loadFileMeta(filePath: string): Promise<FileMeta | null> {
     size: st.size,
     contentType: getMimeType(filePath) ?? 'application/octet-stream',
     etag: `"${tagBase}"`,
+    ...(zstSt?.isFile() ? { zst: { filePath: `${filePath}.zst`, size: zstSt.size, etag: `"${tagBase}-zst"` } } : {}),
     ...(brSt?.isFile() ? { br: { filePath: `${filePath}.br`, size: brSt.size, etag: `"${tagBase}-br"` } } : {}),
     ...(gzSt?.isFile() ? { gz: { filePath: `${filePath}.gz`, size: gzSt.size, etag: `"${tagBase}-gz"` } } : {}),
   };
@@ -128,8 +143,9 @@ export function mountWebDist(app: Hono<HttpEnv>, webDist: string): void {
 
     const cacheControl =
       servedRelPath === 'index.html' ? CC.noCache : servedRelPath.startsWith('assets/') ? CC.immutable : CC.short;
-    const encoding = negotiateEncoding(c.req.header('accept-encoding'), !!meta.br, !!meta.gz);
-    const variant = encoding === 'br' ? meta.br : encoding === 'gzip' ? meta.gz : undefined;
+    const encoding = negotiateEncoding(c.req.header('accept-encoding'), !!meta.zst, !!meta.br, !!meta.gz);
+    const variant =
+      encoding === 'zstd' ? meta.zst : encoding === 'br' ? meta.br : encoding === 'gzip' ? meta.gz : undefined;
     const target = variant ?? meta;
 
     if (matchesIfNoneMatch(c.req.header('if-none-match'), target.etag)) {

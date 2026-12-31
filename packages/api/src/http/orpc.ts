@@ -1,30 +1,48 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-import type { RouteMeta } from '@agentport/contract/access';
+import { getOpenAPIMeta, getRouteMeta } from '@agentport/contract/access';
 import { AppError, notFound, type NotFoundResource } from '@agentport/core';
 import { logEvent } from '@agentport/core/logger';
-import { type AnyContractRouter, ORPCError } from '@orpc/contract';
+import { ERROR_META, type ErrorCode, type Problem } from '@agentport/shared';
+import type { RouterContract } from '@orpc/contract';
 import { OpenAPIHandler } from '@orpc/openapi/fetch';
 import {
   type AnyRouter,
+  COMMON_ERROR_STATUSES,
   implement,
   type ImplementedProcedure,
   type Implementer,
   type InferSchemaInput,
   type InferSchemaOutput,
+  type MergedContext,
+  ORPCError,
+  type ORPCErrorConstructorMap,
   type ProcedureHandler,
   type ProcedureImplementer,
-  traverseContractProcedures,
+  walkProcedureContractsSync,
 } from '@orpc/server';
 
 import type { RequestContext } from './context.js';
 import { errorProblem, toAppError } from './errors.js';
 import { enforceAccess } from './middleware.js';
 
+export const ORPC_ERROR_STATUSES: Record<string, number> = {
+  ...COMMON_ERROR_STATUSES,
+  ...Object.fromEntries(Object.entries(ERROR_META).map(([code, meta]) => [code, meta.status])),
+};
+
 const requests = new AsyncLocalStorage<RequestContext>();
 type AnyHandler = (...args: never[]) => unknown;
 const wrappedHandlers = new WeakSet<AnyHandler>();
-const problemErrors = new WeakSet<ORPCError<string, unknown>>();
+
+class ProblemORPCError extends ORPCError<ErrorCode, Problem> {
+  readonly problem: Problem;
+
+  constructor(problem: Problem, cause: unknown) {
+    super(problem.code, { message: problem.message, data: problem, cause });
+    this.problem = problem;
+  }
+}
 
 type AllowDates<T> = T extends unknown
   ? string extends T
@@ -49,11 +67,16 @@ type AllowDates<T> = T extends unknown
   : never;
 
 type DateAwareImplementer<T> =
-  T extends ProcedureImplementer<infer TInit, infer TCur, infer TIn, infer TOut, infer TErr, infer TMeta>
-    ? Omit<ProcedureImplementer<TInit, TCur, TIn, TOut, TErr, TMeta>, 'handler'> & {
+  T extends ProcedureImplementer<infer TInit, infer TCur, infer TIn, infer TOut, infer TErr>
+    ? Omit<ProcedureImplementer<TInit, TCur, TIn, TOut, TErr>, 'handler'> & {
         handler(
-          handler: ProcedureHandler<TCur, InferSchemaOutput<TIn>, AllowDates<InferSchemaInput<TOut>>, TErr, TMeta>,
-        ): ImplementedProcedure<TInit, TCur, TIn, TOut, TErr, TMeta>;
+          handler: ProcedureHandler<
+            MergedContext<TInit, TCur>,
+            InferSchemaOutput<TIn>,
+            AllowDates<InferSchemaInput<TOut>>,
+            ORPCErrorConstructorMap<TErr>
+          >,
+        ): ImplementedProcedure<TInit, TCur, TIn, TOut, TErr>;
       }
     : T extends object
       ? {
@@ -102,9 +125,9 @@ function serializeDates(value: unknown): unknown {
   return out ?? value;
 }
 
-function wrapDateHandler(fn: AnyHandler): AnyHandler {
+function wrapDateHandler<T extends AnyHandler>(fn: T): T {
   if (wrappedHandlers.has(fn)) return fn;
-  const wrapped: AnyHandler = async (...args) => serializeDates(await fn(...args));
+  const wrapped = (async (...args: Parameters<T>) => serializeDates(await fn(...args))) as T;
   wrappedHandlers.add(wrapped);
   return wrapped;
 }
@@ -129,12 +152,10 @@ function wrapImplementer(impl: object): object {
   });
 }
 
-export function routerFor<C extends AnyContractRouter>(
-  contract: C,
-): DateAwareImplementer<Implementer<C, RequestContext, RequestContext>> {
-  return wrapImplementer(implement(contract).$context<RequestContext>()) as DateAwareImplementer<
-    Implementer<C, RequestContext, RequestContext>
-  >;
+export function routerFor<C extends RouterContract>(contract: C): DateAwareImplementer<Implementer<C, RequestContext>> {
+  return wrapImplementer(
+    implement(contract, { disableErrorValidation: true }).$context<RequestContext>(),
+  ) as DateAwareImplementer<Implementer<C, RequestContext>>;
 }
 
 export function requireFound<T>(row: T | null | undefined, resource: NotFoundResource): T {
@@ -142,27 +163,23 @@ export function requireFound<T>(row: T | null | undefined, resource: NotFoundRes
 }
 
 export function createOpenAPIHandler(router: AnyRouter) {
-  traverseContractProcedures({ router, path: [] }, ({ contract, path }) => {
-    if (contract['~orpc'].meta.access === undefined)
+  walkProcedureContractsSync(router, (contract, path) => {
+    if (getRouteMeta(contract)?.access === undefined)
       throw new Error(`contract procedure ${path.join('.')} is missing access metadata`);
   });
   return new OpenAPIHandler<RequestContext>(router, {
-    rootInterceptors: [(opts) => requests.run(opts.context, () => opts.next())],
+    routingInterceptors: [(opts) => requests.run(opts.context, () => opts.next())],
     clientInterceptors: [
       async (opts) => {
         const { context, procedure } = opts;
-        const def = procedure['~orpc'] as {
-          meta: Partial<RouteMeta>;
-          route: { path?: string };
-          handler?: (...args: never[]) => unknown;
-        };
-        const access = def.meta.access;
+        const def = procedure['~orpc'];
+        const meta = getRouteMeta(procedure);
+        const access = meta?.access;
         if (access === undefined) throw new Error('contract procedure is missing access metadata');
-        if (def.handler && !wrappedHandlers.has(def.handler)) def.handler = wrapDateHandler(def.handler);
-        context.route = def.route.path ?? 'orpc';
+        if (!wrappedHandlers.has(def.handler)) def.handler = wrapDateHandler(def.handler);
+        context.route = getOpenAPIMeta(procedure)?.path ?? 'orpc';
         try {
-          const routeLimit =
-            def.meta.rateLimit !== undefined ? { max: def.meta.rateLimit, bucket: context.route } : undefined;
+          const routeLimit = meta?.rateLimit !== undefined ? { max: meta.rateLimit, bucket: context.route } : undefined;
           if (access.kind === 'public') {
             await context.limitGlobal(routeLimit);
             await enforceAccess(context, access);
@@ -183,19 +200,14 @@ export function createOpenAPIHandler(router: AnyRouter) {
           if (body.status >= 500)
             logEvent(context.log, 'unhandled error', { code: body.code }, 'error', { err: error });
           else if (body.status !== 401) context.log.warn({ err: error, code: body.code }, 'request rejected');
-          const orpcError = new ORPCError(body.code, {
-            status: body.status,
-            message: body.message,
-            data: body,
-            cause: error,
-          });
-          problemErrors.add(orpcError);
-          throw orpcError;
+          throw new ProblemORPCError(body, error);
         }
       },
     ],
-    customErrorResponseBodyEncoder: (error) => {
-      if (problemErrors.has(error)) return error.data;
+    errorStatuses: ORPC_ERROR_STATUSES,
+    errorResponseContentType: 'application/problem+json; charset=utf-8',
+    errorResponseBodyEncoder: (error) => {
+      if (error instanceof ProblemORPCError) return error.problem;
       const context = requests.getStore();
       if (context === undefined) throw new AppError('INTERNAL_ERROR', 'missing request context');
       if (toAppError(error).status >= 500) context.log.error({ err: error }, 'unhandled transport error');

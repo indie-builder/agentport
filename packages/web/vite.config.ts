@@ -16,18 +16,20 @@ const RESOLVED_ENUMS_ID = `\0${VIRTUAL_ENUMS_ID}`;
 
 interface RouteNode {
   '~orpc'?: {
-    route?: {
-      method?: string;
-      path?: string;
-      inputStructure?: string;
-      outputStructure?: string;
+    meta?: {
+      '~openapi'?: {
+        method?: string;
+        path?: string;
+        inputStructure?: string;
+        outputStructure?: string;
+      };
     };
   };
 }
 
 function serializeRoutes(node: unknown): string {
   if (typeof node === 'object' && node !== null && '~orpc' in node) {
-    const r = (node as RouteNode)['~orpc']?.route;
+    const r = (node as RouteNode)['~orpc']?.meta?.['~openapi'];
     const args: (string | undefined)[] = [r?.method, r?.path, r?.inputStructure, r?.outputStructure];
     while (args.length > 0 && args[args.length - 1] === undefined) args.pop();
     return `p(${args.map((a) => (a === undefined ? 'void 0' : JSON.stringify(a))).join(',')})`;
@@ -62,7 +64,7 @@ function orpcManifestPlugin(): Plugin {
           if (!(meta.status in statusMap)) statusMap[meta.status] = errorCodeForStatus(meta.status);
         }
         return [
-          `const p=(m,a,i,o)=>({"~orpc":{route:{...(m?{method:m}:{}),...(a?{path:a}:{}),...(i?{inputStructure:i}:{}),...(o?{outputStructure:o}:{})},errorMap:{},meta:{}}});`,
+          `const p=(m,a,i,o)=>({"~orpc":{errorMap:{},meta:{"~openapi":{...(m?{method:m}:{}),...(a?{path:a}:{}),...(i?{inputStructure:i}:{}),...(o?{outputStructure:o}:{})}}}});`,
           `export const orpcRoutes=${serializeRoutes(apiContract)};`,
           `export const errorCodes=${JSON.stringify(errorCodes)};`,
           `export const statusErrorCodes=${JSON.stringify(statusMap)};`,
@@ -139,10 +141,12 @@ function precompressPlugin(): Plugin {
               [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
             },
           });
+          const zstPromise = Bun.zstdCompress(raw, { level: 19 });
           const gz = Bun.gzipSync(raw, { level: 6 });
-          const br = await brPromise;
+          const [br, zst] = await Promise.all([brPromise, zstPromise]);
           const writes: Promise<number>[] = [];
           if (br.byteLength < raw.byteLength) writes.push(Bun.write(`${filePath}.br`, br));
+          if (zst.byteLength < raw.byteLength) writes.push(Bun.write(`${filePath}.zst`, zst));
           if (gz.byteLength < raw.byteLength) writes.push(Bun.write(`${filePath}.gz`, gz));
           if (writes.length) await Promise.all(writes);
         }
@@ -156,7 +160,7 @@ export default defineConfig(({ mode }) => ({
   plugins: [
     orpcManifestPlugin(),
     tanstackRouter({ target: 'react', autoCodeSplitting: true }),
-    react(),
+    react({ compiler: true }),
     tailwindcss(),
     cn({ content: ['src/**/*.{ts,tsx}'], css: 'src/styles.css', out: 'src/lib/cn-tables.ts' }),
     ...(mode === 'production' ? [precompressPlugin()] : []),

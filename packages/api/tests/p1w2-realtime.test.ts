@@ -3,6 +3,7 @@ import { mkdtemp, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { getOpenAPIMeta } from '@agentport/contract/access';
 import { chatContract } from '@agentport/contract/chat';
 import {
   AppError,
@@ -462,10 +463,10 @@ describe('POST /api/chat/attachments & staged attachment consumption', () => {
 
 describe('POST /api/chat/prewarm contract, auth & per-user 5s rate limit', () => {
   test('declares POST /chat/prewarm with 202 status in chatContract', () => {
-    const route = chatContract.prewarm['~orpc'].route;
-    expect(route.method).toBe('POST');
-    expect(route.path).toBe('/chat/prewarm');
-    expect(route.successStatus).toBe(202);
+    const route = getOpenAPIMeta(chatContract.prewarm);
+    expect(route?.method).toBe('POST');
+    expect(route?.path).toBe('/chat/prewarm');
+    expect(route?.successStatus).toBe(202);
   });
 
   test('enforces object read permissions, publishes to agentport:chat:prewarm, and silently throttles per businessId every 5s', async () => {

@@ -1,7 +1,7 @@
 declare module 'virtual:orpc-routes' {
-  import type { AnyContractRouter } from '@orpc/contract';
+  import type { RouterContract } from '@orpc/contract';
 
-  export const orpcRoutes: AnyContractRouter;
+  export const orpcRoutes: RouterContract;
   export const errorCodes: readonly string[];
   export const statusErrorCodes: Readonly<Record<number, string>>;
 }
