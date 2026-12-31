@@ -24,8 +24,8 @@ import {
   webhookEventEnvelopeSchema,
   webhookEventTypeSchema,
 } from '@agentport/shared';
-import { isObjectSchema, type OpenAPI, toOpenAPIParameters, toOpenAPISchema } from '@orpc/openapi';
-import { ZodToJsonSchemaConverter } from '@orpc/zod/zod4';
+import type { OpenAPIV3_2 } from '@orpc/openapi';
+import { ZodToJsonSchemaConverter } from '@orpc/zod';
 import { z } from 'zod';
 
 import {
@@ -37,35 +37,35 @@ import {
 } from './native-schemas.js';
 
 const conv = new ZodToJsonSchemaConverter();
-const oas = (s: z.ZodType) => toOpenAPISchema(conv.convert(s, { strategy: 'output' })[1]);
-export const nativeOpenAPISchemas: Record<string, OpenAPI.SchemaObject> = {
+const oas = (s: z.ZodType) => conv.convert(s, 'output')[0] as OpenAPIV3_2.SchemaObject;
+export const nativeOpenAPISchemas: Record<string, OpenAPIV3_2.SchemaObject> = {
   ChatEvent: oas(chatEventSchema),
   ChannelEvent: oas(channelEventSchema),
   LiveWebhookEvent: oas(liveWebhookEventSchema),
   UserRealtimeEvent: oas(userRealtimeEventSchema),
 };
-const ref = (name: string, s: z.ZodType): OpenAPI.ReferenceObject => {
+const ref = (name: string, s: z.ZodType): OpenAPIV3_2.ReferenceObject => {
   nativeOpenAPISchemas[name] = oas(s);
   return { $ref: `#/components/schemas/${name}` };
 };
-const prob: OpenAPI.ResponseObject = {
+const prob: OpenAPIV3_2.ResponseObject = {
   description: 'Problem',
   content: { 'application/problem+json': { schema: ref('Problem', problemSchema) } },
 };
 const errs = (codes: number[]) => Object.fromEntries(codes.map((c) => [c, prob]));
 const defErrs = errs([400, 401, 403, 404, 429, 500, 503]);
-const bin: OpenAPI.SchemaObject = { type: 'string', format: 'binary' };
+const bin: OpenAPIV3_2.SchemaObject = { type: 'string', format: 'binary' };
 const strS = { type: 'string' as const };
-const hdr = (s: OpenAPI.HeaderObject['schema'] = strS): OpenAPI.HeaderObject => ({ schema: s });
+const hdr = (s: OpenAPIV3_2.HeaderObject['schema'] = strS): OpenAPIV3_2.HeaderObject => ({ schema: s });
 const attach = { 'Content-Disposition': hdr() };
 const resp = (
   description: string,
-  content: Record<string, OpenAPI.MediaTypeObject>,
-  headers?: Record<string, OpenAPI.HeaderObject>,
-): OpenAPI.ResponseObject => ({ description, ...(headers ? { headers } : {}), content });
+  content: Record<string, OpenAPIV3_2.MediaTypeObject>,
+  headers?: Record<string, OpenAPIV3_2.HeaderObject>,
+): OpenAPIV3_2.ResponseObject => ({ description, ...(headers ? { headers } : {}), content });
 const jResp = (n: string, s: z.ZodType, att = true) =>
   resp('JSON', { 'application/json': { schema: ref(n, s) } }, att ? attach : undefined);
-const jRaw = (schema: OpenAPI.SchemaObject) => resp('JSON', { 'application/json': { schema } });
+const jRaw = (schema: OpenAPIV3_2.SchemaObject) => resp('JSON', { 'application/json': { schema } });
 const sse = (k: string) =>
   resp(
     `SSE (${k})`,
@@ -75,24 +75,31 @@ const sse = (k: string) =>
       'X-Accel-Buffering': hdr({ type: 'string', enum: ['no'] }),
     },
   );
-const qOf = (shape: Record<string, z.ZodType>) => {
-  const [, s] = conv.convert(z.object(shape), { strategy: 'input' });
-  if (!isObjectSchema(s)) throw new Error('OpenAPI query schema must be an object');
-  return toOpenAPIParameters(s, 'query');
+const qOf = (shape: Record<string, z.ZodType>): OpenAPIV3_2.ParameterObject[] => {
+  const [s] = conv.convert(z.object(shape), 'input');
+  if (typeof s !== 'object' || s === null || s.type !== 'object' || !s.properties)
+    throw new Error('OpenAPI query schema must be an object');
+  const required = new Set(s.required ?? []);
+  return Object.entries(s.properties).map(([name, schema]) => ({
+    name,
+    in: 'query',
+    ...(required.has(name) ? { required: true } : {}),
+    schema: schema as OpenAPIV3_2.SchemaObject,
+  }));
 };
-const hp = (name: string, required = false): OpenAPI.ParameterObject => ({
+const hp = (name: string, required = false): OpenAPIV3_2.ParameterObject => ({
   name,
   in: 'header',
   required,
   schema: strS,
 });
-const qp = (name: string, def: string): OpenAPI.ParameterObject => ({
+const qp = (name: string, def: string): OpenAPIV3_2.ParameterObject => ({
   name,
   in: 'query',
   schema: { type: 'string', default: def },
 });
-const zipReq: OpenAPI.RequestBodyObject = { required: true, content: { 'application/zip': { schema: bin } } };
-const jReq = (n: string, s: z.ZodType): OpenAPI.RequestBodyObject => ({
+const zipReq: OpenAPIV3_2.RequestBodyObject = { required: true, content: { 'application/zip': { schema: bin } } };
+const jReq = (n: string, s: z.ZodType): OpenAPIV3_2.RequestBodyObject => ({
   required: true,
   content: { 'application/json': { schema: ref(n, s) } },
 });
@@ -108,7 +115,7 @@ const readyS = oas(
 );
 const archive = resp('ZIP', { 'application/zip': { schema: bin } }, attach);
 
-const RES: Record<string, OpenAPI.ResponseObject> = {
+const RES: Record<string, OpenAPIV3_2.ResponseObject> = {
   dl: resp('File', { '*/*': { schema: bin } }, attach),
   md: resp('Markdown', { 'text/markdown': { schema: strS } }, attach),
   zip: archive,
@@ -215,11 +222,11 @@ const QUERIES: Record<string, Record<string, z.ZodType>> = {
 };
 
 type Extra = {
-  sec?: OpenAPI.SecurityRequirementObject[];
-  params?: OpenAPI.ParameterObject[];
-  body?: OpenAPI.RequestBodyObject;
+  sec?: OpenAPIV3_2.SecurityRequirementObject[];
+  params?: OpenAPIV3_2.ParameterObject[];
+  body?: OpenAPIV3_2.RequestBodyObject;
   code?: number;
-  ex?: Record<number, OpenAPI.ResponseObject>;
+  ex?: Record<number, OpenAPIV3_2.ResponseObject>;
   ec?: number[];
   root?: boolean;
 };
@@ -333,15 +340,15 @@ const SPECS = [
   'post|/webhooks/inbound/{id}|receiveInboundWebhook|accWh||HMAC-SHA256 (Agentport-Signature)',
 ];
 
-export const nativeOpenAPIPaths: OpenAPI.PathsObject = Object.fromEntries(
+export const nativeOpenAPIPaths: OpenAPIV3_2.PathsObject = Object.fromEntries(
   SPECS.map((spec) => {
     const [m = 'get', p = '', id = '', rKey = '', qKey = '', desc = ''] = spec.split('|');
     const o = EXTRA[id] ?? {};
     const qShape = qKey ? QUERIES[qKey] : undefined;
-    const parameters: OpenAPI.ParameterObject[] = [
+    const parameters: OpenAPIV3_2.ParameterObject[] = [
       ...[...p.matchAll(/\{([^}]+)\}/g)].map(([, n]) => ({
         name: n ?? '',
-        in: 'path',
+        in: 'path' as const,
         required: true,
         schema: { type: 'string' as const, minLength: 1 },
       })),
@@ -349,7 +356,7 @@ export const nativeOpenAPIPaths: OpenAPI.PathsObject = Object.fromEntries(
       ...(o.params ?? []),
     ];
     const ok = RES[rKey];
-    const op: OpenAPI.OperationObject = {
+    const op: OpenAPIV3_2.OperationObject = {
       operationId: id,
       ...(desc ? { description: desc } : {}),
       ...(o.sec !== undefined ? { security: o.sec } : o.root ? {} : { security: [{ sessionCookie: [] }] }),
@@ -362,7 +369,7 @@ export const nativeOpenAPIPaths: OpenAPI.PathsObject = Object.fromEntries(
 );
 
 const webhookEventRef = ref('WebhookEvent', webhookEventEnvelopeSchema);
-export const externalWebhookOpenAPI: Record<string, OpenAPI.PathItemObject> = Object.fromEntries(
+export const externalWebhookOpenAPI: Record<string, OpenAPIV3_2.PathItemObject> = Object.fromEntries(
   webhookEventTypeSchema.options.map((eventType) => [
     eventType,
     {
@@ -377,6 +384,6 @@ export const externalWebhookOpenAPI: Record<string, OpenAPI.PathItemObject> = Ob
         requestBody: { required: true, content: { 'application/json': { schema: webhookEventRef } } },
         responses: { 200: { description: '接收方确认成功接收（任意 2xx 状态码均视为投递成功）' } },
       },
-    } satisfies OpenAPI.PathItemObject,
+    } satisfies OpenAPIV3_2.PathItemObject,
   ]),
 );

@@ -23,7 +23,7 @@ const EXPECTED =
 const HTTP = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
 const hasId = (op?: { operationId?: unknown }) => typeof op?.operationId === 'string' && Boolean(op.operationId.trim());
 
-const doc = (await buildExternalOpenApiDocument(apiContract, nativeOpenAPIPaths)) as Doc;
+const doc = (await buildExternalOpenApiDocument(apiContract, nativeOpenAPIPaths)) as unknown as Doc;
 const failures: string[] = [];
 const fail = (m: string) => failures.push(m);
 const ver = typeof doc.openapi === 'string' ? doc.openapi : '';

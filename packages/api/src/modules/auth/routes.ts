@@ -1,3 +1,4 @@
+import { getRouteMeta } from '@agentport/contract/access';
 import { authNativeContract, loginBodySchema } from '@agentport/contract/auth';
 import { fail, sha256Hex } from '@agentport/core';
 import { repo } from '@agentport/db';
@@ -17,10 +18,11 @@ const audAuth = (c: Ctx, action: string, o: AuthAud) =>
   repo.audit.writeAudit(c.db, c.log, { ...o, action, requestId: c.requestId });
 
 export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<void>): void {
+  const loginMeta = getRouteMeta(authNativeContract.login);
   const [loginA, logoutA, bootstrapA] = [
-    authNativeContract.login['~orpc'].meta.access,
-    authNativeContract.logout['~orpc'].meta.access,
-    authNativeContract.bootstrap['~orpc'].meta.access,
+    loginMeta?.access,
+    getRouteMeta(authNativeContract.logout)?.access,
+    getRouteMeta(authNativeContract.bootstrap)?.access,
   ];
   if (!loginA || !logoutA || !bootstrapA) throw new Error('native auth contract is missing access metadata');
 
@@ -71,12 +73,7 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
   app.post(
     '/api/auth/login',
     requestBodyLimit(1_048_576),
-    access(
-      loginA,
-      authNativeContract.login['~orpc'].meta.rateLimit !== undefined
-        ? { max: authNativeContract.login['~orpc'].meta.rateLimit, bucket: 'auth.login' }
-        : undefined,
-    ),
+    access(loginA, loginMeta?.rateLimit !== undefined ? { max: loginMeta.rateLimit, bucket: 'auth.login' } : undefined),
     async (c) => {
       const ctx = c.get('context');
       requireTrustedOrigin(ctx);

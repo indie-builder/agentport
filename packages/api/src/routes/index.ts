@@ -1,5 +1,5 @@
 import { apiContract, type authNativeContract } from '@agentport/contract';
-import type { Router } from '@orpc/server';
+import type { ContractedRouter } from '@orpc/server';
 import type { Hono } from 'hono';
 
 import { requestBodyLimit } from '../http/body-limit.js';
@@ -65,7 +65,7 @@ export function registerRoutes(
   bootstrap: () => Promise<void>,
   options?: { sessionCleanupTimeoutMs?: number | undefined },
 ): void {
-  const apiRouter: Router<RpcContract, RequestContext> = {
+  const apiRouter: ContractedRouter<RpcContract, RequestContext> = {
     agents: agentsRouter,
     audit: auditRouter,
     auth: authRouter,

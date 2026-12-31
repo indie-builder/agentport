@@ -92,7 +92,7 @@ function checkPackageBoundaries(ctx: ContractContext): void {
   ctx.importRules([
     ['web-server-import', f('web'), webBan, 'web 仅允许 browser-safe core/shared/contract'],
     ['shared-import', f('shared', true), sharedBan, 'shared 仅允许 zod 与相对路径'],
-    ['contract-import', f('contract', true), contractBan, 'contract 仅允许 shared/zod/@orpc/contract'],
+    ['contract-import', f('contract', true), contractBan, 'contract 仅允许 shared/zod/@orpc/contract/@orpc/openapi'],
     ['db-import', f('db', true), dbBan, 'db 仅用 drizzle-orm/bun-sql'],
     ['core-import', f('core', true), coreBan, 'core 仅允许 shared'],
     ['worker-import', f('worker'), ap('api contract web sandbox'), 'worker 仅允许 core/db/shared'],

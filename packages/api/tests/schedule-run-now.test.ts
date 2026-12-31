@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 
+import { getOpenAPIMeta, getRouteMeta } from '@agentport/contract/access';
 import { opsContract } from '@agentport/contract/ops';
 import { AppError } from '@agentport/core';
 import { createServiceLogger } from '@agentport/core/logger';
@@ -86,11 +87,12 @@ function makeScheduleRow(overrides: Partial<Awaited<ReturnType<typeof repo.ops.c
 
 describe('opsContract.schedules.runNow & opsRouter.schedules.runNow', () => {
   test('declares POST /schedules/{id}/run returning 201 with schedules.manage permission', () => {
-    const meta = opsContract.schedules.runNow['~orpc'];
-    expect(meta.route.method).toBe('POST');
-    expect(meta.route.path).toBe('/schedules/{id}/run');
-    expect(meta.route.successStatus).toBe(201);
-    expect(meta.meta.access).toEqual({ kind: 'permission', permissionId: 'schedules.manage' });
+    const route = getOpenAPIMeta(opsContract.schedules.runNow);
+    const meta = getRouteMeta(opsContract.schedules.runNow);
+    expect(route?.method).toBe('POST');
+    expect(route?.path).toBe('/schedules/{id}/run');
+    expect(route?.successStatus).toBe(201);
+    expect(meta?.access).toEqual({ kind: 'permission', permissionId: 'schedules.manage' });
   });
 
   test('claims schedule trigger, enqueues run, records manual audit, and returns 201 { runId, conversationId }', async () => {

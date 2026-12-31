@@ -305,7 +305,7 @@ describe('Governance System Settings & Invite Links + Public Invite Registration
       updatedBy: 'biz_alice',
     });
 
-    const settings = await call(governanceRouter.systemSettings.get, {}, { context: makeCtx() });
+    const settings = await call(governanceRouter.systemSettings.get, undefined, { context: makeCtx() });
     expect(settings.defaultChatModel).toBe('claude-sonnet-4-5');
 
     const updated = await call(

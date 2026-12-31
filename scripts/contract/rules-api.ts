@@ -122,14 +122,34 @@ function checkApiRules(ctx: ContractContext): void {
       ctx.visit(f, {
         CallExpression(n) {
           const c = A.unwrap(n.callee);
-          if (c?.type === 'MemberExpression' && (A.isMember(c, 'route') || A.isMember(c, '$route'))) {
+          const isOpenapi = (x: AstNode | null | undefined) =>
+            (x?.type === 'Identifier' && x.name === 'openapi') ||
+            (x?.type === 'MemberExpression' && A.isMember(x, 'openapi'));
+          if (isOpenapi(c)) {
             const a0 = A.unwrap(n.arguments[0]);
             if (a0?.type === 'ObjectExpression')
               for (const p of a0.properties) {
-                const v = p.type === 'Property' && A.propKey(p) === 'path' ? A.strLit(p.value) : undefined;
+                if (p.type !== 'Property') continue;
+                const k = A.propKey(p);
+                const v = k === 'path' || k === 'prefix' ? A.strLit(p.value) : undefined;
                 if (v && apiPrefixRe.test(v))
-                  flag('contract-no-api-prefix', f, p.start, `契约 path 禁 /api 开头（${JSON.stringify(v)}）`);
+                  flag('contract-no-api-prefix', f, p.start, `契约 ${k} 禁 /api 开头（${JSON.stringify(v)}）`);
               }
+            return;
+          }
+          if (
+            c?.type === 'MemberExpression' &&
+            (A.isMember(c, 'path') || A.isMember(c, 'prefix')) &&
+            isOpenapi(A.unwrap(c.object))
+          ) {
+            const v = A.strLit(n.arguments[0]);
+            if (v && apiPrefixRe.test(v))
+              flag(
+                'contract-no-api-prefix',
+                f,
+                n.start,
+                `契约 ${A.memberName(c)} 禁 /api 开头（${JSON.stringify(v)}）`,
+              );
             return;
           }
           const a0 = A.strLit(n.arguments[0]);

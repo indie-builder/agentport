@@ -2,7 +2,7 @@ import { errorCodeForStatus } from '@agentport/contract/errors';
 import { AppError, fail, isAppError } from '@agentport/core';
 import { isFkViolation, isPgCode } from '@agentport/db';
 import { ERROR_META, type ErrorCode, type Problem, problemSchema } from '@agentport/shared';
-import { ORPCError, ValidationError } from '@orpc/contract';
+import { COMMON_ERROR_STATUSES, ORPCError, ValidationError } from '@orpc/server';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 
@@ -105,7 +105,10 @@ export function toAppError(error: unknown): AppError {
     if (error.code === 'INTERNAL_SERVER_ERROR' && error.cause instanceof ValidationError)
       return new AppError('RESPONSE_INVALID', 'response did not match its schema', { cause: error });
     if (isErrorCode(error.code)) return new AppError(error.code, error.message, { cause: error });
-    const code = errorCodeForStatus(error.status);
+    const status = Object.hasOwn(COMMON_ERROR_STATUSES, error.code)
+      ? COMMON_ERROR_STATUSES[error.code as keyof typeof COMMON_ERROR_STATUSES]
+      : 400;
+    const code = errorCodeForStatus(status);
     const first = error.cause instanceof ValidationError ? error.cause.issues[0] : undefined;
     return new AppError(code, first?.message ?? (code === 'INVALID_INPUT' ? INVALID_REQUEST_MESSAGE : error.message), {
       ...(first?.path === undefined ? {} : { path: issuePath(first.path) }),
@@ -135,7 +138,9 @@ export function errorProblem(requestId: string, error: unknown): Problem {
   const issues =
     issueSource instanceof z.ZodError
       ? issueSource.issues
-      : issueSource instanceof ORPCError && issueSource.status === 400 && issueSource.cause instanceof ValidationError
+      : issueSource instanceof ORPCError &&
+          issueSource.code === 'BAD_REQUEST' &&
+          issueSource.cause instanceof ValidationError
         ? issueSource.cause.issues
         : undefined;
   const extra =
